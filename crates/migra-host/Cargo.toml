@@ -1,0 +1,13 @@
+[package]
+name = "migra-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Host provider contract declarations; no provider implementation"
+
+[dependencies]
+migra-app = { path = "../migra-app" }
+
+[lints]
+workspace = true
