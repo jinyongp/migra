@@ -27,6 +27,12 @@ pub struct SourceWriterGuard {
     root: Arc<Directory>,
     _guard: catalog::ResourceWriterGuard,
 }
+/// Cooperating source capture barrier; it never grants mutation authority or
+/// promises a native snapshot against external editors/Git/filesystem writers.
+pub struct SourceReaderGuard {
+    _root: Arc<Directory>,
+    _guard: catalog::ResourceReaderGuard,
+}
 pub enum SourceExpected {
     Absent,
     Exact { revision: Sha256Bytes },
@@ -138,6 +144,31 @@ impl SourceDirectory {
         let guard = guards.acquire_resource_writer(&key, ctx)?;
         Ok(SourceWriterGuard {
             root: Arc::clone(&self.root),
+            _guard: guard,
+        })
+    }
+    pub fn acquire_reader(
+        &self,
+        guards: &catalog::ManagedDirectory,
+        ctx: &PlatformContext,
+    ) -> Result<SourceReaderGuard, PlatformError> {
+        catalog::source_root_current(&self.root, ctx)?;
+        if root_identity(&self.root, ctx)?.0 != self.identity {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let key: String = self
+            .identity
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let guard = guards.acquire_resource_reader(&key, ctx)?;
+        Ok(SourceReaderGuard {
+            _root: Arc::clone(&self.root),
             _guard: guard,
         })
     }

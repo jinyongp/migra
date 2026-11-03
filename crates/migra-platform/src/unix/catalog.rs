@@ -21,6 +21,10 @@ pub struct ResourceWriterGuard {
     _root: Arc<Directory>,
 }
 impl RootMutationGuard for ResourceWriterGuard {}
+pub struct ResourceReaderGuard {
+    _file: File,
+    _root: Arc<Directory>,
+}
 
 pub struct CatalogFile {
     root: Arc<Directory>,
@@ -302,6 +306,27 @@ impl ManagedDirectory {
         subject_digest: &str,
         ctx: &PlatformContext,
     ) -> Result<ResourceWriterGuard, PlatformError> {
+        Ok(ResourceWriterGuard {
+            _file: self.resource_lock(subject_digest, true, ctx)?,
+            _root: Arc::clone(&self.root),
+        })
+    }
+    pub fn acquire_resource_reader(
+        &self,
+        subject_digest: &str,
+        ctx: &PlatformContext,
+    ) -> Result<ResourceReaderGuard, PlatformError> {
+        Ok(ResourceReaderGuard {
+            _file: self.resource_lock(subject_digest, false, ctx)?,
+            _root: Arc::clone(&self.root),
+        })
+    }
+    fn resource_lock(
+        &self,
+        subject_digest: &str,
+        exclusive: bool,
+        ctx: &PlatformContext,
+    ) -> Result<File, PlatformError> {
         live(ctx, PlatformPhase::BeforeOpen)?;
         if subject_digest.len() != 64
             || !subject_digest
@@ -317,11 +342,7 @@ impl ManagedDirectory {
         }
         root_current(&self.root, ctx)?;
         let name: OsString = format!(".migra-object-{subject_digest}.guard").into();
-        let file = guard_file(&self.root, &name, true, true, ctx)?;
-        Ok(ResourceWriterGuard {
-            _file: file,
-            _root: Arc::clone(&self.root),
-        })
+        guard_file(&self.root, &name, true, exclusive, ctx)
     }
     pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
         StagedDirectory::create(&self.root, ctx, Some(self.profile))

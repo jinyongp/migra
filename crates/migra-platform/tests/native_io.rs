@@ -50,6 +50,54 @@ fn owned_source_and_duplicate_stage_descriptors_do_not_cross_exec() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn cooperating_source_captures_share_read_access_and_fence_complete_write_waves() {
+    use migra_platform::unix::{catalog::ManagedDirectory, source::SourceDirectory};
+    use std::os::unix::fs::PermissionsExt;
+    let source = Fixture::new();
+    let managed = Fixture::new();
+    fs::set_permissions(&managed.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let guards = ManagedDirectory::admit(managed.root(), &context(1024))
+        .unwrap_or_else(|_| panic!("guards"));
+    let root =
+        SourceDirectory::admit(source.root(), &context(1024)).unwrap_or_else(|_| panic!("source"));
+    let first = root
+        .acquire_reader(&guards, &context(1024))
+        .unwrap_or_else(|_| panic!("reader1"));
+    let second = root
+        .acquire_reader(&guards, &context(1024))
+        .unwrap_or_else(|_| panic!("reader2"));
+    assert!(matches!(
+        root.acquire_writer(&guards, &context(1024)),
+        Err(PlatformError {
+            code: PlatformErrorCode::Busy,
+            ..
+        })
+    ));
+    drop(first);
+    assert!(matches!(
+        root.acquire_writer(&guards, &context(1024)),
+        Err(PlatformError {
+            code: PlatformErrorCode::Busy,
+            ..
+        })
+    ));
+    drop(second);
+    let writer = root
+        .acquire_writer(&guards, &context(1024))
+        .unwrap_or_else(|_| panic!("writer"));
+    assert!(matches!(
+        root.acquire_reader(&guards, &context(1024)),
+        Err(PlatformError {
+            code: PlatformErrorCode::Busy,
+            ..
+        })
+    ));
+    drop(writer);
+    assert!(root.acquire_reader(&guards, &context(1024)).is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn empty_output_requires_no_payload_read_bytes() {
     use migra_platform::unix::source::SourceDirectory;
     use sha2::{Digest, Sha256};

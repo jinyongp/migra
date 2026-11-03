@@ -532,6 +532,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                 _ => return unknown(),
             };
         }
+        let _source_guard;
         let (manifest, prepared, mut files) = match prepared_observation {
             Ok(StoreOperationObservation::Committed {
                 result: StoreOperationResult::BlobPublished { publication },
@@ -556,6 +557,17 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                 {
                     return reject(Error::SnapshotRootMismatch);
                 }
+                // Hold through capture/materialization so our own multi-file
+                // writers cannot publish half of their wave into this capture.
+                // External editors still require the per-file verification.
+                _source_guard = match self.blobs.bytes.source_reader(
+                    &binding.directory,
+                    &request.operation_id,
+                    &request.ctx,
+                ) {
+                    Ok(guard) => guard,
+                    Err(error) => return MutationOutcome::Rejected { error },
+                };
                 let mut remaining = limit(&request.ctx, "source.read_bytes");
                 let mut entries = Vec::new();
                 let mut files = BTreeMap::new();
