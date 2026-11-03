@@ -366,15 +366,26 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 self.coordinator
                     .error(error, Some(operation.clone()), &call)
             })?;
-        let object = match self.bytes.resync_existing(
+        let physical = self.bytes.resync_existing(
             subject,
-            marker.materialization_generation,
+            marker.materialization_generation.clone(),
             marker_ref,
             operation.clone(),
             call.clone(),
-        ) {
+        );
+        let object = match physical {
             Ok(object) if matches!(object.durability, NativeDurability::Confirmed { .. }) => object,
-            _ => return Ok(self.coordinator.unknown(operation, &meaning)),
+            _ => match self
+                .bytes
+                .recover_original_stage(marker, operation.clone(), call.clone())
+            {
+                ObjectPublication::Published { object }
+                    if matches!(object.durability, NativeDurability::Confirmed { .. }) =>
+                {
+                    object
+                }
+                _ => return Ok(self.coordinator.unknown(operation, &meaning)),
+            },
         };
         let result = self
             .coordinator

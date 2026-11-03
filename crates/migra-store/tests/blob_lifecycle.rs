@@ -34,6 +34,64 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn recovery_publishes_complete_original_private_stage_and_retains_partial_stage() {
+    let fixture = Fixture::new();
+    let bytes = b"complete immutable private output";
+    let mut complete = fixture.begin("complete-private", bytes);
+    ready(complete.append(UploadChunk {
+        offset: 0,
+        bytes: bytes.to_vec(),
+    }))
+    .unwrap();
+    drop(complete);
+    let publication = match fixture
+        .blobs
+        .recover_blob(operation("complete-private"), call())
+        .unwrap()
+    {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("complete private stage did not recover: {outcome:?}"),
+    };
+    assert_eq!(publication.blob.digest, codec::sha256(bytes));
+    let mut partial = fixture.begin("partial-private", b"incomplete immutable output");
+    ready(partial.append(UploadChunk {
+        offset: 0,
+        bytes: b"incomplete".to_vec(),
+    }))
+    .unwrap();
+    drop(partial);
+    assert!(
+        matches!(fixture.blobs.recover_blob(operation("partial-private"), call()).unwrap(), MutationOutcome::Unknown { operation_id, .. } if operation_id == operation("partial-private"))
+    );
+    assert!(matches!(
+        ready(
+            fixture
+                .blobs
+                .resolve_operation(operation("partial-private"), call())
+        )
+        .unwrap(),
+        StoreOperationObservation::Unknown { .. }
+    ));
+    let subject = ResourceSubject::Blob {
+        blob: wire::BlobRef {
+            digest: codec::sha256(b"incomplete immutable output"),
+            byte_length: wire::UInt64Decimal("27".into()),
+        },
+    };
+    let retained = fixture
+        .session
+        .read(
+            vec![CatalogKey::Resource { subject }],
+            None,
+            catalog_context("partial-retained"),
+        )
+        .unwrap();
+    assert!(
+        matches!(&retained.records[0].body, CatalogBody::Resource { value } if matches!(value.state, ResourceState::Reserved { .. }))
+    );
+}
+
+#[test]
 fn explicit_recovery_commits_original_physical_bytes_without_a_producer() {
     let fixture = Fixture::new();
     let bytes = b"original immutable output";
@@ -78,7 +136,7 @@ fn explicit_recovery_commits_original_physical_bytes_without_a_producer() {
     };
     let mut stage = fixture
         .objects
-        .begin(marker, operation("recover-original"), call())
+        .begin(marker, operation("physical-original"), call())
         .unwrap();
     stage.append(0, bytes).unwrap();
     let physical = stage.finish();

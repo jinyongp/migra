@@ -236,6 +236,72 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
     pub fn profile_id(&self) -> &str {
         self.root.profile_id()
     }
+
+    /// Recover a complete private original stage, verifying its fixed marker and
+    /// whole payload before publication. Partial or foreign stages stay intact.
+    pub fn recover_original_stage(
+        &self,
+        marker: MaterializationMarker,
+        operation_id: OperationId,
+        call: CallContext,
+    ) -> ObjectPublication {
+        let (expected_bytes, marker_ref) = match marker_document(&marker) {
+            Ok(value) => value,
+            Err(reason) => {
+                return ObjectPublication::Rejected {
+                    error: report(
+                        &*self.diagnostics,
+                        semantic(reason),
+                        StoreDiagnosticScope::DescriptorAdmission,
+                        Phase::BeforeDispatch,
+                        Some(&operation_id),
+                        Some(&marker.subject),
+                        &call,
+                    ),
+                };
+            }
+        };
+        let unknown = || ObjectPublication::Unknown {
+            operation_id: operation_id.clone(),
+            marker_ref: marker_ref.clone(),
+        };
+        if marker.fs_profile.0 != self.root.profile_id() {
+            return unknown();
+        }
+        let Ok(name) = subject_name(&marker.subject) else {
+            return unknown();
+        };
+        let context = native(&call, Some(&operation_id));
+        let Ok(guard) = self.root.acquire_resource_writer(&name[7..], &context) else {
+            return unknown();
+        };
+        let Ok(stage) = self.root.recover_owned_payload_stage(context) else {
+            return unknown();
+        };
+        let Ok(expected_length) = marker.content.byte_length.0.parse::<u64>() else {
+            return unknown();
+        };
+        if stage.registered_length(&relative("payload")).ok() != Some(expected_length)
+            || stage.registered_length(&relative("marker.json")).ok()
+                != Some(expected_bytes.len() as u64)
+        {
+            return unknown();
+        }
+        let pending = PendingObject {
+            stage,
+            root: Arc::clone(&self.root),
+            marker,
+            marker_ref,
+            operation_id,
+            call,
+            diagnostics: Arc::clone(&self.diagnostics),
+            accepted: expected_length,
+            chunks: BTreeMap::new(),
+            poisoned: false,
+            guard,
+        };
+        self.finish_and_resync(pending)
+    }
     pub fn new(root: ManagedDirectory, diagnostics: Arc<E>) -> Self {
         Self {
             root: Arc::new(root),
@@ -283,7 +349,9 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
         if length
             .checked_add(marker_bytes.len() as u64)
             .is_none_or(|n| n > limit(&call, "store.write_bytes"))
-            || length > limit(&call, "store.read_bytes")
+            || length
+                .checked_add(marker_bytes.len() as u64)
+                .is_none_or(|n| n > limit(&call, "store.read_bytes"))
             || limit(&call, "store.read_bytes") == 0
             || limit(&call, "store.entries") < 2
             || (length > 0 && limit(&call, "store.chunks") == 0)
@@ -306,7 +374,7 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
             })?;
         let mut stage = self
             .root
-            .stage_directory(native(&call, Some(&operation_id)))
+            .stage_owned_directory(native(&call, Some(&operation_id)))
             .map_err(|error| {
                 fail(
                     StoreFailureSource::Native(error),
@@ -696,6 +764,27 @@ impl<E: StoreDiagnostics + 'static> PendingObject<E> {
                     observed: self.accepted,
                 })),
             };
+        }
+        let expected_marker = match marker_document(&self.marker) {
+            Ok((bytes, _)) => codec::sha256(&bytes),
+            Err(reason) => {
+                return ObjectPublication::Rejected {
+                    error: fail(semantic(reason)),
+                };
+            }
+        };
+        match self.stage.digest_registered(&relative("marker.json")) {
+            Ok(actual) if digest_text(&actual) == expected_marker.0 => {}
+            Ok(_) => {
+                return ObjectPublication::Rejected {
+                    error: fail(semantic(V::DigestMismatch)),
+                };
+            }
+            Err(error) => {
+                return ObjectPublication::Rejected {
+                    error: fail(StoreFailureSource::Native(error)),
+                };
+            }
         }
         let digest = match self.stage.digest_registered(&relative("payload")) {
             Ok(v) => v,

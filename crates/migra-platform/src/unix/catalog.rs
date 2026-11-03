@@ -240,7 +240,10 @@ fn name(raw: &str, ctx: &PlatformContext) -> Result<OsString, PlatformError> {
     Ok(OsString::from(raw))
 }
 
-pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<(), PlatformError> {
+pub(super) fn source_root_current(
+    root: &Directory,
+    ctx: &PlatformContext,
+) -> Result<(), PlatformError> {
     let reopened = Directory::open(RootOpen {
         path: NativePath::Unix {
             bytes: root.path.as_os_str().as_bytes().to_vec(),
@@ -263,6 +266,21 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
         return Err(error(
             ctx,
             PlatformErrorCode::IdentityChanged,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<(), PlatformError> {
+    source_root_current(root, ctx)?;
+    let held =
+        fs::fstat(&root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+    if held.st_uid != rustix::process::geteuid().as_raw() || held.st_mode & 0o077 != 0 {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
             PlatformPhase::Opened,
             false,
         ));
@@ -307,6 +325,19 @@ impl ManagedDirectory {
     }
     pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
         StagedDirectory::create(&self.root, ctx, Some(self.profile))
+    }
+
+    pub fn stage_owned_directory(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedDirectory, PlatformError> {
+        StagedDirectory::create_owned(&self.root, ctx, Some(self.profile))
+    }
+    pub fn recover_owned_payload_stage(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedDirectory, PlatformError> {
+        StagedDirectory::recover_owned_payload(&self.root, ctx, self.profile)
     }
 
     pub fn publish_directory(

@@ -55,7 +55,7 @@ fn root_identity(
 impl SourceDirectory {
     pub fn admit(root: Directory, ctx: &PlatformContext) -> Result<Self, PlatformError> {
         live(ctx, PlatformPhase::Opened)?;
-        catalog::root_current(&root, ctx)?;
+        catalog::source_root_current(&root, ctx)?;
         let profile = catalog::local_profile(&root, ctx)?;
         let (identity, device) = root_identity(&root, ctx)?;
         Ok(Self {
@@ -74,7 +74,7 @@ impl SourceDirectory {
         max_bytes: u64,
         ctx: PlatformContext,
     ) -> Result<SourceFile, PlatformError> {
-        catalog::root_current(&self.root, &ctx)?;
+        catalog::source_root_current(&self.root, &ctx)?;
         if root_identity(&self.root, &ctx)?.0 != self.identity {
             return Err(error(
                 &ctx,
@@ -114,7 +114,7 @@ impl SourceDirectory {
 }
 impl SourceFile {
     fn current(&self) -> Result<(), PlatformError> {
-        catalog::root_current(&self.root, &self.file.ctx)?;
+        catalog::source_root_current(&self.root, &self.file.ctx)?;
         if root_identity(&self.root, &self.file.ctx)?.0 != self.root_identity {
             return Err(error(
                 &self.file.ctx,

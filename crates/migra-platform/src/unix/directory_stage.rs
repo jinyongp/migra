@@ -11,6 +11,7 @@ enum Entry {
         length: u64,
         executable: bool,
         synced: Option<Change>,
+        verified: Option<Change>,
     },
 }
 
@@ -60,6 +61,13 @@ fn key(relative: &RelativePath, ctx: &PlatformContext) -> Result<Key, PlatformEr
 }
 
 impl StagedDirectory {
+    fn owned_name(ctx: &PlatformContext) -> OsString {
+        let hex: String = Sha256::digest(&ctx.operation_id.0)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!(".migra-owned-tree-{hex}").into()
+    }
     pub fn remaining_read_bytes(&self) -> u64 {
         self.ctx.max_read_bytes.saturating_sub(self.read)
     }
@@ -67,6 +75,21 @@ impl StagedDirectory {
         root: &Directory,
         ctx: PlatformContext,
         profile: Option<&'static str>,
+    ) -> Result<Self, PlatformError> {
+        Self::create_kind(root, ctx, profile, false)
+    }
+    pub(super) fn create_owned(
+        root: &Directory,
+        ctx: PlatformContext,
+        profile: Option<&'static str>,
+    ) -> Result<Self, PlatformError> {
+        Self::create_kind(root, ctx, profile, true)
+    }
+    fn create_kind(
+        root: &Directory,
+        ctx: PlatformContext,
+        profile: Option<&'static str>,
+        owned: bool,
     ) -> Result<Self, PlatformError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         live(&ctx, PlatformPhase::BeforeOpen)?;
@@ -94,11 +117,17 @@ impl StagedDirectory {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let name: OsString = format!(
-            ".migra-tree-stage-{hex}-{:x}",
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        )
-        .into();
+        let name: OsString = if owned {
+            Self::owned_name(&ctx)
+        } else {
+            format!(
+                ".migra-tree-stage-{hex}-{:x}-{:x}-{:x}",
+                std::process::id(),
+                monotonic_ns(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )
+            .into()
+        };
         fs::mkdirat(&root.fd, &name, Mode::RWXU)
             .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
         let directory = directory_at(&root.fd, &name, &ctx).map_err(|mut e| {
@@ -119,6 +148,109 @@ impl StagedDirectory {
             synced: false,
             profile,
         })
+    }
+
+    /// Reopen only the fixed two-file object stage of this original operation.
+    /// This validates native structure; the owner must still verify the exact
+    /// expected marker and complete payload before syncing or publishing it.
+    pub(super) fn recover_owned_payload(
+        root: &Directory,
+        ctx: PlatformContext,
+        profile: &'static str,
+    ) -> Result<Self, PlatformError> {
+        live(&ctx, PlatformPhase::BeforeOpen)?;
+        if !root.writable || ctx.max_entries < 2 {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        super::catalog::root_current(root, &ctx)?;
+        let name = Self::owned_name(&ctx);
+        let directory = directory_at(&root.fd, &name, &ctx)?;
+        let held = fs::fstat(&directory)
+            .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+        let parent_stat =
+            fs::fstat(&root.fd).map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+        if held.st_uid != rustix::process::geteuid().as_raw()
+            || held.st_mode & 0o777 != 0o700
+            || held.st_dev != parent_stat.st_dev
+        {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let mut entries = BTreeMap::new();
+        let mut children = BTreeSet::new();
+        for component in [b"payload".as_slice(), b"marker.json".as_slice()] {
+            let fd = fs::openat(
+                &directory,
+                OsStr::from_bytes(component),
+                OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+            let stat =
+                fs::fstat(&fd).map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+            if stat.st_mode & 0o170000 != 0o100000
+                || stat.st_mode & 0o777 != 0o600
+                || stat.st_nlink != 1
+                || stat.st_uid != held.st_uid
+                || stat.st_dev != held.st_dev
+                || stat.st_size < 0
+            {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+            children.insert(component.to_vec());
+            entries.insert(
+                vec![component.to_vec()],
+                Entry::File {
+                    file: fd.into(),
+                    length: stat.st_size as u64,
+                    executable: false,
+                    synced: None,
+                    verified: None,
+                },
+            );
+        }
+        let stage = Self {
+            parent: rustix::io::dup(&root.fd)
+                .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?,
+            directory,
+            name,
+            entries,
+            children: [(Vec::new(), children)].into(),
+            ctx,
+            written: 0,
+            read: 0,
+            synced: false,
+            profile: Some(profile),
+        };
+        stage.check_tree(false)?;
+        Ok(stage)
+    }
+
+    pub fn registered_length(&self, relative: &RelativePath) -> Result<u64, PlatformError> {
+        match self.entries.get(&key(relative, &self.ctx)?) {
+            Some(Entry::File { length, .. }) => Ok(*length),
+            _ => Err(error(
+                &self.ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::Staged,
+                false,
+            )),
+        }
     }
 
     fn directory_for(&self, key: &[Vec<u8>]) -> Result<&OwnedFd, PlatformError> {
@@ -196,6 +328,7 @@ impl StagedDirectory {
                     length: 0,
                     executable: entry.private_executable,
                     synced: None,
+                    verified: None,
                 }
             }
         };
@@ -223,6 +356,7 @@ impl StagedDirectory {
             file,
             length,
             synced,
+            verified,
             ..
         }) = self.entries.get_mut(&key)
         else {
@@ -255,6 +389,7 @@ impl StagedDirectory {
         }
         self.synced = false;
         *synced = None;
+        *verified = None;
         let mut accepted = 0;
         while accepted < bytes.len() {
             live(&self.ctx, PlatformPhase::Staged).map_err(|mut e| {
@@ -386,6 +521,9 @@ impl StagedDirectory {
                         false,
                     ));
                 }
+                if let Some(Entry::File { verified, .. }) = self.entries.get_mut(&registered) {
+                    *verified = Some(after);
+                }
                 return Ok(digest.finalize().into());
             }
             if chunk.bytes.is_empty() {
@@ -469,6 +607,7 @@ impl StagedDirectory {
                         length,
                         executable,
                         synced,
+                        verified,
                     }) => {
                         let held = observation(file, &self.ctx)?;
                         let same = match held.identity.key {
@@ -483,6 +622,9 @@ impl StagedDirectory {
                             || named.st_mode & 0o170000 != 0o100000
                             || named.st_mode & 0o777 != if *executable { 0o700 } else { 0o600 }
                             || (require_synced && synced.as_ref() != Some(&held.change))
+                            || verified
+                                .as_ref()
+                                .is_some_and(|change| change != &held.change)
                         {
                             return Err(error(
                                 &self.ctx,

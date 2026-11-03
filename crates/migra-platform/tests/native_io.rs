@@ -11,6 +11,66 @@ use std::{
 };
 
 struct Fixture(PathBuf);
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_root_permission_changes_are_rejected_after_admission() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let root =
+        migra_platform::unix::catalog::ManagedDirectory::admit(fixture.root(), &context(65536))
+            .unwrap_or_else(|_| panic!("admit private root"));
+    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        root.sync_metadata(&context(65536)),
+        Err(PlatformError {
+            code: PlatformErrorCode::PermissionDenied,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn content_changed_after_hash_cannot_be_blessed_by_a_later_sync() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let mut stage = root
+        .stage_directory(context(65536))
+        .unwrap_or_else(|_| panic!("stage"));
+    stage
+        .create_entry(StageEntry {
+            relative: relative(b"payload"),
+            kind: StageKind::RegularFile,
+            private_executable: false,
+        })
+        .unwrap_or_else(|_| panic!("payload"));
+    stage
+        .append(&relative(b"payload"), 0, b"original")
+        .unwrap_or_else(|_| panic!("append"));
+    stage
+        .digest_registered(&relative(b"payload"))
+        .unwrap_or_else(|_| panic!("hash"));
+    let staging = fs::read_dir(&fixture.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .as_bytes()
+                .starts_with(b".migra-tree-stage-")
+        })
+        .unwrap();
+    fs::write(staging.join("payload"), b"modified").unwrap();
+    assert!(matches!(
+        stage.sync(),
+        Err(PlatformError {
+            code: PlatformErrorCode::IdentityChanged,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(staging.join("payload")).unwrap(), b"modified");
+}
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
