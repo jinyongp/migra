@@ -2936,6 +2936,16 @@
       "source": "cli"
     },
     {
+      "definition": "CompilationProvenance",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:68ece1470f45f30c85955120f7f65cae5af11fbbfb4c1ed7ed81d567451f856b",
+        "id": "migra.provenance",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "MetadataCandidateInput",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

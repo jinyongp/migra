@@ -90,6 +90,15 @@ pub(crate) fn exact(
     bytes: &[u8],
     limits: CodecLimits,
 ) -> Result<Value, SchemaFailure> {
+    if bytes.len() as u64
+        > limits
+            .max_bytes
+            .0
+            .parse::<u64>()
+            .map_err(|_| fail(Failure::BudgetExceeded))?
+    {
+        return Err(fail(Failure::BudgetExceeded));
+    }
     let hash = codec::domain_digest(reference.digest.domain().as_str(), bytes)
         .map_err(|_| fail(Failure::TypeMismatch))?;
     let observed = digest(&hash, reference.digest.domain().as_str());

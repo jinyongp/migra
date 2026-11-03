@@ -33,6 +33,11 @@ pub fn schema_closure(
 pub fn artifact_ref(value: &c::ArtifactRef) -> Result<crate::ArtifactRef, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn provenance(
+    value: &c::ProvenanceEntry,
+) -> Result<crate::domain::ProvenanceEntry, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn public_value(value: &c::PublicValue) -> Value {
     value.json()
 }
@@ -431,6 +436,8 @@ records! {
     PinnedComponent { id,version,manifest,assets }
     ProjectConfigProfile { schema,normalizer,defaults }
     ReaderProfile { project_config,documents }
+    ByteRange { start,end }
+    ProvenanceEntry { output_pointer,source_path,source_pointer,byte_range }
     DocumentProfile { kind,dsl_version,schema,normalizer,defaults }
     SchemaClosure { roots,documents,supported_vocabularies }
     OperationRegistration { r#type,version,schema,payload_schema,profiles,required_capabilities }

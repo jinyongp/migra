@@ -265,3 +265,155 @@ fn content_projection_replays_and_byte_corruption_is_rejected() {
     );
     assert_eq!(backend.fixed_bytes().len(), count);
 }
+
+fn snapshot(backend: &FixedBackend<Export>, lock: c::LockSnapshot) -> c::CompilationSnapshot {
+    let bytes = b"kind='migra.change'\ndsl_version=1\nchange_id='initial'\nresources=[]\ninputs=[]\nsteps=[]\nobligations=[]\n".to_vec();
+    let file_digest = backend
+        .digest_bytes(&schema::name("migra/source/document/1"), &bytes)
+        .unwrap();
+    let path = StandardScalars.virtual_path("change.toml".into()).unwrap();
+    let mut source = c::SourceSnapshot {
+        files: vec![c::SourceFile {
+            path: path.clone(),
+            role: c::SourceRole::Document,
+            bytes,
+            digest: file_digest.clone(),
+        }],
+        entry: path,
+        source_digest: file_digest.clone(),
+        source_revision: StandardScalars.revision("capture:original".into()).unwrap(),
+    };
+    source.source_digest = backend
+        .project(c::FixedProjection::SourceClosure(&source))
+        .unwrap()
+        .0
+        .digest;
+    let mut snapshot = c::CompilationSnapshot {
+        source,
+        project_id: lock.project_id.clone(),
+        graph_id: StandardScalars.identity("main".into()).unwrap(),
+        lock,
+        build_inputs: vec![],
+        snapshot_digest: file_digest,
+    };
+    snapshot.snapshot_digest = backend
+        .project(c::FixedProjection::Compilation(&snapshot))
+        .unwrap()
+        .0
+        .digest;
+    snapshot
+}
+fn assembly_error(error: c::DomainViolation) -> migra_app::foundation::PortError {
+    migra_app::foundation::PortError {
+        code: if error.code == c::DomainViolationCode::DigestMismatch {
+            c::ErrorCode::IntegrityFailed
+        } else {
+            c::ErrorCode::InvalidInput
+        },
+        diagnostics: error.diagnostics,
+        retry: c::Retry::Never,
+        phase: c::Phase::BeforeDispatch,
+    }
+}
+#[test]
+fn assembler_returns_a_real_core_validated_candidate_without_publishing() {
+    use crate::CandidateAssembler;
+    let (backend, lock, recipe, lock_schema, recipe_schema, candidate_schema) = fixture();
+    let snapshot = snapshot(&backend, lock);
+    let policy = c::ValidationPolicy {
+        validator: backend.validator().clone(),
+        lock_schema,
+        recipe_schema,
+        candidate_schema,
+        source_budget: c::ResourceBudget {
+            limits: [
+                ("source.files", 16),
+                ("source.bytes", 65536),
+                ("source.file_bytes", 65536),
+            ]
+            .into_iter()
+            .map(|(key, value)| (schema::name(key), value))
+            .collect(),
+        },
+    };
+    let semantics = c::StandardDomainSemantics::new(
+        &backend,
+        c::ValidationPolicy {
+            validator: policy.validator.clone(),
+            lock_schema: policy.lock_schema.clone(),
+            recipe_schema: policy.recipe_schema.clone(),
+            candidate_schema: policy.candidate_schema.clone(),
+            source_budget: policy.source_budget.clone(),
+        },
+    )
+    .unwrap();
+    let locked = semantics
+        .validate_lock_projection(
+            snapshot.lock.clone(),
+            vec![
+                backend
+                    .attest(&policy.lock_schema, &snapshot.lock.artifact)
+                    .unwrap(),
+            ],
+        )
+        .unwrap();
+    let (reference, _) = backend
+        .project(c::FixedProjection::Recipe(&recipe))
+        .unwrap();
+    let recipe = semantics
+        .validate_recipe(
+            recipe,
+            &locked,
+            vec![backend.attest(&policy.recipe_schema, &reference).unwrap()],
+        )
+        .unwrap();
+    let assembler = crate::assembly::BuiltinAssembler::new(&backend, &policy, assembly_error);
+    let candidate = assembler
+        .assemble(crate::AssemblyInput {
+            snapshot: snapshot.clone(),
+            recipe: recipe.clone(),
+            lowerings: vec![],
+            writer_attempt: None,
+            budget: budget(),
+        })
+        .unwrap();
+    assert_eq!(
+        candidate.manifest.source_digest,
+        snapshot.source.source_digest
+    );
+    assert_eq!(
+        candidate.manifest.provenance.kind.as_str(),
+        "migra.provenance"
+    );
+    assert!(
+        backend
+            .fixed_bytes()
+            .iter()
+            .any(|object| object.reference == candidate.candidate)
+    );
+    let lowering = c::LoweredOperations {
+        recipe: recipe.get().clone(),
+        assets: vec![],
+        source_map: vec![],
+        determinism: c::Determinism::Deterministic { inputs: vec![] },
+        generated_blobs: vec![c::BlobBytes {
+            reference: c::BlobRef {
+                digest: backend
+                    .digest_bytes(&schema::name("migra/blob/1/raw-sha256"), b"original")
+                    .unwrap(),
+                byte_length: 8,
+            },
+            bytes: b"changed!".to_vec(),
+        }],
+    };
+    let error = assembler
+        .assemble(crate::AssemblyInput {
+            snapshot,
+            recipe,
+            lowerings: vec![lowering],
+            writer_attempt: None,
+            budget: budget(),
+        })
+        .unwrap_err();
+    assert_eq!(error.code, c::ErrorCode::IntegrityFailed);
+}

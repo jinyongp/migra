@@ -40,6 +40,49 @@ pub struct FixedBackend<D> {
     budget: c::ResourceBudget,
     diagnostics: D,
 }
+impl<D> ValueSchemaValidator for &FixedBackend<D> {
+    fn validate_value(
+        &self,
+        expected: &c::TypeRef,
+        value: &c::ResolvedValue,
+    ) -> Result<(), c::DomainViolation> {
+        (**self).validate_value(expected, value)
+    }
+}
+impl<D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError>>
+    FixedDataValidator for &FixedBackend<D>
+{
+    fn project(
+        &self,
+        value: c::FixedProjection<'_>,
+    ) -> Result<(c::ArtifactRef, Vec<u8>), c::DomainViolation> {
+        (**self).project(value)
+    }
+    fn digest_bytes(
+        &self,
+        domain: &c::Name,
+        bytes: &[u8],
+    ) -> Result<c::Digest, c::DomainViolation> {
+        (**self).digest_bytes(domain, bytes)
+    }
+    fn attest(
+        &self,
+        expected: &c::SchemaRef,
+        subject: &c::ArtifactRef,
+    ) -> Result<c::ValidationProof, c::DomainViolation> {
+        (**self).attest(expected, subject)
+    }
+    fn check_schema_closure(&self, closure: &c::SchemaClosure) -> Result<(), c::DomainViolation> {
+        (**self).check_schema_closure(closure)
+    }
+    fn check_recipe_types(
+        &self,
+        recipe: &c::RecipeIr,
+        lock: &c::LockSnapshot,
+    ) -> Result<(), c::DomainViolation> {
+        (**self).check_recipe_types(recipe, lock)
+    }
+}
 fn violation(code: c::DomainViolationCode, message: &str) -> c::DomainViolation {
     c::DomainViolation {
         code,
@@ -229,7 +272,10 @@ impl<D> FixedBackend<D> {
             })
             .collect()
     }
-    fn read(&self, reference: &c::ArtifactRef) -> Result<Arc<Vec<u8>>, c::DomainViolation> {
+    pub(crate) fn read(
+        &self,
+        reference: &c::ArtifactRef,
+    ) -> Result<Arc<Vec<u8>>, c::DomainViolation> {
         self.objects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -377,7 +423,7 @@ impl<D> FixedBackend<D> {
         objects.bytes = size;
         Ok(())
     }
-    fn encode(
+    pub(crate) fn encode(
         &self,
         kind: &str,
         value: Value,

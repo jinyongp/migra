@@ -412,6 +412,9 @@
           "$ref": "#/$defs/MetadataCandidateInput"
         },
         {
+          "$ref": "#/$defs/CompilationProvenance"
+        },
+        {
           "$ref": "#/$defs/PublicValue",
           "description": "Explicitly selected JSON data, with no inferred reference positions.\nThe bound operation/type schema performs semantic validation separately."
         },
@@ -1700,6 +1703,22 @@
         "blob",
         "path",
         "role"
+      ],
+      "type": "object"
+    },
+    "ByteRange": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "start": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ],
       "type": "object"
     },
@@ -7121,6 +7140,52 @@
         "project_id",
         "graph_id",
         "build_inputs"
+      ],
+      "type": "object"
+    },
+    "CompilationProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "boundaries": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/ProvenanceEntry"
+          },
+          "type": "array"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "observations": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "format_version",
+        "entries",
+        "inputs",
+        "observations",
+        "boundaries"
       ],
       "type": "object"
     },
@@ -13683,6 +13748,48 @@
           "type": "object"
         }
       ]
+    },
+    "ProvenanceEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "output_pointer": {
+          "$ref": "#/$defs/Pointer"
+        },
+        "source_path": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "source_pointer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pointer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "output_pointer",
+        "source_path"
+      ],
+      "type": "object"
     },
     "ProviderErrorCode": {
       "enum": [

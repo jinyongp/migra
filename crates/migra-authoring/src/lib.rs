@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod assembly;
 pub mod backend;
 pub mod format;
 pub mod frontend;

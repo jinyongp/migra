@@ -64,6 +64,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         serde_json::from_slice(&fs::read(root.join("schemas/documents-v1.schema.json"))?)?;
     for (kind, definition, source, document) in [
         (
+            "migra.provenance",
+            "CompilationProvenance",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.metadata_input",
             "MetadataCandidateInput",
             "artifact",

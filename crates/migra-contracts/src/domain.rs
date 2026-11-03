@@ -619,6 +619,19 @@ record!(
     }
 );
 record!(
+    pub struct CompilationProvenance {
+        #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+        pub format_version: u32,
+        pub entries: Vec<ProvenanceEntry>,
+        #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
+        pub inputs: Vec<ArtifactRef>,
+        #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
+        pub observations: Vec<ArtifactRef>,
+        #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
+        pub boundaries: Vec<Name>,
+    }
+);
+record!(
     pub struct PinnedComponent {
         pub id: Name,
         #[cfg_attr(
