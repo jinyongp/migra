@@ -99,7 +99,7 @@ pub struct Timestamp(
     pub String,
 );
 
-/// Ordinary JSON objects remain objects, including an object with `kind=null`.
+/// Ordinary JSON objects remain objects, including an object with `kind="null"`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

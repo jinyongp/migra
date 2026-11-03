@@ -196,6 +196,71 @@ fn actual_fixed_bytes_and_issued_proofs_reach_core_validation() {
         .unwrap();
     assert_eq!(recipe.get().change_id.as_str(), "initial");
 }
+
+#[test]
+fn admitted_lock_decodes_losslessly_with_original_cli_pin_and_explicit_reader_defaults() {
+    let (backend, lock, _, _, _, _) = fixture();
+    let mut document = semantic_json::lock(&lock).unwrap();
+    let pin_fixture: Value = serde_json::from_str(include_str!(
+        "../../../migra-contracts/fixtures/lock-document-v1.json"
+    ))
+    .unwrap();
+    document.cli = Some(serde_json::from_value(pin_fixture["cli"].clone()).unwrap());
+    let fixed = fixed("migra.lock", serde_json::to_value(&document).unwrap());
+    let reference = semantic_json::artifact_ref(&fixed.reference).unwrap();
+    let revision = w::Revision("original-native-observation".into());
+    let native = w::raw_core::lock(
+        &document,
+        &reference,
+        &fixed.bytes,
+        &revision,
+        &backend.reader,
+    )
+    .unwrap();
+    assert_eq!(native.bytes, fixed.bytes);
+    assert_eq!(semantic_json::lock(&native).unwrap(), document);
+    assert_eq!(
+        native.project_config.defaults,
+        backend.reader.project_config.defaults
+    );
+    assert_eq!(native.revision.as_str(), revision.0);
+    let mut wrong_reader = backend.reader.clone();
+    wrong_reader.project_config.schema.id = schema::name("wrong-reader");
+    assert!(
+        w::raw_core::lock(
+            &document,
+            &reference,
+            &fixed.bytes,
+            &revision,
+            &wrong_reader
+        )
+        .is_err()
+    );
+    let mut wrong_bytes = fixed.bytes.clone();
+    wrong_bytes.push(b' ');
+    assert!(
+        w::raw_core::lock(
+            &document,
+            &reference,
+            &wrong_bytes,
+            &revision,
+            &backend.reader
+        )
+        .is_err()
+    );
+    let mut wrong_claim = document.clone();
+    wrong_claim.project_id = w::OpaqueId("other-project".into());
+    assert!(
+        w::raw_core::lock(
+            &wrong_claim,
+            &reference,
+            &fixed.bytes,
+            &revision,
+            &backend.reader
+        )
+        .is_err()
+    );
+}
 #[test]
 fn proofs_cannot_be_reused_for_changed_recipes_or_unbound_defaults() {
     let (backend, mut lock, mut recipe, lock_schema, recipe_schema, candidate_schema) = fixture();

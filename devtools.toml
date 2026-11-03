@@ -158,6 +158,9 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "protocol::tests", "-
 [commands."test:protocol-unit"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "--locked"]
 
+[commands."test:protocol-raw-core"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "raw_core::tests", "--locked"]
+
 [commands."test:registry"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "registry::tests", "--locked"]
 

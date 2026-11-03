@@ -24,6 +24,7 @@ pub mod foundation;
 pub mod installer;
 pub mod output;
 pub mod protocol;
+pub mod raw_core;
 pub mod recovery;
 mod references;
 pub mod registry;
