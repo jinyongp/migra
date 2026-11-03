@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
+mod scalar;
+pub use scalar::StandardScalars;
+
 /// A namespace-specific identity. Only a semantic constructor may create one.
 ///
 /// ```compile_fail
@@ -424,7 +427,7 @@ pub struct DomainViolation {
     pub diagnostics: Diagnostics,
 }
 
-/// Required abstract validation entry points. No implementation is supplied.
+/// Required scalar validation entry points.
 pub trait ScalarSemantics {
     fn identity<Tag>(&self, raw: String) -> Result<Id<Tag>, DomainViolation>;
     fn name(&self, raw: String) -> Result<Name, DomainViolation>;

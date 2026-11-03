@@ -31,6 +31,12 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--test", "failure_scenarios_c
 [commands."test:text"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "text_contract", "--features", "schema", "--locked"]
 
+[commands."test:core"]
+exec = ["cargo", "test", "-p", "migra-core", "--lib", "--locked"]
+
+[commands."check:core"]
+exec = ["cargo", "check", "-p", "migra-core", "--lib", "--locked"]
+
 [commands."test:dependencies"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "workspace_boundary", "--test", "dependency_boundary", "--test", "command_binding_contract", "--features", "schema", "--locked"]
 

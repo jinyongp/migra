@@ -1,6 +1,5 @@
-//! Pure semantic declarations. No constructor, validator, reducer, codec, or I/O
-//! provider is implemented. Raw records are inputs; only opaque `Validated<T>`
-//! values represent validation by a future semantic provider.
+//! Pure migration semantics. No database, serialization, process or filesystem
+//! dependency enters this crate. Raw records remain distinct from validated data.
 #![forbid(unsafe_code)]
 
 mod domain;
