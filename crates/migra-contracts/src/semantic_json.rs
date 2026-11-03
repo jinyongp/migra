@@ -23,6 +23,158 @@ pub fn schema_ref(value: &c::SchemaRef) -> Result<crate::SchemaRef, SemanticBrid
 pub fn artifact_ref(value: &c::ArtifactRef) -> Result<crate::ArtifactRef, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+/// Preserve the actual locked CLI pin while checking every represented core
+/// field. Defaults bound inside normalizer manifests are checked by the fixed
+/// backend; this carrier conversion cannot select an implementation.
+pub fn lock(value: &c::LockSnapshot) -> Result<crate::commands::LockDocument, SemanticBridgeError> {
+    let raw = crate::codec::parse_json(
+        &value.bytes,
+        &crate::commands::CodecLimits {
+            max_bytes: crate::UInt64Decimal("16777216".into()),
+            max_depth: 64,
+            max_items: crate::UInt64Decimal("65536".into()),
+        },
+    )
+    .map_err(|_| SemanticBridgeError::Unrepresentable)?;
+    let mut projected = record([
+        ("kind", Value::String("migra.lock".into())),
+        ("lock_version", Value::from(1)),
+        ("project_id", value.project_id.json()),
+        (
+            "project_config",
+            record([
+                ("schema_ref", value.project_config.schema.json()),
+                ("normalizer_ref", value.project_config.normalizer.json()),
+            ]),
+        ),
+        ("document_profiles", value.document_profiles.json()),
+        ("compiler", value.compiler.json()),
+        ("writers", value.writers.json()),
+        ("profiles", value.profiles.json()),
+        ("schemas", value.schemas.json()),
+        ("operations", value.operations.json()),
+    ]);
+    if let Some(cli) = raw.get("cli") {
+        projected["cli"] = cli.clone();
+    }
+    if projected != raw {
+        return Err(SemanticBridgeError::Unrepresentable);
+    }
+    serde_json::from_value(projected).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+fn condition(
+    value: &c::Condition,
+    diagnostics: &impl Fn(&c::Diagnostics) -> Result<crate::domain::Diagnostics, SemanticBridgeError>,
+) -> Result<Value, SemanticBridgeError> {
+    Ok(match value {
+        c::Condition::Satisfied { evidence } => {
+            tagged("satisfied", record([("evidence", evidence.json())]))
+        }
+        c::Condition::Unsatisfied { evidence } => {
+            tagged("unsatisfied", record([("evidence", evidence.json())]))
+        }
+        c::Condition::NotChecked { reason } => {
+            tagged("not_checked", record([("reason", reason.json())]))
+        }
+        c::Condition::Unknown {
+            diagnostics: original,
+            evidence,
+        } => {
+            let exported = diagnostics(original)?;
+            if exported.len() != original.len() {
+                return Err(SemanticBridgeError::Unrepresentable);
+            }
+            tagged(
+                "unknown",
+                record([
+                    ("evidence", evidence.json()),
+                    (
+                        "diagnostics",
+                        serde_json::to_value(exported)
+                            .map_err(|_| SemanticBridgeError::Unrepresentable)?,
+                    ),
+                ]),
+            )
+        }
+    })
+}
+/// Unknown-condition diagnostics require the invocation's exact issued wire
+/// records. No context-free generic core diagnostic reconstruction is offered.
+pub fn bound_plan(
+    value: &c::BoundPlanCore,
+    diagnostics: &impl Fn(&c::Diagnostics) -> Result<crate::domain::Diagnostics, SemanticBridgeError>,
+) -> Result<crate::domain::BoundPlanCore, SemanticBridgeError> {
+    let conditions = value
+        .conditions
+        .iter()
+        .map(|v| {
+            Ok(record([
+                ("id", v.id.json()),
+                ("condition", condition(&v.condition, diagnostics)?),
+            ]))
+        })
+        .collect::<Result<Vec<_>, SemanticBridgeError>>()?;
+    serde_json::from_value(record([
+        ("plan", value.plan.json()),
+        ("candidate", value.candidate.json()),
+        ("intent", value.intent.json()),
+        ("bindings", value.bindings.json()),
+        ("plan_inputs", value.plan_inputs.json()),
+        ("semantic_secrets", value.semantic_secrets.json()),
+        ("conditions", Value::Array(conditions)),
+        ("guard_contracts", value.guard_contracts.json()),
+        ("policy", value.policy.json()),
+        ("execution", value.execution.json()),
+        ("obligations", value.obligations.json()),
+        ("recovery_link", value.recovery_link.json()),
+        ("retention", value.retention.json()),
+    ]))
+    .map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn plan_manifest(
+    value: &c::BoundPlanManifest,
+    diagnostics: &impl Fn(&c::Diagnostics) -> Result<crate::domain::Diagnostics, SemanticBridgeError>,
+) -> Result<crate::domain::BoundPlanManifest, SemanticBridgeError> {
+    let observations = value
+        .observations
+        .iter()
+        .map(|v| {
+            Ok(record([
+                ("id", v.id.json()),
+                ("condition", condition(&v.condition, diagnostics)?),
+                (
+                    "recheck",
+                    Value::String(
+                        match v.recheck {
+                            c::RecheckPolicy::GuardRequired => "guard_required",
+                            c::RecheckPolicy::DispatchRequired => "dispatch_required",
+                            c::RecheckPolicy::Informational => "informational",
+                        }
+                        .into(),
+                    ),
+                ),
+            ]))
+        })
+        .collect::<Result<Vec<_>, SemanticBridgeError>>()?;
+    serde_json::from_value(record([
+        ("kind", Value::String("migra.plan".into())),
+        ("plan_version", value.plan_version.json()),
+        ("candidate", value.candidate.json()),
+        ("project_id", value.project_id.json()),
+        ("intent", value.intent.json()),
+        ("bindings", value.bindings.json()),
+        ("plan_inputs", value.plan_inputs.json()),
+        ("semantic_secrets", value.semantic_secrets.json()),
+        ("observations", Value::Array(observations)),
+        ("guard_contracts", value.guard_contracts.json()),
+        ("policy", value.policy.json()),
+        ("execution", value.execution.json()),
+        ("obligations", value.obligations.json()),
+        ("recovery_link", value.recovery_link.json()),
+        ("retention", value.retention.json()),
+    ]))
+    .map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 
 pub fn recipe(value: &c::RecipeIr) -> Result<crate::domain::RecipeIr, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
@@ -571,5 +723,75 @@ mod tests {
             serde_json::to_value(compilation(&snapshot).unwrap()).unwrap(),
             before
         );
+        let cli = serde_json::json!({"version":"1.2.3","release_manifest_ref":{"id":"release-1.2.3","digest":format!("sha256:{}", "01".repeat(32))},"platforms":[{"target":"x86_64-unknown-linux-gnu","archive_digest":format!("sha256:{}", "02".repeat(32)),"executable_digest":format!("sha256:{}", "03".repeat(32))}]});
+        let locked = serde_json::json!({"kind":"migra.lock","lock_version":1,"project_id":"project","project_config":{"schema_ref":snapshot.lock.project_config.schema.json(),"normalizer_ref":snapshot.lock.project_config.normalizer.json()},"document_profiles":[],"compiler":snapshot.lock.compiler.json(),"writers":[],"profiles":[],"schemas":snapshot.lock.schemas.json(),"operations":[],"cli":cli});
+        snapshot.lock.bytes = crate::codec::canonical_json("migra/lock/1/jcs-rfc8785-v1", &locked)
+            .unwrap()
+            .bytes;
+        assert_eq!(
+            serde_json::to_value(lock(&snapshot.lock).unwrap()).unwrap()["cli"],
+            cli
+        );
+        snapshot.lock.project_id = id("different-project");
+        assert!(lock(&snapshot.lock).is_err());
+    }
+    #[test]
+    fn unknown_conditions_require_exact_issued_diagnostics_instead_of_synthetic_context() {
+        let scalar = c::StandardScalars;
+        let hash = scalar
+            .digest(name("fixture.plan"), c::DigestAlgorithm::Sha256, [1; 32])
+            .unwrap();
+        let reference = c::ArtifactRef {
+            kind: name("migra.plan"),
+            format_revision: scalar.positive_int(1).unwrap(),
+            digest: hash,
+            byte_length: 0,
+        };
+        let diagnostic = c::Diagnostic {
+            code: name("migra.input.invalid_value"),
+            severity: c::Severity::Error,
+            message: "Private core reason".into(),
+            path: c::Location::None,
+            related: vec![],
+            redacted_details: BTreeMap::new(),
+        };
+        let plan = c::BoundPlanCore {
+            plan: reference.clone(),
+            candidate: reference.clone(),
+            intent: c::PlanIntent::Revert {
+                change_id: id("change"),
+            },
+            bindings: vec![],
+            plan_inputs: vec![],
+            semantic_secrets: vec![],
+            conditions: vec![c::NamedCondition {
+                id: name("observation"),
+                condition: c::Condition::Unknown {
+                    diagnostics: vec![diagnostic],
+                    evidence: vec![],
+                },
+            }],
+            guard_contracts: vec![],
+            policy: reference.clone(),
+            execution: reference,
+            obligations: vec![],
+            recovery_link: None,
+            retention: vec![],
+        };
+        assert!(bound_plan(&plan, &|_| Err(SemanticBridgeError::Unrepresentable)).is_err());
+        assert!(
+            bound_plan(&plan, &|_| Ok(vec![])).is_err(),
+            "issued diagnostics cannot be erased"
+        );
+        let mut no_diagnostics = plan;
+        no_diagnostics.conditions[0].condition = c::Condition::NotChecked {
+            reason: name("offline"),
+        };
+        let converted =
+            bound_plan(&no_diagnostics, &|_| panic!("no issued diagnostics needed")).unwrap();
+        assert!(matches!(
+            converted.conditions[0].condition,
+            crate::domain::Condition::NotChecked { .. }
+        ));
     }
 }
