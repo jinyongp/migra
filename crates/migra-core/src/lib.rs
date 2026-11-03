@@ -10,6 +10,7 @@ mod recipe;
 mod run;
 mod squash;
 mod state;
+mod values;
 
 pub use domain::*;
 pub use execution::*;
@@ -19,3 +20,4 @@ pub use recipe::check_recipe_structure;
 pub use run::StandardRunSemantics;
 pub use squash::*;
 pub use state::*;
+pub use values::{ValueSchemaValidator, resolve_typed_value, top_level_readiness};

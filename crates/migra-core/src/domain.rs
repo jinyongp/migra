@@ -1006,6 +1006,7 @@ pub trait DomainSemantics {
     fn resolve_value(
         &self,
         expression: ValueExpr,
+        expected_type: TypeRef,
         environment: ValueEnvironment,
     ) -> Result<ResolvedValue, DomainViolation>;
     fn ready_steps(
