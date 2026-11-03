@@ -52,30 +52,7 @@ pub fn help(registry: &impl CommandRegistry, path: &[String]) -> Result<HelpData
     }];
     if let Some(spec) = exact {
         lines.push(spec.summary.clone());
-        let positionals: Vec<_> = spec
-            .parameters
-            .iter()
-            .filter_map(|parameter| {
-                if let ParameterSpelling::Positional { index, variadic } = parameter.spelling {
-                    Some((index, parameter, variadic))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let mut positionals = positionals;
-        positionals.sort_by_key(|(index, _, _)| *index);
-        let mut usage = format!("Usage: migra {}", path.join(" "));
-        for (_, parameter, variadic) in positionals {
-            let label = parameter.field_path.rsplit('/').next().unwrap_or("value");
-            let label = format!("{label}{}", if variadic { "..." } else { "" });
-            usage.push_str(&if parameter.required {
-                format!(" <{label}>")
-            } else {
-                format!(" [{label}]")
-            });
-        }
-        usage.push_str(" [options]");
+        let usage = crate::clap_backend::usage(spec);
         lines.extend([String::new(), usage, String::new(), "Options".into()]);
         for parameter in &spec.parameters {
             if let ParameterSpelling::Flag { long } = &parameter.spelling {
@@ -235,6 +212,9 @@ pub fn dispatch<E: Fn(CodecFailure) -> CodecError>(
             &request.body.path,
         )?))),
         CommandInput::Version(_) => Some(CommandData::Version(Box::new(version()?))),
+        CommandInput::Completion(request) => Some(CommandData::Completion(Box::new(
+            crate::completion::generate(registry, request.body.shell)?,
+        ))),
         CommandInput::Schema(request) => {
             schema(registry, &request.body)?.map(|data| CommandData::Schema(Box::new(data)))
         }
@@ -283,7 +263,9 @@ mod tests {
         let leaf = help(&registry, &["env".into(), "create".into()]).unwrap();
         assert!(
             leaf.text
-                .contains("Usage: migra env create <name> [options]")
+                .contains("Usage: migra env create [OPTIONS] <name>"),
+            "{}",
+            leaf.text
         );
         assert!(leaf.text.contains("--output <text|json>"));
         assert!(help(&registry, &["typo".into()]).is_err());

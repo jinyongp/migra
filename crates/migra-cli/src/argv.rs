@@ -169,75 +169,32 @@ pub(crate) fn scan(
     if arguments.iter().map(|v| v.len()).sum::<usize>() > 1_048_576 {
         return Err(failure(spec, CodecErrorCode::ResourceLimit, None));
     }
-    let mut supplied = Vec::<(usize, Value)>::new();
-    let mut seen = BTreeSet::new();
-    let mut positional = 0u32;
-    let mut terminated = false;
-    let mut index = 0;
-    while index < arguments.len() {
-        let argument = arguments[index];
-        if !terminated && argument == "--" {
-            terminated = true;
-            index += 1;
+    let command = crate::clap_backend::selected(spec);
+    let matches = command
+        .try_get_matches_from(std::iter::once("migra").chain(arguments.iter().copied()))
+        .map_err(|error| failure(spec, crate::clap_backend::error(error), None))?;
+    let mut supplied = vec![];
+    for (index, parameter) in spec.parameters.iter().enumerate() {
+        if matches!(parameter.spelling, ParameterSpelling::StructuredOnly) {
             continue;
         }
-        let (parameter_index, raw) = if !terminated && argument.starts_with('-') {
-            let (flag, attached) = argument
-                .split_once('=')
-                .map_or((argument, None), |(flag, value)| (flag, Some(value)));
-            let parameter_index = spec.parameters.iter().position(|parameter| matches!(&parameter.spelling, ParameterSpelling::Flag { long } if long == flag)).ok_or_else(|| failure(spec, CodecErrorCode::UnknownField, None))?;
-            let parameter = &spec.parameters[parameter_index];
-            let boolean = matches!(&parameter.value, ParameterValue::Scalar { scalar } if scalar.kind == ScalarKind::Bool);
-            let raw = if let Some(value) = attached {
-                value
-            } else if boolean {
-                "true"
-            } else {
-                index += 1;
-                let value = arguments.get(index).ok_or_else(|| {
-                    failure(
-                        spec,
-                        CodecErrorCode::MissingField,
-                        Some(&parameter.field_path),
-                    )
-                })?;
-                if value.starts_with("--") {
-                    return Err(failure(
-                        spec,
-                        CodecErrorCode::MissingField,
-                        Some(&parameter.field_path),
-                    ));
-                }
-                value
-            };
-            (parameter_index, raw)
-        } else {
-            let parameter_index = spec.parameters.iter().position(|parameter| matches!(&parameter.spelling, ParameterSpelling::Positional { index, .. } if *index == positional)).ok_or_else(|| failure(spec, CodecErrorCode::InvalidValue, None))?;
-            if !matches!(
-                spec.parameters[parameter_index].spelling,
-                ParameterSpelling::Positional { variadic: true, .. }
-            ) {
-                positional += 1;
-            }
-            (parameter_index, argument)
-        };
-        let parameter = &spec.parameters[parameter_index];
-        let repeated = matches!(parameter.value, ParameterValue::Repeated { .. })
-            || matches!(
-                parameter.spelling,
-                ParameterSpelling::Positional { variadic: true, .. }
-            );
-        if !repeated && !seen.insert(parameter_index) {
-            return Err(failure(
-                spec,
-                CodecErrorCode::DuplicateKey,
-                Some(&parameter.field_path),
-            ));
+        let id = format!("p{index}");
+        if matches.value_source(&id) != Some(clap::parser::ValueSource::CommandLine) {
+            continue;
         }
-        supplied.push((parameter_index, scalar(spec, parameter, raw)?));
-        index += 1;
+        if let (Some(values), Some(indices)) =
+            (matches.get_many::<String>(&id), matches.indices_of(&id))
+        {
+            for (raw, order) in values.zip(indices) {
+                supplied.push((order, index, scalar(spec, parameter, raw)?));
+            }
+        }
     }
-    Ok(supplied)
+    supplied.sort_by_key(|(order, _, _)| *order);
+    Ok(supplied
+        .into_iter()
+        .map(|(_, index, value)| (index, value))
+        .collect())
 }
 /// `structured` is one strict-decoded request document, and `targets` contains
 /// only explicit already-admitted targets-file arrays named by supplied flags.

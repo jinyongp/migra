@@ -13,6 +13,8 @@ migra-authoring = { path = "../migra-authoring" }
 serde_json.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
 
 [lints]
 workspace = true
