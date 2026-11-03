@@ -304,3 +304,61 @@ fn recovery_modes_never_collapse_into_automatic_retry_authority() {
         });
     }
 }
+
+#[test]
+fn complete_recipe_admission_preserves_every_metadata_intent_selection_and_reverse_mode() {
+    use serde_json::json;
+    let batch = execution_fixture();
+    let operation = &batch["body"][0]["steps"][0]["operation"];
+    let schema = &operation["schema"];
+    let asset = &operation["payload"]["template"];
+    let coverage = &batch["termination"]["required_coverage"];
+    let source = json!({"files":[{"path":"targets.toml","role":"document","bytes":"eA==",
+        "digest":format!("sha256:{}", "3".repeat(64))}],"entry":"targets.toml",
+        "source_digest":format!("sha256:{}", "4".repeat(64)),"source_revision":"capture-original"});
+    let selections = [
+        json!({"kind":"single","target":{"registered_target_id":"target","scope_id":"scope","graph_id":"graph","environment":"QA-서울/blue"}}),
+        json!({"kind":"resources","bindings":[{"resource":"db","binding_ref":asset,"binding_revision":"binding-original",
+            "profile":{"adapter_id":"adapter","descriptor":asset,"profile_id":"profile","runtime_manifest":asset},"environment":"tenant-42"}]}),
+        json!({"kind":"explicit_set","targets_document":source}),
+        json!({"kind":"storage","store":asset,"expected_catalog_revision":"catalog-original"}),
+        json!({"kind":"scope_transition","registered_target_id":"target","project_id":"project","scope_id":"scope","environment":"preview/branch-982"}),
+    ];
+    let intents = [
+        json!({"kind":"forward","goal":{"kind":"artifact","selector":{"kind":"registered","id":"goal","expected_revision":"goal-original"}}}),
+        json!({"kind":"down","goal":{"kind":"binding_goal","binding_id":"binding"}}),
+        json!({"kind":"revert","change_id":"old-change"}),
+        json!({"kind":"recover","from_run":"original-run"}),
+        json!({"kind":"adopt","squash":{"kind":"exact","artifact":asset}}),
+        json!({"kind":"baseline","state":asset,"management_scope":coverage["selection"],"initialize_authority":false}),
+        json!({"kind":"repair","from_run":"original-run","correction_evidence":asset}),
+        json!({"kind":"scope","to_scope_revision":"scope-original"}),
+        json!({"kind":"restore","source":asset,"concurrent_write_policy":asset}),
+        json!({"kind":"prune","objects":[asset],"retention_scope":asset}),
+    ];
+    for (index, intent) in intents.iter().enumerate() {
+        let document = json!({"kind":"migra.ir","ir_version":1,
+            "context":{"kind":"metadata","project_id":"project","selection":selections[index % selections.len()],"intent":intent},
+            "change_id":"change","resources":[{"name":"db","kind":"database","adapter":"adapter"}],
+            "inputs":[{"name":"value","type":{"schema":schema,"pointer":""},"phase":"plan","required":false,"default":{"kind":"null"}}],
+            "secrets":[{"name":"credential","type":{"schema":schema,"pointer":""},"purpose":"credential"}],
+            "steps":[batch],"obligations":[{"id":"obligation","revision":"obligation-original","completion":"state_satisfaction",
+                "step":["backfill","tx","verify"],"coverage":coverage,"required_evidence_schema":schema}],
+            "reverse":[
+                {"kind":"structural_reverse","recipe":asset,"prerequisites":[operation["payload"]],"retained_assets":[asset]},
+                {"kind":"compensation","recipe":asset,"prerequisites":[],"retained_assets":[]},
+                {"kind":"restore","recipe":asset,"prerequisites":[],"retained_assets":[]}]});
+        let wire: d::RecipeIr = serde_json::from_value(document).unwrap();
+        let native = recipe(&wire, &mut execution_budget()).unwrap();
+        assert_eq!(semantic_json::recipe(&native).unwrap(), wire);
+        if let c::CandidateContext::Metadata { selection, .. } = &native.context
+            && let c::PlanSelection::ExplicitSet { targets_document } = selection.as_ref()
+        {
+            assert_eq!(targets_document.files[0].bytes, b"x");
+            assert_eq!(
+                targets_document.source_digest.domain().as_str(),
+                "migra/source_closure/1/jcs-rfc8785-v1"
+            );
+        }
+    }
+}

@@ -7,7 +7,7 @@ fn names(values: &[d::Name], budget: &mut ValueBudget) -> Result<BTreeSet<c::Nam
         name(value)
     }))
 }
-fn selector(value: &d::ObjectSelector) -> Result<c::ObjectSelector> {
+pub(super) fn selector(value: &d::ObjectSelector) -> Result<c::ObjectSelector> {
     Ok(c::ObjectSelector {
         r#type: name(&value.r#type)?,
         version: StandardScalars
@@ -17,7 +17,10 @@ fn selector(value: &d::ObjectSelector) -> Result<c::ObjectSelector> {
         value: artifact(&value.value)?,
     })
 }
-fn coverage(value: &d::ObjectCoverage, budget: &mut ValueBudget) -> Result<c::ObjectCoverage> {
+pub(super) fn coverage(
+    value: &d::ObjectCoverage,
+    budget: &mut ValueBudget,
+) -> Result<c::ObjectCoverage> {
     budget.node(0)?;
     Ok(c::ObjectCoverage {
         selection: selector(&value.selection)?,

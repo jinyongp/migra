@@ -10,6 +10,9 @@ type Result<T> = std::result::Result<T, CodecFailure>;
 #[path = "raw_core/execution.rs"]
 mod execution;
 pub use execution::{operation, step};
+#[path = "raw_core/recipe.rs"]
+mod recipe;
+pub use recipe::{plan_intent, plan_selection, recipe, source};
 fn invalid<T>(_: T) -> CodecFailure {
     CodecErrorCode::InvalidValue.into()
 }
