@@ -436,6 +436,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "migra-release"
+version = "0.0.0"
+dependencies = [
+ "jsonschema",
+ "migra-catalog",
+ "migra-contracts",
+ "migra-core",
+ "migra-platform",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "num"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,43 @@
+{
+  "selection": [
+    {"id":"selection_first_absent","source":"IN/QS-05","expected_revision":null,"observed_revision":null,"same_installation":false,"readable":true,"trusted":true,"acknowledgement":"confirmed","expected":"committed"},
+    {"id":"selection_stale_same_installation","source":"VP-05/exact CAS","expected_revision":"selection_4","observed_revision":"selection_5","same_installation":true,"readable":true,"trusted":true,"acknowledgement":"not_started","expected":"conflict"},
+    {"id":"selection_exact_same_installation","source":"IN activation","expected_revision":"selection_4","observed_revision":"selection_4","same_installation":true,"readable":true,"trusted":true,"acknowledgement":"confirmed","expected":"unchanged"},
+    {"id":"selection_exact_different_installation","source":"VP-05","expected_revision":"selection_4","observed_revision":"selection_4","same_installation":false,"readable":true,"trusted":true,"acknowledgement":"confirmed","expected":"committed"},
+    {"id":"selection_absent_not_unreadable","source":"IN/QS-05","expected_revision":null,"observed_revision":null,"same_installation":false,"readable":false,"trusted":true,"acknowledgement":"not_started","expected":"dependency"},
+    {"id":"selection_absent_existing","source":"QS-05","expected_revision":null,"observed_revision":"selection_4","same_installation":false,"readable":true,"trusted":true,"acknowledgement":"not_started","expected":"conflict"},
+    {"id":"selection_lost_ack","source":"VP-05","expected_revision":"selection_4","observed_revision":"selection_4","same_installation":false,"readable":true,"trusted":true,"acknowledgement":"unknown","expected":"unknown"},
+    {"id":"selection_current_trust_denied","source":"VP-04","expected_revision":"selection_4","observed_revision":"selection_4","same_installation":true,"readable":true,"trusted":false,"acknowledgement":"not_started","expected":"denied"},
+    {"id":"selection_past_version_uses_same_cas","source":"VP-05 downgrade","expected_revision":"selection_8","observed_revision":"selection_9","same_installation":false,"readable":true,"trusted":true,"acknowledgement":"not_started","expected":"conflict"}
+  ],
+  "pin": [
+    {"id":"pin_general_mismatch","source":"VP-04","context":"general","matches":false,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":4},
+    {"id":"pin_check_mismatch","source":"VP-04","context":"gate","matches":false,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":5},
+    {"id":"pin_static_mismatch_allowed","source":"VP-04","context":"static","matches":false,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":0},
+    {"id":"pin_management_mismatch_allowed","source":"VP-01/04","context":"pin_management","matches":false,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":0},
+    {"id":"pin_unsupported_lock_preserve","source":"VP-07","context":"pin_management","matches":true,"reader_supported":false,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":2},
+    {"id":"pin_missing_local_manifest","source":"VP-02","context":"pin_management","matches":false,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":false,"expected_exit":8},
+    {"id":"pin_current_trust_rejected","source":"VP-04","context":"general","matches":true,"reader_supported":true,"trust_allowed":false,"fixed_bytes_available":true,"expected_exit":3},
+    {"id":"pin_original_run_keeps_original_runtime","source":"VP-06","context":"original_run","matches":false,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":0},
+    {"id":"pin_original_run_bytes_missing","source":"VP-06","context":"original_run","matches":true,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":false,"expected_exit":8},
+    {"id":"pin_general_match","source":"VP-01","context":"general","matches":true,"reader_supported":true,"trust_allowed":true,"fixed_bytes_available":true,"expected_exit":0}
+  ],
+  "retention": [
+    {"id":"activation_pending","source":"VP-08","new_selection_confirmed":false,"pin_transition_unknown":false,"old_pin_released":false,"new_pin_retained":true,"pending_pin_retained":true,"valid":true},
+    {"id":"activation_ack_lost_keeps_all","source":"VP-05/08","new_selection_confirmed":false,"pin_transition_unknown":true,"old_pin_released":false,"new_pin_retained":true,"pending_pin_retained":true,"valid":true},
+    {"id":"activation_unknown_released_old_is_invalid","source":"VP-08","new_selection_confirmed":false,"pin_transition_unknown":true,"old_pin_released":true,"new_pin_retained":true,"pending_pin_retained":true,"valid":false},
+    {"id":"activation_unknown_dropped_pending_is_invalid","source":"VP-08","new_selection_confirmed":false,"pin_transition_unknown":true,"old_pin_released":false,"new_pin_retained":true,"pending_pin_retained":false,"valid":false},
+    {"id":"activation_confirmed_releases_previous_selection_only","source":"VP-08","new_selection_confirmed":true,"pin_transition_unknown":false,"old_pin_released":true,"new_pin_retained":true,"pending_pin_retained":false,"valid":true},
+    {"id":"activation_confirmed_new_pin_missing_is_invalid","source":"VP-08","new_selection_confirmed":true,"pin_transition_unknown":false,"old_pin_released":true,"new_pin_retained":false,"pending_pin_retained":false,"valid":false}
+  ],
+  "partial": [
+    {"id":"installed_activation_conflict","source":"IN/VP-05","installation":"installed","activation":"conflict","expected_outcome":"rejected","expected_effect":"partial","expected_exit":4},
+    {"id":"installed_activation_denied","source":"IN/VP-04","installation":"installed","activation":"denied","expected_outcome":"rejected","expected_effect":"partial","expected_exit":3},
+    {"id":"installed_activation_unknown","source":"IN/VP-05","installation":"installed","activation":"unknown","expected_outcome":"incomplete","expected_effect":"unknown","expected_exit":6},
+    {"id":"installation_unknown","source":"IN/VP-05","installation":"unknown","activation":"not_requested","expected_outcome":"incomplete","expected_effect":"unknown","expected_exit":6},
+    {"id":"only_private_stage_confirmed","source":"IN/VP-05","installation":"staged","activation":"not_requested","expected_outcome":"failed","expected_effect":"partial","expected_exit":5},
+    {"id":"installed_without_selection","source":"IN","installation":"installed","activation":"not_requested","expected_outcome":"succeeded","expected_effect":"complete","expected_exit":0},
+    {"id":"installed_and_selected","source":"IN","installation":"installed","activation":"activated","expected_outcome":"succeeded","expected_effect":"complete","expected_exit":0},
+    {"id":"installed_exact_already_selected","source":"IN","installation":"installed","activation":"already_selected","expected_outcome":"succeeded","expected_effect":"complete","expected_exit":0}
+  ]
+}
