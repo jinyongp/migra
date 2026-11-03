@@ -12,10 +12,10 @@ migra-app = { path = "../migra-app" }
 migra-contracts = { path = "../migra-contracts" }
 serde_json.workspace = true
 taplo.workspace = true
+jsonschema.workspace = true
 
 [dev-dependencies]
 migra-contracts = { path = "../migra-contracts", features = ["schema"] }
-jsonschema.workspace = true
 schemars.workspace = true
 taplo.workspace = true
 

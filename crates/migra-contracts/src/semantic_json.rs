@@ -12,6 +12,17 @@ trait SemanticJson {
 pub enum SemanticBridgeError {
     Unrepresentable,
 }
+pub fn component(
+    value: &c::PinnedComponent,
+) -> Result<crate::domain::PinnedComponent, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn schema_ref(value: &c::SchemaRef) -> Result<crate::SchemaRef, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn artifact_ref(value: &c::ArtifactRef) -> Result<crate::ArtifactRef, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 
 pub fn recipe(value: &c::RecipeIr) -> Result<crate::domain::RecipeIr, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)

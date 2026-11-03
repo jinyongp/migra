@@ -100,6 +100,8 @@ macro_rules! artifacts {
     };
 }
 artifacts! {
+    Schema,"migra.schema",JsonSchemaValue;
+    ValidationReport,"migra.validation_report",SchemaValidationReport;
     Data,"migra.data",crate::domain::PublicValue;
     NamedArtifactRef,"migra.artifact_ref",crate::storage::NamedArtifactRefRecord;
     EnvironmentName,"migra.environment_name",crate::storage::EnvironmentNameIndexRecord;
@@ -211,6 +213,18 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
         self.registry.rejection(code)
     }
     fn validate(&self, reference: &SchemaRef, value: &Value) -> Result<(), CodecError> {
+        if reference.id == "migra.schema" {
+            if value
+                .get("$schema")
+                .and_then(Value::as_str)
+                .is_some_and(|dialect| dialect != "https://json-schema.org/draft/2020-12/schema")
+            {
+                return Err(self.reject(CodecErrorCode::UnsupportedContract));
+            }
+            if !jsonschema::draft202012::meta::is_valid(value) {
+                return Err(self.reject(CodecErrorCode::InvalidType));
+            }
+        }
         let key = (
             reference.id.clone(),
             reference.revision,
@@ -453,6 +467,39 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn schema_artifacts_require_the_actual_meta_schema_without_fetching_refs() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        for (value, accepted) in [
+            (serde_json::json!({"type":"integer","minimum":0.5}), true),
+            (serde_json::json!(false), true),
+            (serde_json::json!(null), false),
+            (serde_json::json!({"type":"invalid-type"}), false),
+            (
+                serde_json::json!({"$schema":"http://json-schema.org/draft-07/schema#"}),
+                false,
+            ),
+        ] {
+            let document = canonical_json("migra/schema/1/jcs-rfc8785-v1", &value).unwrap();
+            let reference = ArtifactRef {
+                kind: "migra.schema".into(),
+                format_revision: 1,
+                digest: document.digest,
+                byte_length: UInt64Decimal(document.bytes.len().to_string()),
+            };
+            assert_eq!(
+                codec
+                    .verify_artifact(&reference, &document.bytes, limits())
+                    .is_ok(),
+                accepted
+            );
+        }
+    }
     #[test]
     fn explicitly_selected_data_is_canonical_bounded_and_not_an_inferred_manifest() {
         let registry = BuiltinRegistry::load(|failure| CodecError {

@@ -3,6 +3,7 @@
 pub mod format;
 pub mod lowering;
 pub mod project;
+pub mod schema;
 pub mod toml;
 
 use migra_app::authoring::{FormatReport, FormatRequest, UpgradeReport, UpgradeRequest};

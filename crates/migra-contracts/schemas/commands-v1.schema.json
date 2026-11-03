@@ -334,6 +334,9 @@
     "ArtifactDocument": {
       "anyOf": [
         {
+          "$ref": "#/$defs/SchemaValidationReport"
+        },
+        {
           "$ref": "#/$defs/NamedArtifactRefRecord"
         },
         {
@@ -399,6 +402,9 @@
         {
           "$ref": "#/$defs/PublicValue",
           "description": "Explicitly selected JSON data, with no inferred reference positions.\nThe bound operation/type schema performs semantic validation separately."
+        },
+        {
+          "$ref": "#/$defs/JsonSchemaValue"
         }
       ],
       "description": "A schema-selected artifact body. Contract ID and revision are checked before\ndecoding; the untagged carrier adds no new discriminator to stored bytes."
@@ -10474,6 +10480,9 @@
       ],
       "type": "object"
     },
+    "JsonSchemaValue": {
+      "description": "Raw JSON Schema bytes have a separately selected contract and meta-validation."
+    },
     "LeafLineage": {
       "additionalProperties": false,
       "properties": {
@@ -15130,6 +15139,57 @@
         "digest"
       ],
       "type": "object"
+    },
+    "SchemaValidationReport": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SchemaValidationReportKind"
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "schema_documents": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subject": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "valid": {
+          "const": true,
+          "description": "Only successful validation can issue this report; wire bytes are not proofs.",
+          "type": "boolean"
+        },
+        "validator": {
+          "$ref": "#/$defs/PinnedComponent"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "schema",
+        "subject",
+        "validator",
+        "schema_documents",
+        "valid"
+      ],
+      "type": "object"
+    },
+    "SchemaValidationReportKind": {
+      "enum": [
+        "migra.validation_report"
+      ],
+      "type": "string"
     },
     "ScopeSnapshot": {
       "additionalProperties": false,

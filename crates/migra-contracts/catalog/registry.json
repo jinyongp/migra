@@ -2936,6 +2936,26 @@
       "source": "cli"
     },
     {
+      "definition": "JsonSchemaValue",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:e175f19aca812797221c3fa88ad3d085d244c870d5f846ee4437c75ac11f62a1",
+        "id": "migra.schema",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "SchemaValidationReport",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:c39840d1f3cde41f145ad57b16b1680b382ed2b6a493ed479db3daef5fec346e",
+        "id": "migra.validation_report",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "PublicValue",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

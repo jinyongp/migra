@@ -432,6 +432,7 @@ pub struct ProjectConfigPins {
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ArtifactDocument {
+    ValidationReport(Box<SchemaValidationReport>),
     NamedArtifactRef(Box<crate::storage::NamedArtifactRefRecord>),
     EnvironmentName(Box<crate::storage::EnvironmentNameIndexRecord>),
     TargetName(Box<crate::storage::TargetNameIndexRecord>),
@@ -456,6 +457,36 @@ pub enum ArtifactDocument {
     /// Explicitly selected JSON data, with no inferred reference positions.
     /// The bound operation/type schema performs semantic validation separately.
     Data(Box<crate::domain::PublicValue>),
+    Schema(Box<JsonSchemaValue>),
+}
+
+/// Raw JSON Schema bytes have a separately selected contract and meta-validation.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct JsonSchemaValue(pub serde_json::Value);
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum SchemaValidationReportKind {
+    #[serde(rename = "migra.validation_report")]
+    SchemaValidation,
+}
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SchemaValidationReport {
+    pub kind: SchemaValidationReportKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    pub format_version: u32,
+    pub schema: crate::SchemaRef,
+    pub subject: crate::ArtifactRef,
+    pub validator: crate::domain::PinnedComponent,
+    #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
+    pub schema_documents: Vec<crate::ArtifactRef>,
+    /// Only successful validation can issue this report; wire bytes are not proofs.
+    #[cfg_attr(feature = "schema", schemars(extend("const" = true)))]
+    pub valid: bool,
 }
 
 /// Internal canonicalization alternatives, selected by an explicit ContractId.
