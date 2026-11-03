@@ -34,6 +34,88 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn explicit_recovery_commits_original_physical_bytes_without_a_producer() {
+    let fixture = Fixture::new();
+    let bytes = b"original immutable output";
+    let upload = fixture.begin("recover-original", bytes);
+    drop(upload);
+    assert!(
+        matches!(fixture.blobs.recover_blob(operation("recover-original"), call()).unwrap(), MutationOutcome::Unknown { operation_id, .. } if operation_id == operation("recover-original"))
+    );
+    let expected = wire::BlobRef {
+        digest: codec::sha256(bytes),
+        byte_length: wire::UInt64Decimal(bytes.len().to_string()),
+    };
+    let subject = ResourceSubject::Blob {
+        blob: expected.clone(),
+    };
+    let snapshot = fixture
+        .session
+        .read(
+            vec![CatalogKey::Resource {
+                subject: subject.clone(),
+            }],
+            None,
+            catalog_context("recovery-reservation"),
+        )
+        .unwrap();
+    let resource = match &snapshot.records[0].body {
+        CatalogBody::Resource { value } => value,
+        _ => panic!("original reserved resource"),
+    };
+    assert!(
+        matches!(&resource.state, ResourceState::Reserved { operation_id } if operation_id.0 == "recover-original")
+    );
+    // Fault boundary: native publication completed; the root catalog commit
+    // never ran. The actual reservation supplies the generation and subject.
+    let marker = MaterializationMarker {
+        kind: MaterializationMarkerKind::MaterializationMarker,
+        format_version: 1,
+        subject,
+        materialization_generation: resource.materialization_generation.clone(),
+        content: expected.clone(),
+        fs_profile: wire::OpaqueId(fixture.objects.profile_id().into()),
+    };
+    let mut stage = fixture
+        .objects
+        .begin(marker, operation("recover-original"), call())
+        .unwrap();
+    stage.append(0, bytes).unwrap();
+    let physical = stage.finish();
+    assert!(
+        matches!(&physical, migra_store::objects::ObjectPublication::Published { object } if matches!(object.durability, NativeDurability::Confirmed { .. }))
+    );
+    drop(physical);
+    let recovered = match fixture
+        .blobs
+        .recover_blob(operation("recover-original"), call())
+        .unwrap()
+    {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("original recovery failed: {outcome:?}"),
+    };
+    assert_eq!(recovered.blob, expected);
+    assert!(
+        matches!(fixture.blobs.recover_blob(operation("recover-original"), call()).unwrap(), MutationOutcome::Unchanged { value, .. } if value == recovered)
+    );
+    let mut reader = ready(fixture.blobs.open_blob(BlobReadRequest {
+        blob: blob(bytes),
+        ctx: call(),
+    }))
+    .unwrap();
+    assert_eq!(
+        ready(reader.read(ReadRange {
+            offset: 0,
+            max_bytes: 4096
+        }))
+        .unwrap()
+        .bytes,
+        bytes
+    );
+    ready(reader.close()).unwrap();
+}
+
+#[test]
 fn frozen_sources_replay_and_read_without_the_worktree_and_reuse_with_independent_pins() {
     use migra_app::storage::{SourceSnapshotPort, SourceSnapshotRequest};
     use migra_store::snapshots::{SourceRootBinding, SourceSnapshots};
@@ -251,6 +333,7 @@ fn directory(path: &Path) -> ManagedDirectory {
 }
 struct Fixture {
     blobs: Arc<LocalBlobs<SqliteView, Diagnostics>>,
+    objects: Arc<ObjectBytes<Diagnostics>>,
     session: Arc<CatalogSession<SqliteView>>,
     path: PathBuf,
 }
@@ -370,13 +453,11 @@ impl Fixture {
             diagnostics.clone(),
             authority,
         ));
-        let blobs = LocalBlobs::new(
-            coordinator,
-            Arc::new(ObjectBytes::new(objects, diagnostics)),
-        )
-        .unwrap();
+        let objects = Arc::new(ObjectBytes::new(objects, diagnostics));
+        let blobs = LocalBlobs::new(coordinator, objects.clone()).unwrap();
         Self {
             blobs: Arc::new(blobs),
+            objects,
             session,
             path,
         }

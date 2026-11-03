@@ -510,11 +510,29 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
             Ok(CatalogOperationObservation::NotRecorded {}) => {}
             _ => return unknown(),
         }
-        let (manifest, prepared, mut files) = match self
+        let mut prepared_observation = self
             .artifacts
             .resolve_operation(prepared_operation.clone(), request.ctx.clone())
-            .await
-        {
+            .await;
+        if matches!(
+            prepared_observation,
+            Ok(StoreOperationObservation::Unknown { .. })
+        ) {
+            prepared_observation = match self
+                .blobs
+                .recover_blob(prepared_operation.clone(), request.ctx.clone())
+            {
+                Ok(
+                    MutationOutcome::Committed { value, revision }
+                    | MutationOutcome::Unchanged { value, revision },
+                ) => Ok(StoreOperationObservation::Committed {
+                    result: StoreOperationResult::BlobPublished { publication: value },
+                    revision,
+                }),
+                _ => return unknown(),
+            };
+        }
+        let (manifest, prepared, mut files) = match prepared_observation {
             Ok(StoreOperationObservation::Committed {
                 result: StoreOperationResult::BlobPublished { publication },
                 ..
@@ -741,6 +759,20 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                 }) if publication.blob == entry.blob => continue,
                 Ok(StoreOperationObservation::Committed { .. }) => {
                     return reject(Error::PreparedManifestMismatch);
+                }
+                Ok(StoreOperationObservation::Unknown { .. }) => {
+                    if let Ok(
+                        MutationOutcome::Committed { value, .. }
+                        | MutationOutcome::Unchanged { value, .. },
+                    ) = self
+                        .blobs
+                        .recover_blob(operation.clone(), request.ctx.clone())
+                    {
+                        if value.blob == entry.blob {
+                            continue;
+                        }
+                        return reject(Error::PreparedManifestMismatch);
+                    }
                 }
                 _ => {}
             }

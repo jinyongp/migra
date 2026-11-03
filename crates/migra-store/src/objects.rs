@@ -136,7 +136,9 @@ fn subject_name(subject: &ResourceSubject) -> Result<String, V> {
         .map_err(|_| V::InvalidDescriptor)?;
     Ok(format!("object-{}", &document.digest.0[7..]))
 }
-fn marker_document(marker: &MaterializationMarker) -> Result<(Vec<u8>, wire::ArtifactRef), V> {
+pub(crate) fn marker_document(
+    marker: &MaterializationMarker,
+) -> Result<(Vec<u8>, wire::ArtifactRef), V> {
     let value = serde_json::to_value(marker).map_err(|_| V::InvalidDescriptor)?;
     storage_codec::validate_materialization_marker(&value).map_err(|_| V::InvalidDescriptor)?;
     let document = codec::canonical_json("migra/materialization_marker/1/jcs-rfc8785-v1", &value)

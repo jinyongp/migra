@@ -275,6 +275,116 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
             pin,
         })
     }
+    /// Reconcile already published original bytes. This explicit mutating
+    /// recovery path never asks the producer to run again and never creates a
+    /// new reservation when the original reservation cannot be observed.
+    pub fn recover_blob(
+        &self,
+        operation: core::OperationId,
+        call: CallContext,
+    ) -> Result<MutationOutcome<BlobPublish>, PortError> {
+        match self.coordinator.lookup(operation.clone(), &call)? {
+            CatalogOperationObservation::Committed { commit, .. } => {
+                if let Some(StoreOperationResult::BlobPublished { publication }) =
+                    commit.store_result
+                {
+                    let revision = StandardScalars
+                        .revision(commit.generation.0)
+                        .map_err(|_| self.uncertain(&operation, &call))?;
+                    return Ok(MutationOutcome::Unchanged {
+                        value: publication,
+                        revision,
+                    });
+                }
+                return Err(self.fail(
+                    CatalogErrorCode::Conflict,
+                    "The operation belongs to another storage workflow.",
+                    &operation,
+                    &call,
+                ));
+            }
+            CatalogOperationObservation::NotRecorded {} => {}
+            _ => return Err(self.uncertain(&operation, &call)),
+        }
+        let original = match self
+            .coordinator
+            .lookup(bridge::child(&operation, "reserve"), &call)?
+        {
+            CatalogOperationObservation::Committed { commit, .. } => commit,
+            _ => return Err(self.uncertain(&operation, &call)),
+        };
+        let mut roots = original
+            .observed
+            .iter()
+            .chain(&original.changed)
+            .filter_map(|record| match &record.body {
+                CatalogBody::Resource { value }
+                    if matches!(value.subject, ResourceSubject::Blob { .. }) =>
+                {
+                    Some(value.subject.clone())
+                }
+                _ => None,
+            });
+        let subject = roots
+            .next()
+            .ok_or_else(|| self.uncertain(&operation, &call))?;
+        if roots.any(|other| other != subject) {
+            return Err(self.uncertain(&operation, &call));
+        }
+        let reservation =
+            self.reserve_resource(&operation, subject.clone(), vec![], None, &call)?;
+        let ResourceSubject::Blob { blob } = &subject else {
+            unreachable!("original blob reservation")
+        };
+        let marker = MaterializationMarker {
+            kind: MaterializationMarkerKind::MaterializationMarker,
+            format_version: 1,
+            subject: subject.clone(),
+            materialization_generation: reservation.resource.materialization_generation.clone(),
+            content: blob.clone(),
+            fs_profile: wire::OpaqueId(self.bytes.profile_id().into()),
+        };
+        let (_, marker_ref) = crate::objects::marker_document(&marker).map_err(|_| {
+            self.fail(
+                CatalogErrorCode::Corrupt,
+                "The original blob reservation cannot describe a valid materialization marker.",
+                &operation,
+                &call,
+            )
+        })?;
+        let changes = Upload::<V, E>::completion_changes(
+            &operation,
+            &reservation,
+            marker_ref.clone(),
+            self.bytes.profile_id(),
+        );
+        let meaning = self
+            .coordinator
+            .catalog
+            .meaning(&operation, &changes)
+            .map_err(|error| {
+                self.coordinator
+                    .error(error, Some(operation.clone()), &call)
+            })?;
+        let object = match self.bytes.resync_existing(
+            subject,
+            marker.materialization_generation,
+            marker_ref,
+            operation.clone(),
+            call.clone(),
+        ) {
+            Ok(object) if matches!(object.durability, NativeDurability::Confirmed { .. }) => object,
+            _ => return Ok(self.coordinator.unknown(operation, &meaning)),
+        };
+        let result = self
+            .coordinator
+            .run(operation, changes, &call, |result| match result {
+                StoreOperationResult::BlobPublished { publication } => Some(publication),
+                _ => None,
+            });
+        drop(object);
+        Ok(result)
+    }
     pub fn begin_blob(
         &self,
         request: UploadBegin,
@@ -400,12 +510,25 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
 impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> Upload<V, E> {
     fn finish_changes(&self) -> CatalogChanges {
         let marker = self.pending.marker_ref().clone();
+        Self::completion_changes(
+            &self.operation,
+            &self.reservation,
+            marker,
+            self.bytes.profile_id(),
+        )
+    }
+    fn completion_changes(
+        operation: &core::OperationId,
+        reservation: &Reservation,
+        marker: wire::ArtifactRef,
+        profile: &str,
+    ) -> CatalogChanges {
         let mut changes = CatalogChanges {
             pins: vec![PinCommand::Transition {
                 request: PinTransitionRequestBody {
-                    operation_id: id(&self.operation),
-                    pin_id: self.reservation.pin.id.clone(),
-                    expected: self.reservation.pin.revision.clone(),
+                    operation_id: id(operation),
+                    pin_id: reservation.pin.id.clone(),
+                    expected: reservation.pin.revision.clone(),
                     next: PinState::Active {
                         binding_evidence: vec![marker.clone()],
                     },
@@ -413,35 +536,32 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> Upload<V, E
                 },
             }],
             store_result: Some(CatalogResultTemplate::BlobPublished {
-                publication_pin: self.reservation.pin.id.clone(),
-                blob: match &self.reservation.resource.subject {
+                publication_pin: reservation.pin.id.clone(),
+                blob: match &reservation.resource.subject {
                     ResourceSubject::Blob { blob } => blob.clone(),
                     _ => unreachable!("blob reservation"),
                 },
                 durability: DurableCommitEvidence::Confirmed {
-                    profile: wire::OpaqueId(self.bytes.profile_id().into()),
+                    profile: wire::OpaqueId(profile.into()),
                     evidence_refs: vec![marker.clone()],
                 },
             }),
             ..Default::default()
         };
-        if matches!(
-            self.reservation.resource.state,
-            ResourceState::Reserved { .. }
-        ) {
+        if matches!(reservation.resource.state, ResourceState::Reserved { .. }) {
             changes.resources.push(ResourceCommand::ConfirmPublication {
-                subject: self.reservation.resource.subject.clone(),
-                original_operation_id: id(&self.operation),
-                expected: self.reservation.resource.revision.clone(),
+                subject: reservation.resource.subject.clone(),
+                original_operation_id: id(operation),
+                expected: reservation.resource.revision.clone(),
                 materialization_evidence: vec![marker],
             });
         } else {
             changes.checks.push(CatalogReadCondition {
                 key: CatalogKey::Resource {
-                    subject: self.reservation.resource.subject.clone(),
+                    subject: reservation.resource.subject.clone(),
                 },
                 expected: ExpectedRevision::Exact {
-                    revision: self.reservation.resource.revision.clone(),
+                    revision: reservation.resource.revision.clone(),
                 },
             });
         }
