@@ -28,3 +28,27 @@ pub enum ObjectValidationError {
     ReplayBytesDiffer,
     DigestMismatch,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceValidationError {
+    InvalidRequest,
+    InvalidPath,
+    DuplicatePath {
+        path: migra_contracts::storage::SourcePath,
+    },
+    DuplicateObject {
+        first: migra_contracts::storage::SourcePath,
+        second: migra_contracts::storage::SourcePath,
+    },
+    ExpectedDigestMismatch {
+        path: migra_contracts::storage::SourcePath,
+        expected: migra_contracts::Digest,
+        observed: migra_contracts::Digest,
+    },
+    SnapshotDigestMismatch,
+    SnapshotReferenceMismatch,
+    PreparedManifestMismatch,
+    BudgetExceeded,
+    SnapshotRootMismatch,
+    UnsupportedConsistency,
+}

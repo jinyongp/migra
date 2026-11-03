@@ -432,10 +432,10 @@ fn all_actual_error_enums_and_every_variant_have_closed_mapping_policies() {
     validate(&registry(), &enums, &structs).unwrap();
     assert_eq!(
         enums.len(),
-        15,
+        16,
         "current independently reviewed layer families"
     );
-    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 170);
+    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 181);
 }
 
 #[test]

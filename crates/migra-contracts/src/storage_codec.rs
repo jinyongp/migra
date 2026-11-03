@@ -30,6 +30,10 @@ pub fn validate_source_manifest(value: &serde_json::Value) -> Result<(), JsonBou
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "SourceSnapshotManifest", &VALIDATOR)
 }
+pub fn validate_source_entry_request(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    validate(value, "SourceEntryRequest", &VALIDATOR)
+}
 
 fn validate(
     value: &serde_json::Value,

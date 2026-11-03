@@ -1,6 +1,7 @@
 //! Invocation-owned diagnostic publication. Preserve typed native causes and
 //! actual request facts; a provider must not invent public context or evidence.
 use crate::errors::ObjectValidationError;
+use crate::errors::SourceValidationError;
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::storage::{CatalogError, ResourceSubject};
 use migra_core::{OperationId, Phase};
@@ -10,6 +11,7 @@ pub enum StoreFailureSource {
     Native(PlatformError),
     Catalog(CatalogError),
     Validation(ObjectValidationError),
+    SourceValidation(SourceValidationError),
 }
 #[derive(Clone, Copy)]
 pub enum StoreDiagnosticScope {
@@ -18,6 +20,8 @@ pub enum StoreDiagnosticScope {
     FixedBytes,
     Publication,
     Catalog,
+    SnapshotCapture,
+    SnapshotRead,
 }
 pub struct StoreDiagnosticRequest {
     pub source: StoreFailureSource,

@@ -160,6 +160,30 @@ fn digest_text(bytes: &[u8; 32]) -> String {
 }
 
 impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
+    pub fn lock_operation(
+        &self,
+        operation: &OperationId,
+        call: &CallContext,
+    ) -> Result<ResourceWriterGuard, PortError> {
+        let identity = codec::canonical_json(
+            "migra/storage-operation-guard/1/jcs-rfc8785-v1",
+            &serde_json::json!({"operation_id":operation.as_str()}),
+        )
+        .expect("validated scalar identity");
+        self.root
+            .acquire_resource_writer(&identity.digest.0[7..], &native(call, Some(operation)))
+            .map_err(|error| {
+                report(
+                    &*self.diagnostics,
+                    StoreFailureSource::Native(error),
+                    StoreDiagnosticScope::Publication,
+                    Phase::BeforeDispatch,
+                    Some(operation),
+                    None,
+                    call,
+                )
+            })
+    }
     /// Complete original bytes without rerunning their producer after a lost
     /// native acknowledgement. The returned object retains the writer barrier.
     pub fn finish_and_resync(&self, pending: PendingObject<E>) -> ObjectPublication {

@@ -32,6 +32,127 @@ use std::{
 };
 
 struct Diagnostics;
+
+#[test]
+fn frozen_sources_replay_and_read_without_the_worktree_and_reuse_with_independent_pins() {
+    use migra_app::storage::{SourceSnapshotPort, SourceSnapshotRequest};
+    use migra_store::snapshots::{SourceRootBinding, SourceSnapshots};
+    let fixture = Fixture::new();
+    let source_path = fixture.path.join("source");
+    std::fs::create_dir(&source_path).unwrap();
+    std::fs::write(source_path.join("migra.toml"), b"name = 'original'\r\n").unwrap();
+    let source = unix::source::SourceDirectory::admit(
+        Directory::open(RootOpen {
+            path: NativePath::Unix {
+                bytes: source_path.as_os_str().as_bytes().to_vec(),
+            },
+            mode: RootMode::ExistingReadOnly,
+            ctx: native_context(),
+        })
+        .unwrap_or_else(|_| panic!("open source root")),
+        &native_context(),
+    )
+    .unwrap_or_else(|_| panic!("admit source root"));
+    let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let protocol = wire::protocol::ProtocolCodec::new(&registry);
+    let artifacts = Arc::new(LocalArtifacts::new(
+        fixture.blobs.clone(),
+        ProtocolArtifactAdmission {
+            codec: &protocol,
+            errors: |_: wire::commands::CodecError| PortError {
+                code: core::ErrorCode::IntegrityFailed,
+                diagnostics: vec![],
+                retry: core::Retry::Never,
+                phase: core::Phase::BeforeDispatch,
+            },
+        },
+    ));
+    let snapshots = SourceSnapshots::new(
+        fixture.blobs.clone(),
+        artifacts.clone(),
+        [(
+            StandardScalars.identity("source-root".into()).unwrap(),
+            SourceRootBinding {
+                project_id: StandardScalars.identity("project".into()).unwrap(),
+                worktree_id: StandardScalars.identity("worktree".into()).unwrap(),
+                directory: Arc::new(source),
+            },
+        )],
+    )
+    .unwrap();
+    let request = |id: &str| SourceSnapshotRequest {
+        operation_id: operation(id),
+        project_id: StandardScalars.identity("project".into()).unwrap(),
+        worktree_id: StandardScalars.identity("worktree".into()).unwrap(),
+        root_locator: StandardScalars.identity("source-root".into()).unwrap(),
+        entries: vec![SourceEntryRequest {
+            path: SourcePath {
+                segments: vec!["migra.toml".into()],
+            },
+            role: SourceRole::ProjectConfig,
+            expected_digest: None,
+            max_bytes: wire::UInt64Decimal("4096".into()),
+        }],
+        ctx: call(),
+    };
+    let first = match ready(snapshots.capture(request("capture-original"))) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("capture failed: {outcome:?}"),
+    };
+    let second = match ready(snapshots.capture(request("capture-independent"))) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("reuse failed: {outcome:?}"),
+    };
+    assert_eq!(first.manifest, second.manifest);
+    assert_ne!(
+        first.publication_pin.as_ref().unwrap().id,
+        second.publication_pin.as_ref().unwrap().id
+    );
+    std::fs::remove_dir_all(&source_path).unwrap();
+    assert!(
+        matches!(ready(snapshots.capture(request("capture-original"))), MutationOutcome::Unchanged { value, .. } if value == first)
+    );
+    let raw: [u8; 32] = std::array::from_fn(|index| {
+        u8::from_str_radix(&first.manifest.digest.0[7 + index * 2..9 + index * 2], 16).unwrap()
+    });
+    let reference = core::ArtifactRef {
+        kind: StandardScalars.name(first.manifest.kind.clone()).unwrap(),
+        format_revision: StandardScalars.positive_int(1).unwrap(),
+        digest: StandardScalars
+            .digest(
+                StandardScalars
+                    .name("migra/source_snapshot/1/jcs-rfc8785-v1".into())
+                    .unwrap(),
+                core::DigestAlgorithm::Sha256,
+                raw,
+            )
+            .unwrap(),
+        byte_length: first.manifest.byte_length.0.parse().unwrap(),
+    };
+    let read = ready(snapshots.read(reference, call())).unwrap();
+    assert_eq!(read.entries, first.entries);
+    assert!(read.publication_pin.is_none());
+    let mut reader = ready(artifacts.open_blob(BlobReadRequest {
+        blob: blob(b"name = 'original'\r\n"),
+        ctx: call(),
+    }))
+    .unwrap();
+    assert_eq!(
+        ready(reader.read(ReadRange {
+            offset: 0,
+            max_bytes: 4096
+        }))
+        .unwrap()
+        .bytes,
+        b"name = 'original'\r\n"
+    );
+    ready(reader.close()).unwrap();
+}
+
 impl StoreDiagnostics for Diagnostics {
     fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
         let code = match request.source {
@@ -42,6 +163,7 @@ impl StoreDiagnostics for Diagnostics {
             },
             StoreFailureSource::Validation(_) => core::ErrorCode::IntegrityFailed,
             StoreFailureSource::Native(_) => core::ErrorCode::Unavailable,
+            StoreFailureSource::SourceValidation(_) => core::ErrorCode::IntegrityFailed,
         };
         PortError {
             code,
@@ -78,6 +200,11 @@ fn call() -> CallContext {
                 ("store.artifact_bytes", 1024 * 1024),
                 ("store.document_items", 10000),
                 ("store.document_depth", 64),
+                ("source.entries", 128),
+                ("source.path_segments", 32),
+                ("source.read_bytes", 16 * 1024 * 1024),
+                ("source.write_bytes", 16 * 1024 * 1024),
+                ("source.manifest_bytes", 1024 * 1024),
             ]
             .into_iter()
             .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))

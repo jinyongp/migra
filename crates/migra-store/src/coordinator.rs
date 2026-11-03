@@ -17,6 +17,40 @@ pub struct StoreCoordinator<V, E> {
     pub(crate) authority: core::ArtifactRef,
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
+    pub(crate) fn reserve_document(
+        &self,
+        operation: &core::OperationId,
+        meaning: wire::Digest,
+        request: StorageRequestDocument,
+        call: &CallContext,
+    ) -> Result<(), PortError> {
+        let changes = CatalogChanges {
+            request_digest: Some(meaning),
+            store_result: Some(CatalogResultTemplate::Fixed {
+                result: Box::new(StoreOperationResult::RequestReserved {
+                    request: Box::new(request),
+                }),
+            }),
+            ..Default::default()
+        };
+        match self
+            .catalog
+            .execute(bridge::child(operation, "intent"), changes, call)
+        {
+            CatalogCommitOutcome::Committed { .. } | CatalogCommitOutcome::Unchanged { .. } => {
+                Ok(())
+            }
+            CatalogCommitOutcome::Rejected { error } => {
+                Err(self.error(error, Some(operation.clone()), call))
+            }
+            CatalogCommitOutcome::Unknown { .. } => Err(self.invalid(
+                CatalogErrorCode::StorageUnavailable,
+                "The original request reservation must be reconciled.",
+                Some(operation.clone()),
+                call,
+            )),
+        }
+    }
     pub(crate) fn reserve_intent(
         &self,
         operation: &core::OperationId,

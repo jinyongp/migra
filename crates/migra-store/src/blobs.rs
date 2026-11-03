@@ -413,6 +413,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> Upload<V, E
                 },
             }],
             store_result: Some(CatalogResultTemplate::BlobPublished {
+                publication_pin: self.reservation.pin.id.clone(),
                 blob: match &self.reservation.resource.subject {
                     ResourceSubject::Blob { blob } => blob.clone(),
                     _ => unreachable!("blob reservation"),

@@ -94,7 +94,7 @@ record!(SourceEntry {
     source_revision: Revision
 });
 union!(SnapshotConsistency { VerifiedPerFile {}, NativeSnapshot { profile: OpaqueId, evidence: ArtifactRef } });
-record!(CapturedSourceSnapshot { manifest: ArtifactRef, entries: Vec<SourceEntry>, closure_digest: Digest, consistency: SnapshotConsistency, source_root: OpaqueId });
+record!(CapturedSourceSnapshot { manifest: ArtifactRef, entries: Vec<SourceEntry>, closure_digest: Digest, consistency: SnapshotConsistency, source_root: OpaqueId, #[serde(skip_serializing_if = "Option::is_none")] publication_pin: Option<PinRecord> });
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SourceSnapshotManifestKind {
@@ -152,13 +152,19 @@ record!(UploadProgress {
 record!(BlobPublish {
     blob: BlobRef,
     publication_revision: Revision,
-    durability: DurableCommitEvidence
+    durability: DurableCommitEvidence,
+    // Retention metadata is not serialized authority. Consumers establish their
+    // own pin before explicitly ending this original publication obligation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication_pin: Option<PinRecord>
 });
 union!(StagingDisposition { Removed {}, Retained { operation_id: OpaqueId, reason_code: String } });
 record!(ArtifactPublication {
     artifact: ArtifactRef,
     catalog_revision: Revision,
-    closure: StoredClosure
+    closure: StoredClosure,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication_pin: Option<PinRecord>
 });
 union!(DurableCommitEvidence { Confirmed { profile: OpaqueId, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] evidence_refs: Vec<ArtifactRef> }, Unknown { stage: PublicationStage, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] evidence_refs: Vec<ArtifactRef> } });
 label!(PublicationStage {
@@ -315,16 +321,22 @@ union!(StoreOperationObservation {
     Unknown { operation_id: OpaqueId, evidence_refs: Vec<ArtifactRef>, #[serde(skip_serializing_if = "Option::is_none")] #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))] partial: Option<StoreOperationResult> }
 });
 union!(StoreOperationResult {
+    RequestReserved { request: Box<StorageRequestDocument> },
     SourceCaptured { snapshot: CapturedSourceSnapshot }, BlobPublished { publication: BlobPublish }, ArtifactPublished { publication: ArtifactPublication },
     ProjectWritten { record: ProjectRecord }, ProjectBatchWritten { batch: ProjectBatchResult }, PinChanged { pin: PinRecord }, PruneApplied { result: PruneResult },
     StagingAborted { disposition: StagingDisposition }, ArchiveFetched { result: ArchiveFetched }, SourceWritten { report: SourceWriteReport }, ExplicitOutputWritten { report: ExplicitOutputReport }
 });
 
+union!(StorageRequestDocument {
+    ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision }
+});
+
 // Catalog-owned revisions and final rows are bound inside the committing
 // transaction. Callers never guess the revision of a future successful commit.
 union!(CatalogResultTemplate {
-    BlobPublished { blob: BlobRef, durability: DurableCommitEvidence },
-    ArtifactPublished { artifact: ArtifactRef, closure: StoredClosure },
+    SourceCaptured { snapshot: Box<CapturedSourceSnapshot>, publication_pin: OpaqueId },
+    BlobPublished { blob: BlobRef, durability: DurableCommitEvidence, publication_pin: OpaqueId },
+    ArtifactPublished { artifact: ArtifactRef, closure: StoredClosure, publication_pin: OpaqueId },
     ProjectWritten { key: ProjectRecordKey },
     ProjectBatchWritten { keys: Vec<ProjectRecordKey> },
     PinChanged { id: OpaqueId },
@@ -475,6 +487,7 @@ record!(CatalogTransactionSpec { view: CatalogViewKind, operation_id: OpaqueId, 
 // Closed schema root for every storage carrier family. It carries values only;
 // it does not select a backend or perform a storage operation.
 union!(StorageProtocolDocument {
+    StoredRequest { value: StorageRequestDocument },
     SourceManifest { value: SourceSnapshotManifest },
     SourceEntryRequest { value: SourceEntryRequest }, SourceSnapshot { value: CapturedSourceSnapshot },
     SourceFileWrite { value: SourceFileWrite }, SourceViewCondition { value: SourceViewCondition },

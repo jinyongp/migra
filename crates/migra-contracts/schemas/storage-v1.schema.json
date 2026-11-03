@@ -368,6 +368,19 @@
         },
         "closure": {
           "$ref": "#/$defs/StoredClosure"
+        },
+        "publication_pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PinRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         }
       },
       "required": [
@@ -700,6 +713,19 @@
         "durability": {
           "$ref": "#/$defs/DurableCommitEvidence"
         },
+        "publication_pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PinRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "publication_revision": {
           "$ref": "#/$defs/Revision"
         }
@@ -744,6 +770,19 @@
         },
         "manifest": {
           "$ref": "#/$defs/ArtifactRef"
+        },
+        "publication_pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PinRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "source_root": {
           "$ref": "#/$defs/OpaqueId"
@@ -1403,6 +1442,27 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "const": "source_captured",
+              "type": "string"
+            },
+            "publication_pin": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/CapturedSourceSnapshot"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshot",
+            "publication_pin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "blob": {
               "$ref": "#/$defs/BlobRef"
             },
@@ -1412,12 +1472,16 @@
             "kind": {
               "const": "blob_published",
               "type": "string"
+            },
+            "publication_pin": {
+              "$ref": "#/$defs/OpaqueId"
             }
           },
           "required": [
             "kind",
             "blob",
-            "durability"
+            "durability",
+            "publication_pin"
           ],
           "type": "object"
         },
@@ -1433,12 +1497,16 @@
             "kind": {
               "const": "artifact_published",
               "type": "string"
+            },
+            "publication_pin": {
+              "$ref": "#/$defs/OpaqueId"
             }
           },
           "required": [
             "kind",
             "artifact",
-            "closure"
+            "closure",
+            "publication_pin"
           ],
           "type": "object"
         },
@@ -5854,6 +5922,43 @@
         }
       ]
     },
+    "StorageRequestDocument": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "closure": {
+              "$ref": "#/$defs/StoredClosure"
+            },
+            "content": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "expected": {
+              "$ref": "#/$defs/ExpectedRevision"
+            },
+            "kind": {
+              "const": "artifact_publication",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "artifact",
+            "content",
+            "closure",
+            "expected"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "StoreOperationObservation": {
       "oneOf": [
         {
@@ -5948,6 +6053,23 @@
     },
     "StoreOperationResult": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "request_reserved",
+              "type": "string"
+            },
+            "request": {
+              "$ref": "#/$defs/StorageRequestDocument"
+            }
+          },
+          "required": [
+            "kind",
+            "request"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -6505,6 +6627,23 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "stored_request",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/StorageRequestDocument"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "properties": {

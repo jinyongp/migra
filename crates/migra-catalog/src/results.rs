@@ -59,12 +59,48 @@ fn available(
         _ => Err(invalid()),
     }
 }
+fn publication_pin(
+    commit: &CatalogCommit,
+    id: migra_contracts::OpaqueId,
+    subject: ResourceSubject,
+) -> Result<PinRecord, CatalogError> {
+    let record = row(commit, &CatalogKey::Pin { id: id.clone() })?;
+    match &record.body {
+        CatalogBody::Pin { value }
+            if value.id == id
+                && value.subject == subject
+                && value.revision == record.revision
+                && matches!(value.owner, PinOwner::Publication { .. })
+                && matches!(value.state, PinState::Active { .. }) =>
+        {
+            Ok(value.clone())
+        }
+        _ => Err(invalid()),
+    }
+}
 pub fn bind(
     template: CatalogResultTemplate,
     commit: &CatalogCommit,
 ) -> Result<StoreOperationResult, CatalogError> {
     Ok(match template {
-        CatalogResultTemplate::BlobPublished { blob, durability } => {
+        CatalogResultTemplate::SourceCaptured {
+            mut snapshot,
+            publication_pin: id,
+        } => {
+            let subject = ResourceSubject::Artifact {
+                artifact: snapshot.manifest.clone(),
+            };
+            available(commit, subject.clone())?;
+            snapshot.publication_pin = Some(publication_pin(commit, id, subject)?);
+            StoreOperationResult::SourceCaptured {
+                snapshot: *snapshot,
+            }
+        }
+        CatalogResultTemplate::BlobPublished {
+            blob,
+            durability,
+            publication_pin: pin_id,
+        } => {
             let record = available(commit, ResourceSubject::Blob { blob: blob.clone() })?;
             let DurableCommitEvidence::Confirmed { evidence_refs, .. } = &durability else {
                 return Err(invalid());
@@ -74,13 +110,22 @@ pub fn bind(
             }
             StoreOperationResult::BlobPublished {
                 publication: BlobPublish {
+                    publication_pin: Some(publication_pin(
+                        commit,
+                        pin_id,
+                        ResourceSubject::Blob { blob: blob.clone() },
+                    )?),
                     blob,
                     publication_revision: commit.generation.clone(),
                     durability,
                 },
             }
         }
-        CatalogResultTemplate::ArtifactPublished { artifact, closure } => {
+        CatalogResultTemplate::ArtifactPublished {
+            artifact,
+            closure,
+            publication_pin: pin_id,
+        } => {
             if artifact != closure.root {
                 return Err(invalid());
             }
@@ -92,6 +137,13 @@ pub fn bind(
             )?;
             StoreOperationResult::ArtifactPublished {
                 publication: ArtifactPublication {
+                    publication_pin: Some(publication_pin(
+                        commit,
+                        pin_id,
+                        ResourceSubject::Artifact {
+                            artifact: artifact.clone(),
+                        },
+                    )?),
                     artifact,
                     catalog_revision: commit.generation.clone(),
                     closure,
@@ -140,7 +192,7 @@ pub fn bind(
             }
         }
         CatalogResultTemplate::Fixed { result } => match *result {
-            value @ (StoreOperationResult::SourceCaptured { .. }
+            value @ (StoreOperationResult::RequestReserved { .. }
             | StoreOperationResult::SourceWritten { .. }
             | StoreOperationResult::ExplicitOutputWritten { .. }
             | StoreOperationResult::ArchiveFetched { .. }

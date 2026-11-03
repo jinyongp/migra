@@ -45,6 +45,7 @@ impl StoreDiagnostics for Diagnostics {
             }
             StoreFailureSource::Native(_) => ErrorCode::Unavailable,
             StoreFailureSource::Catalog(_) => ErrorCode::Internal,
+            StoreFailureSource::SourceValidation(_) => ErrorCode::Internal,
         };
         PortError {
             code,

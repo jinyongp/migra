@@ -95,9 +95,16 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
                 };
             }
         };
-        if let Err(error) = self.blobs.coordinator.reserve_intent(
+        if let Err(error) = self.blobs.coordinator.reserve_document(
             &request.operation_id,
             meaning.clone(),
+            StorageRequestDocument::ArtifactPublication {
+                operation_id: migra_contracts::OpaqueId(request.operation_id.as_str().into()),
+                artifact: bridge::artifact(&request.artifact),
+                content: bridge::blob(&request.content),
+                closure: closed.clone(),
+                expected: bridge::expected(request.expected.clone()),
+            },
             &request.ctx,
         ) {
             return MutationOutcome::Rejected { error };
@@ -274,7 +281,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             pins: vec![PinCommand::Transition {
                 request: PinTransitionRequestBody {
                     operation_id: wire::OpaqueId(request.operation_id.as_str().into()),
-                    pin_id: reservation.pin.id,
+                    pin_id: reservation.pin.id.clone(),
                     expected: reservation.pin.revision,
                     next: PinState::Active {
                         binding_evidence: vec![marker.clone()],
@@ -283,6 +290,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
                 },
             }],
             store_result: Some(CatalogResultTemplate::ArtifactPublished {
+                publication_pin: reservation.pin.id,
                 artifact: bridge::artifact(&request.artifact),
                 closure: closed,
             }),
