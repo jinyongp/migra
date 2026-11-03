@@ -60,6 +60,9 @@ fn key(relative: &RelativePath, ctx: &PlatformContext) -> Result<Key, PlatformEr
 }
 
 impl StagedDirectory {
+    pub fn remaining_read_bytes(&self) -> u64 {
+        self.ctx.max_read_bytes.saturating_sub(self.read)
+    }
     pub(super) fn create(
         root: &Directory,
         ctx: PlatformContext,
@@ -333,6 +336,67 @@ impl StagedDirectory {
             end: range.offset.saturating_add(read as u64) >= *length,
             bytes,
         })
+    }
+
+    pub fn digest_registered(
+        &mut self,
+        relative: &RelativePath,
+    ) -> Result<Sha256Bytes, PlatformError> {
+        let registered = key(relative, &self.ctx)?;
+        let before = match self.entries.get(&registered) {
+            Some(Entry::File { file, .. }) => observation(file, &self.ctx)?.change,
+            _ => {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::InvalidPath,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+        };
+        let mut digest = Sha256::new();
+        let mut offset = 0;
+        loop {
+            let chunk = self.read_registered(
+                relative,
+                NativeReadRange {
+                    offset,
+                    max_bytes: 65536,
+                },
+            )?;
+            offset += chunk.bytes.len() as u64;
+            digest.update(&chunk.bytes);
+            if chunk.end {
+                let after = match self.entries.get(&registered) {
+                    Some(Entry::File { file, .. }) => observation(file, &self.ctx)?.change,
+                    _ => {
+                        return Err(error(
+                            &self.ctx,
+                            PlatformErrorCode::IdentityChanged,
+                            PlatformPhase::Staged,
+                            false,
+                        ));
+                    }
+                };
+                if before != after {
+                    return Err(error(
+                        &self.ctx,
+                        PlatformErrorCode::IdentityChanged,
+                        PlatformPhase::Staged,
+                        false,
+                    ));
+                }
+                return Ok(digest.finalize().into());
+            }
+            if chunk.bytes.is_empty() {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::Corrupt,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+        }
     }
 
     fn check_tree(&self, require_synced: bool) -> Result<(), PlatformError> {

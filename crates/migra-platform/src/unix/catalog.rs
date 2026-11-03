@@ -14,6 +14,14 @@ pub struct ManagedDirectory {
 
 pub type CatalogDirectory = ManagedDirectory;
 
+/// Held for the entire original content producer and publication, including
+/// catalog confirmation. Another process may reconcile only after acquiring it.
+pub struct ResourceWriterGuard {
+    _file: File,
+    _root: Arc<Directory>,
+}
+impl RootMutationGuard for ResourceWriterGuard {}
+
 pub struct CatalogFile {
     root: Arc<Directory>,
     _guard: File,
@@ -136,7 +144,23 @@ fn guard(
     exclusive: bool,
     ctx: &PlatformContext,
 ) -> Result<File, PlatformError> {
-    if create && (!root.writable || ctx.max_write_bytes == 0) {
+    guard_file(
+        root,
+        OsStr::new(".migra-catalog.guard"),
+        create,
+        exclusive,
+        ctx,
+    )
+}
+
+fn guard_file(
+    root: &Directory,
+    name: &OsStr,
+    create: bool,
+    exclusive: bool,
+    ctx: &PlatformContext,
+) -> Result<File, PlatformError> {
+    if create && !root.writable {
         return Err(error(
             ctx,
             PlatformErrorCode::PermissionDenied,
@@ -144,14 +168,24 @@ fn guard(
             false,
         ));
     }
+    if ctx.max_entries == 0 || (create && ctx.max_write_bytes == 0) {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::BudgetExceeded,
+            PlatformPhase::BeforeOpen,
+            false,
+        ));
+    }
+    let mut created = false;
     if create {
         match fs::openat(
             &root.fd,
-            ".migra-catalog.guard",
+            name,
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         ) {
             Ok(fd) => {
+                created = true;
                 fs::fsync(&fd)
                     .and_then(|_| fs::fsync(&root.fd))
                     .map_err(|e| native_error(ctx, e, PlatformPhase::Staged, true))?;
@@ -160,31 +194,33 @@ fn guard(
             Err(e) => return Err(native_error(ctx, e, PlatformPhase::BeforeOpen, false)),
         }
     }
-    let file = regular(root, OsStr::new(".migra-catalog.guard"), ctx)?;
-    let lock = if exclusive {
-        file.try_lock()
-    } else {
-        file.try_lock_shared()
-    };
-    lock.map_err(|e| match e {
-        std::fs::TryLockError::WouldBlock => {
-            error(ctx, PlatformErrorCode::Busy, PlatformPhase::Opened, false)
+    let result = (|| {
+        let file = regular(root, name, ctx)?;
+        let lock = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        lock.map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => {
+                error(ctx, PlatformErrorCode::Busy, PlatformPhase::Opened, false)
+            }
+            std::fs::TryLockError::Error(e) => io_error(ctx, e, PlatformPhase::Opened, false),
+        })?;
+        if !same(&file, &regular(root, name, ctx)?, ctx)? {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
         }
-        std::fs::TryLockError::Error(e) => io_error(ctx, e, PlatformPhase::Opened, false),
-    })?;
-    if !same(
-        &file,
-        &regular(root, OsStr::new(".migra-catalog.guard"), ctx)?,
-        ctx,
-    )? {
-        return Err(error(
-            ctx,
-            PlatformErrorCode::IdentityChanged,
-            PlatformPhase::Opened,
-            false,
-        ));
-    }
-    Ok(file)
+        Ok(file)
+    })();
+    result.map_err(|mut error: PlatformError| {
+        error.may_have_mutated |= created;
+        error
+    })
 }
 
 fn name(raw: &str, ctx: &PlatformContext) -> Result<OsString, PlatformError> {
@@ -235,6 +271,40 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    pub fn sync_metadata(&self, ctx: &PlatformContext) -> Result<NativeDurability, PlatformError> {
+        root_current(&self.root, ctx)?;
+        self.root.sync_metadata(ctx)?;
+        root_current(&self.root, ctx)?;
+        Ok(NativeDurability::Confirmed {
+            profile_id: self.profile.as_bytes().to_vec(),
+        })
+    }
+    pub fn acquire_resource_writer(
+        &self,
+        subject_digest: &str,
+        ctx: &PlatformContext,
+    ) -> Result<ResourceWriterGuard, PlatformError> {
+        live(ctx, PlatformPhase::BeforeOpen)?;
+        if subject_digest.len() != 64
+            || !subject_digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        root_current(&self.root, ctx)?;
+        let name: OsString = format!(".migra-object-{subject_digest}.guard").into();
+        let file = guard_file(&self.root, &name, true, true, ctx)?;
+        Ok(ResourceWriterGuard {
+            _file: file,
+            _root: Arc::clone(&self.root),
+        })
+    }
     pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
         StagedDirectory::create(&self.root, ctx, Some(self.profile))
     }

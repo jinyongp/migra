@@ -200,6 +200,10 @@ fn parent_at(
 }
 
 impl Directory {
+    pub fn sync_metadata(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        live(ctx, PlatformPhase::Synced)?;
+        fs::fsync(&self.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Synced, true))
+    }
     pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
         StagedDirectory::create(self, ctx, None)
     }
@@ -471,6 +475,28 @@ fn observation(file: &File, ctx: &PlatformContext) -> Result<Observation, Platfo
 }
 
 impl OpenFile {
+    pub fn sync_snapshot(&self) -> Result<(), PlatformError> {
+        if self.observe()?.change != self.initial {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.file
+            .sync_all()
+            .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Synced, true))?;
+        if self.observe()?.change != self.initial {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Synced,
+                true,
+            ));
+        }
+        Ok(())
+    }
     pub fn observe(&self) -> Result<Observation, PlatformError> {
         observation(&self.file, &self.ctx)
     }

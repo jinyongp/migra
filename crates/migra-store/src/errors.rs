@@ -1,0 +1,30 @@
+//! Precise validation facts at the physical store boundary. Public category,
+//! wording, exit and retry still depend on invocation scope and effect facts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ObjectValidationError {
+    InvalidDescriptor,
+    UnsupportedMarker,
+    WrongFilesystemProfile,
+    SubjectMismatch,
+    MarkerMismatch,
+    GenerationMismatch {
+        expected: migra_contracts::Revision,
+        observed: migra_contracts::Revision,
+    },
+    LengthMismatch {
+        expected: u64,
+        observed: u64,
+    },
+    LengthOutsideDescriptor {
+        expected: u64,
+    },
+    BudgetExceeded,
+    UploadPoisoned,
+    InvalidOffset {
+        expected: u64,
+        received: u64,
+    },
+    InvalidChunkRange,
+    ReplayBytesDiffer,
+    DigestMismatch,
+}

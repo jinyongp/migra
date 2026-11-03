@@ -623,6 +623,7 @@ dependencies = [
  "migra-contracts",
  "migra-core",
  "migra-platform",
+ "serde_json",
 ]
 
 [[package]]

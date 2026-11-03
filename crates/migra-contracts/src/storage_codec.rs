@@ -4,7 +4,20 @@ use std::sync::OnceLock;
 
 pub fn validate_catalog_record(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
-    let validator = VALIDATOR
+    validate(value, "CatalogRecord", &VALIDATOR)
+}
+
+pub fn validate_materialization_marker(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    validate(value, "MaterializationMarker", &VALIDATOR)
+}
+
+fn validate(
+    value: &serde_json::Value,
+    definition: &str,
+    cache: &OnceLock<Result<jsonschema::Validator, JsonBoundaryError>>,
+) -> Result<(), JsonBoundaryError> {
+    let validator = cache
         .get_or_init(|| {
             let document = serde_json::from_str(include_str!("../schemas/storage-v1.schema.json"))
                 .map_err(|_| JsonBoundaryError {
@@ -12,7 +25,7 @@ pub fn validate_catalog_record(value: &serde_json::Value) -> Result<(), JsonBoun
                     line: 0,
                     column: 0,
                 })?;
-            codec::offline_validator(&codec::schema_slice(&document, "CatalogRecord")?)
+            codec::offline_validator(&codec::schema_slice(&document, definition)?)
         })
         .as_ref()
         .map_err(Clone::clone)?;
@@ -44,5 +57,22 @@ mod tests {
         let mut malformed = record;
         malformed["body"]["value"]["payload_digest"] = json!("not-a-digest");
         assert!(validate_catalog_record(&malformed).is_err());
+    }
+
+    #[test]
+    fn materialization_marker_requires_exact_shape_and_generation() {
+        let blob = json!({"digest":format!("sha256:{}", "b".repeat(64)),"byte_length":"0"});
+        let marker = json!({"kind":"migra.materialization_marker","format_version":1,"subject":{"kind":"blob","blob":blob},
+            "materialization_generation":"generation","content":blob,"fs_profile":"profile"});
+        assert!(validate_materialization_marker(&marker).is_ok());
+        let mut unsupported = marker.clone();
+        unsupported["format_version"] = json!(2);
+        assert!(validate_materialization_marker(&unsupported).is_err());
+        let mut missing = marker;
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("materialization_generation");
+        assert!(validate_materialization_marker(&missing).is_err());
     }
 }

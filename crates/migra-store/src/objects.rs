@@ -1,0 +1,735 @@
+//! Physical ordinary bytes, below catalog linearization. The caller acquires a
+//! pending publication pin before begin, supplies the reserved generation, and
+//! retains the returned writer guard through catalog confirmation. This module
+//! never interprets a reference or a successful rename as that confirmation.
+use crate::diagnostics::*;
+use crate::errors::ObjectValidationError as V;
+use migra_app::{
+    foundation::{CallContext, PortError, PortFuture},
+    storage::{ArtifactReader, ReadChunk, ReadRange},
+};
+use migra_contracts::{
+    self as wire, codec,
+    commands::CodecLimits,
+    storage::{MaterializationMarker, ResourceSubject},
+    storage_codec,
+};
+use migra_core::{OperationId, Phase};
+use migra_platform::{
+    unix::{
+        OpenFile, StagedDirectory,
+        catalog::{ManagedDirectory, ResourceWriterGuard},
+    },
+    *,
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+const MARKER_LIMIT: u64 = 65536;
+
+pub struct ObjectBytes<E: StoreDiagnostics> {
+    root: Arc<ManagedDirectory>,
+    diagnostics: Arc<E>,
+}
+pub struct PendingObject<E: StoreDiagnostics> {
+    stage: StagedDirectory,
+    root: Arc<ManagedDirectory>,
+    marker: MaterializationMarker,
+    marker_ref: wire::ArtifactRef,
+    operation_id: OperationId,
+    call: CallContext,
+    diagnostics: Arc<E>,
+    accepted: u64,
+    chunks: BTreeMap<u64, u64>,
+    poisoned: bool,
+    // Drop the data descriptors before releasing the cooperating writer barrier.
+    guard: ResourceWriterGuard,
+}
+pub struct PhysicalObject {
+    pub marker: MaterializationMarker,
+    pub marker_ref: wire::ArtifactRef,
+    pub durability: NativeDurability,
+    _guard: ResourceWriterGuard,
+}
+#[must_use]
+pub enum ObjectPublication {
+    Published {
+        object: PhysicalObject,
+    },
+    Existing {
+        object: PhysicalObject,
+    },
+    Rejected {
+        error: PortError,
+    },
+    Unknown {
+        operation_id: OperationId,
+        marker_ref: wire::ArtifactRef,
+    },
+}
+pub struct ObjectReader<E: StoreDiagnostics> {
+    file: OpenFile,
+    marker_file: OpenFile,
+    marker: MaterializationMarker,
+    operation_id: Option<OperationId>,
+    subject: ResourceSubject,
+    call: CallContext,
+    diagnostics: Arc<E>,
+}
+
+fn semantic(reason: V) -> StoreFailureSource {
+    StoreFailureSource::Validation(reason)
+}
+fn report<E: StoreDiagnostics>(
+    diagnostics: &E,
+    source: StoreFailureSource,
+    scope: StoreDiagnosticScope,
+    phase: Phase,
+    operation_id: Option<&OperationId>,
+    subject: Option<&ResourceSubject>,
+    call: &CallContext,
+) -> PortError {
+    diagnostics.issue(StoreDiagnosticRequest {
+        source,
+        scope,
+        phase,
+        operation_id: operation_id.cloned(),
+        subject: subject.cloned(),
+        call: call.clone(),
+    })
+}
+fn limit(call: &CallContext, key: &str) -> u64 {
+    call.budget
+        .limits
+        .iter()
+        .find(|(name, _)| name.as_str() == key)
+        .map(|(_, value)| *value)
+        .unwrap_or(0)
+}
+fn native(call: &CallContext, operation: Option<&OperationId>) -> PlatformContext {
+    let deadline_monotonic_ns = call.deadline.map(|deadline| {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        migra_platform::unix::monotonic_ns()
+            .saturating_add(u64::try_from(remaining.as_nanos()).unwrap_or(u64::MAX))
+    });
+    let id = operation
+        .map(|id| id.as_str().as_bytes().to_vec())
+        .unwrap_or_else(|| format!("read:{}", call.correlation_id.as_str()).into_bytes());
+    PlatformContext {
+        operation_id: NativeOperationId(id),
+        deadline_monotonic_ns,
+        max_read_bytes: limit(call, "store.read_bytes"),
+        max_write_bytes: limit(call, "store.write_bytes"),
+        max_entries: limit(call, "store.entries"),
+        max_processes: 0,
+    }
+}
+fn relative(name: &str) -> RelativePath {
+    RelativePath {
+        segments: vec![NativePath::Unix {
+            bytes: name.as_bytes().to_vec(),
+        }],
+    }
+}
+fn subject_name(subject: &ResourceSubject) -> Result<String, V> {
+    let value = serde_json::to_value(subject).map_err(|_| V::InvalidDescriptor)?;
+    let document = codec::canonical_json("migra/resource-subject/1/jcs-rfc8785-v1", &value)
+        .map_err(|_| V::InvalidDescriptor)?;
+    Ok(format!("object-{}", &document.digest.0[7..]))
+}
+fn marker_document(marker: &MaterializationMarker) -> Result<(Vec<u8>, wire::ArtifactRef), V> {
+    let value = serde_json::to_value(marker).map_err(|_| V::InvalidDescriptor)?;
+    storage_codec::validate_materialization_marker(&value).map_err(|_| V::InvalidDescriptor)?;
+    let document = codec::canonical_json("migra/materialization_marker/1/jcs-rfc8785-v1", &value)
+        .map_err(|_| V::InvalidDescriptor)?;
+    if document.bytes.len() as u64 > MARKER_LIMIT {
+        return Err(V::BudgetExceeded);
+    }
+    let reference = wire::ArtifactRef {
+        kind: "migra.materialization_marker".into(),
+        format_revision: 1,
+        digest: document.digest,
+        byte_length: wire::UInt64Decimal(document.bytes.len().to_string()),
+    };
+    Ok((document.bytes, reference))
+}
+fn digest_text(bytes: &[u8; 32]) -> String {
+    format!(
+        "sha256:{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
+}
+
+impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
+    pub fn new(root: ManagedDirectory, diagnostics: Arc<E>) -> Self {
+        Self {
+            root: Arc::new(root),
+            diagnostics,
+        }
+    }
+
+    pub fn begin(
+        &self,
+        marker: MaterializationMarker,
+        operation_id: OperationId,
+        call: CallContext,
+    ) -> Result<PendingObject<E>, PortError> {
+        let fail = |source, scope| {
+            report(
+                &*self.diagnostics,
+                source,
+                scope,
+                Phase::BeforeDispatch,
+                Some(&operation_id),
+                Some(&marker.subject),
+                &call,
+            )
+        };
+        let (marker_bytes, marker_ref) = marker_document(&marker)
+            .map_err(|code| fail(semantic(code), StoreDiagnosticScope::DescriptorAdmission))?;
+        if marker.fs_profile.0 != self.root.profile_id() {
+            return Err(fail(
+                semantic(V::WrongFilesystemProfile),
+                StoreDiagnosticScope::DescriptorAdmission,
+            ));
+        }
+        if matches!(&marker.subject, ResourceSubject::Blob { blob } if *blob != marker.content) {
+            return Err(fail(
+                semantic(V::SubjectMismatch),
+                StoreDiagnosticScope::DescriptorAdmission,
+            ));
+        }
+        let length = marker.content.byte_length.0.parse::<u64>().map_err(|_| {
+            fail(
+                semantic(V::InvalidDescriptor),
+                StoreDiagnosticScope::DescriptorAdmission,
+            )
+        })?;
+        if length
+            .checked_add(marker_bytes.len() as u64)
+            .is_none_or(|n| n > limit(&call, "store.write_bytes"))
+            || length > limit(&call, "store.read_bytes")
+            || limit(&call, "store.read_bytes") == 0
+            || limit(&call, "store.entries") < 2
+            || (length > 0 && limit(&call, "store.chunks") == 0)
+        {
+            return Err(fail(
+                semantic(V::BudgetExceeded),
+                StoreDiagnosticScope::DescriptorAdmission,
+            ));
+        }
+        let object_name = subject_name(&marker.subject)
+            .map_err(|code| fail(semantic(code), StoreDiagnosticScope::DescriptorAdmission))?;
+        let guard = self
+            .root
+            .acquire_resource_writer(&object_name[7..], &native(&call, Some(&operation_id)))
+            .map_err(|error| {
+                fail(
+                    StoreFailureSource::Native(error),
+                    StoreDiagnosticScope::Publication,
+                )
+            })?;
+        let mut stage = self
+            .root
+            .stage_directory(native(&call, Some(&operation_id)))
+            .map_err(|error| {
+                fail(
+                    StoreFailureSource::Native(error),
+                    StoreDiagnosticScope::Publication,
+                )
+            })?;
+        for name in ["payload", "marker.json"] {
+            stage
+                .create_entry(StageEntry {
+                    relative: relative(name),
+                    kind: StageKind::RegularFile,
+                    private_executable: false,
+                })
+                .map_err(|error| {
+                    fail(
+                        StoreFailureSource::Native(error),
+                        StoreDiagnosticScope::Publication,
+                    )
+                })?;
+        }
+        stage
+            .append(&relative("marker.json"), 0, &marker_bytes)
+            .map_err(|error| {
+                fail(
+                    StoreFailureSource::Native(error),
+                    StoreDiagnosticScope::Publication,
+                )
+            })?;
+        Ok(PendingObject {
+            stage,
+            root: Arc::clone(&self.root),
+            marker,
+            marker_ref,
+            operation_id,
+            call,
+            diagnostics: Arc::clone(&self.diagnostics),
+            accepted: 0,
+            chunks: BTreeMap::new(),
+            poisoned: false,
+            guard,
+        })
+    }
+
+    /// The expected marker comes from the authoritative available resource row,
+    /// not from the directory name or the bytes' self-declared subject.
+    pub fn open(
+        &self,
+        subject: ResourceSubject,
+        generation: wire::Revision,
+        expected_marker: wire::ArtifactRef,
+        call: CallContext,
+    ) -> Result<ObjectReader<E>, PortError> {
+        open_object(
+            &self.root,
+            &self.diagnostics,
+            subject,
+            generation,
+            expected_marker,
+            call,
+            None,
+        )
+    }
+
+    /// Explicit recovery after the original producer's guard has been released.
+    /// Revalidate the original marker/data, sync both files and their namespace,
+    /// and retain the new barrier until the caller confirms the catalog.
+    pub fn resync_existing(
+        &self,
+        subject: ResourceSubject,
+        generation: wire::Revision,
+        expected_marker: wire::ArtifactRef,
+        operation_id: OperationId,
+        call: CallContext,
+    ) -> Result<PhysicalObject, PortError> {
+        let fail = |source| {
+            report(
+                &*self.diagnostics,
+                source,
+                StoreDiagnosticScope::Publication,
+                Phase::Materialization,
+                Some(&operation_id),
+                Some(&subject),
+                &call,
+            )
+        };
+        let name = subject_name(&subject).map_err(|code| fail(semantic(code)))?;
+        let context = native(&call, Some(&operation_id));
+        let guard = self
+            .root
+            .acquire_resource_writer(&name[7..], &context)
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        let reader = open_object(
+            &self.root,
+            &self.diagnostics,
+            subject.clone(),
+            generation,
+            expected_marker.clone(),
+            call.clone(),
+            Some(operation_id.clone()),
+        )?;
+        reader
+            .file
+            .sync_snapshot()
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        reader
+            .marker_file
+            .sync_snapshot()
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        self.root
+            .open_directory(relative(&name), &context)
+            .and_then(|dir| dir.sync_metadata(&context))
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        let durability = self
+            .root
+            .sync_metadata(&context)
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        Ok(PhysicalObject {
+            marker: reader.marker,
+            marker_ref: expected_marker,
+            durability,
+            _guard: guard,
+        })
+    }
+}
+
+fn open_object<E: StoreDiagnostics + 'static>(
+    root: &ManagedDirectory,
+    diagnostics: &Arc<E>,
+    subject: ResourceSubject,
+    generation: wire::Revision,
+    expected_marker: wire::ArtifactRef,
+    call: CallContext,
+    operation_id: Option<OperationId>,
+) -> Result<ObjectReader<E>, PortError> {
+    let phase = if operation_id.is_some() {
+        Phase::Materialization
+    } else {
+        Phase::Observation
+    };
+    let fail = |source| {
+        report(
+            &**diagnostics,
+            source,
+            StoreDiagnosticScope::FixedBytes,
+            phase,
+            operation_id.as_ref(),
+            Some(&subject),
+            &call,
+        )
+    };
+    if expected_marker.kind != "migra.materialization_marker"
+        || expected_marker.format_revision != 1
+    {
+        return Err(fail(semantic(V::UnsupportedMarker)));
+    }
+    let name = subject_name(&subject).map_err(|code| fail(semantic(code)))?;
+    let directory = root
+        .open_directory(relative(&name), &native(&call, operation_id.as_ref()))
+        .map_err(|error| fail(StoreFailureSource::Native(error)))?;
+    let marker_file = directory
+        .read(ReadOpen {
+            relative: relative("marker.json"),
+            expected_identity: None,
+            max_bytes: MARKER_LIMIT,
+            ctx: native(&call, operation_id.as_ref()),
+        })
+        .map_err(|error| fail(StoreFailureSource::Native(error)))?;
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = marker_file
+            .read_chunk(NativeReadRange {
+                offset: bytes.len() as u64,
+                max_bytes: 4096,
+            })
+            .map_err(|error| fail(StoreFailureSource::Native(error)))?;
+        bytes.extend_from_slice(&chunk.bytes);
+        if chunk.end {
+            break;
+        }
+        if chunk.bytes.is_empty() {
+            return Err(fail(semantic(V::DigestMismatch)));
+        }
+    }
+    let value = codec::parse_json(
+        &bytes,
+        &CodecLimits {
+            max_bytes: wire::UInt64Decimal(MARKER_LIMIT.to_string()),
+            max_depth: 32,
+            max_items: wire::UInt64Decimal("1024".into()),
+        },
+    )
+    .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    storage_codec::validate_materialization_marker(&value)
+        .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    let marker: MaterializationMarker =
+        serde_json::from_value(value).map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    let (canonical, actual_ref) = marker_document(&marker).map_err(|code| fail(semantic(code)))?;
+    if canonical != bytes || actual_ref != expected_marker {
+        return Err(fail(semantic(V::MarkerMismatch)));
+    }
+    if marker.subject != subject
+        || matches!(&subject, ResourceSubject::Blob { blob } if *blob != marker.content)
+    {
+        return Err(fail(semantic(V::SubjectMismatch)));
+    }
+    if marker.materialization_generation != generation {
+        return Err(fail(semantic(V::GenerationMismatch {
+            expected: generation,
+            observed: marker.materialization_generation,
+        })));
+    }
+    if marker.fs_profile.0 != root.profile_id() {
+        return Err(fail(semantic(V::WrongFilesystemProfile)));
+    }
+    let length = marker
+        .content
+        .byte_length
+        .0
+        .parse::<u64>()
+        .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    let mut data_context = native(&call, operation_id.as_ref());
+    data_context.max_read_bytes = data_context
+        .max_read_bytes
+        .saturating_sub(bytes.len() as u64);
+    if length
+        .checked_mul(2)
+        .is_none_or(|n| n.max(1) > data_context.max_read_bytes)
+    {
+        return Err(fail(semantic(V::BudgetExceeded)));
+    }
+    let file = directory
+        .read(ReadOpen {
+            relative: relative("payload"),
+            expected_identity: None,
+            max_bytes: length.max(1),
+            ctx: data_context,
+        })
+        .map_err(|error| {
+            if error.code == PlatformErrorCode::BudgetExceeded {
+                fail(semantic(V::LengthOutsideDescriptor { expected: length }))
+            } else {
+                fail(StoreFailureSource::Native(error))
+            }
+        })?;
+    let observed_length = file
+        .observe()
+        .map_err(|error| fail(StoreFailureSource::Native(error)))?
+        .byte_length;
+    if observed_length != length {
+        return Err(fail(semantic(V::LengthMismatch {
+            expected: length,
+            observed: observed_length,
+        })));
+    }
+    if digest_text(
+        &file
+            .digest()
+            .map_err(|error| fail(StoreFailureSource::Native(error)))?,
+    ) != marker.content.digest.0
+    {
+        return Err(fail(semantic(V::DigestMismatch)));
+    }
+    Ok(ObjectReader {
+        file,
+        marker_file,
+        marker,
+        operation_id,
+        subject,
+        call,
+        diagnostics: Arc::clone(diagnostics),
+    })
+}
+
+impl<E: StoreDiagnostics + 'static> PendingObject<E> {
+    pub fn accepted_length(&self) -> u64 {
+        self.accepted
+    }
+
+    pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<u64, PortError> {
+        let fail = |source| {
+            report(
+                &*self.diagnostics,
+                source,
+                StoreDiagnosticScope::UploadInput,
+                Phase::Materialization,
+                Some(&self.operation_id),
+                Some(&self.marker.subject),
+                &self.call,
+            )
+        };
+        if self.poisoned {
+            return Err(fail(semantic(V::UploadPoisoned)));
+        }
+        let length = self
+            .marker
+            .content
+            .byte_length
+            .0
+            .parse::<u64>()
+            .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+        if bytes.is_empty()
+            || offset
+                .checked_add(bytes.len() as u64)
+                .is_none_or(|end| end > length)
+        {
+            return Err(fail(semantic(V::InvalidChunkRange)));
+        }
+        if offset < self.accepted {
+            if self.chunks.get(&offset) != Some(&(bytes.len() as u64)) {
+                return Err(fail(semantic(V::InvalidChunkRange)));
+            }
+            let mut compared = 0;
+            while compared < bytes.len() {
+                let chunk = self
+                    .stage
+                    .read_registered(
+                        &relative("payload"),
+                        NativeReadRange {
+                            offset: offset + compared as u64,
+                            max_bytes: (bytes.len() - compared) as u64,
+                        },
+                    )
+                    .map_err(|error| fail(StoreFailureSource::Native(error)))?;
+                if chunk.bytes.is_empty()
+                    || bytes[compared..compared + chunk.bytes.len()] != chunk.bytes
+                {
+                    return Err(fail(semantic(V::ReplayBytesDiffer)));
+                }
+                compared += chunk.bytes.len();
+            }
+            return Ok(self.accepted);
+        }
+        if offset != self.accepted {
+            return Err(fail(semantic(V::InvalidOffset {
+                expected: self.accepted,
+                received: offset,
+            })));
+        }
+        if self.chunks.len() as u64 >= limit(&self.call, "store.chunks") {
+            return Err(fail(semantic(V::BudgetExceeded)));
+        }
+        match self.stage.append(&relative("payload"), offset, bytes) {
+            Ok(count) => {
+                self.accepted += count;
+                self.chunks.insert(offset, count);
+                Ok(self.accepted)
+            }
+            Err(error) => {
+                self.poisoned = true;
+                Err(fail(StoreFailureSource::Native(error)))
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> ObjectPublication {
+        let fail = |source| {
+            report(
+                &*self.diagnostics,
+                source,
+                StoreDiagnosticScope::Publication,
+                Phase::Materialization,
+                Some(&self.operation_id),
+                Some(&self.marker.subject),
+                &self.call,
+            )
+        };
+        if self.poisoned {
+            return ObjectPublication::Rejected {
+                error: fail(semantic(V::UploadPoisoned)),
+            };
+        }
+        let expected_length = match self.marker.content.byte_length.0.parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => {
+                return ObjectPublication::Rejected {
+                    error: fail(semantic(V::InvalidDescriptor)),
+                };
+            }
+        };
+        if expected_length != self.accepted {
+            return ObjectPublication::Rejected {
+                error: fail(semantic(V::LengthMismatch {
+                    expected: expected_length,
+                    observed: self.accepted,
+                })),
+            };
+        }
+        let digest = match self.stage.digest_registered(&relative("payload")) {
+            Ok(v) => v,
+            Err(error) => {
+                return ObjectPublication::Rejected {
+                    error: fail(StoreFailureSource::Native(error)),
+                };
+            }
+        };
+        if digest_text(&digest) != self.marker.content.digest.0 {
+            return ObjectPublication::Rejected {
+                error: fail(semantic(V::DigestMismatch)),
+            };
+        }
+        if let Err(error) = self.stage.sync() {
+            return ObjectPublication::Rejected {
+                error: fail(StoreFailureSource::Native(error)),
+            };
+        }
+        let name = match subject_name(&self.marker.subject) {
+            Ok(v) => v,
+            Err(code) => {
+                return ObjectPublication::Rejected {
+                    error: fail(semantic(code)),
+                };
+            }
+        };
+        let remaining_read_bytes = self.stage.remaining_read_bytes();
+        match self.root.publish_directory(self.stage, relative(&name)) {
+            FsMutation::Applied { durability, .. } => ObjectPublication::Published {
+                object: PhysicalObject {
+                    marker: self.marker,
+                    marker_ref: self.marker_ref,
+                    durability,
+                    _guard: self.guard,
+                },
+            },
+            FsMutation::Rejected { error } if error.code == PlatformErrorCode::AlreadyExists => {
+                let mut verification_call = self.call;
+                for (key, value) in &mut verification_call.budget.limits {
+                    if key.as_str() == "store.read_bytes" {
+                        *value = remaining_read_bytes;
+                    }
+                }
+                let reader = open_object(
+                    &self.root,
+                    &self.diagnostics,
+                    self.marker.subject.clone(),
+                    self.marker.materialization_generation.clone(),
+                    self.marker_ref.clone(),
+                    verification_call,
+                    Some(self.operation_id.clone()),
+                );
+                match reader {
+                    Ok(_) => ObjectPublication::Existing {
+                        object: PhysicalObject {
+                            marker: self.marker,
+                            marker_ref: self.marker_ref,
+                            durability: NativeDurability::Unknown {
+                                profile_id: self.root.profile_id().as_bytes().to_vec(),
+                                phase: PlatformPhase::NameChanged,
+                            },
+                            _guard: self.guard,
+                        },
+                    },
+                    Err(error) => ObjectPublication::Rejected { error },
+                }
+            }
+            FsMutation::Rejected { error } => ObjectPublication::Rejected {
+                error: fail(StoreFailureSource::Native(error)),
+            },
+            _ => ObjectPublication::Unknown {
+                operation_id: self.operation_id,
+                marker_ref: self.marker_ref,
+            },
+        }
+    }
+}
+
+impl<E: StoreDiagnostics + 'static> ArtifactReader for ObjectReader<E> {
+    fn read(&mut self, range: ReadRange) -> PortFuture<'_, Result<ReadChunk, PortError>> {
+        Box::pin(async move {
+            self.file
+                .read_chunk(NativeReadRange {
+                    offset: range.offset,
+                    max_bytes: range.max_bytes,
+                })
+                .map(|chunk| ReadChunk {
+                    offset: chunk.offset,
+                    bytes: chunk.bytes,
+                    end: chunk.end,
+                })
+                .map_err(|error| {
+                    report(
+                        &*self.diagnostics,
+                        StoreFailureSource::Native(error),
+                        StoreDiagnosticScope::FixedBytes,
+                        if self.operation_id.is_some() {
+                            Phase::Materialization
+                        } else {
+                            Phase::Observation
+                        },
+                        self.operation_id.as_ref(),
+                        Some(&self.subject),
+                        &self.call,
+                    )
+                })
+        })
+    }
+    fn close(self: Box<Self>) -> PortFuture<'static, Result<(), PortError>> {
+        Box::pin(async move {
+            drop(self);
+            Ok(())
+        })
+    }
+}

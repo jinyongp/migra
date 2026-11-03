@@ -1,0 +1,368 @@
+//! Native physical-byte integration. Typechecked during implementation; run in
+//! the final group. The diagnostic spy does not attest public error publication.
+#![cfg(target_os = "linux")]
+use migra_app::{
+    foundation::{CallContext, PortError},
+    storage::{ArtifactReader, ReadRange},
+};
+use migra_contracts::{
+    self as wire, codec,
+    storage::{MaterializationMarker, MaterializationMarkerKind, ResourceSubject},
+};
+use migra_core::{Budget, ErrorCode, Phase, Retry, ScalarSemantics, StandardScalars};
+use migra_platform::{
+    NativeDurability, NativeOperationId, NativePath, PlatformContext, RootMode, RootOpen,
+    unix::{Directory, catalog::ManagedDirectory},
+};
+use migra_store::errors::ObjectValidationError;
+use migra_store::{diagnostics::*, objects::*};
+use std::{
+    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+};
+
+struct Diagnostics {
+    validation: Mutex<Vec<ObjectValidationError>>,
+}
+impl StoreDiagnostics for Diagnostics {
+    fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
+        let code = match request.source {
+            StoreFailureSource::Validation(violation) => {
+                self.validation.lock().unwrap().push(violation.clone());
+                match violation {
+                    ObjectValidationError::BudgetExceeded => ErrorCode::BudgetExceeded,
+                    ObjectValidationError::DigestMismatch
+                    | ObjectValidationError::SubjectMismatch
+                    | ObjectValidationError::MarkerMismatch
+                    | ObjectValidationError::GenerationMismatch { .. }
+                    | ObjectValidationError::LengthMismatch { .. }
+                    | ObjectValidationError::LengthOutsideDescriptor { .. }
+                    | ObjectValidationError::ReplayBytesDiffer => ErrorCode::IntegrityFailed,
+                    _ => ErrorCode::InvalidInput,
+                }
+            }
+            StoreFailureSource::Native(_) => ErrorCode::Unavailable,
+            StoreFailureSource::Catalog(_) => ErrorCode::Internal,
+        };
+        PortError {
+            code,
+            diagnostics: vec![],
+            retry: Retry::Never,
+            phase: request.phase,
+        }
+    }
+}
+struct Fixture {
+    path: PathBuf,
+    bytes: ObjectBytes<Diagnostics>,
+    profile: String,
+    diagnostics: Arc<Diagnostics>,
+}
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "migra-object-{}-{}",
+            std::process::id(),
+            migra_platform::unix::monotonic_ns()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        let setup = || PlatformContext {
+            operation_id: NativeOperationId(b"fixture".to_vec()),
+            deadline_monotonic_ns: None,
+            max_read_bytes: 8 * 1024 * 1024,
+            max_write_bytes: 8 * 1024 * 1024,
+            max_entries: 64,
+            max_processes: 0,
+        };
+        let directory = Directory::open(RootOpen {
+            path: NativePath::Unix {
+                bytes: path.as_os_str().as_bytes().to_vec(),
+            },
+            mode: RootMode::ExistingReadWrite,
+            ctx: setup(),
+        })
+        .unwrap_or_else(|_| panic!("open fixture"));
+        let root = ManagedDirectory::admit(directory, &setup())
+            .unwrap_or_else(|_| panic!("supported local native filesystem required"));
+        let profile = root.profile_id().into();
+        let diagnostics = Arc::new(Diagnostics {
+            validation: Mutex::new(vec![]),
+        });
+        Self {
+            path,
+            bytes: ObjectBytes::new(root, Arc::clone(&diagnostics)),
+            profile,
+            diagnostics,
+        }
+    }
+    fn marker(&self, payload: &[u8], generation: &str) -> MaterializationMarker {
+        let blob = wire::BlobRef {
+            digest: codec::sha256(payload),
+            byte_length: wire::UInt64Decimal(payload.len().to_string()),
+        };
+        MaterializationMarker {
+            kind: MaterializationMarkerKind::MaterializationMarker,
+            format_version: 1,
+            subject: ResourceSubject::Blob { blob: blob.clone() },
+            materialization_generation: wire::Revision(generation.into()),
+            content: blob,
+            fs_profile: wire::OpaqueId(self.profile.clone()),
+        }
+    }
+    fn payload_path(&self) -> PathBuf {
+        std::fs::read_dir(&self.path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|path| {
+                path.is_dir() && path.file_name().unwrap().as_bytes().starts_with(b"object-")
+            })
+            .unwrap()
+            .join("payload")
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+fn operation(id: &str) -> migra_core::OperationId {
+    StandardScalars.identity(id.into()).unwrap()
+}
+fn call() -> CallContext {
+    let limits = [
+        ("store.read_bytes", 8 * 1024 * 1024),
+        ("store.write_bytes", 8 * 1024 * 1024),
+        ("store.entries", 64),
+        ("store.chunks", 64),
+    ]
+    .into_iter()
+    .map(|(name, value)| (StandardScalars.name(name.into()).unwrap(), value))
+    .collect();
+    CallContext {
+        correlation_id: StandardScalars
+            .identity("fixture-invocation".into())
+            .unwrap(),
+        deadline: None,
+        budget: Budget { limits },
+    }
+}
+fn publish(fixture: &Fixture, payload: &[u8], generation: &str, id: &str) -> PhysicalObject {
+    let mut pending = fixture
+        .bytes
+        .begin(fixture.marker(payload, generation), operation(id), call())
+        .unwrap();
+    if !payload.is_empty() {
+        pending.append(0, payload).unwrap();
+    }
+    match pending.finish() {
+        ObjectPublication::Published { object } => object,
+        _ => panic!("physical publication"),
+    }
+}
+fn read(
+    reader: &mut ObjectReader<Diagnostics>,
+) -> Result<migra_app::storage::ReadChunk, PortError> {
+    let mut future = reader.read(ReadRange {
+        offset: 0,
+        max_bytes: 100,
+    });
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("native local fixture unexpectedly yielded"),
+    }
+}
+
+#[test]
+fn exact_chunks_replay_without_rewriting_and_guard_outlives_publication() {
+    let fixture = Fixture::new();
+    let marker = fixture.marker(b"abcd", "generation-1");
+    let mut pending = fixture
+        .bytes
+        .begin(marker.clone(), operation("original"), call())
+        .unwrap();
+    assert_eq!(pending.append(0, b"ab").unwrap(), 2);
+    assert_eq!(pending.append(0, b"ab").unwrap(), 2);
+    assert!(pending.append(0, b"a").is_err());
+    assert_eq!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(&ObjectValidationError::InvalidChunkRange)
+    );
+    assert!(pending.append(1, b"b").is_err());
+    assert_eq!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(&ObjectValidationError::InvalidChunkRange)
+    );
+    assert!(pending.append(0, b"zz").is_err());
+    assert_eq!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(&ObjectValidationError::ReplayBytesDiffer)
+    );
+    assert!(pending.append(3, b"d").is_err());
+    assert_eq!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(&ObjectValidationError::InvalidOffset {
+            expected: 2,
+            received: 3
+        })
+    );
+    assert_eq!(pending.append(2, b"cd").unwrap(), 4);
+    let ObjectPublication::Published { object } = pending.finish() else {
+        panic!("publish");
+    };
+    assert!(matches!(
+        object.durability,
+        NativeDurability::Confirmed { .. }
+    ));
+    assert!(
+        fixture
+            .bytes
+            .begin(marker.clone(), operation("concurrent"), call())
+            .is_err()
+    );
+    let mut reader = fixture
+        .bytes
+        .open(
+            marker.subject,
+            marker.materialization_generation,
+            object.marker_ref.clone(),
+            call(),
+        )
+        .unwrap();
+    assert_eq!(read(&mut reader).unwrap().bytes, b"abcd");
+}
+
+#[test]
+fn wrong_digest_never_publishes_a_final_object_name() {
+    let fixture = Fixture::new();
+    let mut pending = fixture
+        .bytes
+        .begin(
+            fixture.marker(b"abcd", "generation-1"),
+            operation("wrong-bytes"),
+            call(),
+        )
+        .unwrap();
+    pending.append(0, b"wxyz").unwrap();
+    assert!(matches!(
+        pending.finish(),
+        ObjectPublication::Rejected {
+            error: PortError {
+                code: ErrorCode::IntegrityFailed,
+                phase: Phase::Materialization,
+                ..
+            }
+        }
+    ));
+    assert!(!std::fs::read_dir(&fixture.path).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .as_bytes()
+            .starts_with(b"object-")
+    }));
+}
+
+#[test]
+fn stale_generation_cannot_adopt_or_replace_an_existing_object() {
+    let fixture = Fixture::new();
+    let original = publish(&fixture, b"abcd", "generation-1", "first");
+    let marker_ref = original.marker_ref.clone();
+    drop(original);
+    let marker = fixture.marker(b"abcd", "generation-2");
+    assert!(
+        fixture
+            .bytes
+            .open(
+                marker.subject.clone(),
+                marker.materialization_generation.clone(),
+                marker_ref,
+                call()
+            )
+            .is_err()
+    );
+    assert_eq!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(&ObjectValidationError::GenerationMismatch {
+            expected: wire::Revision("generation-2".into()),
+            observed: wire::Revision("generation-1".into())
+        })
+    );
+    let mut pending = fixture
+        .bytes
+        .begin(marker, operation("stale"), call())
+        .unwrap();
+    pending.append(0, b"abcd").unwrap();
+    assert!(matches!(
+        pending.finish(),
+        ObjectPublication::Rejected { .. }
+    ));
+    assert_eq!(std::fs::read(fixture.payload_path()).unwrap(), b"abcd");
+}
+
+#[test]
+fn changed_bytes_after_reader_admission_are_not_returned() {
+    let fixture = Fixture::new();
+    let object = publish(&fixture, b"abcd", "generation-1", "first");
+    let marker = fixture.marker(b"abcd", "generation-1");
+    let mut reader = fixture
+        .bytes
+        .open(
+            marker.subject,
+            marker.materialization_generation,
+            object.marker_ref,
+            call(),
+        )
+        .unwrap();
+    std::fs::write(fixture.payload_path(), b"evil").unwrap();
+    assert!(read(&mut reader).is_err());
+}
+
+#[test]
+fn empty_blob_still_validates_its_digest_marker_and_generation() {
+    let fixture = Fixture::new();
+    let object = publish(&fixture, b"", "empty-generation", "empty");
+    let marker = fixture.marker(b"", "empty-generation");
+    let mut reader = fixture
+        .bytes
+        .open(
+            marker.subject,
+            marker.materialization_generation,
+            object.marker_ref,
+            call(),
+        )
+        .unwrap();
+    let chunk = read(&mut reader).unwrap();
+    assert!(chunk.end && chunk.bytes.is_empty());
+}
+
+#[test]
+fn original_bytes_can_be_resynced_without_rerunning_the_producer() {
+    let fixture = Fixture::new();
+    let object = publish(&fixture, b"abcd", "generation-1", "original");
+    let marker_ref = object.marker_ref.clone();
+    drop(object);
+    let marker = fixture.marker(b"abcd", "generation-1");
+    let recovered = fixture
+        .bytes
+        .resync_existing(
+            marker.subject,
+            marker.materialization_generation,
+            marker_ref,
+            operation("original"),
+            call(),
+        )
+        .unwrap();
+    assert!(matches!(
+        recovered.durability,
+        NativeDurability::Confirmed { .. }
+    ));
+    assert_eq!(std::fs::read(fixture.payload_path()).unwrap(), b"abcd");
+}

@@ -43,7 +43,7 @@ pub struct SqliteView {
     access: Box<dyn AccessGuard>,
 }
 
-pub(crate) trait AccessGuard {
+pub(crate) trait AccessGuard: Send {
     fn recheck(&self, context: &CatalogContext) -> Result<(), CatalogError>;
 }
 

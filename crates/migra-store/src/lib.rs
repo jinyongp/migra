@@ -1,5 +1,11 @@
-//! Provider-facing declaration surface. This crate performs no I/O.
+//! Storage composition and providers. Native bytes do not become authoritative
+//! artifacts until their catalog/pin transaction is confirmed.
 #![forbid(unsafe_code)]
+
+pub mod diagnostics;
+pub mod errors;
+#[cfg(target_os = "linux")]
+pub mod objects;
 
 use migra_app::foundation::{CallContext, PortError, PortFuture};
 use migra_app::storage::{
