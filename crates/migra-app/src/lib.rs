@@ -1,4 +1,4 @@
-//! Application interfaces only. No use case, provider or orchestration is implemented.
+//! Application ports, provider capabilities and typed use-case boundaries.
 #![forbid(unsafe_code)]
 
 pub mod authoring;

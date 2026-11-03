@@ -1,19 +1,83 @@
-//! Runtime-neutral execution ports. These are declarations, not implementations.
+//! Runtime-neutral execution ports and process-local provider capabilities.
 use crate::{CallContext, PortError, PortFuture};
+use std::{any::Any, sync::Arc};
+#[cfg(test)]
+#[path = "execution/handles_tests.rs"]
+mod handles_tests;
 pub use migra_core::ExecutionSecretPurpose as SecretPurpose;
 pub use migra_core::*;
 
-/// Current authorization is an opaque process-local capability. It cannot be
-/// constructed from an actor name, artifact, request field or serialized token.
+/// Opaque provider claim. Only the original provider can recognize its instance
+/// brand and private payload type; an actor name, artifact or request field
+/// cannot satisfy those checks or replace current authorization revalidation.
 /// ```compile_fail
 /// let forged = migra_app::execution::AuthHandle { _private: () };
 /// ```
 pub struct AuthHandle {
     _private: (),
+    capability: ProviderCapability,
 }
-/// Host-authenticated identity, not a repository-supplied principal string.
+/// Opaque identity claim; authentication belongs to the recognizing provider,
+/// which must reject foreign brands and repository-supplied principal payloads.
 pub struct IdentityHandle {
     _private: (),
+    capability: ProviderCapability,
+}
+
+struct ProviderCapability {
+    issuer: Arc<()>,
+    payload: Box<dyn Any + Send + Sync>,
+}
+/// One process-local provider-instance brand. Providers keep this issuer and
+/// their payload types private. Constructing a different issuer or supplying a
+/// principal/DTO as payload cannot impersonate an existing provider instance.
+/// Issuance itself grants no authorization: revalidation must also check current
+/// policy, scope, action, expiry and revocation before protected operations.
+pub struct HandleIssuer {
+    brand: Arc<()>,
+}
+impl HandleIssuer {
+    pub fn create() -> Self {
+        Self {
+            brand: Arc::new(()),
+        }
+    }
+    pub fn issue_identity<T: Any + Send + Sync>(&self, authenticated: T) -> IdentityHandle {
+        IdentityHandle {
+            _private: (),
+            capability: ProviderCapability {
+                issuer: Arc::clone(&self.brand),
+                payload: Box::new(authenticated),
+            },
+        }
+    }
+    pub fn issue_authorization<T: Any + Send + Sync>(&self, authorized: T) -> AuthHandle {
+        AuthHandle {
+            _private: (),
+            capability: ProviderCapability {
+                issuer: Arc::clone(&self.brand),
+                payload: Box::new(authorized),
+            },
+        }
+    }
+    pub fn identity_payload<'a, T: Any + Send + Sync>(
+        &self,
+        handle: &'a IdentityHandle,
+    ) -> Option<&'a T> {
+        if !Arc::ptr_eq(&self.brand, &handle.capability.issuer) {
+            return None;
+        }
+        handle.capability.payload.downcast_ref()
+    }
+    pub fn authorization_payload<'a, T: Any + Send + Sync>(
+        &self,
+        handle: &'a AuthHandle,
+    ) -> Option<&'a T> {
+        if !Arc::ptr_eq(&self.brand, &handle.capability.issuer) {
+            return None;
+        }
+        handle.capability.payload.downcast_ref()
+    }
 }
 
 pub struct AuthorizationQuery<'a> {
