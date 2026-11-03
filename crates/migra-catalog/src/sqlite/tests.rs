@@ -34,9 +34,11 @@ impl Fixture {
             &view(),
             &profile(),
             "fixture-create-original",
+            &digest("fixture-create"),
         )
         .unwrap();
-        SqliteView::attach(connection, view(), profile(), true).unwrap()
+        write_meta(&connection, "ready", &true).unwrap();
+        SqliteView::attach(connection, view(), profile(), true, Box::new(FixtureGuard)).unwrap()
     }
 }
 impl Drop for Fixture {
@@ -44,6 +46,13 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
+struct FixtureGuard;
+impl AccessGuard for FixtureGuard {
+    fn recheck(&self, _: &CatalogContext) -> Result<(), CatalogError> {
+        Ok(())
+    }
+}
+
 fn view() -> CatalogViewKind {
     CatalogViewKind::Project {
         project_id: OpaqueId("fixture-project".into()),
@@ -138,7 +147,7 @@ fn intermediate_error_poisoning_rolls_back_every_earlier_write() {
     };
     assert_eq!(
         tx.put(conflicting).unwrap_err().code,
-        CatalogErrorCode::Conflict
+        CatalogErrorCode::Invalid
     );
     assert!(matches!(
         tx.commit(operation("failed-original"), digest("failed"), None),
@@ -261,7 +270,8 @@ fn readonly_engine_reads_live_wal_and_cannot_begin_writes() {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .unwrap();
-    let mut reader = SqliteView::attach(connection, view(), profile(), false).unwrap();
+    let mut reader =
+        SqliteView::attach(connection, view(), profile(), false, Box::new(FixtureGuard)).unwrap();
     let snapshot = reader
         .read(CatalogReadRequest {
             keys: vec![key("wal-row")],

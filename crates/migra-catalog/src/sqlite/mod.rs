@@ -2,6 +2,8 @@
 //! Filesystem scope, publication and WAL sidecar admission belong to that opener;
 //! constructing an engine is not evidence of native filesystem conformance.
 
+#[cfg(target_os = "linux")]
+pub mod native;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -38,6 +40,11 @@ pub struct SqliteView {
     incarnation: String,
     writable: bool,
     healthy: Cell<bool>,
+    access: Box<dyn AccessGuard>,
+}
+
+pub(crate) trait AccessGuard {
+    fn recheck(&self, context: &CatalogContext) -> Result<(), CatalogError>;
 }
 
 fn failure(code: CatalogErrorCode, phase: CatalogPhase, message: &'static str) -> CatalogError {
@@ -290,6 +297,7 @@ impl SqliteView {
         view: CatalogViewKind,
         profile: CatalogProfile,
         writable: bool,
+        access: Box<dyn AccessGuard>,
     ) -> Result<Self, CatalogError> {
         configure(&connection, &profile)?;
         let application: i64 = connection
@@ -301,7 +309,7 @@ impl SqliteView {
         let wal: String = connection
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
-        if application != APPLICATION_ID || format != FORMAT || wal != "wal" {
+        if application != APPLICATION_ID || format != FORMAT {
             return Err(failure(
                 CatalogErrorCode::UnsupportedProfile,
                 CatalogPhase::Recovery,
@@ -337,6 +345,20 @@ impl SqliteView {
             ));
         }
         generation(&connection, &incarnation)?;
+        if !meta::<bool>(&connection, "ready")? {
+            return Err(failure(
+                CatalogErrorCode::StorageUnavailable,
+                CatalogPhase::Recovery,
+                "The original catalog creation requires reconciliation.",
+            ));
+        }
+        if wal != "wal" {
+            return Err(failure(
+                CatalogErrorCode::UnsupportedProfile,
+                CatalogPhase::Recovery,
+                "The existing catalog is outside its required WAL profile.",
+            ));
+        }
         Ok(Self {
             connection,
             view,
@@ -344,6 +366,7 @@ impl SqliteView {
             incarnation,
             writable,
             healthy: Cell::new(true),
+            access,
         })
     }
 
@@ -352,6 +375,7 @@ impl SqliteView {
         view: &CatalogViewKind,
         profile: &CatalogProfile,
         create_id: &str,
+        creation_digest: &Digest,
     ) -> Result<(), CatalogError> {
         configure(connection, profile)?;
         if profile.writer_schema.is_none() || create_id.is_empty() {
@@ -392,6 +416,9 @@ impl SqliteView {
         write_meta(&tx, "profile", profile)?;
         write_meta(&tx, "incarnation", &identity.0[7..])?;
         write_meta(&tx, "generation", &0u64)?;
+        write_meta(&tx, "creation_id", create_id)?;
+        write_meta(&tx, "creation_digest", creation_digest)?;
+        write_meta(&tx, "ready", &false)?;
         tx.commit()
             .map_err(|e| sql_error(e, CatalogPhase::CommitRequested))?;
         let wal: String = connection
@@ -407,13 +434,32 @@ impl SqliteView {
         Ok(())
     }
 
-    fn usable(&self) -> Result<(), CatalogError> {
+    fn usable(&self, ctx: &CatalogContext) -> Result<(), CatalogError> {
         if !self.healthy.get() || !self.connection.is_autocommit() {
             return Err(failure(
                 CatalogErrorCode::StorageUnavailable,
                 CatalogPhase::Recovery,
                 "The catalog requires reopening and original-operation reconciliation.",
             ));
+        }
+        self.access.recheck(ctx)?;
+        #[cfg(unix)]
+        {
+            let mut moved = 0;
+            self.connection
+                .file_control(
+                    rusqlite::DEFAULT_NAME,
+                    rusqlite::FileControl::HasMoved(&mut moved),
+                )
+                .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+            if moved != 0 {
+                self.healthy.set(false);
+                return Err(failure(
+                    CatalogErrorCode::IdentityChanged,
+                    CatalogPhase::Recovery,
+                    "The catalog file identity changed.",
+                ));
+            }
         }
         Ok(())
     }
@@ -434,7 +480,7 @@ impl CatalogView for SqliteView {
     type Transaction<'view> = SqliteTransaction<'view>;
 
     fn read(&self, request: CatalogReadRequest) -> Result<CatalogSnapshot, CatalogError> {
-        self.usable()?;
+        self.usable(&request.ctx)?;
         let budget = Budget::new(&request.ctx)?;
         if request.keys.len() as u64 > budget.rows.get() {
             return Err(failure(
@@ -466,6 +512,7 @@ impl CatalogView for SqliteView {
             .collect();
         tx.rollback()
             .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+        self.usable(&request.ctx)?;
         Ok(CatalogSnapshot {
             generation: current,
             records,
@@ -474,7 +521,7 @@ impl CatalogView for SqliteView {
     }
 
     fn scan(&self, request: CatalogScanRequest) -> Result<CatalogSnapshot, CatalogError> {
-        self.usable()?;
+        self.usable(&request.ctx)?;
         let budget = Budget::new(&request.ctx)?;
         if request.limit == 0 {
             return Err(failure(
@@ -558,6 +605,7 @@ impl CatalogView for SqliteView {
         };
         tx.rollback()
             .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+        self.usable(&request.ctx)?;
         Ok(CatalogSnapshot {
             generation: current,
             records,
@@ -570,7 +618,7 @@ impl CatalogView for SqliteView {
         expected_generation: Option<Revision>,
         ctx: CatalogContext,
     ) -> Result<Self::Transaction<'_>, CatalogError> {
-        self.usable()?;
+        self.usable(&ctx)?;
         if !self.writable {
             return Err(failure(
                 CatalogErrorCode::Inaccessible,
@@ -586,16 +634,18 @@ impl CatalogView for SqliteView {
         operation_id: OperationId,
         ctx: CatalogContext,
     ) -> Result<CatalogOperationObservation, CatalogError> {
-        self.usable()?;
+        self.usable(&ctx)?;
         let budget = Budget::new(&ctx)?;
-        match rows::get(
+        let record = rows::get(
             &self.connection,
             &CatalogKey::Operation {
                 id: OpaqueId(operation_id.as_str().into()),
             },
             &self.view,
             &budget,
-        )? {
+        )?;
+        self.usable(&ctx)?;
+        match record {
             None => Ok(CatalogOperationObservation::NotRecorded {}),
             Some(CatalogRecord {
                 body: CatalogBody::Operation { value },

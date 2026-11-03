@@ -7,6 +7,7 @@ pub struct SqliteTransaction<'view> {
     view: &'view CatalogViewKind,
     incarnation: &'view str,
     healthy: &'view Cell<bool>,
+    access: &'view dyn AccessGuard,
     ctx: CatalogContext,
     budget: Budget,
     base_generation: Revision,
@@ -47,6 +48,7 @@ pub(super) fn begin(
         view: &view.view,
         incarnation: &view.incarnation,
         healthy: &view.healthy,
+        access: &*view.access,
         ctx,
         budget,
         base_generation,
@@ -78,7 +80,7 @@ impl SqliteTransaction<'_> {
                     return Ok(());
                 }
                 return Err(failure(
-                    CatalogErrorCode::Conflict,
+                    CatalogErrorCode::Invalid,
                     CatalogPhase::TransactionOpen,
                     "The transaction contains conflicting mutations of one key.",
                 ));
@@ -331,11 +333,13 @@ impl CatalogTransaction for SqliteTransaction<'_> {
                     );
                 }
                 return match self.tx.rollback() {
-                    Ok(()) => CatalogCommitOutcome::Unchanged {
-                        revision: commit.generation.clone(),
-                        value: commit,
-                    },
-                    Err(_) => {
+                    Ok(()) if self.access.recheck(&self.ctx).is_ok() => {
+                        CatalogCommitOutcome::Unchanged {
+                            revision: commit.generation.clone(),
+                            value: commit,
+                        }
+                    }
+                    _ => {
                         self.healthy.set(false);
                         CatalogCommitOutcome::Unknown {
                             operation_id: operation.clone(),
@@ -358,6 +362,9 @@ impl CatalogTransaction for SqliteTransaction<'_> {
             Ok(None) => {}
         }
         if let Some(error) = self.poisoned.clone() {
+            return self.reject(error, operation);
+        }
+        if let Err(error) = self.access.recheck(&self.ctx) {
             return self.reject(error, operation);
         }
         let next = Revision(format!(
@@ -386,7 +393,15 @@ impl CatalogTransaction for SqliteTransaction<'_> {
         {
             return self.reject(error, operation);
         }
-        match self.tx.commit() {
+        let committed = self.tx.commit();
+        if committed.is_ok() && self.access.recheck(&self.ctx).is_err() {
+            self.healthy.set(false);
+            return CatalogCommitOutcome::Unknown {
+                operation_id: operation.clone(),
+                reconcile_key: operation.0,
+            };
+        }
+        match committed {
             Ok(()) if unchanged => CatalogCommitOutcome::Unchanged {
                 value: commit,
                 revision: next,

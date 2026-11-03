@@ -1,0 +1,472 @@
+//! Linux native catalog composition. Only host-registered opened roots resolve
+//! locators. Repository-controlled strings never create new root authority.
+use super::*;
+#[cfg(test)]
+mod tests;
+use migra_platform::{
+    FsMutation, NativeDurability, NativeOperationId, PlatformContext, PlatformError,
+    PlatformErrorCode,
+    unix::{
+        self,
+        catalog::{CatalogDirectory, CatalogFile},
+    },
+};
+
+pub struct SqliteCatalog {
+    roots: BTreeMap<OpaqueId, CatalogDirectory>,
+}
+
+fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError> {
+    Budget::new(ctx)?;
+    let remaining = ctx
+        .deadline
+        .as_ref()
+        .map(|deadline| deadline.0.saturating_duration_since(Instant::now()));
+    let deadline_monotonic_ns = remaining.map(|d| {
+        unix::monotonic_ns().saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+    });
+    Ok(PlatformContext {
+        operation_id: NativeOperationId(ctx.operation_id.as_str().as_bytes().to_vec()),
+        deadline_monotonic_ns,
+        max_read_bytes: ctx.budget.limits["catalog.bytes"],
+        max_write_bytes: ctx.budget.limits["catalog.bytes"],
+        max_entries: ctx.budget.limits["catalog.operations"],
+        max_processes: 0,
+    })
+}
+
+fn platform_error(error: PlatformError) -> CatalogError {
+    use PlatformErrorCode as P;
+    let code = match error.code {
+        P::InvalidPath => CatalogErrorCode::Invalid,
+        P::Missing => CatalogErrorCode::Missing,
+        P::PermissionDenied => CatalogErrorCode::Inaccessible,
+        P::AlreadyExists => CatalogErrorCode::Conflict,
+        P::IdentityChanged => CatalogErrorCode::IdentityChanged,
+        P::Unsupported => CatalogErrorCode::UnsupportedProfile,
+        P::Busy => CatalogErrorCode::Busy,
+        P::Deadline | P::BudgetExceeded => CatalogErrorCode::BudgetExceeded,
+        P::Corrupt => CatalogErrorCode::Corrupt,
+        P::Io => CatalogErrorCode::StorageUnavailable,
+        P::Internal => CatalogErrorCode::Internal,
+    };
+    failure(
+        code,
+        CatalogPhase::Recovery,
+        "The registered native catalog root could not satisfy this operation.",
+    )
+}
+
+struct NativeGuard(CatalogFile);
+impl AccessGuard for NativeGuard {
+    fn recheck(&self, ctx: &CatalogContext) -> Result<(), CatalogError> {
+        self.0
+            .recheck(&native_context(ctx)?)
+            .map_err(platform_error)
+    }
+}
+
+fn connect(
+    file: &CatalogFile,
+    read_only: bool,
+    ctx: &CatalogContext,
+) -> Result<Connection, CatalogError> {
+    let native = native_context(ctx)?;
+    file.recheck(&native).map_err(platform_error)?;
+    let mut flags = rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | rusqlite::OpenFlags::SQLITE_OPEN_PRIVATE_CACHE
+        | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
+        | rusqlite::OpenFlags::SQLITE_OPEN_EXRESCODE;
+    flags |= if read_only {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    // Never use CREATE, URI, immutable=1 or OPEN_EXCLUSIVE here.
+    let connection = Connection::open_with_flags(file.sqlite_path(), flags)
+        .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+    if connection
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?
+        != read_only
+    {
+        return Err(failure(
+            CatalogErrorCode::Inaccessible,
+            CatalogPhase::BeforeTransaction,
+            "The SQLite connection access mode does not match the requested mode.",
+        ));
+    }
+    file.recheck(&native).map_err(platform_error)?;
+    let mut moved = 0;
+    connection
+        .file_control(
+            rusqlite::DEFAULT_NAME,
+            rusqlite::FileControl::HasMoved(&mut moved),
+        )
+        .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+    if moved != 0 {
+        return Err(failure(
+            CatalogErrorCode::IdentityChanged,
+            CatalogPhase::Recovery,
+            "The native catalog identity changed during opening.",
+        ));
+    }
+    Ok(connection)
+}
+
+impl SqliteCatalog {
+    pub fn new(
+        roots: impl IntoIterator<Item = (OpaqueId, CatalogDirectory)>,
+    ) -> Result<Self, CatalogError> {
+        let mut registered = BTreeMap::new();
+        for (id, root) in roots {
+            if id.0.is_empty()
+                || id.0.chars().any(char::is_control)
+                || registered.insert(id, root).is_some()
+            {
+                return Err(failure(
+                    CatalogErrorCode::Invalid,
+                    CatalogPhase::BeforeTransaction,
+                    "Native catalog locators must be unique valid host identities.",
+                ));
+            }
+        }
+        Ok(Self { roots: registered })
+    }
+
+    fn root(&self, request: &CatalogOpenRequest) -> Result<&CatalogDirectory, CatalogError> {
+        let root = self
+            .roots
+            .get(&request.location.root_locator)
+            .ok_or_else(|| {
+                failure(
+                    CatalogErrorCode::Inaccessible,
+                    CatalogPhase::BeforeTransaction,
+                    "The native catalog root is not registered with this host.",
+                )
+            })?;
+        if request.profile.fs_profile.0 != root.profile_id() {
+            return Err(failure(
+                CatalogErrorCode::UnsupportedProfile,
+                CatalogPhase::BeforeTransaction,
+                "The requested filesystem profile does not match the opened native root.",
+            ));
+        }
+        Ok(root)
+    }
+
+    fn open(
+        &self,
+        request: CatalogOpenRequest,
+        read_only: bool,
+    ) -> Result<SqliteView, CatalogError> {
+        let native = native_context(&request.ctx)?;
+        let file = self
+            .root(&request)?
+            .open_existing(&request.location.relative_name, read_only, &native)
+            .map_err(platform_error)?;
+        let connection = connect(&file, read_only, &request.ctx)?;
+        let result = SqliteView::attach(
+            connection,
+            request.view,
+            request.profile,
+            !read_only,
+            Box::new(NativeGuard(file)),
+        )?;
+        result.usable(&request.ctx)?;
+        Ok(result)
+    }
+
+    fn finish_creation(
+        &self,
+        file: CatalogFile,
+        request: CatalogOpenRequest,
+        meaning: Digest,
+    ) -> CatalogCommitOutcome<SqliteView> {
+        let operation = OpaqueId(request.ctx.operation_id.as_str().into());
+        let unknown = || CatalogCommitOutcome::Unknown {
+            operation_id: operation.clone(),
+            reconcile_key: operation.0.clone(),
+        };
+        let result = (|| {
+            let mut connection = connect(&file, false, &request.ctx)?;
+            configure(&connection, &request.profile)?;
+            let creation: String = meta(&connection, "creation_id")?;
+            let original_digest: Digest = meta(&connection, "creation_digest")?;
+            let original_view: CatalogViewKind = meta(&connection, "view")?;
+            let original_profile: CatalogProfile = meta(&connection, "profile")?;
+            if creation != operation.0
+                || meaning != original_digest
+                || original_view != request.view
+                || original_profile != request.profile
+            {
+                return Ok(CatalogCommitOutcome::Rejected {
+                    error: failure(
+                        CatalogErrorCode::Conflict,
+                        CatalogPhase::BeforeTransaction,
+                        "This catalog was created by a different original request or meaning.",
+                    ),
+                });
+            }
+            let ready: bool = meta(&connection, "ready")?;
+            let mut created_now = false;
+            if !ready {
+                let application: i64 = connection
+                    .query_row("PRAGMA application_id", [], |r| r.get(0))
+                    .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+                let format: i64 = connection
+                    .query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+                if application != APPLICATION_ID || format != FORMAT {
+                    return Err(failure(
+                        CatalogErrorCode::Corrupt,
+                        CatalogPhase::Recovery,
+                        "The original catalog creation stage has an incompatible format.",
+                    ));
+                }
+                let wal: String = connection
+                    .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+                    .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+                if wal != "wal" {
+                    return Err(failure(
+                        CatalogErrorCode::UnsupportedProfile,
+                        CatalogPhase::Recovery,
+                        "The original catalog could not enter the required WAL mode.",
+                    ));
+                }
+                let budget = Budget::new(&request.ctx)?;
+                let tx = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+                let incarnation: String = meta(&tx, "incarnation")?;
+                let key = CatalogKey::Operation {
+                    id: operation.clone(),
+                };
+                if !meta::<bool>(&tx, "ready")? {
+                    created_now = true;
+                    let counter: u64 = meta(&tx, "generation")?;
+                    if counter != 0 || rows::get(&tx, &key, &request.view, &budget)?.is_some() {
+                        return Err(failure(
+                            CatalogErrorCode::Corrupt,
+                            CatalogPhase::Recovery,
+                            "The unfinished catalog creation has unexpected committed state.",
+                        ));
+                    }
+                    let generation = Revision(format!("catalog:{incarnation}:1"));
+                    let commit = CatalogCommit {
+                        generation: generation.clone(),
+                        changed: vec![],
+                        result_ref: None,
+                    };
+                    rows::set(
+                        &tx,
+                        &CatalogRecord {
+                            key,
+                            revision: Revision(format!("{}:journal", generation.0)),
+                            body: CatalogBody::Operation {
+                                value: CatalogOperationObservation::Committed {
+                                    commit,
+                                    payload_digest: meaning.clone(),
+                                },
+                            },
+                        },
+                        &request.view,
+                        &budget,
+                    )?;
+                    write_meta(&tx, "generation", &1u64)?;
+                    write_meta(&tx, "ready", &true)?;
+                }
+                budget.live()?;
+                tx.commit()
+                    .map_err(|e| sql_error(e, CatalogPhase::CommitRequested))?;
+            }
+            file.sync_namespace(&native_context(&request.ctx)?)
+                .map_err(platform_error)?;
+            let view = SqliteView::attach(
+                connection,
+                request.view,
+                request.profile,
+                true,
+                Box::new(NativeGuard(file)),
+            )?;
+            let record = view.lookup_operation(request.ctx.operation_id.clone(), request.ctx)?;
+            let CatalogOperationObservation::Committed {
+                commit,
+                payload_digest,
+            } = record
+            else {
+                return Err(failure(
+                    CatalogErrorCode::Corrupt,
+                    CatalogPhase::Recovery,
+                    "The catalog creation journal is unavailable.",
+                ));
+            };
+            if payload_digest != meaning {
+                return Err(failure(
+                    CatalogErrorCode::Conflict,
+                    CatalogPhase::Recovery,
+                    "The original catalog creation meaning changed.",
+                ));
+            }
+            Ok(if created_now {
+                CatalogCommitOutcome::Committed {
+                    value: view,
+                    revision: commit.generation,
+                }
+            } else {
+                CatalogCommitOutcome::Unchanged {
+                    value: view,
+                    revision: commit.generation,
+                }
+            })
+        })();
+        match result {
+            Ok(value) => value,
+            Err(_) => unknown(),
+        }
+    }
+}
+
+impl CatalogOpen for SqliteCatalog {
+    type View = SqliteView;
+    fn open_existing_read_only(
+        &self,
+        request: CatalogOpenRequest,
+    ) -> Result<Self::View, CatalogError> {
+        self.open(request, true)
+    }
+    fn open_existing_read_write(
+        &self,
+        request: CatalogOpenRequest,
+    ) -> Result<Self::View, CatalogError> {
+        self.open(request, false)
+    }
+
+    fn create_new(&self, request: CatalogCreateRequest) -> CatalogCommitOutcome<Self::View> {
+        let CatalogCreateRequest {
+            open,
+            operation_id,
+            expected: _,
+        } = request;
+        let operation = OpaqueId(open.ctx.operation_id.as_str().into());
+        let unknown = || CatalogCommitOutcome::Unknown {
+            operation_id: operation.clone(),
+            reconcile_key: operation.0.clone(),
+        };
+        if operation_id != open.ctx.operation_id {
+            return CatalogCommitOutcome::Rejected {
+                error: failure(
+                    CatalogErrorCode::Invalid,
+                    CatalogPhase::BeforeTransaction,
+                    "Catalog creation must retain its original operation identity.",
+                ),
+            };
+        }
+        let native = match native_context(&open.ctx) {
+            Ok(v) => v,
+            Err(error) => return CatalogCommitOutcome::Rejected { error },
+        };
+        let root = match self.root(&open) {
+            Ok(v) => v,
+            Err(error) => return CatalogCommitOutcome::Rejected { error },
+        };
+        let meaning = match encode(&(&open.location, &open.view, &open.profile)).and_then(|bytes| {
+            codec::domain_digest("migra/catalog-create/v1", &bytes).map_err(|_| {
+                failure(
+                    CatalogErrorCode::Invalid,
+                    CatalogPhase::BeforeTransaction,
+                    "The catalog creation meaning is invalid.",
+                )
+            })
+        }) {
+            Ok(v) => v,
+            Err(error) => return CatalogCommitOutcome::Rejected { error },
+        };
+        match root.open_existing(&open.location.relative_name, false, &native) {
+            Ok(file) => return self.finish_creation(file, open, meaning),
+            Err(error) if error.code == PlatformErrorCode::Missing => {}
+            Err(error) if error.code == PlatformErrorCode::Busy => return unknown(),
+            Err(error) => {
+                return CatalogCommitOutcome::Rejected {
+                    error: platform_error(error),
+                };
+            }
+        }
+        let stage = match root.stage(&native) {
+            Ok(v) => v,
+            Err(error)
+                if error.may_have_mutated
+                    || matches!(
+                        error.code,
+                        PlatformErrorCode::Busy | PlatformErrorCode::AlreadyExists
+                    ) =>
+            {
+                return unknown();
+            }
+            Err(error) => {
+                return CatalogCommitOutcome::Rejected {
+                    error: platform_error(error),
+                };
+            }
+        };
+        let staged = (|| {
+            let mut connection = Connection::open_with_flags(
+                stage.sqlite_path(),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
+                    | rusqlite::OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
+            )
+            .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+            SqliteView::initialize(
+                &mut connection,
+                &open.view,
+                &open.profile,
+                &operation.0,
+                &meaning,
+            )?;
+            // Only the closed main file is published. The stage's WAL and SHM
+            // must be checkpointed and removed first; no cross-name WAL move.
+            let mut persistent_wal = 0;
+            connection
+                .file_control(
+                    rusqlite::DEFAULT_NAME,
+                    rusqlite::FileControl::PersistWal(&mut persistent_wal),
+                )
+                .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+            let mode: String = connection
+                .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+                .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+            if mode != "delete" {
+                return Err(failure(
+                    CatalogErrorCode::UnsupportedProfile,
+                    CatalogPhase::Recovery,
+                    "The catalog creation stage could not be settled.",
+                ));
+            }
+            connection
+                .close()
+                .map_err(|(_, e)| sql_error(e, CatalogPhase::Recovery))?;
+            Ok(())
+        })();
+        if let Err(error) = staged {
+            return CatalogCommitOutcome::Rejected { error };
+        }
+        match stage.publish(&open.location.relative_name, &native) {
+            FsMutation::Applied {
+                value,
+                durability: NativeDurability::Confirmed { .. },
+            } => self.finish_creation(value, open, meaning),
+            FsMutation::Rejected { error } if error.code == PlatformErrorCode::AlreadyExists => {
+                match root.open_existing(&open.location.relative_name, false, &native) {
+                    Ok(file) => self.finish_creation(file, open, meaning),
+                    Err(_) => unknown(),
+                }
+            }
+            FsMutation::Rejected { error } => CatalogCommitOutcome::Rejected {
+                error: platform_error(error),
+            },
+            _ => unknown(),
+        }
+    }
+}

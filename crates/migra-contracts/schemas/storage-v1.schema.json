@@ -1031,6 +1031,7 @@
         "unsupported_profile",
         "inaccessible",
         "conflict",
+        "identity_changed",
         "busy",
         "budget_exceeded",
         "corrupt",

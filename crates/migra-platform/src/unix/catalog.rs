@@ -1,0 +1,553 @@
+//! Private Linux catalog admission and no-replace creation. The standard SQLite
+//! VFS still owns its SQL locks. This guard protects cooperating namespace
+//! writers; same-UID hostile code is not an OS security boundary.
+use super::*;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub struct CatalogDirectory {
+    root: Arc<Directory>,
+    profile: &'static str,
+}
+
+pub struct CatalogFile {
+    root: Arc<Directory>,
+    _guard: File,
+    key: NativeObjectKey,
+    name: OsString,
+    path: PathBuf,
+    profile: &'static str,
+}
+
+pub struct CatalogStage {
+    root: Arc<Directory>,
+    guard: File,
+    main: File,
+    name: OsString,
+    path: PathBuf,
+    profile: &'static str,
+    operation_id: NativeOperationId,
+    max_bytes: u64,
+}
+
+fn private(file: &File, directory: bool, ctx: &PlatformContext) -> Result<(), PlatformError> {
+    let meta = file
+        .metadata()
+        .map_err(|e| io_error(ctx, e, PlatformPhase::Opened, false))?;
+    if meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+        || (directory && !meta.is_dir())
+        || (!directory && (!meta.is_file() || meta.nlink() != 1))
+    {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn same(left: &File, right: &File, ctx: &PlatformContext) -> Result<bool, PlatformError> {
+    let a = left
+        .metadata()
+        .map_err(|e| io_error(ctx, e, PlatformPhase::Opened, false))?;
+    let b = right
+        .metadata()
+        .map_err(|e| io_error(ctx, e, PlatformPhase::Opened, false))?;
+    Ok(a.dev() == b.dev() && a.ino() == b.ino() && a.created().ok() == b.created().ok())
+}
+
+fn regular(root: &Directory, name: &OsStr, ctx: &PlatformContext) -> Result<File, PlatformError> {
+    live(ctx, PlatformPhase::BeforeOpen)?;
+    let fd = fs::openat(
+        &root.fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))?;
+    let file: File = fd.into();
+    private(&file, false, ctx)?;
+    Ok(file)
+}
+
+fn regular_key(
+    root: &Directory,
+    name: &OsStr,
+    ctx: &PlatformContext,
+) -> Result<NativeObjectKey, PlatformError> {
+    live(ctx, PlatformPhase::Opened)?;
+    let requested = fs::StatxFlags::TYPE
+        | fs::StatxFlags::MODE
+        | fs::StatxFlags::NLINK
+        | fs::StatxFlags::UID
+        | fs::StatxFlags::INO
+        | fs::StatxFlags::BTIME;
+    let stat = fs::statx(&root.fd, name, fs::AtFlags::SYMLINK_NOFOLLOW, requested)
+        .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+    if stat.stx_mask & requested.bits() != requested.bits() {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::Unsupported,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    if stat.stx_mode & 0o170000 != 0o100000
+        || stat.stx_nlink != 1
+        || stat.stx_uid != rustix::process::geteuid().as_raw()
+        || stat.stx_mode & 0o077 != 0
+    {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    let birthtime_ns = u64::try_from(stat.stx_btime.tv_sec)
+        .ok()
+        .and_then(|sec| sec.checked_mul(1_000_000_000))
+        .and_then(|ns| ns.checked_add(stat.stx_btime.tv_nsec.into()))
+        .ok_or_else(|| {
+            error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            )
+        })?;
+    Ok(NativeObjectKey::Posix {
+        device: fs::makedev(stat.stx_dev_major, stat.stx_dev_minor),
+        inode: stat.stx_ino,
+        birthtime_ns: Some(birthtime_ns),
+    })
+}
+
+fn guard(
+    root: &Directory,
+    create: bool,
+    exclusive: bool,
+    ctx: &PlatformContext,
+) -> Result<File, PlatformError> {
+    if create && (!root.writable || ctx.max_write_bytes == 0) {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::BeforeOpen,
+            false,
+        ));
+    }
+    if create {
+        match fs::openat(
+            &root.fd,
+            ".migra-catalog.guard",
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) {
+            Ok(fd) => {
+                fs::fsync(&fd)
+                    .and_then(|_| fs::fsync(&root.fd))
+                    .map_err(|e| native_error(ctx, e, PlatformPhase::Staged, true))?;
+            }
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(native_error(ctx, e, PlatformPhase::BeforeOpen, false)),
+        }
+    }
+    let file = regular(root, OsStr::new(".migra-catalog.guard"), ctx)?;
+    let lock = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    lock.map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => {
+            error(ctx, PlatformErrorCode::Busy, PlatformPhase::Opened, false)
+        }
+        std::fs::TryLockError::Error(e) => io_error(ctx, e, PlatformPhase::Opened, false),
+    })?;
+    if !same(
+        &file,
+        &regular(root, OsStr::new(".migra-catalog.guard"), ctx)?,
+        ctx,
+    )? {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::IdentityChanged,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    Ok(file)
+}
+
+fn name(raw: &str, ctx: &PlatformContext) -> Result<OsString, PlatformError> {
+    if raw.is_empty()
+        || raw == "."
+        || raw == ".."
+        || raw.bytes().any(|b| [0, b'/', b'\\', b':'].contains(&b))
+        || raw.starts_with(".migra-")
+    {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::InvalidPath,
+            PlatformPhase::BeforeOpen,
+            false,
+        ));
+    }
+    Ok(OsString::from(raw))
+}
+
+fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<(), PlatformError> {
+    let reopened = Directory::open(RootOpen {
+        path: NativePath::Unix {
+            bytes: root.path.as_os_str().as_bytes().to_vec(),
+        },
+        mode: RootMode::ExistingReadOnly,
+        ctx: PlatformContext {
+            operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+            deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+            max_read_bytes: ctx.max_read_bytes,
+            max_write_bytes: ctx.max_write_bytes,
+            max_entries: ctx.max_entries,
+            max_processes: ctx.max_processes,
+        },
+    })?;
+    let old =
+        fs::fstat(&root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+    let new =
+        fs::fstat(&reopened.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+    if old.st_dev != new.st_dev || old.st_ino != new.st_ino {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::IdentityChanged,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    Ok(())
+}
+
+impl CatalogDirectory {
+    pub fn admit(root: Directory, ctx: &PlatformContext) -> Result<Self, PlatformError> {
+        live(ctx, PlatformPhase::Opened)?;
+        let directory: File = rustix::io::dup(&root.fd)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?
+            .into();
+        private(&directory, true, ctx)?;
+        root_current(&root, ctx)?;
+        let stat = fs::fstatfs(&root.fd)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+        let profile = match stat.f_type as u64 {
+            // EXT2/EXT3/EXT4 share this magic; do not claim an exact driver.
+            0xef53 => "linux.ext.local-v1",
+            0x9123683e => "linux.btrfs.local-v1",
+            0x58465342 => "linux.xfs.local-v1",
+            _ => {
+                return Err(error(
+                    ctx,
+                    PlatformErrorCode::Unsupported,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+        };
+        // FS_CASEFOLD_FL is retained by rustix even though its IFlags type has
+        // no named constant. This profile requires exact, case-sensitive names.
+        let flags = fs::ioctl_getflags(&root.fd)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+        if flags.bits() & 0x4000_0000 != 0 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        // The profile requires the actual primitive to be available on this
+        // opened filesystem; an OS name alone does not establish that fact.
+        fs::fsync(&root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+        Ok(Self {
+            root: Arc::new(root),
+            profile,
+        })
+    }
+
+    pub fn profile_id(&self) -> &str {
+        self.profile
+    }
+
+    pub fn open_existing(
+        &self,
+        relative_name: &str,
+        read_only: bool,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogFile, PlatformError> {
+        let name = name(relative_name, ctx)?;
+        if !read_only && !self.root.writable {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        if ctx.max_entries < 4 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        root_current(&self.root, ctx)?;
+        let guard = guard(&self.root, false, false, ctx)?;
+        let key = regular_key(&self.root, &name, ctx)?;
+        if read_only {
+            // SQLite READONLY is allowed to create sidecars. Admit only an
+            // existing persistent WAL/SHM set. Our writer always uses PersistWal.
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = OsString::from(format!("{relative_name}{suffix}"));
+                regular_key(&self.root, &sidecar, ctx).map_err(|e| {
+                    if e.code == PlatformErrorCode::Missing {
+                        error(
+                            ctx,
+                            PlatformErrorCode::Unsupported,
+                            PlatformPhase::BeforeOpen,
+                            false,
+                        )
+                    } else {
+                        e
+                    }
+                })?;
+            }
+        } else {
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let sidecar = OsString::from(format!("{relative_name}{suffix}"));
+                match regular_key(&self.root, &sidecar, ctx) {
+                    Ok(_) => {}
+                    Err(e) if e.code == PlatformErrorCode::Missing => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        let file = CatalogFile {
+            root: Arc::clone(&self.root),
+            _guard: guard,
+            key,
+            path: self.root.path.join(&name),
+            name,
+            profile: self.profile,
+        };
+        file.recheck(ctx)?;
+        Ok(file)
+    }
+
+    pub fn stage(&self, ctx: &PlatformContext) -> Result<CatalogStage, PlatformError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        live(ctx, PlatformPhase::BeforeOpen)?;
+        if ctx.max_entries < 4 || ctx.max_write_bytes == 0 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        root_current(&self.root, ctx)?;
+        let guard = guard(&self.root, true, true, ctx)?;
+        let hash = Sha256::digest(&ctx.operation_id.0);
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let name = OsString::from(format!(
+            ".migra-catalog-stage-{hex}-{:x}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let fd = fs::openat(
+            &self.root.fd,
+            &name,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))?;
+        Ok(CatalogStage {
+            root: Arc::clone(&self.root),
+            guard,
+            main: fd.into(),
+            path: self.root.path.join(&name),
+            name,
+            profile: self.profile,
+            operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+            max_bytes: ctx.max_write_bytes,
+        })
+    }
+}
+
+impl CatalogFile {
+    /// Interop with the fixed SQLite VFS only. The lease and rechecks must remain
+    /// alive for the entire connection lifetime; this path is not portable data.
+    pub fn sqlite_path(&self) -> &Path {
+        &self.path
+    }
+    pub fn profile_id(&self) -> &str {
+        self.profile
+    }
+
+    pub fn recheck(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        live(ctx, PlatformPhase::Opened)?;
+        root_current(&self.root, ctx)?;
+        // Never open-and-close another descriptor for the live SQLite inode.
+        // Closing any such descriptor releases this process's POSIX record
+        // locks, including locks held by SQLite on its own descriptor.
+        if self.key != regular_key(&self.root, &self.name, ctx)? {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let root_file: File = rustix::io::dup(&self.root.fd)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?
+            .into();
+        private(&root_file, true, ctx)?;
+        Ok(())
+    }
+
+    pub fn sync_namespace(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        self.recheck(ctx)?;
+        fs::fsync(&self.root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Synced, true))
+    }
+}
+
+impl CatalogStage {
+    pub fn sqlite_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn publish(self, relative_name: &str, ctx: &PlatformContext) -> FsMutation<CatalogFile> {
+        let reject = |error| FsMutation::Rejected { error };
+        let name = match name(relative_name, ctx) {
+            Ok(v) => v,
+            Err(e) => return reject(e),
+        };
+        if ctx.operation_id.0 != self.operation_id.0 {
+            return reject(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        if let Err(e) = root_current(&self.root, ctx) {
+            return reject(e);
+        }
+        let current = match regular(&self.root, &self.name, ctx) {
+            Ok(v) => v,
+            Err(e) => return reject(e),
+        };
+        match same(&self.main, &current, ctx) {
+            Ok(true) => {}
+            Ok(false) => {
+                return reject(error(
+                    ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            Err(e) => return reject(e),
+        }
+        drop(current);
+        let metadata = match self.main.metadata() {
+            Ok(v) => v,
+            Err(e) => return reject(io_error(ctx, e, PlatformPhase::Staged, false)),
+        };
+        if metadata.len() > self.max_bytes {
+            return reject(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        // The engine must checkpoint, leave DELETE mode and close before this
+        // transition. Publishing only a main file while a stage WAL exists loses data.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = self.name.clone();
+            sidecar.push(suffix);
+            match fs::statat(&self.root.fd, sidecar, fs::AtFlags::SYMLINK_NOFOLLOW) {
+                Err(rustix::io::Errno::NOENT) => {}
+                Ok(_) => {
+                    return reject(error(
+                        ctx,
+                        PlatformErrorCode::AlreadyExists,
+                        PlatformPhase::Staged,
+                        false,
+                    ));
+                }
+                Err(e) => return reject(native_error(ctx, e, PlatformPhase::Staged, false)),
+            }
+        }
+        if let Err(e) = self.main.sync_all() {
+            return reject(io_error(ctx, e, PlatformPhase::Staged, false));
+        }
+        if let Err(e) = fs::renameat_with(
+            &self.root.fd,
+            &self.name,
+            &self.root.fd,
+            &name,
+            fs::RenameFlags::NOREPLACE,
+        ) {
+            if e == rustix::io::Errno::INTR || e == rustix::io::Errno::IO {
+                return FsMutation::Unknown {
+                    operation_id: self.operation_id,
+                    phase: PlatformPhase::NameChanged,
+                };
+            }
+            return reject(native_error(ctx, e, PlatformPhase::Staged, false));
+        }
+        drop(self.main);
+        let key = match regular_key(&self.root, &name, ctx) {
+            Ok(v) => v,
+            Err(_) => {
+                return FsMutation::Unknown {
+                    operation_id: self.operation_id,
+                    phase: PlatformPhase::NameChanged,
+                };
+            }
+        };
+        if fs::fsync(&self.root.fd).is_err()
+            || self.guard.unlock().is_err()
+            || self.guard.try_lock_shared().is_err()
+        {
+            return FsMutation::Unknown {
+                operation_id: self.operation_id,
+                phase: PlatformPhase::NameChanged,
+            };
+        }
+        let file = CatalogFile {
+            root: self.root,
+            _guard: self.guard,
+            key,
+            path: self.path.with_file_name(&name),
+            name,
+            profile: self.profile,
+        };
+        if file.recheck(ctx).is_err() {
+            return FsMutation::Unknown {
+                operation_id: self.operation_id,
+                phase: PlatformPhase::NameChanged,
+            };
+        }
+        FsMutation::Applied {
+            value: file,
+            durability: NativeDurability::Confirmed {
+                profile_id: self.profile.as_bytes().to_vec(),
+            },
+        }
+    }
+}

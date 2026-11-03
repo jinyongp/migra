@@ -85,11 +85,12 @@ required_facts = ["responsibility_scope", "phase", "original_identity", "dispatc
 [families.policy]
 kind = "mapped"
 [families.policy.variants]
-Invalid = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+Invalid = { candidates = ["migra.input.invalid_value", "migra.observation.cursor_invalid"], required_facts = ["subject_kind", "validation_evidence"] }
 Missing = { candidates = ["migra.storage.bytes_missing", "migra.observation.unavailable"], required_facts = ["subject_kind", "observation_scope"] }
 UnsupportedProfile = { candidates = ["migra.storage.catalog_unsupported"], required_facts = ["dependency_identity"] }
 Inaccessible = { candidates = ["migra.authority.denied", "migra.storage.catalog_unavailable"], required_facts = ["subject_kind", "authority_decision"] }
-Conflict = { candidates = ["migra.conflict.revision_conflict", "migra.conflict.request_meaning_conflict", "migra.conflict.ownership_conflict", "migra.storage.tombstone_conflict", "migra.storage.pin_active"], required_facts = ["subject_kind", "expected_and_observed_revision"] }
+Conflict = { candidates = ["migra.conflict.revision_conflict", "migra.conflict.request_meaning_conflict", "migra.conflict.ownership_conflict", "migra.storage.tombstone_conflict", "migra.storage.pin_active", "migra.observation.cursor_expired"], required_facts = ["subject_kind", "validation_evidence"] }
+IdentityChanged = { candidates = ["migra.platform.object_identity_changed"], required_facts = ["validation_evidence"] }
 Busy = { candidates = ["migra.storage.catalog_busy"], required_facts = ["dependency_identity"] }
 BudgetExceeded = { candidates = ["migra.input.budget_exceeded"], required_facts = ["required_obligations"] }
 Corrupt = { candidates = ["migra.storage.catalog_corrupt"], required_facts = ["validation_evidence"] }

@@ -535,6 +535,7 @@ version = "0.0.0"
 dependencies = [
  "migra-contracts",
  "migra-core",
+ "migra-platform",
  "rusqlite",
  "serde",
  "serde_json",

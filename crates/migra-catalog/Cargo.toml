@@ -14,6 +14,7 @@ sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 [dependencies]
 migra-core = { path = "../migra-core" }
 migra-contracts = { path = "../migra-contracts" }
+migra-platform = { path = "../migra-platform" }
 rusqlite = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

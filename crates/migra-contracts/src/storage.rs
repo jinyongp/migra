@@ -386,6 +386,7 @@ label!(CatalogErrorCode {
     UnsupportedProfile,
     Inaccessible,
     Conflict,
+    IdentityChanged,
     Busy,
     BudgetExceeded,
     Corrupt,

@@ -20,9 +20,13 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+#[cfg(target_os = "linux")]
+pub mod catalog;
+
 pub struct Directory {
     fd: OwnedFd,
     writable: bool,
+    path: std::path::PathBuf,
 }
 impl RootHandle for Directory {}
 
@@ -223,6 +227,7 @@ impl Directory {
             Mode::empty(),
         )
         .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
+        let path = std::path::PathBuf::from(OsStr::from_bytes(&bytes));
         let writable = mode != RootMode::ExistingReadOnly;
         if bytes == b"/" {
             if mode == RootMode::CreatePrivateIfAbsent {
@@ -233,7 +238,7 @@ impl Directory {
                     false,
                 ));
             }
-            return Ok(Self { fd, writable });
+            return Ok(Self { fd, writable, path });
         }
         let segments: Vec<&[u8]> = bytes[1..].split(|b| *b == b'/').collect();
         if segments.len() as u64 > ctx.max_entries {
@@ -300,7 +305,7 @@ impl Directory {
             }
             fd = next;
         }
-        Ok(Self { fd, writable })
+        Ok(Self { fd, writable, path })
     }
 
     pub fn read(&self, request: ReadOpen<Identity>) -> Result<OpenFile, PlatformError> {

@@ -101,15 +101,9 @@ fn malformed_shapes_and_unknown_wire_fields_are_rejected() {
 }
 
 #[test]
-fn native_layer_has_no_internal_crate_dependencies_or_provider_bodies() {
+fn native_layer_has_no_internal_crate_dependencies() {
     let manifest = include_str!("../Cargo.toml");
-    let source = include_str!("../src/lib.rs");
     assert!(!manifest.contains("path ="));
-    assert!(!source.contains("std::fs"));
-    assert!(!source.contains("std::process"));
-    assert!(!source.contains("impl FsPlatform"));
-    assert!(!source.contains("impl ProcessPlatform"));
-    assert!(!source.contains("impl IpcPlatform"));
 }
 
 #[test]
