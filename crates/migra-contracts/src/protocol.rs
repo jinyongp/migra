@@ -1,0 +1,437 @@
+//! Exact contract selection before typed decoding. All schemas are embedded.
+use crate::{cli::*, codec::*, commands::*, registry::BuiltinRegistry, *};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+pub struct ProtocolCodec<'a, E> {
+    registry: &'a BuiltinRegistry<E>,
+    validators: Mutex<BTreeMap<(String, u32, String), Arc<jsonschema::Validator>>>,
+}
+
+fn id(reference: &SchemaRef) -> ContractId {
+    ContractId {
+        kind: reference.id.clone(),
+        revision: reference.revision,
+    }
+}
+fn domain(id: &ContractId) -> String {
+    format!(
+        "migra/{}/{}/jcs-rfc8785-v1",
+        id.kind.strip_prefix("migra.").unwrap_or(&id.kind),
+        id.revision
+    )
+}
+
+fn declared_field(schema_path: &str, missing: Option<&str>) -> Option<String> {
+    let mut fields = vec![];
+    let mut segments = schema_path.split('/');
+    while let Some(segment) = segments.next() {
+        if segment == "properties" {
+            if let Some(field) = segments.next() {
+                fields.push(field.to_owned());
+            }
+        }
+    }
+    if let Some(field) = missing {
+        fields.push(field.replace('~', "~0").replace('/', "~1"));
+    }
+    let field = format!("/{}", fields.join("/"));
+    (!fields.is_empty()
+        && field
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_~-".contains(&b)))
+    .then_some(field)
+}
+
+macro_rules! typed_commands {
+    ($($name:ident [$($path:literal),+] $input:ty => $data:ty;)*) => {
+        fn decode_cli(path:&[String],value:Value) -> Result<CommandInput,CodecErrorCode> {
+            $(if path.iter().map(String::as_str).eq([$($path),+]) {
+                return serde_json::from_value::<CliRequest<$input>>(value).map(|v|CommandInput::$name(Box::new(v))).map_err(|_|CodecErrorCode::InvalidType);
+            })*
+            Err(CodecErrorCode::UnsupportedContract)
+        }
+        fn request_json(value:&CommandInput) -> Result<(Vec<String>,Value),CodecErrorCode> {
+            match value { $(CommandInput::$name(v)=>Ok((vec![$($path.into()),+],serde_json::to_value(v).map_err(|_|CodecErrorCode::InvalidType)?)),)* }
+        }
+        fn data_json(value:&CommandData) -> Result<(Vec<String>,Value),CodecErrorCode> {
+            match value { $(CommandData::$name(v)=>Ok((vec![$($path.into()),+],serde_json::to_value(v).map_err(|_|CodecErrorCode::InvalidType)?)),)* }
+        }
+    };
+}
+crate::for_each_cli_command!(typed_commands);
+
+fn envelope_json(value: &ResultEnvelope<CommandData>) -> Result<Value, CodecErrorCode> {
+    let data = match &value.data {
+        Nullable::Null => Nullable::Null,
+        Nullable::Value(data) => {
+            let (path, data) = data_json(data)?;
+            if path != value.command {
+                return Err(CodecErrorCode::InvalidType);
+            }
+            Nullable::Value(data)
+        }
+    };
+    serde_json::to_value(ResultEnvelope {
+        api_version: value.api_version,
+        command: value.command.clone(),
+        invocation_id: value.invocation_id.clone(),
+        request_id: value.request_id.clone(),
+        outcome: value.outcome,
+        effect_status: value.effect_status,
+        condition_status: value.condition_status,
+        data,
+        diagnostics: value.diagnostics.clone(),
+        next_actions: value.next_actions.clone(),
+    })
+    .map_err(|_| CodecErrorCode::InvalidType)
+}
+
+macro_rules! artifacts {
+    ($($variant:ident,$kind:literal,$ty:ty;)*) => {
+        fn decode_artifact_body(contract:&str,value:Value) -> Result<ArtifactDocument,CodecErrorCode> {
+            match contract { $($kind=>serde_json::from_value::<$ty>(value).map(|v|ArtifactDocument::$variant(Box::new(v))).map_err(|_|CodecErrorCode::InvalidType),)*
+                _=>Err(CodecErrorCode::UnsupportedContract) }
+        }
+        fn artifact_kind(value:&ArtifactDocument) -> &'static str { match value { $(ArtifactDocument::$variant(_)=>$kind,)* } }
+    };
+}
+artifacts! {
+    Ir,"migra.ir",crate::domain::RecipeIr;
+    Candidate,"migra.candidate",crate::domain::CandidateManifest;
+    Plan,"migra.plan",crate::domain::BoundPlanManifest;
+    PlanSet,"migra.plan_set",crate::domain::PlanSetIndex;
+    Lock,"migra.lock",LockDocument;
+    Adapter,"migra.adapter",crate::execution::AdapterDescriptor;
+    Squash,"migra.squash",crate::domain::SquashManifest;
+    Release,"migra.release",crate::release::ReleaseManifest;
+    InstallBundle,"migra.install_bundle",crate::release::InstallBundle;
+    ExportBundle,"migra.export_bundle",crate::cli::ExportBundle;
+    EnvironmentRecord,"migra.environment_record",crate::cli::EnvironmentRecord;
+    TargetRecord,"migra.target_record",crate::cli::TargetRecord;
+    BindingRecord,"migra.binding_record",crate::cli::BindingRecord;
+    ContextRecord,"migra.context_record",crate::cli::ContextRecord;
+}
+
+impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
+    pub fn new(registry: &'a BuiltinRegistry<E>) -> Self {
+        Self {
+            registry,
+            validators: Mutex::new(BTreeMap::new()),
+        }
+    }
+    fn reject(&self, code: CodecErrorCode) -> CodecError {
+        self.registry.rejection(code)
+    }
+    fn validate(&self, reference: &SchemaRef, value: &Value) -> Result<(), CodecError> {
+        let key = (
+            reference.id.clone(),
+            reference.revision,
+            reference.digest.0.clone(),
+        );
+        let cached = self
+            .validators
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        let validator = match cached {
+            Some(validator) => validator,
+            None => {
+                let schema = self
+                    .registry
+                    .schema_value(reference)
+                    .map_err(|e| self.reject(e.code))?;
+                let validator =
+                    Arc::new(offline_validator(&schema).map_err(|e| self.reject(e.code))?);
+                self.validators
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(key, validator.clone());
+                validator
+            }
+        };
+        if let Some(error) = validator.iter_errors(value).next() {
+            use jsonschema::error::ValidationErrorKind;
+            let mut code = match error.kind() {
+                ValidationErrorKind::AdditionalProperties { .. } => CodecErrorCode::UnknownField,
+                ValidationErrorKind::Required { .. } => CodecErrorCode::MissingField,
+                ValidationErrorKind::Type { .. } => CodecErrorCode::InvalidType,
+                _ => CodecErrorCode::InvalidValue,
+            };
+            let missing = match error.kind() {
+                ValidationErrorKind::Required { property } => property.as_str(),
+                _ => None,
+            };
+            let field = declared_field(&error.schema_path().to_string(), missing);
+            if code == CodecErrorCode::InvalidValue && field.is_none() {
+                code = CodecErrorCode::InvalidType;
+            }
+            return Err(self.registry.rejection_detail(CodecFailure {
+                code,
+                field,
+                schema: Some(reference.clone()),
+                line: 0,
+                column: 0,
+            }));
+        }
+        Ok(())
+    }
+    fn admitted(
+        &self,
+        request: &DecodeRequest<'_>,
+    ) -> Result<(SchemaRef, Value, CanonicalDocument), CodecError> {
+        let reference = self
+            .registry
+            .contract(&request.contract)
+            .map_err(|e| self.reject(e.code))?
+            .clone();
+        let value = parse_json(request.bytes, &request.limits)
+            .map_err(|e| self.registry.rejection_detail(e.into()))?;
+        self.validate(&reference, &value)?;
+        let canonical =
+            canonical_json(&domain(&request.contract), &value).map_err(|e| self.reject(e.code))?;
+        Ok((reference, value, canonical))
+    }
+}
+
+impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
+    fn decode_request(
+        &self,
+        request: DecodeRequest<'_>,
+    ) -> Result<Decoded<CommandInput>, CodecError> {
+        let spec = self
+            .registry
+            .index()
+            .iter()
+            .find(|s| {
+                s.input.id == request.contract.kind && s.input.revision == request.contract.revision
+            })
+            .ok_or_else(|| self.reject(CodecErrorCode::UnsupportedContract))?;
+        let (contract, value, canonical) = self.admitted(&request)?;
+        let value = decode_cli(&spec.key.path, value).map_err(|e| self.reject(e))?;
+        Ok(Decoded {
+            value,
+            contract,
+            canonical_digest: canonical.digest,
+        })
+    }
+    fn decode_artifact(
+        &self,
+        request: DecodeRequest<'_>,
+    ) -> Result<Decoded<ArtifactDocument>, CodecError> {
+        let (contract, value, canonical) = self.admitted(&request)?;
+        let value =
+            decode_artifact_body(&request.contract.kind, value).map_err(|e| self.reject(e))?;
+        Ok(Decoded {
+            value,
+            contract,
+            canonical_digest: canonical.digest,
+        })
+    }
+    fn decode_installer(
+        &self,
+        request: DecodeRequest<'_>,
+    ) -> Result<Decoded<crate::installer::InstallerRequest>, CodecError> {
+        if request.contract.kind != "migra.installer.request" {
+            return Err(self.reject(CodecErrorCode::UnsupportedContract));
+        }
+        let (contract, value, canonical) = self.admitted(&request)?;
+        let value =
+            serde_json::from_value(value).map_err(|_| self.reject(CodecErrorCode::InvalidType))?;
+        Ok(Decoded {
+            value,
+            contract,
+            canonical_digest: canonical.digest,
+        })
+    }
+    fn encode_result(
+        &self,
+        command: &CommandKey,
+        value: &ResultEnvelope<CommandData>,
+    ) -> Result<Vec<u8>, CodecError> {
+        let spec = self.registry.lookup(command, 1)?;
+        if value.command != command.path {
+            return Err(self.reject(CodecErrorCode::InvalidValue));
+        }
+        let document = envelope_json(value).map_err(|e| self.reject(e))?;
+        self.validate(&spec.output, &document)?;
+        serde_json::to_vec(&document).map_err(|_| self.reject(CodecErrorCode::NoncanonicalValue))
+    }
+    fn encode_installer(
+        &self,
+        value: &ResultEnvelope<crate::installer::InstallerData>,
+    ) -> Result<Vec<u8>, CodecError> {
+        let contract = ContractId {
+            kind: "migra.installer.result".into(),
+            revision: 1,
+        };
+        let reference = self
+            .registry
+            .contract(&contract)
+            .map_err(|e| self.reject(e.code))?;
+        let document =
+            serde_json::to_value(value).map_err(|_| self.reject(CodecErrorCode::InvalidType))?;
+        self.validate(reference, &document)?;
+        serde_json::to_vec(&document).map_err(|_| self.reject(CodecErrorCode::NoncanonicalValue))
+    }
+    fn canonicalize(
+        &self,
+        contract: &ContractId,
+        value: &TypedDocument,
+    ) -> Result<CanonicalDocument, CodecError> {
+        let (expected, document) = match value {
+            TypedDocument::CliRequest(v) => {
+                let (path, document) = request_json(v).map_err(|e| self.reject(e))?;
+                let spec = self.registry.lookup(
+                    &CommandKey {
+                        executable: Program::Migra,
+                        path,
+                    },
+                    1,
+                )?;
+                (id(&spec.input), document)
+            }
+            TypedDocument::CliResult(v) => {
+                let spec = self.registry.lookup(
+                    &CommandKey {
+                        executable: Program::Migra,
+                        path: v.command.clone(),
+                    },
+                    1,
+                )?;
+                (
+                    id(&spec.output),
+                    envelope_json(v).map_err(|e| self.reject(e))?,
+                )
+            }
+            TypedDocument::Artifact(v) => (
+                ContractId {
+                    kind: artifact_kind(v).into(),
+                    revision: 1,
+                },
+                serde_json::to_value(v).map_err(|_| self.reject(CodecErrorCode::InvalidType))?,
+            ),
+            TypedDocument::InstallerRequest(v) => (
+                ContractId {
+                    kind: "migra.installer.request".into(),
+                    revision: 1,
+                },
+                serde_json::to_value(v).map_err(|_| self.reject(CodecErrorCode::InvalidType))?,
+            ),
+            TypedDocument::InstallerResult(v) => (
+                ContractId {
+                    kind: "migra.installer.result".into(),
+                    revision: 1,
+                },
+                serde_json::to_value(v).map_err(|_| self.reject(CodecErrorCode::InvalidType))?,
+            ),
+            TypedDocument::Authored(v) => {
+                use crate::documents::AuthoredDocument;
+                let kind = match v.as_ref() {
+                    AuthoredDocument::Project(_) => "migra.project",
+                    AuthoredDocument::Fragment(_) => "migra.fragment",
+                    AuthoredDocument::Change(_) => "migra.change",
+                    AuthoredDocument::TestSuite(_) => "migra.test_suite",
+                    AuthoredDocument::Values(_) => "migra.values",
+                    AuthoredDocument::Targets(_) => "migra.targets",
+                };
+                (
+                    ContractId {
+                        kind: kind.into(),
+                        revision: 1,
+                    },
+                    serde_json::to_value(v)
+                        .map_err(|_| self.reject(CodecErrorCode::InvalidType))?,
+                )
+            }
+        };
+        if expected != *contract {
+            return Err(self.reject(CodecErrorCode::UnsupportedContract));
+        }
+        let reference = self
+            .registry
+            .contract(contract)
+            .map_err(|e| self.reject(e.code))?;
+        self.validate(reference, &document)?;
+        canonical_json(&domain(contract), &document).map_err(|e| self.reject(e.code))
+    }
+    fn schema(&self, schema: &SchemaRef) -> Result<SchemaDocument, CodecError> {
+        self.registry
+            .schema_document(schema)
+            .map_err(|e| self.reject(e.code))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn limits() -> CodecLimits {
+        CodecLimits {
+            max_bytes: UInt64Decimal("1048576".into()),
+            max_depth: 64,
+            max_items: UInt64Decimal("10000".into()),
+        }
+    }
+    #[test]
+    fn diagnostic_field_comes_from_declared_schema_not_input_keys() {
+        assert_eq!(
+            declared_field(
+                "/$defs/Request_Version/allOf/0/properties/body/required",
+                Some("source")
+            ),
+            Some("/body/source".into())
+        );
+        assert_eq!(
+            declared_field("/$defs/Object/additionalProperties/type", None),
+            None
+        );
+        assert_eq!(
+            declared_field("/properties/body/properties/field/pattern", None),
+            Some("/body/field".into())
+        );
+    }
+    #[test]
+    fn path_and_body_are_selected_before_typed_decode() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let reference = registry
+            .index()
+            .iter()
+            .find(|s| s.key.path == ["version"])
+            .unwrap()
+            .input
+            .clone();
+        let valid = br#"{"api_version":1,"command":["version"],"body":{}}"#;
+        let decoded = codec
+            .decode_request(DecodeRequest {
+                contract: id(&reference),
+                bytes: valid,
+                limits: limits(),
+            })
+            .unwrap();
+        assert!(matches!(decoded.value, CommandInput::Version(_)));
+        for invalid in [
+            br#"{"api_version":1,"command":["--help"],"body":{}}"#.as_slice(),
+            br#"{"api_version":1,"command":["version"],"body":{"unexpected":true}}"#.as_slice(),
+            br#"{"api_version":1,"command":["version"]}"#.as_slice(),
+        ] {
+            assert!(
+                codec
+                    .decode_request(DecodeRequest {
+                        contract: id(&reference),
+                        bytes: invalid,
+                        limits: limits()
+                    })
+                    .is_err()
+            );
+        }
+    }
+}

@@ -19,6 +19,39 @@ pub struct JsonBoundaryError {
     pub column: usize,
 }
 
+/// Safe native facts passed to the invocation's diagnostic publisher. Schema
+/// locations are taken from the fixed schema, never arbitrary input keys.
+#[derive(Clone, Debug)]
+pub struct CodecFailure {
+    pub code: CodecErrorCode,
+    pub field: Option<String>,
+    pub schema: Option<crate::SchemaRef>,
+    pub line: usize,
+    pub column: usize,
+}
+impl From<CodecErrorCode> for CodecFailure {
+    fn from(code: CodecErrorCode) -> Self {
+        Self {
+            code,
+            field: None,
+            schema: None,
+            line: 0,
+            column: 0,
+        }
+    }
+}
+impl From<JsonBoundaryError> for CodecFailure {
+    fn from(error: JsonBoundaryError) -> Self {
+        Self {
+            code: error.code,
+            field: None,
+            schema: None,
+            line: error.line,
+            column: error.column,
+        }
+    }
+}
+
 fn error(code: CodecErrorCode) -> JsonBoundaryError {
     JsonBoundaryError {
         code,
@@ -238,6 +271,49 @@ pub fn offline_validator(schema: &Value) -> Result<jsonschema::Validator, JsonBo
         .should_validate_formats(true)
         .build(schema)
         .map_err(|_| error(CodecErrorCode::UnresolvedSchema))
+}
+
+/// Materialize only reachable definitions from a supplied builtin schema index.
+/// The exact resulting bytes are bound by the generated registry reference.
+pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryError> {
+    fn references(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(reference) = fields.get("$ref").and_then(Value::as_str) {
+                    found.push(reference.into());
+                }
+                for value in fields.values() {
+                    references(value, found);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    references(value, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut definitions = Map::new();
+    let mut pending = vec![format!("#/$defs/{root}")];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(reference) = pending.pop() {
+        let name = reference
+            .strip_prefix("#/$defs/")
+            .and_then(|v| v.split('/').next())
+            .ok_or_else(|| error(CodecErrorCode::UnresolvedSchema))?;
+        if !seen.insert(name.to_owned()) {
+            continue;
+        }
+        let definition = source["$defs"]
+            .get(name)
+            .ok_or_else(|| error(CodecErrorCode::UnresolvedSchema))?;
+        references(definition, &mut pending);
+        definitions.insert(name.into(), definition.clone());
+    }
+    Ok(
+        serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":format!("#/$defs/{root}"),"$defs":definitions}),
+    )
 }
 
 #[cfg(test)]

@@ -337,7 +337,7 @@ pub enum SchemaDialect {
 pub trait CommandRegistry {
     fn lookup(&self, key: &CommandKey, api_version: u32) -> Result<&CommandSpec, CodecError>;
     fn index(&self) -> &[CommandSpec];
-    fn schemas(&self) -> &[SchemaDocument];
+    fn schemas(&self) -> Result<Vec<SchemaDocument>, CodecError>;
 }
 
 /// Exact input/output association; this declaration is not a command handler.
@@ -347,7 +347,7 @@ pub trait CommandContract {
     const PATH: &'static [&'static str];
 }
 
-/// Strict protocol boundary. There is deliberately no implementation here.
+/// Strict offline protocol boundary. Select an exact schema before decoding.
 pub trait ContractCodec {
     fn decode_request(
         &self,
