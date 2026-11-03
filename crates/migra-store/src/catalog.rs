@@ -49,6 +49,8 @@ pub(crate) fn context(operation_id: OperationId, call: &CallContext) -> CatalogC
 /// fields itself, including conditions and scope, before consulting the journal.
 #[derive(Default)]
 pub struct CatalogChanges {
+    /// Bind complete parent request meaning even when this child has no row writes.
+    pub request_digest: Option<migra_contracts::Digest>,
     pub expected_generation: Option<migra_contracts::Revision>,
     pub checks: Vec<CatalogReadCondition>,
     pub puts: Vec<CatalogPut>,
@@ -85,6 +87,7 @@ impl<V: CatalogView + Send> CatalogSession<V> {
             "resources": changes.resources, "tombstones": changes.tombstones,
             "result_ref": changes.result_ref,
             "store_result": changes.store_result,
+            "request_digest": changes.request_digest,
         });
         codec::canonical_json("migra/catalog-mutation/1/jcs-rfc8785-v1", &value)
             .map(|document| document.digest)

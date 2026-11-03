@@ -108,18 +108,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> CatalogPins<V, E> {
         operation_id: core::OperationId,
         meaning: &wire::Digest,
     ) -> MutationOutcome<PinRecord> {
-        // Meaning was just produced by the fixed canonical SHA-256 backend.
-        let mut bytes = [0; 32];
-        for (index, pair) in meaning.0.as_bytes()[7..].chunks_exact(2).enumerate() {
-            let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
-            bytes[index] = digit(pair[0]) * 16 + digit(pair[1]);
-        }
-        let domain = StandardScalars
-            .name("migra/catalog-mutation/1/jcs-rfc8785-v1".into())
-            .expect("fixed digest domain");
-        let meaning_digest = StandardScalars
-            .digest(domain, core::DigestAlgorithm::Sha256, bytes)
-            .expect("fixed SHA-256 digest");
+        let meaning_digest = crate::bridge::mutation_digest(meaning);
         let request_id = StandardScalars
             .identity(operation_id.as_str().into())
             .expect("validated storage operation identity");

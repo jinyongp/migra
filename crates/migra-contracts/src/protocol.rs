@@ -117,6 +117,82 @@ artifacts! {
 }
 
 impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
+    /// Required reference positions come from the fixed schema, including the
+    /// selected union variant; arbitrary inline user JSON is never guessed.
+    pub fn verify_artifact_closure(
+        &self,
+        artifact: &ArtifactRef,
+        bytes: &[u8],
+        closure: &crate::storage::StoredClosure,
+        limits: CodecLimits,
+    ) -> Result<Decoded<ArtifactDocument>, CodecError> {
+        let decoded = self.verify_artifact(artifact, bytes, limits.clone())?;
+        let schema = self
+            .registry
+            .schema_value(&decoded.contract)
+            .map_err(|error| self.reject(error.code))?;
+        let value = parse_json(bytes, &limits).map_err(|error| self.reject(error.code))?;
+        let references = crate::references::collect(
+            &schema,
+            &value,
+            limits
+                .max_items
+                .0
+                .parse()
+                .map_err(|_| self.reject(CodecErrorCode::ResourceLimit))?,
+            limits.max_depth,
+        )
+        .map_err(|error| self.reject(error.code))?;
+        for reference in references {
+            let present = match reference {
+                crate::storage::ResourceSubject::Artifact { artifact } => {
+                    closure.artifacts.contains(&artifact)
+                        || closure.protected_dependencies.contains(&artifact)
+                }
+                crate::storage::ResourceSubject::Blob { blob } => closure.blobs.contains(&blob),
+                crate::storage::ResourceSubject::RuntimeBytes { requirement } => {
+                    closure.runtimes.contains(&requirement)
+                }
+                _ => false,
+            };
+            if !present {
+                return Err(self.reject(CodecErrorCode::InvalidValue));
+            }
+        }
+        Ok(decoded)
+    }
+    /// Admit exact immutable artifact bytes: the semantic digest, format, byte
+    /// length and canonical serialization all belong to the requested reference.
+    /// A raw blob checksum alone does not establish this artifact identity.
+    pub fn verify_artifact(
+        &self,
+        artifact: &ArtifactRef,
+        bytes: &[u8],
+        limits: CodecLimits,
+    ) -> Result<Decoded<ArtifactDocument>, CodecError> {
+        if artifact.byte_length.0 != bytes.len().to_string() {
+            return Err(self.reject(CodecErrorCode::InvalidValue));
+        }
+        let request = DecodeRequest {
+            contract: ContractId {
+                kind: artifact.kind.clone(),
+                revision: artifact.format_revision,
+            },
+            bytes,
+            limits,
+        };
+        let (contract, value, canonical) = self.admitted(&request)?;
+        if canonical.bytes != bytes || canonical.digest != artifact.digest {
+            return Err(self.reject(CodecErrorCode::NoncanonicalValue));
+        }
+        let value =
+            decode_artifact_body(&artifact.kind, value).map_err(|code| self.reject(code))?;
+        Ok(Decoded {
+            value,
+            contract,
+            canonical_digest: canonical.digest,
+        })
+    }
     pub fn new(registry: &'a BuiltinRegistry<E>) -> Self {
         Self {
             registry,
@@ -369,6 +445,115 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artifact_closure_cannot_omit_a_typed_required_reference() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let dependency = ArtifactRef {
+            kind: "migra.connection".into(),
+            format_revision: 1,
+            digest: sha256(b"connection"),
+            byte_length: UInt64Decimal("10".into()),
+        };
+        let value = serde_json::json!({"kind":"migra.target_record","format_revision":1,"id":"target",
+            "state":{"type":"active","name":"independent/db","adapter_id":"postgresql","connection_ref":"connection",
+                "connection_snapshot":dependency,"connection_revision":"revision","scope_snapshots":[]}});
+        let document = canonical_json("migra/target_record/1/jcs-rfc8785-v1", &value).unwrap();
+        let reference = ArtifactRef {
+            kind: "migra.target_record".into(),
+            format_revision: 1,
+            digest: document.digest,
+            byte_length: UInt64Decimal(document.bytes.len().to_string()),
+        };
+        let mut closure = crate::storage::StoredClosure {
+            root: reference.clone(),
+            artifacts: vec![],
+            blobs: vec![],
+            runtimes: vec![],
+            protected_dependencies: vec![],
+            digest: sha256(b"closure"),
+        };
+        assert_eq!(
+            codec
+                .verify_artifact_closure(&reference, &document.bytes, &closure, limits())
+                .unwrap_err()
+                .code,
+            CodecErrorCode::InvalidValue
+        );
+        closure.artifacts.push(dependency);
+        assert!(
+            codec
+                .verify_artifact_closure(&reference, &document.bytes, &closure, limits())
+                .is_ok()
+        );
+    }
+    #[test]
+    fn artifact_admission_binds_canonical_bytes_length_kind_and_semantic_hash() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let value =
+            serde_json::from_str(include_str!("../fixtures/lock-document-v1.json")).unwrap();
+        let canonical = canonical_json("migra/lock/1/jcs-rfc8785-v1", &value).unwrap();
+        let reference = ArtifactRef {
+            kind: "migra.lock".into(),
+            format_revision: 1,
+            digest: canonical.digest,
+            byte_length: UInt64Decimal(canonical.bytes.len().to_string()),
+        };
+        assert!(matches!(
+            codec
+                .verify_artifact(&reference, &canonical.bytes, limits())
+                .unwrap()
+                .value,
+            ArtifactDocument::Lock(_)
+        ));
+        let mut incorrect = reference.clone();
+        incorrect.digest = sha256(&canonical.bytes);
+        assert_eq!(
+            codec
+                .verify_artifact(&incorrect, &canonical.bytes, limits())
+                .unwrap_err()
+                .code,
+            CodecErrorCode::NoncanonicalValue
+        );
+        let mut whitespace = canonical.bytes.clone();
+        whitespace.push(b'\n');
+        incorrect = reference.clone();
+        incorrect.byte_length = UInt64Decimal(whitespace.len().to_string());
+        assert_eq!(
+            codec
+                .verify_artifact(&incorrect, &whitespace, limits())
+                .unwrap_err()
+                .code,
+            CodecErrorCode::NoncanonicalValue
+        );
+        incorrect = reference.clone();
+        incorrect.byte_length = UInt64Decimal("0".into());
+        assert_eq!(
+            codec
+                .verify_artifact(&incorrect, &canonical.bytes, limits())
+                .unwrap_err()
+                .code,
+            CodecErrorCode::InvalidValue
+        );
+        incorrect = reference;
+        incorrect.format_revision = 2;
+        assert_eq!(
+            codec
+                .verify_artifact(&incorrect, &canonical.bytes, limits())
+                .unwrap_err()
+                .code,
+            CodecErrorCode::UnsupportedContract
+        );
+    }
     fn limits() -> CodecLimits {
         CodecLimits {
             max_bytes: UInt64Decimal("1048576".into()),

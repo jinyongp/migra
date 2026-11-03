@@ -22,12 +22,12 @@ use migra_platform::NativeDurability;
 use std::sync::Arc;
 
 pub struct LocalBlobs<V, E: StoreDiagnostics> {
-    coordinator: Arc<StoreCoordinator<V, E>>,
-    bytes: Arc<ObjectBytes<E>>,
+    pub(crate) coordinator: Arc<StoreCoordinator<V, E>>,
+    pub(crate) bytes: Arc<ObjectBytes<E>>,
 }
-struct Reservation {
-    resource: ResourceRecord,
-    pin: PinRecord,
+pub(crate) struct Reservation {
+    pub(crate) resource: ResourceRecord,
+    pub(crate) pin: PinRecord,
 }
 struct Upload<V, E: StoreDiagnostics> {
     coordinator: Arc<StoreCoordinator<V, E>>,
@@ -63,8 +63,17 @@ fn resource(commit: &CatalogCommit, subject: &ResourceSubject) -> Option<Resourc
 }
 
 impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<V, E> {
-    pub fn new(coordinator: Arc<StoreCoordinator<V, E>>, bytes: Arc<ObjectBytes<E>>) -> Self {
-        Self { coordinator, bytes }
+    pub fn new(
+        coordinator: Arc<StoreCoordinator<V, E>>,
+        bytes: Arc<ObjectBytes<E>>,
+    ) -> Result<Self, CatalogError> {
+        if !matches!(coordinator.catalog.scope(), CatalogViewKind::Runtime { .. }) {
+            return Err(catalog::failure(
+                CatalogErrorCode::Invalid,
+                "Blob materialization requires the opened runtime catalog.",
+            ));
+        }
+        Ok(Self { coordinator, bytes })
     }
     fn fail(
         &self,
@@ -85,7 +94,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
         error.retry = CatalogRetry::ReconcileOriginal;
         self.coordinator.error(error, Some(operation.clone()), call)
     }
-    fn current(
+    pub(crate) fn current(
         &self,
         subject: &ResourceSubject,
         call: &CallContext,
@@ -113,13 +122,14 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
             )),
         }
     }
-    fn reserve(
+    pub(crate) fn reserve_resource(
         &self,
         operation: &core::OperationId,
-        blob: &wire::BlobRef,
+        subject: ResourceSubject,
+        members: Vec<ResourceSubject>,
+        expected: Option<ExpectedRevision>,
         call: &CallContext,
     ) -> Result<Reservation, PortError> {
-        let subject = ResourceSubject::Blob { blob: blob.clone() };
         let child = bridge::child(operation, "reserve");
         let commit = match self.coordinator.lookup(child.clone(), call)? {
             CatalogOperationObservation::Committed { commit, .. } => commit,
@@ -142,9 +152,9 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                             key: CatalogKey::Resource {
                                 subject: subject.clone(),
                             },
-                            expected: ExpectedRevision::Exact {
+                            expected: expected.clone().unwrap_or(ExpectedRevision::Exact {
                                 revision: row.revision,
-                            },
+                            }),
                         });
                         changes.pins.push(PinCommand::Acquire { request: pin });
                     }
@@ -157,18 +167,18 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                         changes.resources.push(ResourceCommand::BeginPublication {
                             subject: subject.clone(),
                             original_operation_id: id(operation),
-                            expected: ExpectedRevision::Exact {
+                            expected: expected.clone().unwrap_or(ExpectedRevision::Exact {
                                 revision: row.revision,
-                            },
-                            closure_members: vec![],
+                            }),
+                            closure_members: members.clone(),
                             publication_pin: Box::new(pin),
                         });
                     }
                     None => changes.resources.push(ResourceCommand::BeginPublication {
                         subject: subject.clone(),
                         original_operation_id: id(operation),
-                        expected: ExpectedRevision::Absent {},
-                        closure_members: vec![],
+                        expected: expected.clone().unwrap_or(ExpectedRevision::Absent {}),
+                        closure_members: members.clone(),
                         publication_pin: Box::new(pin),
                     }),
                     _ => {
@@ -224,6 +234,14 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 )
             })?;
         let row = resource(&commit, &subject).ok_or_else(|| self.uncertain(operation, call))?;
+        if row.closure_members != members {
+            return Err(self.fail(
+                CatalogErrorCode::Conflict,
+                "The original materialization belongs to a different closure.",
+                operation,
+                call,
+            ));
+        }
         let current_pin = self
             .coordinator
             .read(CatalogKey::Pin { id: pin.id.clone() }, call)?;
@@ -300,7 +318,15 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 CatalogOperationObservation::NotRecorded {} => {}
                 _ => return Err(self.uncertain(&request.operation_id, &request.ctx)),
             }
-            let reservation = self.reserve(&request.operation_id, &expected, &request.ctx)?;
+            let reservation = self.reserve_resource(
+                &request.operation_id,
+                ResourceSubject::Blob {
+                    blob: expected.clone(),
+                },
+                vec![],
+                None,
+                &request.ctx,
+            )?;
             let marker = MaterializationMarker {
                 kind: MaterializationMarkerKind::MaterializationMarker,
                 format_version: 1,

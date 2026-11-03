@@ -4,7 +4,8 @@
 use migra_app::{
     foundation::*,
     storage::{
-        BlobReadRequest, BlobUpload, ReadRange, StoreOperationObservation, UploadBegin, UploadChunk,
+        ArtifactPublishRequest, ArtifactReadRequest, ArtifactStorePort, BlobReadRequest,
+        BlobUpload, ReadRange, StoreOperationObservation, UploadBegin, UploadChunk,
     },
 };
 use migra_catalog::{
@@ -18,7 +19,8 @@ use migra_platform::{
     *,
 };
 use migra_store::{
-    blobs::LocalBlobs, catalog::CatalogSession, coordinator::StoreCoordinator, diagnostics::*,
+    admission::ProtocolArtifactAdmission, artifacts::LocalArtifacts, blobs::LocalBlobs,
+    catalog::CatalogSession, closure, coordinator::StoreCoordinator, diagnostics::*,
     objects::ObjectBytes,
 };
 use std::{
@@ -73,6 +75,9 @@ fn call() -> CallContext {
                 ("store.write_bytes", 16 * 1024 * 1024),
                 ("store.entries", 128),
                 ("store.chunks", 32),
+                ("store.artifact_bytes", 1024 * 1024),
+                ("store.document_items", 10000),
+                ("store.document_depth", 64),
             ]
             .into_iter()
             .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))
@@ -118,7 +123,7 @@ fn directory(path: &Path) -> ManagedDirectory {
         .unwrap_or_else(|_| panic!("supported private local filesystem required"))
 }
 struct Fixture {
-    blobs: LocalBlobs<SqliteView, Diagnostics>,
+    blobs: Arc<LocalBlobs<SqliteView, Diagnostics>>,
     session: Arc<CatalogSession<SqliteView>>,
     path: PathBuf,
 }
@@ -156,8 +161,8 @@ impl Fixture {
             fs_profile: wire::OpaqueId(root.profile_id().into()),
         };
         let catalog = SqliteCatalog::new([(wire::OpaqueId("root".into()), root)]).unwrap();
-        let scope = CatalogViewKind::Project {
-            project_id: wire::OpaqueId("fixture-project".into()),
+        let scope = CatalogViewKind::Runtime {
+            owner: wire::OpaqueId("fixture-owner".into()),
         };
         let view = match catalog.create_new(CatalogCreateRequest {
             open: CatalogOpenRequest {
@@ -197,9 +202,10 @@ impl Fixture {
         let blobs = LocalBlobs::new(
             coordinator,
             Arc::new(ObjectBytes::new(objects, diagnostics)),
-        );
+        )
+        .unwrap();
         Self {
-            blobs,
+            blobs: Arc::new(blobs),
             session,
             path,
         }
@@ -439,4 +445,119 @@ fn abort_records_retention_and_keeps_original_resource_and_pin() {
             }
         }
     )));
+}
+
+#[test]
+fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
+    let fixture = Fixture::new();
+    let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let protocol = wire::protocol::ProtocolCodec::new(&registry);
+    let admission = ProtocolArtifactAdmission {
+        codec: &protocol,
+        errors: |_: wire::commands::CodecError| PortError {
+            code: core::ErrorCode::IntegrityFailed,
+            diagnostics: vec![],
+            retry: core::Retry::Never,
+            phase: core::Phase::BeforeDispatch,
+        },
+    };
+    let artifacts = LocalArtifacts::new(fixture.blobs.clone(), admission);
+    let document = codec::canonical_json(
+        "migra/environment_record/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "kind":"migra.environment_record","format_revision":1,"id":"arbitrary-environment-id",
+            "state":{"type":"active","name":"실험/아무-이름-47","binding_ids":[]},
+        }),
+    )
+    .unwrap();
+    let mut upload = fixture.begin("backing-blob", &document.bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: document.bytes.clone(),
+    }))
+    .unwrap();
+    let (backing, _) = finish(upload);
+    let mut raw = [0; 32];
+    for (index, pair) in document.digest.0.as_bytes()[7..]
+        .chunks_exact(2)
+        .enumerate()
+    {
+        raw[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    let artifact = core::ArtifactRef {
+        kind: StandardScalars
+            .name("migra.environment_record".into())
+            .unwrap(),
+        format_revision: StandardScalars.positive_int(1).unwrap(),
+        digest: StandardScalars
+            .digest(
+                StandardScalars
+                    .name("migra/environment_record/1/jcs-rfc8785-v1".into())
+                    .unwrap(),
+                core::DigestAlgorithm::Sha256,
+                raw,
+            )
+            .unwrap(),
+        byte_length: document.bytes.len() as u64,
+    };
+    let fixed = closure::seal(StoredClosure {
+        root: wire::ArtifactRef {
+            kind: "migra.environment_record".into(),
+            format_revision: 1,
+            digest: document.digest,
+            byte_length: wire::UInt64Decimal(document.bytes.len().to_string()),
+        },
+        artifacts: vec![],
+        blobs: vec![backing.blob],
+        runtimes: vec![],
+        protected_dependencies: vec![],
+        digest: codec::sha256(b""),
+    })
+    .unwrap();
+    let request = |expected| ArtifactPublishRequest {
+        operation_id: operation("artifact-original"),
+        artifact: artifact.clone(),
+        content: blob(&document.bytes),
+        closure: fixed.clone(),
+        expected,
+        ctx: call(),
+    };
+    let (published, revision) =
+        match ready(artifacts.publish(request(core::ExpectedRevision::Absent))) {
+            MutationOutcome::Committed { value, revision } => (value, revision),
+            other => panic!("artifact did not commit: {other:?}"),
+        };
+    assert_eq!(published.catalog_revision.0, revision.as_str());
+    let mut reader = ready(artifacts.open_artifact(ArtifactReadRequest {
+        artifact: artifact.clone(),
+        ctx: call(),
+    }))
+    .unwrap();
+    assert_eq!(
+        ready(reader.read(ReadRange {
+            offset: 0,
+            max_bytes: 1024 * 1024
+        }))
+        .unwrap()
+        .bytes,
+        document.bytes
+    );
+    ready(reader.close()).unwrap();
+    assert!(
+        matches!(ready(artifacts.publish(request(core::ExpectedRevision::Absent))),
+        MutationOutcome::Unchanged { value, revision: original } if value == published && original == revision)
+    );
+    assert!(matches!(
+        ready(artifacts.publish(request(core::ExpectedRevision::Exact { revision }))),
+        MutationOutcome::Rejected {
+            error: PortError {
+                code: core::ErrorCode::Conflict,
+                ..
+            }
+        }
+    ));
 }

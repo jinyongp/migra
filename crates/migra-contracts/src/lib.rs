@@ -24,6 +24,7 @@ pub mod installer;
 pub mod output;
 pub mod protocol;
 pub mod recovery;
+mod references;
 pub mod registry;
 pub mod release;
 pub mod result;

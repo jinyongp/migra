@@ -160,6 +160,53 @@ fn digest_text(bytes: &[u8; 32]) -> String {
 }
 
 impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
+    /// Complete original bytes without rerunning their producer after a lost
+    /// native acknowledgement. The returned object retains the writer barrier.
+    pub fn finish_and_resync(&self, pending: PendingObject<E>) -> ObjectPublication {
+        if !Arc::ptr_eq(&self.root, &pending.root) {
+            return ObjectPublication::Rejected {
+                error: report(
+                    &*self.diagnostics,
+                    semantic(V::InvalidDescriptor),
+                    StoreDiagnosticScope::Publication,
+                    Phase::BeforeDispatch,
+                    Some(&pending.operation_id),
+                    Some(&pending.marker.subject),
+                    &pending.call,
+                ),
+            };
+        }
+        let operation_id = pending.operation_id.clone();
+        let subject = pending.marker.subject.clone();
+        let generation = pending.marker.materialization_generation.clone();
+        let marker_ref = pending.marker_ref.clone();
+        let call = pending.call.clone();
+        match pending.finish() {
+            ObjectPublication::Published { object }
+                if matches!(object.durability, NativeDurability::Confirmed { .. }) =>
+            {
+                return ObjectPublication::Published { object };
+            }
+            ObjectPublication::Published { object } | ObjectPublication::Existing { object } => {
+                drop(object)
+            }
+            rejected @ ObjectPublication::Rejected { .. } => return rejected,
+            ObjectPublication::Unknown { .. } => {}
+        }
+        match self.resync_existing(
+            subject,
+            generation,
+            marker_ref.clone(),
+            operation_id.clone(),
+            call,
+        ) {
+            Ok(object) => ObjectPublication::Published { object },
+            Err(_) => ObjectPublication::Unknown {
+                operation_id,
+                marker_ref,
+            },
+        }
+    }
     pub fn profile_id(&self) -> &str {
         self.root.profile_id()
     }

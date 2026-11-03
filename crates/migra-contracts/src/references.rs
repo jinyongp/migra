@@ -1,0 +1,181 @@
+//! Schema-guided references. Opaque JSON is data; resembling an ArtifactRef
+//! never makes a literal a dependency. Inputs are already schema-validated.
+use crate::{codec::*, commands::CodecErrorCode, storage::*};
+use serde_json::Value;
+
+fn invalid(code: CodecErrorCode) -> JsonBoundaryError {
+    JsonBoundaryError {
+        code,
+        line: 0,
+        column: 0,
+    }
+}
+struct Walk<'a> {
+    root: &'a Value,
+    remaining: u64,
+    max_depth: u32,
+    references: Vec<ResourceSubject>,
+    seen: std::collections::HashSet<Vec<u8>>,
+    branches: std::collections::HashMap<usize, jsonschema::Validator>,
+}
+impl Walk<'_> {
+    fn add(&mut self, reference: ResourceSubject) -> Result<(), JsonBoundaryError> {
+        if self
+            .seen
+            .insert(crate::storage_codec::resource_identity(&reference)?.bytes)
+        {
+            self.references.push(reference);
+        }
+        Ok(())
+    }
+    fn visit(
+        &mut self,
+        schema: &Value,
+        value: &Value,
+        depth: u32,
+    ) -> Result<(), JsonBoundaryError> {
+        if depth > self.max_depth || self.remaining == 0 {
+            return Err(invalid(CodecErrorCode::ResourceLimit));
+        }
+        self.remaining -= 1;
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            let pointer = reference
+                .strip_prefix('#')
+                .ok_or_else(|| invalid(CodecErrorCode::UnresolvedSchema))?;
+            match pointer.rsplit('/').next().unwrap_or("") {
+                "ArtifactRef" => {
+                    self.add(ResourceSubject::Artifact {
+                        artifact: serde_json::from_value(value.clone())
+                            .map_err(|_| invalid(CodecErrorCode::InvalidType))?,
+                    })?;
+                    return Ok(());
+                }
+                "BlobRef" => {
+                    self.add(ResourceSubject::Blob {
+                        blob: serde_json::from_value(value.clone())
+                            .map_err(|_| invalid(CodecErrorCode::InvalidType))?,
+                    })?;
+                    return Ok(());
+                }
+                "RuntimeRequirement" => self.add(ResourceSubject::RuntimeBytes {
+                    requirement: serde_json::from_value(value.clone())
+                        .map_err(|_| invalid(CodecErrorCode::InvalidType))?,
+                })?,
+                _ => {}
+            }
+            let target = self
+                .root
+                .pointer(pointer)
+                .ok_or_else(|| invalid(CodecErrorCode::UnresolvedSchema))?;
+            self.visit(target, value, depth)?;
+        }
+        for keyword in ["allOf", "anyOf", "oneOf"] {
+            if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
+                for branch in branches {
+                    if keyword != "allOf" {
+                        // All retrieval is offline. Branch selection uses the
+                        // same fixed definitions as the admitted artifact.
+                        let address = std::ptr::from_ref(branch) as usize;
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.branches.entry(address)
+                        {
+                            let mut selected = branch.clone();
+                            if let Some(object) = selected.as_object_mut() {
+                                object.insert(
+                                    "$defs".into(),
+                                    self.root
+                                        .get("$defs")
+                                        .cloned()
+                                        .unwrap_or_else(|| Value::Object(Default::default())),
+                                );
+                            }
+                            entry.insert(offline_validator(&selected)?);
+                        }
+                        if !self.branches[&address].is_valid(value) {
+                            continue;
+                        }
+                    }
+                    self.visit(branch, value, depth)?;
+                }
+            }
+        }
+        if let Some(object) = value.as_object() {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            for (key, child) in object {
+                if let Some(child_schema) = properties.and_then(|properties| properties.get(key)) {
+                    self.visit(child_schema, child, depth + 1)?;
+                } else if let Some(child_schema) = schema
+                    .get("additionalProperties")
+                    .filter(|schema| schema.is_object())
+                {
+                    self.visit(child_schema, child, depth + 1)?;
+                }
+            }
+        }
+        if let Some(array) = value.as_array() {
+            if let Some(items) = schema.get("items").filter(|items| items.is_object()) {
+                for child in array {
+                    self.visit(items, child, depth + 1)?;
+                }
+            }
+            if let Some(prefix) = schema.get("prefixItems").and_then(Value::as_array) {
+                for (child_schema, child) in prefix.iter().zip(array) {
+                    self.visit(child_schema, child, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+pub(crate) fn collect(
+    schema: &Value,
+    value: &Value,
+    max_items: u64,
+    max_depth: u32,
+) -> Result<Vec<ResourceSubject>, JsonBoundaryError> {
+    let mut walk = Walk {
+        root: schema,
+        remaining: max_items,
+        max_depth,
+        references: vec![],
+        seen: Default::default(),
+        branches: Default::default(),
+    };
+    walk.visit(schema, value, 1)?;
+    Ok(walk.references)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn opaque_literals_are_not_inferred_as_artifact_dependencies() {
+        let reference = json!({"kind":"migra.example","format_revision":1,"digest":format!("sha256:{}", "a".repeat(64)),"byte_length":"1"});
+        let schema = json!({"$defs":{"ArtifactRef":{"type":"object"}}, "oneOf":[
+            {"type":"object","required":["kind","value"],"properties":{"kind":{"const":"literal"},"value":{}}},
+            {"type":"object","required":["kind","value"],"properties":{"kind":{"const":"artifact"},"value":{"$ref":"#/$defs/ArtifactRef"}}}
+        ]});
+        assert!(
+            collect(
+                &schema,
+                &json!({"kind":"literal","value":reference}),
+                100,
+                16
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            collect(
+                &schema,
+                &json!({"kind":"artifact","value":reference}),
+                100,
+                16
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+}

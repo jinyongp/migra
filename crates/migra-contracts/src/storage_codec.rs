@@ -2,6 +2,17 @@
 use crate::codec::{self, JsonBoundaryError};
 use std::sync::OnceLock;
 
+pub fn resource_identity(
+    subject: &crate::storage::ResourceSubject,
+) -> Result<crate::commands::CanonicalDocument, JsonBoundaryError> {
+    let value = serde_json::to_value(subject).map_err(|_| JsonBoundaryError {
+        code: crate::commands::CodecErrorCode::InvalidValue,
+        line: 0,
+        column: 0,
+    })?;
+    codec::canonical_json("migra/resource-subject/1/jcs-rfc8785-v1", &value)
+}
+
 pub fn validate_catalog_record(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "CatalogRecord", &VALIDATOR)
@@ -10,6 +21,10 @@ pub fn validate_catalog_record(value: &serde_json::Value) -> Result<(), JsonBoun
 pub fn validate_materialization_marker(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "MaterializationMarker", &VALIDATOR)
+}
+pub fn validate_stored_closure(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    validate(value, "StoredClosure", &VALIDATOR)
 }
 
 fn validate(

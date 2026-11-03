@@ -119,6 +119,73 @@ fn resource(
         )),
     }
 }
+
+/// Check the retained transitive closure under the same writer transaction as
+/// a new publication/pin. A tombstone on any member must win this race too.
+fn available_members(
+    records: &impl TransactionRecords,
+    root: &ResourceSubject,
+    members: &[ResourceSubject],
+) -> Result<(), CatalogError> {
+    const LIMIT: usize = 4096;
+    let mut seen = std::collections::HashSet::new();
+    let key = |subject: &ResourceSubject| {
+        migra_contracts::storage_codec::resource_identity(subject)
+            .map(|identity| identity.bytes)
+            .map_err(|_| invalid("A retention member has an invalid identity."))
+    };
+    if members.len() > LIMIT {
+        return Err(error(
+            CatalogErrorCode::BudgetExceeded,
+            "The retention closure exceeds its traversal bound.",
+            None,
+            None,
+        ));
+    }
+    for member in members {
+        if !seen.insert(key(member)?) {
+            return Err(invalid("Retention members cannot repeat."));
+        }
+    }
+    seen.clear();
+    let mut pending = members.to_vec();
+    while let Some(subject) = pending.pop() {
+        if subject == *root {
+            return Err(invalid(
+                "A materialization cannot retain itself as a dependency.",
+            ));
+        }
+        if !seen.insert(key(&subject)?) {
+            continue;
+        }
+        if seen.len() > LIMIT {
+            return Err(error(
+                CatalogErrorCode::BudgetExceeded,
+                "The retention closure exceeds its traversal bound.",
+                None,
+                None,
+            ));
+        }
+        let member = resource(records, &subject)?;
+        if !matches!(member.state, ResourceState::Available {})
+            || deletion_pending(records, &subject)?
+        {
+            return Err(conflict(
+                "A required retention member is unavailable or already fenced for deletion.",
+            ));
+        }
+        if pending.len().saturating_add(member.closure_members.len()) > LIMIT {
+            return Err(error(
+                CatalogErrorCode::BudgetExceeded,
+                "The retention closure exceeds its traversal bound.",
+                None,
+                None,
+            ));
+        }
+        pending.extend(member.closure_members);
+    }
+    Ok(())
+}
 fn pin_phase(state: &PinState) -> PinPhase {
     match state {
         PinState::Pending { .. } => PinPhase::Pending,
@@ -287,6 +354,7 @@ fn acquire_pin(
     if deletion_pending(records, &request.subject)? {
         return Err(conflict("An original deletion fence blocks new pins."));
     }
+    available_members(records, &request.subject, &target.closure_members)?;
     if let (
         ResourceState::Reserved {
             operation_id: reserved,
@@ -371,6 +439,7 @@ pub fn resource_command(
                     "An unresolved original deletion blocks publication.",
                 ));
             }
+            available_members(records, &subject, &closure_members)?;
             if publication_pin.subject != subject
                 || publication_pin.operation_id != operation_id
                 || publication_pin.owner
@@ -438,6 +507,7 @@ pub fn resource_command(
             }
             fresh(&next_revision, current.as_ref())?;
             value.state = ResourceState::Available {};
+            available_members(records, &subject, &value.closure_members)?;
             value.revision = next_revision.clone();
             value.materialization_evidence = materialization_evidence;
             records.set(CatalogRecord {

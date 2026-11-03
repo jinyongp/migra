@@ -2,10 +2,14 @@
 //! artifacts until their catalog/pin transaction is confirmed.
 #![forbid(unsafe_code)]
 
+pub mod admission;
+#[cfg(target_os = "linux")]
+pub mod artifacts;
 #[cfg(target_os = "linux")]
 pub mod blobs;
 mod bridge;
 pub mod catalog;
+pub mod closure;
 pub mod coordinator;
 pub mod diagnostics;
 pub mod errors;

@@ -17,6 +17,37 @@ pub struct StoreCoordinator<V, E> {
     pub(crate) authority: core::ArtifactRef,
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
+    pub(crate) fn reserve_intent(
+        &self,
+        operation: &core::OperationId,
+        meaning: wire::Digest,
+        call: &CallContext,
+    ) -> Result<(), PortError> {
+        let changes = CatalogChanges {
+            request_digest: Some(meaning),
+            ..Default::default()
+        };
+        match self
+            .catalog
+            .execute(bridge::child(operation, "intent"), changes, call)
+        {
+            CatalogCommitOutcome::Committed { .. } | CatalogCommitOutcome::Unchanged { .. } => {
+                Ok(())
+            }
+            CatalogCommitOutcome::Rejected { error } => {
+                Err(self.error(error, Some(operation.clone()), call))
+            }
+            CatalogCommitOutcome::Unknown { .. } => {
+                let mut error = catalog::failure(
+                    CatalogErrorCode::StorageUnavailable,
+                    "The original storage request reservation must be reconciled.",
+                );
+                error.phase = CatalogPhase::Recovery;
+                error.retry = CatalogRetry::ReconcileOriginal;
+                Err(self.error(error, Some(operation.clone()), call))
+            }
+        }
+    }
     pub fn new(
         catalog: Arc<CatalogSession<V>>,
         diagnostics: Arc<E>,
@@ -61,6 +92,14 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
         operation_id: core::OperationId,
         meaning: &wire::Digest,
     ) -> MutationOutcome<T> {
+        self.unknown_with_domain(operation_id, meaning, bridge::MUTATION_DOMAIN)
+    }
+    pub(crate) fn unknown_with_domain<T>(
+        &self,
+        operation_id: core::OperationId,
+        meaning: &wire::Digest,
+        domain: &str,
+    ) -> MutationOutcome<T> {
         MutationOutcome::Unknown {
             operation_id: operation_id.clone(),
             evidence_refs: vec![],
@@ -70,7 +109,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
                     .identity(operation_id.as_str().into())
                     .expect("storage request identity"),
                 operation_id,
-                meaning_digest: bridge::mutation_digest(meaning),
+                meaning_digest: bridge::fixed_digest(meaning, domain),
             }),
         }
     }
@@ -168,7 +207,12 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
             CatalogOperationObservation::NotRecorded {} => {
                 match self.lookup(bridge::child(&operation, "reserve"), call)? {
                     CatalogOperationObservation::NotRecorded {} => {
-                        StoreOperationObservation::NotRecorded
+                        match self.lookup(bridge::child(&operation, "intent"), call)? {
+                            CatalogOperationObservation::NotRecorded {} => {
+                                StoreOperationObservation::NotRecorded
+                            }
+                            _ => unknown(),
+                        }
                     }
                     _ => unknown(),
                 }

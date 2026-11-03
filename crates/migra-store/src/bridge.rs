@@ -36,6 +36,9 @@ pub(crate) fn expected(value: core::ExpectedRevision) -> wire::storage::Expected
     }
 }
 pub(crate) fn mutation_digest(value: &wire::Digest) -> core::Digest {
+    fixed_digest(value, MUTATION_DOMAIN)
+}
+pub(crate) fn fixed_digest(value: &wire::Digest, domain: &str) -> core::Digest {
     // Only called on the digest returned by the fixed canonical SHA-256 backend.
     let mut bytes = [0; 32];
     for (index, pair) in value.0.as_bytes()[7..].chunks_exact(2).enumerate() {
@@ -44,9 +47,7 @@ pub(crate) fn mutation_digest(value: &wire::Digest) -> core::Digest {
     }
     StandardScalars
         .digest(
-            StandardScalars
-                .name(MUTATION_DOMAIN.into())
-                .expect("fixed domain"),
+            StandardScalars.name(domain.into()).expect("fixed domain"),
             core::DigestAlgorithm::Sha256,
             bytes,
         )

@@ -174,6 +174,72 @@ fn pending_pin_wins_gc_race_and_released_pin_never_restarts() {
 }
 
 #[test]
+fn publication_and_member_deletion_fence_serialize_before_any_native_write() {
+    let root = ResourceSubject::Artifact {
+        artifact: ArtifactRef {
+            digest: Digest(format!("sha256:{}", "1".repeat(64))),
+            ..evidence()
+        },
+    };
+    let begin = || ResourceCommand::BeginPublication {
+        subject: root.clone(),
+        original_operation_id: id("root-publish"),
+        expected: ExpectedRevision::Absent {},
+        closure_members: vec![subject()],
+        publication_pin: Box::new(PinAcquireRequestBody {
+            operation_id: id("reserve-child"),
+            pin_id: id("root-pin"),
+            subject: root.clone(),
+            owner: PinOwner::Publication {
+                operation_id: id("root-publish"),
+            },
+            expected: ExpectedRevision::Absent {},
+            evidence_refs: vec![],
+        }),
+    };
+    let mut deletion_first = rows();
+    tombstone(
+        &mut deletion_first,
+        prepare(),
+        &revision("g1"),
+        revision("r2"),
+    )
+    .unwrap();
+    let original_len = deletion_first.0.len();
+    assert_eq!(
+        resource_command(
+            &mut deletion_first,
+            begin(),
+            id("reserve-child"),
+            revision("r3")
+        )
+        .unwrap_err()
+        .code,
+        CatalogErrorCode::Conflict
+    );
+    assert_eq!(deletion_first.0.len(), original_len);
+    let mut publication_first = rows();
+    resource_command(
+        &mut publication_first,
+        begin(),
+        id("reserve-child"),
+        revision("r2"),
+    )
+    .unwrap();
+    assert_eq!(
+        tombstone(
+            &mut publication_first,
+            prepare(),
+            &revision("g1"),
+            revision("r3")
+        )
+        .unwrap_err()
+        .code,
+        CatalogErrorCode::Conflict
+    );
+}
+
+#[test]
 fn tombstone_fences_new_pins_without_claiming_native_deletion() {
     let mut rows = rows();
     tombstone(&mut rows, prepare(), &revision("g1"), revision("r2")).unwrap();
