@@ -83,6 +83,9 @@ exec = ["cargo", "test", "-p", "migra-platform", "--lib", "input::tests", "--loc
 [commands."test:cli-inputs"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "inputs::tests", "--locked"]
 
+[commands."test:cli-text"]
+exec = ["cargo", "test", "-p", "migra-cli", "--lib", "text::tests", "--locked"]
+
 [commands."update:dependencies"]
 exec = ["cargo", "update", "--workspace"]
 

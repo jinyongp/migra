@@ -550,6 +550,8 @@ dependencies = [
  "migra-contracts",
  "migra-platform",
  "serde_json",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

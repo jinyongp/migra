@@ -11,6 +11,8 @@ migra-contracts = { path = "../migra-contracts" }
 migra-platform = { path = "../migra-platform" }
 migra-authoring = { path = "../migra-authoring" }
 serde_json.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true
