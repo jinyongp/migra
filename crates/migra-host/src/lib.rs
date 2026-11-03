@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+pub mod identities;
+
 use migra_app::execution::{
     AdapterMaterializationPort, AuthorizationPort, RunnerPort, SecretProvider, WriterPort,
 };

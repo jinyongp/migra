@@ -119,6 +119,58 @@ fn native_error(
     io_error(ctx, source.into(), phase, mutated)
 }
 
+/// Bounded nonblocking OS entropy. No PRNG seed, clock, PID, file fallback or
+/// weak identity is substituted when the kernel cannot supply entropy.
+#[cfg(target_os = "linux")]
+pub fn random_bytes(bytes: &mut [u8], ctx: &PlatformContext) -> Result<(), PlatformError> {
+    if bytes.is_empty() || bytes.len() > 4096 || bytes.len() as u64 > ctx.max_read_bytes {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::BudgetExceeded,
+            PlatformPhase::BeforeOpen,
+            false,
+        ));
+    }
+    let mut offset = 0;
+    for _ in 0..32 {
+        live(ctx, PlatformPhase::BeforeOpen)?;
+        match rustix::rand::getrandom(&mut bytes[offset..], rustix::rand::GetRandomFlags::NONBLOCK)
+        {
+            Ok(0) => {
+                return Err(error(
+                    ctx,
+                    PlatformErrorCode::Io,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                ));
+            }
+            Ok(count) => {
+                offset += count;
+                if offset == bytes.len() {
+                    live(ctx, PlatformPhase::BeforeOpen)?;
+                    return Ok(());
+                }
+            }
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(rustix::io::Errno::AGAIN) => {
+                return Err(error(
+                    ctx,
+                    PlatformErrorCode::Busy,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                ));
+            }
+            Err(source) => return Err(native_error(ctx, source, PlatformPhase::BeforeOpen, false)),
+        }
+    }
+    Err(error(
+        ctx,
+        PlatformErrorCode::Busy,
+        PlatformPhase::BeforeOpen,
+        false,
+    ))
+}
+
 /// Uses the OS monotonic clock, matching PlatformContext's nanosecond domain.
 pub fn monotonic_ns() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

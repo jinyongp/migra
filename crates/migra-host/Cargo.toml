@@ -4,10 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Host provider contract declarations; no provider implementation"
+description = "Explicit host authorization, identity, process and materialization providers"
 
 [dependencies]
 migra-app = { path = "../migra-app" }
+migra-core = { path = "../migra-core" }
+migra-platform = { path = "../migra-platform" }
 
 [lints]
 workspace = true

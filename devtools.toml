@@ -68,6 +68,12 @@ exec = ["cargo", "check", "-p", "migra-authoring", "--lib", "--locked"]
 [commands."check:cli"]
 exec = ["cargo", "check", "-p", "migra-cli", "--lib", "--locked"]
 
+[commands."check:host-fixtures"]
+exec = ["cargo", "check", "-p", "migra-host", "--tests", "--locked"]
+
+[commands."test:host-identity"]
+exec = ["cargo", "test", "-p", "migra-host", "--lib", "identities::tests", "--locked"]
+
 [commands."test:cli-argv"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "argv::tests", "--locked"]
 

@@ -622,6 +622,8 @@ name = "migra-host"
 version = "0.0.0"
 dependencies = [
  "migra-app",
+ "migra-core",
+ "migra-platform",
 ]
 
 [[package]]
