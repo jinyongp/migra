@@ -1,0 +1,13 @@
+[package]
+name = "migra-adapter-postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Planned PostgreSQL execution profile contracts; no database implementation"
+
+[dependencies]
+migra-app = { path = "../migra-app" }
+
+[lints]
+workspace = true
