@@ -328,6 +328,9 @@ union!(StoreOperationResult {
 });
 
 union!(StorageRequestDocument {
+    ExplicitOutput { operation_id: OpaqueId, root_locator: OpaqueId, path: SourcePath, content: BlobRef, root_identity: Digest },
+    OutputPrepared { operation_id: OpaqueId, native_identity: Digest },
+    OutputObserved { operation_id: OpaqueId, native_identity: Digest, source_revision: Revision },
     ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision }
 });
 

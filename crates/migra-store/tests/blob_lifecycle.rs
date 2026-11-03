@@ -34,6 +34,107 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn explicit_outputs_resume_original_stage_preserve_existing_files_and_replay_original_result() {
+    use migra_app::storage::{Absent as OutputAbsent, ExplicitOutputPort, ExplicitOutputRequest};
+    use migra_store::outputs::LocalOutputs;
+    let fixture = Fixture::new();
+    let path = fixture.path.join("exports");
+    std::fs::create_dir(&path).unwrap();
+    let root = unix::source::SourceDirectory::admit(
+        Directory::open(RootOpen {
+            path: NativePath::Unix {
+                bytes: path.as_os_str().as_bytes().to_vec(),
+            },
+            mode: RootMode::ExistingReadWrite,
+            ctx: native_context(),
+        })
+        .unwrap_or_else(|_| panic!("open export root")),
+        &native_context(),
+    )
+    .unwrap_or_else(|_| panic!("admit export root"));
+    let outputs = LocalOutputs::new(
+        fixture.blobs.clone(),
+        [(
+            StandardScalars.identity("export-root".into()).unwrap(),
+            Arc::new(root),
+        )],
+    )
+    .unwrap();
+    let bytes = b"immutable export output";
+    let mut upload = fixture.begin("export-input", bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: bytes.to_vec(),
+    }))
+    .unwrap();
+    finish(upload);
+    let request = |id: &str, name: &str, ctx| ExplicitOutputRequest {
+        operation_id: operation(id),
+        root_locator: StandardScalars.identity("export-root".into()).unwrap(),
+        path: SourcePath {
+            segments: vec![name.into()],
+        },
+        content: blob(bytes),
+        expected: OutputAbsent::Required,
+        ctx,
+    };
+    let mut insufficient = call();
+    for (name, value) in &mut insufficient.budget.limits {
+        if name.as_str() == "store.read_bytes" {
+            *value = 1;
+        }
+    }
+    assert!(
+        matches!(ready(outputs.write_absent(request("export-original", "result.json", insufficient))), MutationOutcome::Unknown { operation_id, .. } if operation_id == operation("export-original"))
+    );
+    assert!(!path.join("result.json").exists());
+    let report =
+        match ready(outputs.write_absent(request("export-original", "result.json", call()))) {
+            MutationOutcome::Committed { value, .. } => value,
+            outcome => panic!("original output did not resume: {outcome:?}"),
+        };
+    assert_eq!(std::fs::read(path.join("result.json")).unwrap(), bytes);
+    std::fs::remove_file(path.join("result.json")).unwrap();
+    assert!(
+        matches!(ready(outputs.write_absent(request("export-original", "result.json", call()))), MutationOutcome::Unchanged { value, .. } if value == report)
+    );
+    assert!(matches!(
+        ready(outputs.write_absent(request("export-original", "different.json", call()))),
+        MutationOutcome::Rejected {
+            error: PortError {
+                code: core::ErrorCode::Conflict,
+                ..
+            }
+        }
+    ));
+    assert!(!path.join("different.json").exists());
+    std::fs::write(path.join("existing.json"), b"preserve user output").unwrap();
+    assert!(matches!(
+        ready(outputs.write_absent(request("export-collision", "existing.json", call()))),
+        MutationOutcome::Rejected { .. }
+    ));
+    assert_eq!(
+        std::fs::read(path.join("existing.json")).unwrap(),
+        b"preserve user output"
+    );
+    finish(fixture.begin("empty-output-input", b""));
+    assert!(matches!(
+        ready(outputs.write_absent(ExplicitOutputRequest {
+            operation_id: operation("empty-output"),
+            root_locator: StandardScalars.identity("export-root".into()).unwrap(),
+            path: SourcePath {
+                segments: vec!["empty.txt".into()]
+            },
+            content: blob(b""),
+            expected: OutputAbsent::Required,
+            ctx: call(),
+        })),
+        MutationOutcome::Committed { .. }
+    ));
+    assert_eq!(std::fs::read(path.join("empty.txt")).unwrap(), b"");
+}
+
+#[test]
 fn recovery_publishes_complete_original_private_stage_and_retains_partial_stage() {
     let fixture = Fixture::new();
     let bytes = b"complete immutable private output";
@@ -345,6 +446,9 @@ fn call() -> CallContext {
                 ("source.read_bytes", 16 * 1024 * 1024),
                 ("source.write_bytes", 16 * 1024 * 1024),
                 ("source.manifest_bytes", 1024 * 1024),
+                ("output.read_bytes", 16 * 1024 * 1024),
+                ("output.write_bytes", 16 * 1024 * 1024),
+                ("output.path_segments", 32),
             ]
             .into_iter()
             .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))

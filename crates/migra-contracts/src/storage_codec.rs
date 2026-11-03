@@ -66,6 +66,10 @@ pub fn validate_source_entry_request(value: &serde_json::Value) -> Result<(), Js
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "SourceEntryRequest", &VALIDATOR)
 }
+pub fn validate_source_path(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    validate(value, "SourcePath", &VALIDATOR)
+}
 
 pub fn validate_name_index(value: &serde_json::Value, kind: &str) -> Result<(), JsonBoundaryError> {
     static ENVIRONMENT: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> =

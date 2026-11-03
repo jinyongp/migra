@@ -22,6 +22,7 @@ pub enum StoreDiagnosticScope {
     Catalog,
     SnapshotCapture,
     SnapshotRead,
+    ExplicitOutput,
 }
 pub struct StoreDiagnosticRequest {
     pub source: StoreFailureSource,

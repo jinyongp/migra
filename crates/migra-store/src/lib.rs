@@ -15,6 +15,8 @@ pub mod diagnostics;
 pub mod errors;
 #[cfg(target_os = "linux")]
 pub mod objects;
+#[cfg(target_os = "linux")]
+pub mod outputs;
 pub mod pins;
 pub mod projects;
 #[cfg(target_os = "linux")]

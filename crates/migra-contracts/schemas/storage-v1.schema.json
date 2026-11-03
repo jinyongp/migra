@@ -5927,6 +5927,85 @@
         {
           "additionalProperties": false,
           "properties": {
+            "content": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "kind": {
+              "const": "explicit_output",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "path": {
+              "$ref": "#/$defs/SourcePath"
+            },
+            "root_identity": {
+              "$ref": "#/$defs/Digest"
+            },
+            "root_locator": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "root_locator",
+            "path",
+            "content",
+            "root_identity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "output_prepared",
+              "type": "string"
+            },
+            "native_identity": {
+              "$ref": "#/$defs/Digest"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "native_identity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "output_observed",
+              "type": "string"
+            },
+            "native_identity": {
+              "$ref": "#/$defs/Digest"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "source_revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "native_identity",
+            "source_revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "artifact": {
               "$ref": "#/$defs/ArtifactRef"
             },

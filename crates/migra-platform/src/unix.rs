@@ -757,6 +757,58 @@ impl OpenFile {
 }
 
 impl StagedFile {
+    pub fn read_chunk(&mut self, range: NativeReadRange) -> Result<NativeChunk, PlatformError> {
+        let before = observation(&self.file, &self.ctx)?;
+        if range.max_bytes == 0 || range.offset > self.length || before.byte_length != self.length {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        let count = range.max_bytes.min(self.length - range.offset).min(65536);
+        if count > self.remaining_read_bytes() {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        let mut bytes = vec![0; count as usize];
+        let mut read = 0;
+        while read < bytes.len() {
+            live(&self.ctx, PlatformPhase::Staged)?;
+            let n = self
+                .file
+                .read_at(&mut bytes[read..], range.offset + read as u64)
+                .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, false))?;
+            if n == 0 {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            self.read += n as u64;
+            read += n;
+        }
+        if observation(&self.file, &self.ctx)?.change != before.change {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        Ok(NativeChunk {
+            offset: range.offset,
+            end: range.offset + read as u64 == self.length,
+            bytes,
+        })
+    }
     pub fn byte_length(&self) -> u64 {
         self.length
     }
