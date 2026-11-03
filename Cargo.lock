@@ -400,6 +400,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "migra-catalog"
+version = "0.0.0"
+dependencies = [
+ "migra-contracts",
+ "migra-core",
+ "serde_json",
+]
+
+[[package]]
 name = "migra-contracts"
 version = "0.0.0"
 dependencies = [
