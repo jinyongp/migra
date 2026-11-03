@@ -148,6 +148,37 @@ impl<V: CatalogView + Send> CatalogSession<V> {
             .lookup_operation(operation_id, ctx)
     }
 
+    /// Keep validated runtime retention rows fenced while a separate project
+    /// catalog commits. Callers use a fixed runtime-before-project lock order.
+    /// Releasing a read-only fence cannot erase the dependent action's result.
+    pub(crate) fn with_fence<T>(
+        &self,
+        checks: Vec<CatalogReadCondition>,
+        call: &CallContext,
+        action: impl FnOnce() -> T,
+    ) -> Result<(T, CatalogRollback), CatalogError> {
+        let mut view = self.view.lock().map_err(|_| {
+            failure(
+                CatalogErrorCode::StorageUnavailable,
+                "The runtime catalog owner is unavailable.",
+            )
+        })?;
+        let mut transaction = view.begin(None, context(read_identity(call), call))?;
+        for check in checks {
+            if let Err(error) = transaction.check(check) {
+                return match transaction.rollback() {
+                    CatalogRollback::Confirmed {} => Err(error),
+                    CatalogRollback::Unknown { .. } => Err(failure(
+                        CatalogErrorCode::StorageUnavailable,
+                        "The retention fence could not be established and released.",
+                    )),
+                };
+            }
+        }
+        let value = action();
+        Ok((value, transaction.rollback()))
+    }
+
     pub fn execute(
         &self,
         operation_id: OperationId,
@@ -383,6 +414,31 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+    #[test]
+    fn failed_retention_fence_never_runs_the_dependent_project_action() {
+        let (session, _) = session(Ok(CatalogOperationObservation::NotRecorded {}), false);
+        let invoked = AtomicUsize::new(0);
+        let result = session.with_fence(changed().checks, &call(), || {
+            invoked.fetch_add(1, Ordering::SeqCst)
+        });
+        assert!(matches!(
+            result,
+            Err(CatalogError {
+                code: CatalogErrorCode::Conflict,
+                ..
+            })
+        ));
+        assert_eq!(invoked.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn read_fence_release_uncertainty_preserves_the_completed_dependent_result() {
+        let (session, _) = session(Ok(CatalogOperationObservation::NotRecorded {}), true);
+        let (result, release) = session
+            .with_fence(vec![], &call(), || "durable-project-receipt")
+            .unwrap();
+        assert_eq!(result, "durable-project-receipt");
+        assert!(matches!(release, CatalogRollback::Unknown { .. }));
     }
     #[test]
     fn committed_replay_precedes_stale_generation_and_conditions() {

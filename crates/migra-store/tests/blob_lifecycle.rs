@@ -255,6 +255,50 @@ struct Fixture {
     path: PathBuf,
 }
 impl Fixture {
+    fn project_catalog(&self) -> Arc<CatalogSession<SqliteView>> {
+        let root = directory(&self.path.join("project-catalog"));
+        let schema = wire::SchemaRef {
+            id: "fixture.catalog".into(),
+            revision: 1,
+            digest: codec::sha256(b"schema"),
+        };
+        let profile = CatalogProfile {
+            id: wire::OpaqueId("fixture.sqlite".into()),
+            format_revision: 1,
+            reader_schema: schema.clone(),
+            writer_schema: Some(schema),
+            engine_version: ENGINE_VERSION.into(),
+            engine_source_id: ENGINE_SOURCE_ID.into(),
+            build_provenance: wire::ArtifactRef {
+                kind: "fixture.build".into(),
+                format_revision: 1,
+                digest: codec::sha256(b"build"),
+                byte_length: wire::UInt64Decimal("5".into()),
+            },
+            fs_profile: wire::OpaqueId(root.profile_id().into()),
+        };
+        let catalog = SqliteCatalog::new([(wire::OpaqueId("project-root".into()), root)]).unwrap();
+        let scope = CatalogViewKind::Project {
+            project_id: wire::OpaqueId("project".into()),
+        };
+        let view = match catalog.create_new(CatalogCreateRequest {
+            open: CatalogOpenRequest {
+                location: CatalogLocation {
+                    root_locator: wire::OpaqueId("project-root".into()),
+                    relative_name: "state.sqlite".into(),
+                },
+                view: scope.clone(),
+                profile,
+                ctx: catalog_context("create-project"),
+            },
+            operation_id: operation("create-project"),
+            expected: Absent,
+        }) {
+            CatalogCommitOutcome::Committed { value, .. } => value,
+            _ => panic!("create project catalog"),
+        };
+        Arc::new(CatalogSession::new(view, scope))
+    }
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "migra-blob-flow-{}-{}",
@@ -659,6 +703,131 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
             other => panic!("artifact did not commit: {other:?}"),
         };
     assert_eq!(published.catalog_revision.0, revision.as_str());
+    // A real project commit fences the runtime pins until the project CAS
+    // completes. A released pin blocks new requests but not original replay.
+    use migra_app::storage::ProjectRecordWrite;
+    use migra_store::projects::ProjectRecords;
+    let project_session = fixture.project_catalog();
+    let project = ProjectRecords::new(
+        Arc::new(StoreCoordinator::new(
+            project_session,
+            Arc::new(Diagnostics),
+            artifact.clone(),
+        )),
+        Arc::new(StoreCoordinator::new(
+            fixture.session.clone(),
+            Arc::new(Diagnostics),
+            artifact.clone(),
+        )),
+        StandardScalars.identity("project".into()).unwrap(),
+    )
+    .unwrap();
+    let pin_id = wire::OpaqueId("project-payload-retention".into());
+    let acquired = fixture.session.execute(
+        operation("acquire-project-pin"),
+        migra_store::catalog::CatalogChanges {
+            pins: vec![PinCommand::Acquire {
+                request: PinAcquireRequestBody {
+                    operation_id: wire::OpaqueId("acquire-project-pin".into()),
+                    pin_id: pin_id.clone(),
+                    subject: ResourceSubject::Artifact {
+                        artifact: published.artifact.clone(),
+                    },
+                    owner: PinOwner::ProjectLock {
+                        project_id: wire::OpaqueId("project".into()),
+                        worktree_id: wire::OpaqueId("worktree".into()),
+                        lock_digest: codec::sha256(b"lock"),
+                    },
+                    expected: ExpectedRevision::Absent {},
+                    evidence_refs: vec![published.artifact.clone()],
+                },
+            }],
+            store_result: Some(CatalogResultTemplate::PinChanged { id: pin_id.clone() }),
+            ..Default::default()
+        },
+        &call(),
+    );
+    let pending = match acquired {
+        CatalogCommitOutcome::Committed { value, .. } => match value.store_result {
+            Some(StoreOperationResult::PinChanged { pin }) => pin,
+            _ => panic!("pin receipt"),
+        },
+        _ => panic!("acquire project pin"),
+    };
+    let activated = fixture.session.execute(
+        operation("activate-project-pin"),
+        migra_store::catalog::CatalogChanges {
+            pins: vec![PinCommand::Transition {
+                request: PinTransitionRequestBody {
+                    operation_id: wire::OpaqueId("activate-project-pin".into()),
+                    pin_id: pin_id.clone(),
+                    expected: pending.revision,
+                    next: PinState::Active {
+                        binding_evidence: vec![published.artifact.clone()],
+                    },
+                    evidence_refs: vec![published.artifact.clone()],
+                },
+            }],
+            store_result: Some(CatalogResultTemplate::PinChanged { id: pin_id.clone() }),
+            ..Default::default()
+        },
+        &call(),
+    );
+    let active = match activated {
+        CatalogCommitOutcome::Committed { value, .. } => match value.store_result {
+            Some(StoreOperationResult::PinChanged { pin }) => pin,
+            _ => panic!("active receipt"),
+        },
+        _ => panic!("activate project pin"),
+    };
+    let write = |id: &str| ProjectRecordWrite {
+        operation_id: operation(id),
+        project_id: StandardScalars.identity("project".into()).unwrap(),
+        key: ProjectRecordKey::Environment {
+            id: wire::OpaqueId("environment".into()),
+        },
+        schema: core::SchemaRef {
+            id: StandardScalars.name("fixture.environment".into()).unwrap(),
+            revision: StandardScalars.positive_int(1).unwrap(),
+            digest: blob(b"schema").digest,
+        },
+        payload: artifact.clone(),
+        references: vec![],
+        expected: core::ExpectedRevision::Absent,
+        runtime_pin_ids: vec![StandardScalars.identity(pin_id.0.clone()).unwrap()],
+        ctx: call(),
+    };
+    let original_record = match project.compare_put(write("project-put")) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("project commit: {outcome:?}"),
+    };
+    let released = fixture.session.execute(
+        operation("release-project-pin"),
+        migra_store::catalog::CatalogChanges {
+            pins: vec![PinCommand::Transition {
+                request: PinTransitionRequestBody {
+                    operation_id: wire::OpaqueId("release-project-pin".into()),
+                    pin_id: pin_id.clone(),
+                    expected: active.revision,
+                    next: PinState::Released {
+                        release_evidence: vec![published.artifact.clone()],
+                    },
+                    evidence_refs: vec![published.artifact.clone()],
+                },
+            }],
+            store_result: Some(CatalogResultTemplate::PinChanged { id: pin_id.clone() }),
+            ..Default::default()
+        },
+        &call(),
+    );
+    assert!(matches!(released, CatalogCommitOutcome::Committed { .. }));
+    assert!(
+        matches!(project.compare_put(write("project-put")), MutationOutcome::Unchanged { value, .. } if value == original_record)
+    );
+    assert!(matches!(
+        project.compare_put(write("project-new-with-released-pin")),
+        MutationOutcome::Rejected { .. }
+    ));
     let mut reader = ready(artifacts.open_artifact(ArtifactReadRequest {
         artifact: artifact.clone(),
         ctx: call(),

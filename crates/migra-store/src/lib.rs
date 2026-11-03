@@ -16,6 +16,7 @@ pub mod errors;
 #[cfg(target_os = "linux")]
 pub mod objects;
 pub mod pins;
+pub mod projects;
 #[cfg(target_os = "linux")]
 pub mod snapshots;
 
