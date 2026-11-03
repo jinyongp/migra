@@ -1,0 +1,213 @@
+{
+  "$defs": {
+    "FinalEnvelopePolicy": {
+      "enum": [
+        "by_mode",
+        "never",
+        "never_append",
+        "not_guaranteed"
+      ],
+      "type": "string"
+    },
+    "JsonlAuthorityPolicy": {
+      "enum": [
+        "authority_events_only_no_synthetic_terminal"
+      ],
+      "type": "string"
+    },
+    "MachineFramingPolicy": {
+      "enum": [
+        "utf8_json_document_lf_and_jsonl_one_value_per_line_no_decoration"
+      ],
+      "type": "string"
+    },
+    "OutputDispatchPolicy": {
+      "enum": [
+        "original_authorization_required",
+        "forbidden",
+        "no_redispatch"
+      ],
+      "type": "string"
+    },
+    "OutputExitPolicy": {
+      "enum": [
+        "preserve_assessment",
+        "input_rejected",
+        "reporting_failure_unless_nonzero",
+        "host_termination"
+      ],
+      "type": "string"
+    },
+    "OutputMode": {
+      "enum": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "type": "string"
+    },
+    "OutputModePolicy": {
+      "enum": [
+        "selected_or_default",
+        "text_fallback"
+      ],
+      "type": "string"
+    },
+    "OutputRecoveryPolicy": {
+      "enum": [
+        "none",
+        "fix_input",
+        "original_result_or_complete_event_cursor",
+        "inspect_original"
+      ],
+      "type": "string"
+    },
+    "OutputRule": {
+      "additionalProperties": false,
+      "properties": {
+        "dispatch": {
+          "$ref": "#/$defs/OutputDispatchPolicy"
+        },
+        "exit": {
+          "$ref": "#/$defs/OutputExitPolicy"
+        },
+        "final_envelope": {
+          "$ref": "#/$defs/FinalEnvelopePolicy"
+        },
+        "key": {
+          "$ref": "#/$defs/OutputRuleKey"
+        },
+        "mode": {
+          "$ref": "#/$defs/OutputModePolicy"
+        },
+        "recovery": {
+          "$ref": "#/$defs/OutputRecoveryPolicy"
+        },
+        "stderr": {
+          "$ref": "#/$defs/StderrPolicy"
+        },
+        "stdout": {
+          "$ref": "#/$defs/StdoutPolicy"
+        }
+      },
+      "required": [
+        "key",
+        "mode",
+        "stdout",
+        "final_envelope",
+        "stderr",
+        "exit",
+        "dispatch",
+        "recovery"
+      ],
+      "type": "object"
+    },
+    "OutputRuleKey": {
+      "enum": [
+        "normal",
+        "ambiguous_format",
+        "unsupported_jsonl",
+        "rejected_input",
+        "stdout_failed_before_write",
+        "stdout_failed_after_prefix",
+        "interrupted",
+        "killed",
+        "out_of_memory"
+      ],
+      "type": "string"
+    },
+    "PublicTextPolicy": {
+      "enum": [
+        "escape_terminal_controls_and_redact_before_projection"
+      ],
+      "type": "string"
+    },
+    "QuietPolicy": {
+      "enum": [
+        "suppress_progress_only"
+      ],
+      "type": "string"
+    },
+    "StderrPolicy": {
+      "enum": [
+        "progress_and_safe_diagnostics",
+        "minimal_safe_diagnostic_and_recovery",
+        "no_guarantee"
+      ],
+      "type": "string"
+    },
+    "StdoutPolicy": {
+      "enum": [
+        "mode_payload",
+        "no_write_for_jsonl_otherwise_mode_payload",
+        "no_write",
+        "preserve_written_prefix",
+        "may_be_absent"
+      ],
+      "type": "string"
+    },
+    "TransportEvidencePolicy": {
+      "enum": [
+        "never_infer_effect_or_completion_from_output"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "default_mode": {
+      "$ref": "#/$defs/OutputMode"
+    },
+    "evidence": {
+      "$ref": "#/$defs/TransportEvidencePolicy"
+    },
+    "jsonl_authority": {
+      "$ref": "#/$defs/JsonlAuthorityPolicy"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "machine_framing": {
+      "$ref": "#/$defs/MachineFramingPolicy"
+    },
+    "priority": {
+      "items": {
+        "$ref": "#/$defs/OutputRuleKey"
+      },
+      "type": "array"
+    },
+    "public_text": {
+      "$ref": "#/$defs/PublicTextPolicy"
+    },
+    "quiet": {
+      "$ref": "#/$defs/QuietPolicy"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/OutputRule"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "default_mode",
+    "priority",
+    "machine_framing",
+    "jsonl_authority",
+    "evidence",
+    "quiet",
+    "public_text",
+    "rules"
+  ],
+  "title": "OutputPolicy",
+  "type": "object"
+}

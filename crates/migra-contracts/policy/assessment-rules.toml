@@ -1,0 +1,160 @@
+kind = "migra.assessment_policy"
+api_version = 1
+evaluation = "validate_facts_then_required_unknown_then_causal_minimum_then_typed_tiebreaker_then_exactly_one_key"
+fallback = "reject_invalid_facts"
+plan_set_exit = "required_unknown_then_first_nonzero_input_order"
+required_unknown_priority = ["required_effect_unknown", "required_condition_unknown", "required_completion_unknown"]
+causal_tiebreaker = ["invalid_input", "unsupported", "authority_denied", "state_conflict", "confirmed_execution_failure", "unsatisfied_condition", "unavailable_dependency", "completion_not_reached", "reporting_failure", "internal_failure"]
+
+[[rules]]
+id = "required-effect-unknown"
+key = "required_effect_unknown"
+reason = "unknown_required_fact"
+outcome = "incomplete"
+exit_code = 6
+retry_policy = "reconcile_original"
+recovery = "reconcile_original"
+
+[[rules]]
+id = "required-condition-unknown"
+key = "required_condition_unknown"
+reason = "unknown_required_fact"
+outcome = "incomplete"
+exit_code = 6
+retry_policy = "read_same_request_if_verified"
+recovery = "repeat_read"
+
+[[rules]]
+id = "required-completion-unknown"
+key = "required_completion_unknown"
+reason = "unknown_required_fact"
+outcome = "incomplete"
+exit_code = 6
+retry_policy = "reconcile_original"
+recovery = "reconcile_original"
+
+[[rules]]
+id = "durable-acceptance"
+key = "accepted_durably"
+reason = "accepted_durably"
+outcome = "accepted"
+exit_code = 0
+retry_policy = "never"
+recovery = "wait_original"
+
+[[rules]]
+id = "query-met"
+key = "query_met"
+reason = "contract_met"
+outcome = "succeeded"
+exit_code = 0
+retry_policy = "never"
+recovery = "none"
+
+[[rules]]
+id = "contract-met"
+key = "contract_met"
+reason = "contract_met"
+outcome = "succeeded"
+exit_code = 0
+retry_policy = "never"
+recovery = "none"
+
+[[rules]]
+id = "invalid-input"
+key = "invalid_input"
+reason = "invalid_input"
+outcome = "rejected"
+exit_code = 2
+retry_policy = "after_input"
+recovery = "fix_input"
+
+[[rules]]
+id = "unsupported"
+key = "unsupported"
+reason = "unsupported"
+outcome = "rejected"
+exit_code = 2
+retry_policy = "never"
+recovery = "inspect_support"
+
+[[rules]]
+id = "authority-denied"
+key = "authority_denied"
+reason = "authority_denied"
+outcome = "rejected"
+exit_code = 3
+retry_policy = "after_dependency"
+recovery = "obtain_authority"
+
+[[rules]]
+id = "state-conflict"
+key = "state_conflict"
+reason = "state_conflict"
+outcome = "rejected"
+exit_code = 4
+retry_policy = "after_input"
+recovery = "inspect_original"
+
+[[rules]]
+id = "confirmed-failure"
+key = "confirmed_failure"
+reason = "confirmed_failure"
+outcome = "failed"
+exit_code = 5
+retry_policy = "never"
+recovery = "inspect_original"
+
+[[rules]]
+id = "output-dependency"
+key = "output_dependency"
+reason = "missing_dependency"
+outcome = "rejected"
+exit_code = 8
+retry_policy = "after_dependency"
+recovery = "recover_output"
+
+[[rules]]
+id = "output-internal"
+key = "output_internal"
+reason = "internal_failure"
+outcome = "failed"
+exit_code = 1
+retry_policy = "never"
+recovery = "recover_output"
+
+[[rules]]
+id = "missing-dependency"
+key = "missing_dependency"
+reason = "missing_dependency"
+outcome = "rejected"
+exit_code = 8
+retry_policy = "after_dependency"
+recovery = "restore_dependency"
+
+[[rules]]
+id = "incomplete-contract"
+key = "incomplete_contract"
+reason = "incomplete_contract"
+outcome = "incomplete"
+exit_code = 7
+retry_policy = "observe_same_request_if_verified"
+recovery = "wait_original"
+
+[[rules]]
+id = "reporting-failure"
+key = "reporting_failure"
+reason = "reporting_failure"
+outcome = "failed"
+exit_code = 1
+retry_policy = "never"
+recovery = "recover_output"
+
+[[rules]]
+id = "internal-failure"
+key = "internal_failure"
+reason = "internal_failure"
+outcome = "failed"
+exit_code = 1
+retry_policy = "never"
+recovery = "preserve_and_report"

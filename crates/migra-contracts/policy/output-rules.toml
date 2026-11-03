@@ -1,0 +1,99 @@
+kind = "migra.output_policy"
+api_version = 1
+default_mode = "text"
+priority = ["interrupted", "killed", "out_of_memory", "stdout_failed_after_prefix", "stdout_failed_before_write", "ambiguous_format", "unsupported_jsonl", "rejected_input", "normal"]
+machine_framing = "utf8_json_document_lf_and_jsonl_one_value_per_line_no_decoration"
+jsonl_authority = "authority_events_only_no_synthetic_terminal"
+evidence = "never_infer_effect_or_completion_from_output"
+quiet = "suppress_progress_only"
+public_text = "escape_terminal_controls_and_redact_before_projection"
+
+[[rules]]
+key = "normal"
+mode = "selected_or_default"
+stdout = "mode_payload"
+final_envelope = "by_mode"
+stderr = "progress_and_safe_diagnostics"
+exit = "preserve_assessment"
+dispatch = "original_authorization_required"
+recovery = "none"
+
+[[rules]]
+key = "ambiguous_format"
+mode = "text_fallback"
+stdout = "mode_payload"
+final_envelope = "never"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "input_rejected"
+dispatch = "forbidden"
+recovery = "fix_input"
+
+[[rules]]
+key = "unsupported_jsonl"
+mode = "selected_or_default"
+stdout = "no_write"
+final_envelope = "never"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "input_rejected"
+dispatch = "forbidden"
+recovery = "fix_input"
+
+[[rules]]
+key = "rejected_input"
+mode = "selected_or_default"
+stdout = "no_write_for_jsonl_otherwise_mode_payload"
+final_envelope = "by_mode"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "input_rejected"
+dispatch = "forbidden"
+recovery = "fix_input"
+
+[[rules]]
+key = "stdout_failed_before_write"
+mode = "selected_or_default"
+stdout = "no_write"
+final_envelope = "never_append"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "reporting_failure_unless_nonzero"
+dispatch = "no_redispatch"
+recovery = "original_result_or_complete_event_cursor"
+
+[[rules]]
+key = "stdout_failed_after_prefix"
+mode = "selected_or_default"
+stdout = "preserve_written_prefix"
+final_envelope = "never_append"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "reporting_failure_unless_nonzero"
+dispatch = "no_redispatch"
+recovery = "original_result_or_complete_event_cursor"
+
+[[rules]]
+key = "interrupted"
+mode = "selected_or_default"
+stdout = "may_be_absent"
+final_envelope = "not_guaranteed"
+stderr = "no_guarantee"
+exit = "host_termination"
+dispatch = "no_redispatch"
+recovery = "inspect_original"
+
+[[rules]]
+key = "killed"
+mode = "selected_or_default"
+stdout = "may_be_absent"
+final_envelope = "not_guaranteed"
+stderr = "no_guarantee"
+exit = "host_termination"
+dispatch = "no_redispatch"
+recovery = "inspect_original"
+
+[[rules]]
+key = "out_of_memory"
+mode = "selected_or_default"
+stdout = "may_be_absent"
+final_envelope = "not_guaranteed"
+stderr = "no_guarantee"
+exit = "host_termination"
+dispatch = "no_redispatch"
+recovery = "inspect_original"

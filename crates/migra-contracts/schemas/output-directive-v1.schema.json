@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "EffectStatus": {
+      "enum": [
+        "none",
+        "not_started",
+        "partial",
+        "complete",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "EnvelopeDisposition": {
+      "enum": [
+        "exactly_one_if_write_succeeds",
+        "never",
+        "never_append",
+        "not_guaranteed"
+      ],
+      "type": "string"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "OutputDispatchPolicy": {
+      "enum": [
+        "original_authorization_required",
+        "forbidden",
+        "no_redispatch"
+      ],
+      "type": "string"
+    },
+    "OutputExitExpectation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "format": "uint8",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "assessed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "host_defined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OutputMode": {
+      "enum": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "type": "string"
+    },
+    "OutputRecovery": {
+      "enum": [
+        "none",
+        "fix_input",
+        "recover_original_result",
+        "reconnect_from_complete_cursor",
+        "inspect_original"
+      ],
+      "type": "string"
+    },
+    "ProgressDisposition": {
+      "enum": [
+        "stderr_only",
+        "suppressed"
+      ],
+      "type": "string"
+    },
+    "StderrDisposition": {
+      "enum": [
+        "progress_and_safe_diagnostics",
+        "minimal_safe_diagnostic_and_recovery",
+        "unavailable",
+        "no_guarantee"
+      ],
+      "type": "string"
+    },
+    "StdoutDisposition": {
+      "enum": [
+        "text_result",
+        "json_envelope_document",
+        "run_event_lines",
+        "empty",
+        "written_prefix_only",
+        "may_be_absent"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Conformance expectation, not a receipt proving that bytes were delivered.",
+  "properties": {
+    "dispatch": {
+      "$ref": "#/$defs/OutputDispatchPolicy"
+    },
+    "effect_status": {
+      "$ref": "#/$defs/EffectStatus"
+    },
+    "exit": {
+      "$ref": "#/$defs/OutputExitExpectation"
+    },
+    "final_envelope": {
+      "$ref": "#/$defs/EnvelopeDisposition"
+    },
+    "mode": {
+      "$ref": "#/$defs/OutputMode"
+    },
+    "progress": {
+      "$ref": "#/$defs/ProgressDisposition"
+    },
+    "recovery": {
+      "$ref": "#/$defs/OutputRecovery"
+    },
+    "recovery_cursor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stderr": {
+      "$ref": "#/$defs/StderrDisposition"
+    },
+    "stdout": {
+      "$ref": "#/$defs/StdoutDisposition"
+    }
+  },
+  "required": [
+    "mode",
+    "stdout",
+    "final_envelope",
+    "stderr",
+    "progress",
+    "exit",
+    "dispatch",
+    "recovery",
+    "effect_status"
+  ],
+  "title": "OutputDirective",
+  "type": "object"
+}

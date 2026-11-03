@@ -1,0 +1,29 @@
+[package]
+name = "migra-contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Protocol definitions and conformance checks; no migration runtime"
+
+[features]
+default = []
+schema = ["dep:schemars"]
+
+[dependencies]
+migra-core = { path = "../migra-core" }
+serde.workspace = true
+schemars = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+jsonschema.workspace = true
+taplo.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "export_schemas"
+required-features = ["schema"]

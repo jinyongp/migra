@@ -1,0 +1,1022 @@
+api_version = 1
+support = { status = "specified" }
+exit_policy = {kind="migra.assessment_policy",revision=1}
+output_policy = {kind="migra.output_policy",revision=1}
+example_requests_file = "fixtures/cli-requests.json"
+completion_source = "static_only"
+capability_source = "static_declaration_and_fixed_manifest_requirements"
+common_parameters = [
+  { field_path = "/options/project", spelling = { type = "flag", long = "--project" }, kind = "path", source = "transport" },
+  { field_path = "/options/config", spelling = { type = "flag", long = "--config" }, kind = "path", source = "transport" },
+  { field_path = "/transport/input", spelling = { type = "flag", long = "--input" }, kind = "path", source = "transport" },
+  { field_path = "/options/output", spelling = { type = "flag", long = "--output" }, kind = "enum", enum_values = ["text", "json", "jsonl"], default = {type="string", value="text"}, source = "presentation" },
+  { field_path = "/api_version", spelling = { type = "flag", long = "--api-version" }, kind = "uint32", default = {type="uint32", value=1}, source = "transport" },
+  { field_path = "/request_id", spelling = { type = "flag", long = "--request-id" }, kind = "id", when = "/profile/mutation", source = "transport" },
+  { field_path = "/options/quiet", spelling = { type = "flag", long = "--quiet" }, kind = "bool", default = {type="bool", value=false}, source = "presentation" },
+  { field_path = "/options/color", spelling = { type = "flag", long = "--color" }, kind = "enum", enum_values = ["auto", "always", "never"], default = {type="string",value="auto"}, source = "presentation" },
+  { field_path = "/options/interactive", spelling = { type = "flag", long = "--interactive" }, kind = "bool", default = {type="bool",value=false}, source = "presentation" },
+  { field_path = "/options/no_input", spelling = { type = "flag", long = "--no-input" }, kind = "bool", default = {type="bool",value=false}, source = "presentation" },
+]
+
+[syntax]
+prefix_abbreviations = false
+auto_correct_dispatch = false
+short_aliases = false
+unknown_flags = "reject"
+repeated_scalar = "reject_even_if_equal"
+flag_and_input_same_field = "reject_even_if_equal"
+stdin_documents = "read_once_no_interactive_consumer"
+default_output = "text"
+authored_document_format = "toml"
+default_config = "migra.toml"
+default_lock = "migra.lock.json"
+inline_config_version_fields = ["dsl_version", "version", "config_version", "schema_version"]
+environment_names = "opaque_case_sensitive_unicode"
+supports_equals = true
+supports_option_terminator = true
+
+[parameter_sets]
+page = [
+  {field_path="/body/limit",spelling={type="flag",long="--limit"},kind="uint32",default={type="uint32",value=100}},
+  {field_path="/body/cursor",spelling={type="flag",long="--cursor"},kind="id"},
+]
+nested_page = [
+  {field_path="/body/page/limit",spelling={type="flag",long="--limit"},kind="uint32",default={type="uint32",value=100}},
+  {field_path="/body/page/cursor",spelling={type="flag",long="--cursor"},kind="id"},
+]
+selection = [
+  {field_path="/body/selection/env",spelling={type="flag",long="--env"},kind="string"},
+  {field_path="/body/selection/target",spelling={type="flag",long="--target"},kind="id"},
+  {field_path="/body/selection/scope",spelling={type="flag",long="--scope"},kind="id"},
+  {field_path="/body/selection/graph",spelling={type="flag",long="--graph"},kind="id"},
+  {field_path="/body/selection/binding",spelling={type="flag",long="--binding"},kind="id"},
+]
+filter = [
+  {field_path="/body/filter/selection/env",spelling={type="flag",long="--env"},kind="string"},
+  {field_path="/body/filter/selection/target",spelling={type="flag",long="--target"},kind="id"},
+  {field_path="/body/filter/selection/scope",spelling={type="flag",long="--scope"},kind="id"},
+  {field_path="/body/filter/selection/graph",spelling={type="flag",long="--graph"},kind="id"},
+  {field_path="/body/filter/selection/binding",spelling={type="flag",long="--binding"},kind="id"},
+  {field_path="/body/filter/page/limit",spelling={type="flag",long="--limit"},kind="uint32",default={type="uint32",value=100}},
+  {field_path="/body/filter/page/cursor",spelling={type="flag",long="--cursor"},kind="id"},
+]
+revision = [{field_path="/body/if_revision",spelling={type="flag",long="--if-revision"},kind="revision",required=true}]
+optional_revision = [{field_path="/body/if_revision",spelling={type="flag",long="--if-revision"},kind="revision"}]
+source = [{field_path="/body/source/source_file",semantic_path="/body/source",binding={type="with_variant",discriminator_path="/body/source/type",variant="file"},spelling={type="flag",long="--source-file"},kind="path"}]
+source_file = [{field_path="/body/source_file",spelling={type="flag",long="--source-file"},kind="path",required=true}]
+out = [{field_path="/body/out",spelling={type="flag",long="--out"},kind="path",required=true}]
+live = [{field_path="/body/live",spelling={type="flag",long="--live"},kind="bool",default={type="bool",value=false}}]
+wait = [{field_path="/options/wait_timeout",spelling={type="flag",long="--wait-timeout"},kind="duration",source="transport"}]
+plan_id = [{field_path="/body/plan_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+run_id = [{field_path="/body/run_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+draft = [{field_path="/body/draft",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+env = [{field_path="/body/env",spelling={type="positional",index=0,variadic=false},kind="string",required=true}]
+target = [{field_path="/body/target",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+artifact = [{field_path="/body/artifact",binding={type="registered_artifact"},spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+squash_id = [{field_path="/body/squash_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+waiver_id = [{field_path="/body/waiver_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+suite = [{field_path="/body/suite",spelling={type="flag",long="--suite"},kind="path",required=true}]
+
+[profiles.static]
+effects = [{kind="static_read"}]
+permissions = []
+services = []
+gate = false
+mutation = false
+completion = "query"
+[profiles.live_discovery]
+effects = [{kind="static_read"},{kind="target_read",conditional_on="/body/live"}]
+permissions = [{action="target.observe",resource_path="/body/selection",scope="target"}]
+services = [{service="target_observer",when="/body/live"},{service="project_reader",when="/body/live"}]
+gate = false
+mutation = false
+completion = "query"
+[profiles.project_read]
+effects = [{kind="local_read"}]
+permissions = [{action="project.read",scope="project"}]
+services = [{service="project_reader"}]
+gate = false
+mutation = false
+completion = "query"
+[profiles.project_write]
+effects = [{kind="local_read"},{kind="local_write"}]
+permissions = [{action="project.write",scope="project"}]
+services = [{service="project_reader"},{service="project_writer"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
+[profiles.artifact_read]
+effects = [{kind="local_read"}]
+permissions = [{action="artifact.read",scope="project"}]
+services = [{service="artifact_reader"}]
+gate = false
+mutation = false
+completion = "query"
+[profiles.artifact_gate]
+effects = [{kind="local_read"}]
+permissions = [{action="artifact.read",scope="project"}]
+services = [{service="artifact_reader"}]
+gate = true
+mutation = false
+completion = "gate"
+[profiles.artifact_write]
+effects = [{kind="local_read"},{kind="local_write"}]
+permissions = [{action="artifact.write",scope="project"}]
+services = [{service="artifact_reader"},{service="artifact_writer"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
+[profiles.local_gate]
+effects = [{kind="local_read"}]
+permissions = [{action="project.read",scope="project"}]
+services = [{service="project_reader"},{service="artifact_reader"}]
+gate = true
+mutation = false
+completion = "gate"
+[profiles.doctor]
+effects = [{kind="local_read"},{kind="target_read",conditional_on="/body/live"}]
+permissions = [{action="project.read",scope="project"},{action="target.observe",resource_path="/body/selection",scope="target"}]
+services = [{service="project_reader"},{service="target_observer",when="/body/live"}]
+gate = true
+mutation = false
+completion = "gate"
+[profiles.adapter_install]
+effects = [{kind="local_read"},{kind="local_write"}]
+permissions = [{action="adapter.materialize",scope="host"}]
+services = [{service="artifact_reader"},{service="artifact_writer"},{service="release_verifier"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
+[profiles.build]
+effects = [{kind="local_read"},{kind="local_write"},{kind="process_start",conditional_on="/body/execute_writer"}]
+permissions = [{action="artifact.write",scope="project"},{action="writer.execute",resource_path="/body/execute_writer",scope="trust"}]
+services = [{service="project_reader"},{service="artifact_reader"},{service="artifact_writer"},{service="writer_host",when="/body/execute_writer"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
+[profiles.edit]
+effects = [{kind="local_read"},{kind="local_write"},{kind="process_start",conditional_on="/body/edit/editor_profile"}]
+permissions = [{action="project.write",scope="project"}]
+services = [{service="project_reader"},{service="project_writer"},{service="writer_host",when="/body/edit/editor_profile"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
+[profiles.format]
+effects = [{kind="local_read"},{kind="local_write",conditional_on="/body/mode/if_revision"}]
+permissions = [{action="project.read",scope="project"},{action="source.write",resource_path="/body/source_file",scope="project"}]
+services = [{service="project_reader"},{service="project_writer",when="/body/mode/if_revision"}]
+gate = true
+mutation = true
+completion = "effects_and_checks"
+[profiles.observe]
+effects = [{kind="local_read"},{kind="target_read"}]
+permissions = [{action="target.observe",scope="target"}]
+services = [{service="project_reader"},{service="artifact_reader"},{service="target_observer"}]
+gate = false
+mutation = false
+completion = "query"
+[profiles.verify]
+effects = [{kind="local_read"},{kind="target_read"}]
+permissions = [{action="target.observe",scope="target"}]
+services = [{service="project_reader"},{service="artifact_reader"},{service="target_observer"}]
+gate = true
+mutation = false
+completion = "gate"
+[profiles.diff]
+effects = [{kind="local_read"},{kind="target_read",conditional_on="/body/left/selection"},{kind="target_read",conditional_on="/body/right/selection"}]
+permissions = [{action="artifact.read",scope="project"},{action="target.observe",scope="target"}]
+services = [{service="artifact_reader"},{service="target_observer",when="/body/left/selection"},{service="target_observer",when="/body/right/selection"}]
+gate = false
+mutation = false
+completion = "query"
+[profiles.plan]
+effects = [{kind="local_read"},{kind="local_write"},{kind="target_read",conditional_on="/body/selection"}]
+permissions = [{action="plan.create",scope="project"},{action="target.observe",scope="target"}]
+services = [{service="project_reader"},{service="artifact_reader"},{service="artifact_writer"},{service="target_observer",when="/body/selection"}]
+gate = true
+mutation = true
+completion = "effects_and_checks"
+[profiles.execute]
+effects = [{kind="local_read"},{kind="local_write"},{kind="target_read"},{kind="target_write",conditional_on="/bound_manifest/target_effects"},{kind="storage_delete",conditional_on="/bound_manifest/prune_effects"}]
+permissions = [{action="plan.execute",scope="target"}]
+services = [{service="artifact_reader"},{service="artifact_writer"},{service="target_observer"},{service="target_executor"},{service="runner_control"},{service="secret_provider"}]
+gate = true
+mutation = true
+completion = "effects_and_checks"
+[profiles.reconcile]
+effects = [{kind="local_read"},{kind="local_write"},{kind="target_read"}]
+permissions = [{action="run.reconcile",scope="target"}]
+services = [{service="artifact_reader"},{service="artifact_writer"},{service="target_observer"},{service="runner_control"}]
+gate = false
+mutation = true
+completion = "query"
+[profiles.cancel]
+effects = [{kind="local_read"},{kind="local_write"}]
+permissions = [{action="run.cancel",scope="target"}]
+services = [{service="artifact_reader"},{service="artifact_writer"},{service="runner_control"}]
+gate = false
+mutation = true
+completion = "durable_acceptance"
+[profiles.wait]
+effects = [{kind="local_read"}]
+permissions = [{action="run.read",scope="project"}]
+services = [{service="artifact_reader"},{service="runner_control"}]
+gate = true
+mutation = false
+completion = "gate"
+[profiles.worker]
+effects = [{kind="local_read"},{kind="service_start"}]
+permissions = [{action="runner.serve",scope="trust"}]
+services = [{service="runtime_catalog_reader"},{service="runner_control"}]
+gate = false
+mutation = true
+completion = "service_termination"
+[profiles.waiver_issue]
+effects = [{kind="local_read"},{kind="local_write"}]
+permissions = [{action="waiver.issue",scope="trust"}]
+services = [{service="project_reader"},{service="project_writer"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
+[profiles.worker_read]
+effects = [{kind="local_read"}]
+permissions = [{action="runner.read",scope="trust"}]
+services = [{service="runtime_catalog_reader"},{service="runner_control",when="/body/live"}]
+gate = false
+mutation = false
+completion = "query"
+
+[[commands]]
+id="help"
+path=["--help"]
+summary="Show static help for the requested command path."
+profile="static"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[]
+constraints=[]
+[[commands]]
+id="version"
+path=["version"]
+summary="Read the current executable identity without project discovery."
+profile="static"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[]
+constraints=[]
+[[commands]]
+id="schema"
+path=["schema"]
+summary="Discover exact built-in request, result, document or operation schemas."
+profile="static"
+output_modes=["text","json"]
+parameter_sets=[]
+default_variants=[{discriminator_path="/body/type",variant="index"}]
+parameters=[
+ {field_path="/body/path",binding={type="with_variant",discriminator_path="/body/type",variant="command"},spelling={type="positional",index=0,variadic=true},kind="string"},
+ {field_path="/body/kind",binding={type="with_variant",discriminator_path="/body/type",variant="document"},spelling={type="flag",long="--document"},kind="enum",enum_values=["project","fragment","change","test_suite","values","targets","ir","candidate","plan","lock","adapter"]},
+ {field_path="/body/document_version",spelling={type="flag",long="--document-version"},kind="uint32"},
+ {field_path="/body/operation_type",binding={type="with_variant",discriminator_path="/body/type",variant="operation"},spelling={type="flag",long="--operation"},kind="string"},
+ {field_path="/body/operation_version",spelling={type="flag",long="--operation-version"},kind="uint32"},
+]
+constraints=[{type="at_most_one",paths=["/body/path","/body/kind","/body/operation_type"]},{type="requires",if_path="/body/operation_type",then_paths=["/body/operation_version"]},{type="semantic_check",code="schema_document_version",description="Only project may omit document_version; operation requires exact version; no working project lookup."}]
+[[commands]]
+id="capabilities"
+path=["capabilities"]
+summary="Show specified support; observe target capabilities only when live is explicit."
+profile="live_discovery"
+output_modes=["text","json"]
+parameter_sets=["live","selection"]
+parameters=[]
+constraints=[{type="semantic_check",code="live_selection",description="A nonempty selection requires live=true; static discovery initializes no service."}]
+[[commands]]
+id="completion"
+path=["completion"]
+summary="Return completion source without modifying the shell."
+profile="static"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/shell",spelling={type="positional",index=0,variadic=false},kind="enum",enum_values=["bash","zsh","fish","powershell","elvish"],required=true}]
+constraints=[]
+[[commands]]
+id="init"
+path=["init"]
+summary="Create explicitly absent project files with a versionless TOML config."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/directory",spelling={type="flag",long="--directory"},kind="path"},{field_path="/body/project_id",spelling={type="flag",long="--project-id"},kind="id"},{field_path="/body/name",spelling={type="flag",long="--name"},kind="string"}]
+constraints=[{type="semantic_check",code="expected_absent",description="Create only absent files; no target provisioning; inline config version fields are forbidden."}]
+[[commands]]
+id="doctor"
+path=["doctor"]
+summary="Inspect local prerequisites and optional explicit live observations without repairs."
+profile="doctor"
+output_modes=["text","json"]
+parameter_sets=["live","selection"]
+parameters=[]
+constraints=[{type="semantic_check",code="doctor_read_only",description="Doctor performs no repair or effect execution; live target access requires explicit live and authority."}]
+
+[[commands]]
+id="env_list"
+path=["env","list"]
+summary="List current environments within the authorized project scope."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["page"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="env_show"
+path=["env","show"]
+summary="Read an arbitrary environment name without interpreting it as a path or role."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["env"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="env_create"
+path=["env","create"]
+summary="Create an absent arbitrary environment declaration."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/name",spelling={type="positional",index=0,variadic=false},kind="string",required=true}]
+constraints=[{type="semantic_check",code="expected_absent",description="Name index and entity creation commit together; no fixed environment names or implicit target changes."}]
+[[commands]]
+id="env_update"
+path=["env","update"]
+summary="Rename an environment under the expected revision."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["env","revision"]
+parameters=[{field_path="/body/name",spelling={type="flag",long="--name"},kind="string",required=true}]
+constraints=[]
+[[commands]]
+id="env_remove"
+path=["env","remove"]
+summary="Retain an environment tombstone without deleting targets or history."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["env","revision"]
+parameters=[]
+constraints=[{type="semantic_check",code="active_bindings",description="Active bindings must be explicitly removed before environment removal; no cascade deletion."}]
+[[commands]]
+id="env_bind"
+path=["env","bind"]
+summary="Bind one resource to exact database or existing resource dependencies."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["env","optional_revision"]
+parameters=[{field_path="/body/resource",spelling={type="flag",long="--resource"},kind="string",required=true},{field_path="/body/target",binding={type="with_variant",discriminator_path="/body/type",variant="database"},spelling={type="flag",long="--target"},kind="id"},{field_path="/body/scope",binding={type="with_variant",discriminator_path="/body/type",variant="database"},spelling={type="flag",long="--scope"},kind="id"},{field_path="/body/graph",binding={type="with_variant",discriminator_path="/body/type",variant="database"},spelling={type="flag",long="--graph"},kind="id"},{field_path="/body/goal",binding={type="registered_artifact"},spelling={type="flag",long="--goal"},kind="id"}]
+constraints=[{type="semantic_check",code="binding_variant",description="Flags select Database; ExistingResource requires structured input with exact binding manifest, revision and runtime profile. Omitted if_revision means absent only."}]
+[[commands]]
+id="env_unbind"
+path=["env","unbind"]
+summary="Remove one binding with a retained tombstone and expected revision."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["env","revision"]
+parameters=[{field_path="/body/resource",spelling={type="flag",long="--resource"},kind="string",required=true}]
+constraints=[]
+[[commands]]
+id="target_list"
+path=["target","list"]
+summary="List registered target snapshots without connecting to a target."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["page"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="target_show"
+path=["target","show"]
+summary="Read a registered target and retained identity observations."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["target"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="target_register"
+path=["target","register"]
+summary="Register an absent target and explicit connection and scope references."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/name",spelling={type="positional",index=0,variadic=false},kind="string",required=true},{field_path="/body/adapter",spelling={type="flag",long="--adapter"},kind="string",required=true},{field_path="/body/connection_ref",spelling={type="flag",long="--connection-ref"},kind="string",required=true,secret="reference_only"},{field_path="/body/scope_refs",spelling={type="flag",long="--scope-ref"},kind="id",repeated=true}]
+constraints=[{type="semantic_check",code="adapter_scopes",description="A PostgreSQL target requires nonempty explicit scope refs; profiles without scopes may use an empty set; no provision, handshake or invented identity."}]
+[[commands]]
+id="target_update"
+path=["target","update"]
+summary="Update a target snapshot under the expected revision."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["target","revision"]
+parameters=[{field_path="/body/name",spelling={type="flag",long="--name"},kind="string"},{field_path="/body/connection_ref",spelling={type="flag",long="--connection-ref"},kind="string",secret="reference_only"},{field_path="/body/scope_refs",spelling={type="flag",long="--scope-ref"},kind="id",repeated=true}]
+constraints=[{type="semantic_check",code="nonempty_update",description="At least one of name, connection_ref or scope_refs must be supplied; never last-writer-wins."}]
+[[commands]]
+id="target_remove"
+path=["target","remove"]
+summary="Remove registration using a retained tombstone without dropping a database."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["target","revision"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="adapter_list"
+path=["adapter","list"]
+summary="List static adapter descriptors and locally retained package status."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["page"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="adapter_show"
+path=["adapter","show"]
+summary="Read an adapter descriptor without running package code."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/adapter_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true},{field_path="/body/version",spelling={type="flag",long="--version"},kind="string"}]
+constraints=[]
+[[commands]]
+id="adapter_check"
+path=["adapter","check"]
+summary="Check exact package bytes, lock compatibility and trust without execution."
+profile="local_gate"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/adapter_id",spelling={type="positional",index=0,variadic=false},kind="id"},{field_path="/body/lock_file",spelling={type="flag",long="--lock-file"},kind="path"}]
+constraints=[]
+[[commands]]
+id="adapter_install"
+path=["adapter","install"]
+summary="Materialize the explicit locked or bundled package closure without hooks."
+profile="adapter_install"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/type",semantic_path="/body",binding={type="constant",value={type="string",value="locked"}},spelling={type="flag",long="--locked"},kind="bool"},{field_path="/body/lock_file",spelling={type="flag",long="--lock-file"},kind="path"},{field_path="/body/bundle",semantic_path="/body",binding={type="with_variant",discriminator_path="/body/type",variant="bundle"},spelling={type="flag",long="--bundle"},kind="path"}]
+constraints=[{type="semantic_check",code="adapter_install_source",description="Exactly one explicit locked or bundled source; --lock-file requires locked. The request discriminator is selected by the declared argument binding, never a virtual body field."}]
+[[commands]]
+id="context_show"
+path=["context","show"]
+summary="Read only the current worktree selection and its provenance."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[]
+constraints=[]
+[[commands]]
+id="context_set"
+path=["context","set"]
+summary="Set the current worktree context under absent or exact revision semantics."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["selection","optional_revision"]
+parameters=[]
+constraints=[{type="semantic_check",code="worktree_cas",description="Omitted revision means absent; a cleared retained context needs its actual revision; other worktrees and active runs are unchanged."}]
+[[commands]]
+id="context_clear"
+path=["context","clear"]
+summary="Retain a cleared current-worktree context at its expected revision."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["revision"]
+parameters=[]
+constraints=[]
+
+[[commands]]
+id="change_new"
+path=["change","new"]
+summary="Create an absent draft referencing optional existing TOML source."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/name",spelling={type="flag",long="--name"},kind="string",required=true},{field_path="/body/source_file",spelling={type="flag",long="--source-file"},kind="path"}]
+constraints=[]
+[[commands]]
+id="change_show"
+path=["change","show"]
+summary="Read the original draft and source snapshot references."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["draft"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="change_edit"
+path=["change","edit"]
+summary="Replace or patch one fixed source snapshot, or use an explicit interactive editor."
+profile="edit"
+output_modes=["text","json"]
+parameter_sets=["draft","revision"]
+parameters=[{field_path="/body/edit/source_file",binding={type="with_variant",discriminator_path="/body/edit/type",variant="file_replacement"},spelling={type="flag",long="--source-file"},kind="path"},{field_path="/body/edit/editor_profile",binding={type="with_variant",discriminator_path="/body/edit/type",variant="editor"},spelling={type="flag",long="--editor-profile"},kind="string"}]
+constraints=[{type="semantic_check",code="source_edit_snapshot",description="Patch is JSON-only migra.source_edits.v1 with non-overlapping UTF-8 byte ranges against the same original; editor requires interactive text TTY and no stdin document."}]
+[[commands]]
+id="change_rebase"
+path=["change","rebase"]
+summary="Rebase the draft onto an exact resolved artifact under source CAS."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["draft","revision"]
+parameters=[{field_path="/body/onto",binding={type="registered_artifact"},spelling={type="flag",long="--onto"},kind="id",required=true}]
+constraints=[]
+[[commands]]
+id="change_split"
+path=["change","split"]
+summary="Split a draft into explicitly supplied parts while preserving partial results."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["draft","revision"]
+parameters=[]
+constraints=[{type="semantic_check",code="split_parts",description="Nonempty parts are structured-input-only; parent expected revision and each new absent part commit explicitly."}]
+[[commands]]
+id="change_remove"
+path=["change","remove"]
+summary="Remove a mutable draft reference while preserving fixed artifacts."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["draft","revision"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="change_build"
+path=["change","build"]
+summary="Compile a fixed source and locked closure; execute only an explicitly authorized writer."
+profile="build"
+output_modes=["text","json"]
+parameter_sets=["draft","revision"]
+parameters=[{field_path="/body/graph",spelling={type="flag",long="--graph"},kind="id"},{field_path="/body/params/values_file",semantic_path="/body/params",binding={type="with_variant",discriminator_path="/body/params/type",variant="file"},spelling={type="flag",long="--params-file"},kind="path"},{field_path="/body/execute_writer",spelling={type="flag",long="--execute-writer"},kind="id"}]
+constraints=[{type="semantic_check",code="build_replay",description="Same snapshot/request retrieves original attempt/output before writer execution; output unavailable never authorizes producer replay; secret values are exact references only."}]
+[[commands]]
+id="source_compose"
+path=["source","compose"]
+summary="Compose materialized fragments statically without running exporters."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["source"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="source_check"
+path=["source","check"]
+summary="Check a fixed source snapshot without writer or target execution."
+profile="local_gate"
+output_modes=["text","json"]
+parameter_sets=["source"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="source_show"
+path=["source","show"]
+summary="Read the fixed normalized source and fragment closure."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["source"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="document_check"
+path=["document","check"]
+summary="Check TOML syntax and the exact pinned static semantic layers."
+profile="local_gate"
+output_modes=["text","json"]
+parameter_sets=["source_file"]
+parameters=[]
+constraints=[{type="semantic_check",code="document_layers",description="Return checked and unchecked layers; no native SQL success or live proof; project config has no inline version."}]
+[[commands]]
+id="document_format"
+path=["document","format"]
+summary="Return, check or source-CAS-write formatting while preserving decoded meaning."
+profile="format"
+output_modes=["text","json"]
+parameter_sets=["source_file"]
+default_variants=[{discriminator_path="/body/mode/type",variant="return"}]
+parameters=[{field_path="/body/mode/type",semantic_path="/body/mode",binding={type="constant",value={type="string",value="check"}},spelling={type="flag",long="--check"},kind="bool"},{field_path="/body/mode/type",semantic_path="/body/mode",binding={type="constant",value={type="string",value="write"}},spelling={type="flag",long="--write"},kind="bool"},{field_path="/body/mode/if_revision",spelling={type="flag",long="--if-revision"},kind="revision"}]
+constraints=[{type="semantic_check",code="format_mode",description="Check and write select the same discriminator and conflict even if repeated. Write requires if_revision; return/check reject if_revision. No mode argument uses the declared return default."},{type="semantic_check",code="format_equivalence",description="Write only after comment ownership and decoded equivalence checks; check differences exit5; return mode preserves source; no config version insertion."}]
+[[commands]]
+id="document_upgrade"
+path=["document","upgrade"]
+summary="Produce a separate explicitly versioned conversion proposal preserving the original."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["source_file","out"]
+parameters=[{field_path="/body/to_version",spelling={type="flag",long="--to-version"},kind="uint32",required=true}]
+constraints=[{type="semantic_check",code="upgrade_preserves_original",description="Output must be absent and distinct from original/fixed artifacts; project output stays versionless and proposes a separate lock transition; losses remain explicit."}]
+[[commands]]
+id="lock_check"
+path=["lock","check"]
+summary="Check the exact dependency, project interpretation or CLI pin closure."
+profile="local_gate"
+output_modes=["text","json"]
+parameter_sets=[]
+default_variants=[{discriminator_path="/body/selector/type",variant="all"}]
+parameters=[{field_path="/body/selector/type",semantic_path="/body/selector",binding={type="constant",value={type="string",value="cli"}},spelling={type="flag",long="--cli"},kind="bool"},{field_path="/body/selector/id",semantic_path="/body/selector",binding={type="with_variant",discriminator_path="/body/selector/type",variant="adapter"},spelling={type="flag",long="--adapter"},kind="id"}]
+constraints=[{type="semantic_check",code="lock_selector",description="CLI and adapter selectors conflict; no selector uses the declared all default. Selection never creates a virtual body boolean."}]
+[[commands]]
+id="lock_update"
+path=["lock","update"]
+summary="CAS exactly one declared dependency, interpretation profile, adapter or CLI pin update."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["revision"]
+parameters=[{field_path="/body/update/id",binding={type="with_variant",discriminator_path="/body/update/type",variant="adapter"},spelling={type="flag",long="--adapter"},kind="string"},{field_path="/body/update/version",binding={type="with_variant",discriminator_path="/body/update/type",variant="cli"},spelling={type="flag",long="--cli"},kind="string"},{field_path="/body/update/cli_manifest",spelling={type="flag",long="--cli-manifest"},kind="path"}]
+constraints=[{type="semantic_check",code="adapter_exact_version_input",description="--adapter selects the adapter variant and supplies only its ID. Its exact version must be supplied by typed --input; an ID alone is incomplete. --cli selects the CLI variant and cannot be used to supply an adapter version."},{type="semantic_check",code="exact_lock_update",description="CLI update reads only verified local/cached manifest, preserves unknown lock fields and project/adapter pins, performs no network/install/activation/re-exec; non-CLI dependency/profile update remains explicit and separate."}]
+[[commands]]
+id="inspect"
+path=["inspect"]
+summary="Observe the selected target and explicit coverage without mutation."
+profile="observe"
+output_modes=["text","json"]
+parameter_sets=["selection"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="status"
+path=["status"]
+summary="Read known binding histories and retain unknown or failed run facts."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["filter"]
+parameters=[]
+constraints=[{type="semantic_check",code="known_histories",description="Never synthesize target-scope-graph cross products; successful reads may contain unknown states; uninitialized does not prove an empty target."}]
+[[commands]]
+id="diff"
+path=["diff"]
+summary="Compare exact state references with live access only for explicit live inputs."
+profile="diff"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[]
+constraints=[{type="semantic_check",code="typed_diff_states",description="left/right tagged StateRef objects are structured-input-only; observation/coverage remains attached; local aliases resolve under current read authority."}]
+[[commands]]
+id="plan_create"
+path=["plan","create"]
+summary="Create fixed child plans for one explicit selection or an ordered target list."
+profile="plan"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[
+ {field_path="/body/intent/type",spelling={type="flag",long="--intent"},kind="enum",enum_values=["forward","down","revert","recover","adopt","baseline","repair","scope","restore","prune"],default={type="string",value="forward"}},
+ {field_path="/body/intent/to",binding={type="registered_artifact"},spelling={type="flag",long="--to"},kind="id"},
+ {field_path="/body/intent/change",spelling={type="flag",long="--change"},kind="id"},
+ {field_path="/body/intent/from_run",spelling={type="flag",long="--from-run"},kind="id"},
+ {field_path="/body/intent/squash",alternatives=[{when_path="/body/intent/type",equals="prune",field_path="/body/intent/scope/squash_id",binding={type="with_variant",discriminator_path="/body/intent/scope/type",variant="squash_hot_copies"}}],spelling={type="flag",long="--squash"},kind="id"},
+ {field_path="/body/intent/to_scope_revision",spelling={type="flag",long="--to-scope-revision"},kind="revision"},
+ {field_path="/body/selection/selection/env",binding={type="with_variant",discriminator_path="/body/selection/type",variant="scalar"},spelling={type="flag",long="--env"},kind="string"},
+ {field_path="/body/selection/selection/target",binding={type="with_variant",discriminator_path="/body/selection/type",variant="scalar"},spelling={type="flag",long="--target"},kind="id"},
+ {field_path="/body/selection/selection/scope",binding={type="with_variant",discriminator_path="/body/selection/type",variant="scalar"},alternatives=[{when_path="/body/intent/type",equals="scope",field_path="/body/intent/scope"}],spelling={type="flag",long="--scope"},kind="id"},
+ {field_path="/body/selection/selection/graph",binding={type="with_variant",discriminator_path="/body/selection/type",variant="scalar"},spelling={type="flag",long="--graph"},kind="id"},
+ {field_path="/body/selection/selection/binding",binding={type="with_variant",discriminator_path="/body/selection/type",variant="scalar"},spelling={type="flag",long="--binding"},kind="id"},
+ {field_path="/body/selection/targets",binding={type="targets_file",discriminator_path="/body/selection/type",variant="targets"},spelling={type="flag",long="--targets-file"},kind="path"},
+ {field_path="/body/values/values_file",semantic_path="/body/values",binding={type="with_variant",discriminator_path="/body/values/type",variant="file"},spelling={type="flag",long="--values-file"},kind="path"},
+ {field_path="/body/check",spelling={type="flag",long="--check"},kind="bool",default={type="bool",value=false}},
+]
+constraints=[{type="semantic_check",code="plan_selection",description="Target-bound plan requires explicit env/target or targets-file; targets only forward/down, reject same canonical history alias duplicates; no automatic first target or product expansion."},{type="semantic_check",code="plan_intent_shape",description="Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input."},{type="semantic_check",code="plan_value_sources",description="Targets-file and JSON targets are the same semantic field; common goal/values cannot coexist with any per-entry goal/values; check changes yields5; unknown child6 wins then first nonzero in input order."}]
+[[commands]]
+id="plan_show"
+path=["plan","show"]
+summary="Read the original fixed plan or typed plan-set index."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["plan_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="plan_list"
+path=["plan","list"]
+summary="List fixed plan summaries within the authorized artifact scope."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/page/limit",spelling={type="flag",long="--limit"},kind="uint32",default={type="uint32",value=100}},{field_path="/body/page/cursor",spelling={type="flag",long="--cursor"},kind="id"}]
+constraints=[]
+[[commands]]
+id="plan_export"
+path=["plan","export"]
+summary="Export the exact typed plan closure to an absent output path."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["plan_id","out"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="apply"
+path=["apply"]
+summary="Execute only a fixed single plan under current authority and guards."
+profile="execute"
+output_modes=["text","json"]
+parameter_sets=["wait"]
+parameters=[{field_path="/body/plan/plan_id",binding={type="with_variant",discriminator_path="/body/plan/type",variant="stored"},spelling={type="flag",long="--plan"},kind="id"},{field_path="/body/plan/plan_file",binding={type="with_variant",discriminator_path="/body/plan/type",variant="file"},spelling={type="flag",long="--plan-file"},kind="path"},{field_path="/body/detach",spelling={type="flag",long="--detach"},kind="bool",default={type="bool",value=false}},{field_path="/body/runner",spelling={type="flag",long="--runner"},kind="id"}]
+constraints=[{type="exactly_one",paths=["/body/plan/plan_id","/body/plan/plan_file"]},{type="semantic_check",code="fixed_single_plan",description="Reject plan-set/report inputs and all replanning selectors before dispatch; replay original activation; changing request ID never creates second application."},{type="semantic_check",code="durable_detach",description="Detached acceptance requires durable request/run/lookup path and provider/runtime lifetime with a fixed eligible runner; acceptance is not migration completion."}]
+[[commands]]
+id="verify"
+path=["verify"]
+summary="Evaluate explicit current predicates and preserve insufficient coverage as unknown."
+profile="verify"
+output_modes=["text","json"]
+parameter_sets=["selection"]
+parameters=[{field_path="/body/contract_ref",binding={type="registered_artifact"},spelling={type="flag",long="--contract-ref"},kind="id",required=true}]
+constraints=[{type="semantic_check",code="required_gate",description="Unsatisfied predicate exits5; performed but unknown gate6; unavailable start dependency8; target effect remains none."}]
+
+[[commands]]
+id="test_run"
+path=["test","run"]
+summary="Run explicit setup, assertions and cleanup only in an owned fixture."
+profile="execute"
+output_modes=["text","json"]
+parameter_sets=["suite"]
+parameters=[{field_path="/body/fixture",spelling={type="flag",long="--fixture"},kind="id",required=true}]
+constraints=[{type="semantic_check",code="owned_fixture",description="All setup/assertion/cleanup effects require fixture ownership, declared manifest and separate results; cleanup failure retains fixture/evidence."}]
+[[commands]]
+id="test_list"
+path=["test","list"]
+summary="List static test cases without fixture creation or execution."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["suite"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="test_show"
+path=["test","show"]
+summary="Show static setup, assertions and cleanup declarations for one case."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["suite"]
+parameters=[{field_path="/body/case_id",spelling={type="flag",long="--case-id"},kind="string",required=true}]
+constraints=[]
+[[commands]]
+id="run_list"
+path=["run","list"]
+summary="List retained original runs using selection only as a read filter."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["selection","nested_page"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="run_show"
+path=["run","show"]
+summary="Read one original run without treating its unknown or failed state as query failure."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["run_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="run_events"
+path=["run","events"]
+summary="Read or follow ordered run events with an opaque range-bound cursor."
+profile="artifact_read"
+output_modes=["text","json","jsonl"]
+parameter_sets=["run_id"]
+parameters=[{field_path="/body/after",spelling={type="flag",long="--after"},kind="id"},{field_path="/body/follow",spelling={type="flag",long="--follow"},kind="bool",default={type="bool",value=false}}]
+constraints=[{type="semantic_check",code="run_event_stream",description="JSONL contains RunEvent only with no final envelope; disconnect does not cancel; cursor binds run/filter/order/authorization/generation; expired retention does not imply complete empty history."}]
+[[commands]]
+id="run_wait"
+path=["run","wait"]
+summary="Wait for original run completion without resubmitting effects."
+profile="wait"
+output_modes=["text","json"]
+parameter_sets=["run_id","wait"]
+parameters=[{field_path="/body/until",spelling={type="flag",long="--until"},kind="enum",enum_values=["completed"],required=true}]
+constraints=[{type="semantic_check",code="completion_gate",description="Confirmed failure5, unknown completion6, still-running timeout7; timeout and disconnect do not change actual run status."}]
+[[commands]]
+id="run_reconcile"
+path=["run","reconcile"]
+summary="Observe the original effect, job and receipt and record evidence without reissuing it."
+profile="reconcile"
+output_modes=["text","json"]
+parameter_sets=["run_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="run_resume"
+path=["run","resume"]
+summary="Continue only the original run's fixed remaining steps under current guards."
+profile="execute"
+output_modes=["text","json"]
+parameter_sets=["run_id","wait"]
+parameters=[{field_path="/body/runner",spelling={type="flag",long="--runner"},kind="id"}]
+constraints=[{type="semantic_check",code="resume_fence",description="Read and fix original run/attempt/session revisions, current authority and recovery linkage; no new activation, latest source, blind CAS or conflict with repair ownership."}]
+[[commands]]
+id="run_cancel"
+path=["run","cancel"]
+summary="Durably request cancellation; wait explicitly for terminal and fenced confirmation."
+profile="cancel"
+output_modes=["text","json"]
+parameter_sets=["run_id","wait"]
+parameters=[{field_path="/body/wait",spelling={type="flag",long="--wait"},kind="bool",default={type="bool",value=false}}]
+constraints=[{type="semantic_check",code="cancel_confirmation",description="Default returns acceptance only; wait confirms terminal state and further dispatch fencing; unknown effects and original effect identities are retained."}]
+[[commands]]
+id="worker_serve"
+path=["worker","serve"]
+summary="Serve an explicitly authorized runner in the foreground."
+profile="worker"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/runner",spelling={type="flag",long="--runner"},kind="id",required=true}]
+constraints=[{type="semantic_check",code="runner_authority",description="Host trust/peer/profile and durable pins must be valid; no daemon installation or hidden service start; JSON final envelope occurs at service termination."}]
+[[commands]]
+id="worker_show"
+path=["worker","show"]
+summary="Show the declaration by default and explicit live IPC observations when requested."
+profile="worker_read"
+output_modes=["text","json"]
+parameter_sets=["live"]
+parameters=[{field_path="/body/worker_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+constraints=[{type="semantic_check",code="worker_live_ipc",description="Live uses declared authenticated local control IPC; it does not observe a database or start migrations."}]
+[[commands]]
+id="request_show"
+path=["request","show"]
+summary="Recover the original request receipt under current read authority."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/request_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+constraints=[{type="semantic_check",code="receipt_lookup",description="No new work on missing authority or expired dedup evidence; original run/resource/receipt and observed time are preserved."}]
+[[commands]]
+id="artifact_list"
+path=["artifact","list"]
+summary="List retained artifacts in the authorized catalog scope."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["page"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="artifact_show"
+path=["artifact","show"]
+summary="Read the exact artifact and retained closure locations and pins."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["artifact"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="artifact_import"
+path=["artifact","import"]
+summary="Validate and publish the explicit typed export bundle without target application."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/file",spelling={type="flag",long="--file"},kind="path",required=true}]
+constraints=[{type="semantic_check",code="export_bundle_closure",description="Reject arbitrary/report/install bundle inputs, path traversal, duplicate/missing assets and undeclared protected payload; exact closure and readers required."}]
+[[commands]]
+id="artifact_export"
+path=["artifact","export"]
+summary="Export the exact readable artifact closure to an absent explicit path."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["artifact","out"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="artifact_publish"
+path=["artifact","publish"]
+summary="Create or CAS one mutable named reference to a retained immutable artifact."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["artifact","optional_revision"]
+parameters=[{field_path="/body/ref_name",spelling={type="flag",long="--ref-name"},kind="string",required=true}]
+constraints=[{type="semantic_check",code="named_ref_cas",description="Omitted revision means absent name; fixed artifact index is immutable; preserve old/new/pending pins after CAS conflict or ACK loss."}]
+[[commands]]
+id="squash_create"
+path=["squash","create"]
+summary="Create a fixed squash candidate with original lineage and reverse obligations."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/from",binding={type="registered_artifact"},spelling={type="flag",long="--from"},kind="id",required=true},{field_path="/body/to",binding={type="registered_artifact"},spelling={type="flag",long="--to"},kind="id",required=true},{field_path="/body/mode",spelling={type="flag",long="--mode"},kind="enum",enum_values=["package","optimize","bootstrap"],default={type="string",value="package"}}]
+constraints=[{type="semantic_check",code="squash_scope",description="Optional nonempty scope is typed structured input; squash view is not the exact manifest or proof of executed effects."}]
+[[commands]]
+id="squash_check"
+path=["squash","check"]
+summary="Statically check lineage, obligation mappings and entry/reverse boundaries."
+profile="artifact_gate"
+output_modes=["text","json"]
+parameter_sets=["squash_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="squash_show"
+path=["squash","show"]
+summary="Read the fixed squash manifest projection and catalog lifecycle."
+profile="artifact_read"
+output_modes=["text","json"]
+parameter_sets=["squash_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="squash_explain"
+path=["squash","explain"]
+summary="Explain the selected target route and unresolved obligations without mutation."
+profile="observe"
+output_modes=["text","json"]
+parameter_sets=["squash_id","selection"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="squash_publish"
+path=["squash","publish"]
+summary="Publish the validated squash catalog entry under exact CAS."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["squash_id","revision"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="squash_retire"
+path=["squash","retire"]
+summary="Retire catalog support under explicit policy while preserving pinned runs."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["squash_id","revision"]
+parameters=[{field_path="/body/support_policy",binding={type="registered_artifact"},spelling={type="flag",long="--support-policy"},kind="id",required=true}]
+constraints=[]
+[[commands]]
+id="squash_restore_source"
+path=["squash","restore-source"]
+summary="Recover exact original source artifacts without performing database rollback."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["squash_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="waiver_request"
+path=["waiver","request"]
+summary="Create an absent waiver request without approving it."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/plan_id",spelling={type="flag",long="--plan-id"},kind="id",required=true},{field_path="/body/justification",spelling={type="flag",long="--justification"},kind="string",required=true},{field_path="/body/expires_at",spelling={type="flag",long="--expires-at"},kind="string",required=true}]
+constraints=[]
+[[commands]]
+id="waiver_issue"
+path=["waiver","issue"]
+summary="Issue only with trusted issuer authority and fixed policy evidence."
+profile="waiver_issue"
+output_modes=["text","json"]
+parameter_sets=["revision"]
+parameters=[{field_path="/body/waiver_request_id",spelling={type="flag",long="--waiver-request-id"},kind="id",required=true}]
+constraints=[{type="semantic_check",code="trusted_issuer",description="Nonempty policy_evidence is structured-input-only; request text or repository policy cannot grant approval authority."}]
+[[commands]]
+id="waiver_list"
+path=["waiver","list"]
+summary="List waiver records within current read authority."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["page"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="waiver_show"
+path=["waiver","show"]
+summary="Read a waiver and its exact policy/evidence linkage."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["waiver_id"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="waiver_revoke"
+path=["waiver","revoke"]
+summary="Revoke a waiver under issuer policy and expected revision."
+profile="waiver_issue"
+output_modes=["text","json"]
+parameter_sets=["waiver_id","revision"]
+parameters=[{field_path="/body/reason",spelling={type="flag",long="--reason"},kind="string",required=true}]
+constraints=[]
+[[commands]]
+id="policy_show"
+path=["policy","show"]
+summary="Read the effective upper-trust policy for the selected scope."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=["selection"]
+parameters=[]
+constraints=[]
+[[commands]]
+id="policy_check"
+path=["policy","check"]
+summary="Check current authority against an exact fixed plan without executing it."
+profile="local_gate"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[{field_path="/body/plan_id",spelling={type="flag",long="--plan-id"},kind="id",required=true}]
+constraints=[]
+[[commands]]
+id="report_create"
+path=["report","create"]
+summary="Render retained evidence to an absent output file without new checks."
+profile="artifact_write"
+output_modes=["text","json"]
+parameter_sets=["out"]
+parameters=[{field_path="/body/subject/plan_id",binding={type="with_variant",discriminator_path="/body/subject/type",variant="plan"},spelling={type="flag",long="--plan"},kind="id"},{field_path="/body/subject/run_id",binding={type="with_variant",discriminator_path="/body/subject/type",variant="run"},spelling={type="flag",long="--run"},kind="id"},{field_path="/body/render",spelling={type="flag",long="--render"},kind="enum",enum_values=["json","markdown","html"],required=true}]
+constraints=[{type="exactly_one",paths=["/body/subject/plan_id","/body/subject/run_id"]},{type="semantic_check",code="report_sanitization",description="Escape source/diagnostic strings; no script/remote asset insertion; no new target checks, writer execution or producer redispatch on output failure."}]

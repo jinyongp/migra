@@ -1,0 +1,6879 @@
+{
+  "$defs": {
+    "ArchiveFetched": {
+      "additionalProperties": false,
+      "properties": {
+        "local_blobs": {
+          "items": {
+            "$ref": "#/$defs/BlobRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "local_refs": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subject": {
+          "$ref": "#/$defs/ArchiveSubject"
+        }
+      },
+      "required": [
+        "subject",
+        "local_refs",
+        "local_blobs"
+      ],
+      "type": "object"
+    },
+    "ArchiveHold": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_refs": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "owner": {
+          "$ref": "#/$defs/PinOwner"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ArchiveReceipt"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "state": {
+          "$ref": "#/$defs/ArchiveHoldState"
+        }
+      },
+      "required": [
+        "id",
+        "receipt",
+        "owner",
+        "state",
+        "revision",
+        "evidence_refs"
+      ],
+      "type": "object"
+    },
+    "ArchiveHoldState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "released",
+              "type": "string"
+            },
+            "release_evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "release_evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ArchiveObject": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "checksum": {
+          "$ref": "#/$defs/Digest"
+        },
+        "object_key": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "object_version": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/ArchiveSubject"
+        }
+      },
+      "required": [
+        "subject",
+        "object_key",
+        "object_version",
+        "checksum",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "ArchiveProfileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "descriptor": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "ArchiveReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "closure": {
+          "$ref": "#/$defs/StoredClosure"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "objects": {
+          "items": {
+            "$ref": "#/$defs/ArchiveObject"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/ArchiveProfileRef"
+        },
+        "protection_evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "id",
+        "profile",
+        "closure",
+        "objects",
+        "manifest",
+        "protection_evidence",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ArchiveSubject": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blob": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "kind": {
+              "const": "blob",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "blob"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "runtime_bytes",
+              "type": "string"
+            },
+            "requirement": {
+              "$ref": "#/$defs/RuntimeRequirement"
+            }
+          },
+          "required": [
+            "kind",
+            "requirement"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closure_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "kind": {
+              "const": "closure",
+              "type": "string"
+            },
+            "root": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "root",
+            "closure_digest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ArchiveVerification": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "complete",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ArchiveReceipt"
+            }
+          },
+          "required": [
+            "kind",
+            "receipt",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/CommandDiagnostic"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "incomplete",
+              "type": "string"
+            },
+            "missing": {
+              "items": {
+                "$ref": "#/$defs/ArchiveSubject"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "missing",
+            "diagnostics"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/CommandDiagnostic"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "unobserved": {
+              "items": {
+                "$ref": "#/$defs/ArchiveSubject"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "unobserved",
+            "diagnostics"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ArtifactPublication": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "catalog_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "closure": {
+          "$ref": "#/$defs/StoredClosure"
+        }
+      },
+      "required": [
+        "artifact",
+        "catalog_revision",
+        "closure"
+      ],
+      "type": "object"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "digest",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "AuthorityScopeView": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/HistoryKey"
+            },
+            "kind": {
+              "const": "target_history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "identity": {
+              "$ref": "#/$defs/BindingIdentity"
+            },
+            "kind": {
+              "const": "target_resource",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "identity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "catalog_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "project_catalog",
+              "type": "string"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "project_id",
+            "catalog_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "catalog_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "runtime_catalog",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "catalog_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source_publication",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "project_id",
+            "operation_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "host_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "host_operation",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "host_id",
+            "operation_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Base64Bytes": {
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+      "type": "string"
+    },
+    "BindingIdentity": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "graph_revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "history": {
+              "$ref": "#/$defs/HistoryKey"
+            },
+            "kind": {
+              "const": "database_graph",
+              "type": "string"
+            },
+            "scope_revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "history",
+            "scope_revision",
+            "graph_revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "graphs": {
+              "items": {
+                "$ref": "#/$defs/GraphRevision"
+              },
+              "type": "array"
+            },
+            "incarnation": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "database_scope",
+              "type": "string"
+            },
+            "physical_target_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "scope_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "scope_revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "physical_target_id",
+            "incarnation",
+            "project_id",
+            "scope_id",
+            "scope_revision",
+            "graphs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "authority": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "storage",
+              "type": "string"
+            },
+            "namespace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "authority",
+            "namespace",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "authority": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "identity": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "identity_schema": {
+              "$ref": "#/$defs/SchemaRef"
+            },
+            "kind": {
+              "const": "resource",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "identity_schema",
+            "identity",
+            "authority",
+            "revision"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BindingNameIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "binding_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "environment_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/BindingNameKind"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "environment_id",
+        "resource",
+        "binding_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "BindingNameKind": {
+      "enum": [
+        "migra.binding_name"
+      ],
+      "type": "string"
+    },
+    "BlobPublish": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "durability": {
+          "$ref": "#/$defs/DurableCommitEvidence"
+        },
+        "publication_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "blob",
+        "publication_revision",
+        "durability"
+      ],
+      "type": "object"
+    },
+    "BlobRef": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "digest",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "CapturedSourceSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "closure_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "consistency": {
+          "$ref": "#/$defs/SnapshotConsistency"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "array"
+        },
+        "manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "source_root": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "manifest",
+        "entries",
+        "closure_digest",
+        "consistency",
+        "source_root"
+      ],
+      "type": "object"
+    },
+    "CatalogBody": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "content",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "references": {
+              "items": {
+                "$ref": "#/$defs/ResourceSubject"
+              },
+              "type": "array"
+            },
+            "schema": {
+              "$ref": "#/$defs/SchemaRef"
+            }
+          },
+          "required": [
+            "kind",
+            "schema",
+            "payload",
+            "references"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resource",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ResourceRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pin",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/PinRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "tombstone",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/TombstoneRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CatalogCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "items": {
+            "$ref": "#/$defs/CatalogRecord"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "$ref": "#/$defs/Revision"
+        },
+        "result_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "generation",
+        "changed"
+      ],
+      "type": "object"
+    },
+    "CatalogCommitOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "committed",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "value": {
+              "$ref": "#/$defs/CatalogCommit"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unchanged",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "value": {
+              "$ref": "#/$defs/CatalogCommit"
+            }
+          },
+          "required": [
+            "kind",
+            "value",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/CatalogError"
+            },
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "reconcile_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "reconcile_key"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CatalogError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CatalogErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "observed_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "phase": {
+          "$ref": "#/$defs/CatalogPhase"
+        },
+        "record_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "retry": {
+          "$ref": "#/$defs/CatalogRetry"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "phase",
+        "retry"
+      ],
+      "type": "object"
+    },
+    "CatalogErrorCode": {
+      "enum": [
+        "invalid",
+        "missing",
+        "unsupported_profile",
+        "inaccessible",
+        "conflict",
+        "busy",
+        "budget_exceeded",
+        "corrupt",
+        "storage_unavailable",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "CatalogKey": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/ProjectRecordKey"
+            },
+            "kind": {
+              "const": "project",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "installation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "selection",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resource",
+              "type": "string"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "pin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "tombstone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "operation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CatalogLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "relative_name": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "pattern": "^[^/\\\\\\u0000:]+$",
+          "type": "string"
+        },
+        "root_locator": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "root_locator",
+        "relative_name"
+      ],
+      "type": "object"
+    },
+    "CatalogOperationObservation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "not_recorded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "$ref": "#/$defs/CatalogCommit"
+            },
+            "kind": {
+              "const": "committed",
+              "type": "string"
+            },
+            "payload_digest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "payload_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/CatalogError"
+            },
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            },
+            "payload_digest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "error",
+            "payload_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CatalogPhase": {
+      "enum": [
+        "before_transaction",
+        "transaction_open",
+        "commit_requested",
+        "recovery"
+      ],
+      "type": "string"
+    },
+    "CatalogProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "build_provenance": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "engine_source_id": {
+          "type": "string"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "fs_profile": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "reader_schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "writer_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchemaRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "format_revision",
+        "reader_schema",
+        "engine_version",
+        "engine_source_id",
+        "build_provenance",
+        "fs_profile"
+      ],
+      "type": "object"
+    },
+    "CatalogPut": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/CatalogBody"
+        },
+        "expected": {
+          "$ref": "#/$defs/ExpectedRevision"
+        },
+        "key": {
+          "$ref": "#/$defs/CatalogKey"
+        }
+      },
+      "required": [
+        "key",
+        "body",
+        "expected"
+      ],
+      "type": "object"
+    },
+    "CatalogReadCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "$ref": "#/$defs/ExpectedRevision"
+        },
+        "key": {
+          "$ref": "#/$defs/CatalogKey"
+        }
+      },
+      "required": [
+        "key",
+        "expected"
+      ],
+      "type": "object"
+    },
+    "CatalogRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/CatalogBody"
+        },
+        "key": {
+          "$ref": "#/$defs/CatalogKey"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "key",
+        "body",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "CatalogRetry": {
+      "enum": [
+        "never",
+        "after_dependency_repair",
+        "reconcile_original",
+        "same_read"
+      ],
+      "type": "string"
+    },
+    "CatalogRollback": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "confirmed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "operation_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OpaqueId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CatalogSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/Revision"
+        },
+        "next_cursor": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/CatalogRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "generation",
+        "records"
+      ],
+      "type": "object"
+    },
+    "CatalogTransactionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/CatalogReadCondition"
+          },
+          "type": "array"
+        },
+        "expected_generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "pins": {
+          "items": {
+            "$ref": "#/$defs/PinCommand"
+          },
+          "type": "array"
+        },
+        "puts": {
+          "items": {
+            "$ref": "#/$defs/CatalogPut"
+          },
+          "type": "array"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/ResourceCommand"
+          },
+          "type": "array"
+        },
+        "result_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "tombstones": {
+          "items": {
+            "$ref": "#/$defs/TombstoneCommand"
+          },
+          "type": "array"
+        },
+        "view": {
+          "$ref": "#/$defs/CatalogViewKind"
+        }
+      },
+      "required": [
+        "view",
+        "operation_id",
+        "payload_digest",
+        "checks",
+        "puts",
+        "pins",
+        "resources",
+        "tombstones"
+      ],
+      "type": "object"
+    },
+    "CatalogViewKind": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "project_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "runtime",
+              "type": "string"
+            },
+            "owner": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "owner"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommandDiagnostic": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              }
+            },
+            "required": [
+              "severity"
+            ]
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/DiagnosticCode"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandErrorSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiagnosticFactsDto"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "message": {
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DiagnosticParameterValue"
+          },
+          "type": "object"
+        },
+        "path": {
+          "$ref": "#/$defs/Location"
+        },
+        "redacted_details": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/Location"
+          },
+          "type": "array"
+        },
+        "retry": {
+          "$ref": "#/$defs/Retry"
+        },
+        "scope": {
+          "$ref": "#/$defs/DiagnosticScope"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message",
+        "parameters",
+        "path",
+        "related",
+        "redacted_details",
+        "scope",
+        "retry"
+      ],
+      "type": "object"
+    },
+    "CommandErrorSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        }
+      },
+      "required": [
+        "category",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "ConditionKnowledge": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "not_checked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "satisfied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unsatisfied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContextForWorktreeIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "context_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/WorktreeContextKind"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        },
+        "worktree_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "worktree_id",
+        "context_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ContextObservedValue": {
+      "description": "The catalog associates each slot with its exact allowed value variant.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "identity",
+              "type": "string"
+            },
+            "namespace": {
+              "$ref": "#/$defs/ContextSlot"
+            },
+            "value": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "namespace",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "revision",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/BlobRef"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "location",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Location"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "scope",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/DiagnosticScope"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "command",
+              "type": "string"
+            },
+            "path": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "program": {
+              "$ref": "#/$defs/Program"
+            }
+          },
+          "required": [
+            "kind",
+            "program",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "phase",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Phase"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "timestamp",
+              "type": "string"
+            },
+            "value": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "profile",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/RuntimeProfileRef"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "binding",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/BindingIdentity"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContextSlot": {
+      "enum": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "project",
+        "source_snapshot",
+        "source_location",
+        "selection",
+        "binding_revision",
+        "physical_identity",
+        "operation",
+        "authority",
+        "expected_revision",
+        "observed_revision",
+        "run",
+        "effect",
+        "attempt",
+        "session_generation",
+        "profile",
+        "artifact",
+        "closure",
+        "runtime_requirement",
+        "runtime_catalog",
+        "query",
+        "subject",
+        "coverage",
+        "observed_at"
+      ],
+      "type": "string"
+    },
+    "ContextSlotValue": {
+      "description": "Slot state is separate from an observed value. A withheld identity is never\nrepresented as an absent resource or as a made-up opaque ID.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "observed",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ContextObservedValue"
+            }
+          },
+          "required": [
+            "availability",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "not_created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "not_observed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "withheld",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "not_applicable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DiagnosticCode": {
+      "pattern": "^migra\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "DiagnosticFactsDto": {
+      "additionalProperties": false,
+      "description": "Redacted public projection; absence never means an effect was not dispatched.",
+      "properties": {
+        "authority_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthorityScopeView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "condition": {
+          "$ref": "#/$defs/ConditionKnowledge"
+        },
+        "context_slots": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "attempt": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "authority": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "binding_revision": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "closure": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "command": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "coverage": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "effect": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "invocation": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "observed_at": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "observed_revision": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "operation": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "phase": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "physical_identity": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "profile": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "project": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "query": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "request": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "responsibility_scope": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "run": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "runtime_catalog": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "runtime_requirement": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "selection": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "session_generation": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "source_location": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "source_snapshot": {
+              "$ref": "#/$defs/ContextSlotValue"
+            },
+            "subject": {
+              "$ref": "#/$defs/ContextSlotValue"
+            }
+          },
+          "type": "object"
+        },
+        "dispatch": {
+          "$ref": "#/$defs/DispatchKnowledge"
+        },
+        "effect": {
+          "$ref": "#/$defs/EffectKnowledge"
+        },
+        "evidence_refs": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          },
+          "type": "array"
+        },
+        "evidence_slots": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_revision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "authorization_decision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "catalog_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "coverage": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "dispatch_boundary": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "effect_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "expected_digest": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "guard_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "identity_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "invariant_id": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "last_confirmed_boundary": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "materialization_boundary": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "mutation_boundary": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "observed_at": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "observed_digest": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "observed_revision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "original_mapping": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "original_request_mapping": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "original_result": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "original_subject_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "output_boundary": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "output_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "pin_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "policy_revision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "protected_incident_ref": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "publication_boundary": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "query_scope": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "receipt_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "redaction_decision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "release_or_runtime_requirement": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "requested_selection": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "required_permission": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "resolved_binding": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "selection_revision": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "source_snapshot": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "trust_observation": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "validated_contract": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "validation_result": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            },
+            "violation_location": {
+              "$ref": "#/$defs/EvidenceSlotValue"
+            }
+          },
+          "type": "object"
+        },
+        "missing_facts": {
+          "items": {
+            "$ref": "#/$defs/MissingFact"
+          },
+          "type": "array"
+        },
+        "origin": {
+          "$ref": "#/$defs/DiagnosticOrigin"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestLink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "responsibility": {
+          "$ref": "#/$defs/DiagnosticScope"
+        }
+      },
+      "required": [
+        "origin",
+        "responsibility",
+        "dispatch",
+        "effect",
+        "condition",
+        "context_slots",
+        "evidence_slots",
+        "evidence_refs",
+        "missing_facts"
+      ],
+      "type": "object"
+    },
+    "DiagnosticOrigin": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "component": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "builtin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "component"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "external",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/RuntimeProfileRef"
+            },
+            "provider_digest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "profile",
+            "provider_digest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DiagnosticParameterValue": {
+      "description": "Per-code catalog schemas further constrain names, namespaces and enum values.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "text_safe",
+              "type": "string"
+            },
+            "value": {
+              "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "id_ref",
+              "type": "string"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "namespace",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "revision_ref",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "uint_bounded",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/UInt64Decimal"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bool",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "public_digest",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DiagnosticScope": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "invocation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "project_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "registered_target",
+              "type": "string"
+            },
+            "target_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "target_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "identity": {
+              "$ref": "#/$defs/BindingIdentity"
+            },
+            "kind": {
+              "const": "binding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "identity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effect_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OpaqueId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            },
+            "kind": {
+              "const": "run",
+              "type": "string"
+            },
+            "run_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "authority": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "store",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "authority"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/BlobRef"
+            }
+          },
+          "required": [
+            "kind",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "host_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "host",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "host_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Digest": {
+      "description": "A digest whose domain is fixed by the containing kind/schema/profile.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "DispatchKnowledge": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "not_applicable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "not_sent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "sent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "may_have_sent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DurableCommitEvidence": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "confirmed",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "profile",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "stage": {
+              "$ref": "#/$defs/PublicationStage"
+            }
+          },
+          "required": [
+            "kind",
+            "stage",
+            "evidence_refs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EffectKnowledge": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "not_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "partial",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "complete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence_refs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EnvironmentNameIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "environment_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/EnvironmentNameKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "name",
+        "environment_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "EnvironmentNameKind": {
+      "enum": [
+        "migra.environment_name"
+      ],
+      "type": "string"
+    },
+    "EvidenceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "coverage_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "subject": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact",
+        "subject",
+        "coverage_digest"
+      ],
+      "type": "object"
+    },
+    "EvidenceSlotValue": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "available",
+              "type": "string"
+            },
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "availability",
+            "evidence_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "not_observed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "withheld",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "availability": {
+              "const": "not_applicable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "availability"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExpectedRevision": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "absent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exact",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "revision"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExplicitOutputReport": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "publication_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "publication_revision",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "FailureCategory": {
+      "enum": [
+        "input",
+        "unsupported",
+        "authority",
+        "conflict",
+        "execution",
+        "unknown",
+        "incomplete",
+        "dependency",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "GraphRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "graph_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "graph_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "graph_id",
+        "graph_revision"
+      ],
+      "type": "object"
+    },
+    "HistoryKey": {
+      "additionalProperties": false,
+      "properties": {
+        "graph_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "physical_target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "scope_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "target_incarnation": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "physical_target_id",
+        "target_incarnation",
+        "project_id",
+        "scope_id",
+        "graph_id"
+      ],
+      "type": "object"
+    },
+    "Location": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "json_pointer",
+              "type": "string"
+            },
+            "pointer": {
+              "pattern": "^(|(/([^~/]|~[01])*)*)$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pointer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source_span",
+              "type": "string"
+            },
+            "span": {
+              "$ref": "#/$defs/SourceSpan"
+            }
+          },
+          "required": [
+            "kind",
+            "span"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MaterializationMarker": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "fs_profile": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/MaterializationMarkerKind"
+        },
+        "materialization_generation": {
+          "$ref": "#/$defs/Revision"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "subject",
+        "materialization_generation",
+        "content",
+        "fs_profile"
+      ],
+      "type": "object"
+    },
+    "MaterializationMarkerKind": {
+      "enum": [
+        "migra.materialization_marker"
+      ],
+      "type": "string"
+    },
+    "MissingFact": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/MissingFactKind"
+        },
+        "scope": {
+          "$ref": "#/$defs/DiagnosticScope"
+        }
+      },
+      "required": [
+        "kind",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "MissingFactKind": {
+      "enum": [
+        "authority_identity",
+        "authoritative_absence",
+        "current_authorization",
+        "dispatch_confirmation",
+        "effect_outcome",
+        "receipt",
+        "output",
+        "observation_coverage",
+        "guard_release",
+        "original_session_terminal",
+        "original_request_mapping",
+        "required_predicate",
+        "durable_acceptance",
+        "publication_state",
+        "compatible_profile"
+      ],
+      "type": "string"
+    },
+    "NamedArtifactRefKind": {
+      "enum": [
+        "migra.artifact_ref"
+      ],
+      "type": "string"
+    },
+    "NamedArtifactRefRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/NamedArtifactRefKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "name",
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "Phase": {
+      "enum": [
+        "before_dispatch",
+        "observation",
+        "materialization",
+        "reporting"
+      ],
+      "type": "string"
+    },
+    "PinAcquireRequestBody": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_refs": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "expected": {
+          "$ref": "#/$defs/ExpectedRevision"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "owner": {
+          "$ref": "#/$defs/PinOwner"
+        },
+        "pin_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        }
+      },
+      "required": [
+        "operation_id",
+        "pin_id",
+        "subject",
+        "owner",
+        "expected",
+        "evidence_refs"
+      ],
+      "type": "object"
+    },
+    "PinCommand": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "acquire",
+              "type": "string"
+            },
+            "request": {
+              "$ref": "#/$defs/PinAcquireRequestBody"
+            }
+          },
+          "required": [
+            "kind",
+            "request"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "transition",
+              "type": "string"
+            },
+            "request": {
+              "$ref": "#/$defs/PinTransitionRequestBody"
+            }
+          },
+          "required": [
+            "kind",
+            "request"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PinOwner": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project_lock",
+              "type": "string"
+            },
+            "lock_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "worktree_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "project_id",
+            "worktree_id",
+            "lock_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "run",
+              "type": "string"
+            },
+            "run_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "worker",
+              "type": "string"
+            },
+            "worker_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "worker_id",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "support",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "recovery",
+              "type": "string"
+            },
+            "run_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "selection",
+              "type": "string"
+            },
+            "selection_name": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "selection_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hold_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "user_hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "hold_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "publication",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "draft_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "draft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "draft_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "compile_attempt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PinRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_refs": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "owner": {
+          "$ref": "#/$defs/PinOwner"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "state": {
+          "$ref": "#/$defs/PinState"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        },
+        "transition_operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "id",
+        "subject",
+        "owner",
+        "state",
+        "revision",
+        "transition_operation_id",
+        "evidence_refs"
+      ],
+      "type": "object"
+    },
+    "PinState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pending",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "binding_evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "active",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding_evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "held",
+              "type": "string"
+            },
+            "reason_code": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason_code",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "released",
+              "type": "string"
+            },
+            "release_evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "release_evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PinTransitionRequestBody": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_refs": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "expected": {
+          "$ref": "#/$defs/Revision"
+        },
+        "next": {
+          "$ref": "#/$defs/PinState"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "pin_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "operation_id",
+        "pin_id",
+        "expected",
+        "next",
+        "evidence_refs"
+      ],
+      "type": "object"
+    },
+    "PortErrorDto": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ProviderErrorCode"
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/$defs/CommandDiagnostic"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        },
+        "retry": {
+          "$ref": "#/$defs/Retry"
+        }
+      },
+      "required": [
+        "code",
+        "diagnostics",
+        "retry",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "Program": {
+      "enum": [
+        "migra",
+        "migra-install"
+      ],
+      "type": "string"
+    },
+    "ProjectBatchResult": {
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "items": {
+            "$ref": "#/$defs/ProjectRecord"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "records",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ProjectNameLookup": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "absent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "index": {
+              "$ref": "#/$defs/ProjectRecord"
+            },
+            "kind": {
+              "const": "available",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "index": {
+              "$ref": "#/$defs/ProjectRecord"
+            },
+            "kind": {
+              "const": "bound",
+              "type": "string"
+            },
+            "record": {
+              "$ref": "#/$defs/ProjectRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "index",
+            "record",
+            "generation"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ProjectRecordKey"
+        },
+        "payload": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "references": {
+          "items": {
+            "$ref": "#/$defs/ResourceSubject"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        }
+      },
+      "required": [
+        "key",
+        "schema",
+        "payload",
+        "references",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ProjectRecordFilter": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "kind": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "namespace": {
+          "$ref": "#/$defs/ProjectRecordNamespace"
+        }
+      },
+      "required": [
+        "namespace",
+        "ids"
+      ],
+      "type": "object"
+    },
+    "ProjectRecordKey": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "draft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "context",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "compile_attempt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "request_receipt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "artifact_named_ref",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "history": {
+              "$ref": "#/$defs/HistoryKey"
+            },
+            "kind": {
+              "const": "projection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "history"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "environment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "target",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "environment_name",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "target_name",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "environment_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "binding_name",
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "environment_id",
+            "resource"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "context_for_worktree",
+              "type": "string"
+            },
+            "worktree_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "worktree_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "binding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "scope",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "graph",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "support_entry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "waiver",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "squash",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectRecordNamespace": {
+      "enum": [
+        "draft",
+        "context",
+        "compile_attempt",
+        "artifact_index",
+        "artifact_named_ref",
+        "projection",
+        "request_receipt",
+        "environment",
+        "target",
+        "binding",
+        "scope",
+        "graph",
+        "environment_name",
+        "target_name",
+        "binding_name",
+        "context_for_worktree",
+        "support_entry",
+        "waiver",
+        "squash"
+      ],
+      "type": "string"
+    },
+    "ProjectRecordPage": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "generation": {
+          "$ref": "#/$defs/Revision"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ProjectRecord"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "items",
+        "generation",
+        "coverage"
+      ],
+      "type": "object"
+    },
+    "ProviderErrorCode": {
+      "enum": [
+        "invalid_input",
+        "unsupported",
+        "denied",
+        "conflict",
+        "not_found",
+        "unavailable",
+        "cursor_expired",
+        "budget_exceeded",
+        "cancelled_before_start",
+        "integrity_failed",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "PruneCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_resource_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        }
+      },
+      "required": [
+        "subject",
+        "expected_resource_revision"
+      ],
+      "type": "object"
+    },
+    "PruneDecision": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "eligible",
+              "type": "string"
+            },
+            "proposal": {
+              "$ref": "#/$defs/PruneProposal"
+            }
+          },
+          "required": [
+            "kind",
+            "proposal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/CommandDiagnostic"
+              },
+              "type": "array"
+            },
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "blocked",
+              "type": "string"
+            },
+            "pins": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "pins",
+            "evidence_refs",
+            "diagnostics"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PruneItemResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "deleted",
+              "type": "string"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "missing",
+              "type": "string"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/CommandDiagnostic"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "retained",
+              "type": "string"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "diagnostics"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            },
+            "tombstone_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "tombstone_id",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PruneProposal": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PruneCandidate"
+          },
+          "type": "array"
+        },
+        "catalog_generation": {
+          "$ref": "#/$defs/Revision"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "retention_evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "scope_digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "id",
+        "catalog_generation",
+        "candidates",
+        "retention_evidence",
+        "scope_digest"
+      ],
+      "type": "object"
+    },
+    "PruneResult": {
+      "additionalProperties": false,
+      "properties": {
+        "catalog_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/PruneItemResult"
+          },
+          "type": "array"
+        },
+        "prune_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "prune_id",
+        "items",
+        "catalog_revision"
+      ],
+      "type": "object"
+    },
+    "PublicationStage": {
+      "enum": [
+        "staging",
+        "file_synced",
+        "name_published",
+        "directory_synced",
+        "catalog_committed"
+      ],
+      "type": "string"
+    },
+    "ReadChunk": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "$ref": "#/$defs/Base64Bytes"
+        },
+        "end": {
+          "type": "boolean"
+        },
+        "offset": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "offset",
+        "bytes",
+        "end"
+      ],
+      "type": "object"
+    },
+    "ReadRange": {
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "offset": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "offset",
+        "max_bytes"
+      ],
+      "type": "object"
+    },
+    "RequestLink": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "effect_ids": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array"
+        },
+        "expected_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "observed_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "session_generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "request_id",
+        "effect_ids"
+      ],
+      "type": "object"
+    },
+    "ResourceCommand": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closure_members": {
+              "items": {
+                "$ref": "#/$defs/ResourceSubject"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "expected": {
+              "$ref": "#/$defs/ExpectedRevision"
+            },
+            "kind": {
+              "const": "begin_publication",
+              "type": "string"
+            },
+            "publication_pin": {
+              "$ref": "#/$defs/PinAcquireRequestBody"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "expected",
+            "closure_members",
+            "publication_pin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "confirm_publication",
+              "type": "string"
+            },
+            "materialization_evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "expected",
+            "materialization_evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "abort_publication",
+              "type": "string"
+            },
+            "no_publication_evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "original_operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "subject": {
+              "$ref": "#/$defs/ResourceSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "expected",
+            "original_operation_id",
+            "no_publication_evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ResourceRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "closure_members": {
+          "items": {
+            "$ref": "#/$defs/ResourceSubject"
+          },
+          "type": "array"
+        },
+        "materialization_evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "materialization_generation": {
+          "$ref": "#/$defs/Revision"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "state": {
+          "$ref": "#/$defs/ResourceState"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        }
+      },
+      "required": [
+        "subject",
+        "revision",
+        "materialization_generation",
+        "closure_members",
+        "state",
+        "materialization_evidence"
+      ],
+      "type": "object"
+    },
+    "ResourceState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reserved",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "available",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "not_materialized",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deleted",
+              "type": "string"
+            },
+            "tombstone_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "tombstone_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ResourceSubject": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blob": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "kind": {
+              "const": "blob",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "blob"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "runtime",
+              "type": "string"
+            },
+            "runtime": {
+              "$ref": "#/$defs/RuntimeSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "runtime"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "runtime_bytes",
+              "type": "string"
+            },
+            "requirement": {
+              "$ref": "#/$defs/RuntimeRequirement"
+            }
+          },
+          "required": [
+            "kind",
+            "requirement"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closure_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "kind": {
+              "const": "closure",
+              "type": "string"
+            },
+            "root": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "root",
+            "closure_digest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Retry": {
+      "enum": [
+        "never",
+        "same_request",
+        "reconcile_first",
+        "after_input",
+        "after_dependency"
+      ],
+      "type": "string"
+    },
+    "Revision": {
+      "description": "Equality token issued by one authority, not a sortable version number.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "RuntimeProfileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "RuntimeRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "executable_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "native_target": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "release_manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "release_manifest",
+        "executable_digest",
+        "native_target"
+      ],
+      "type": "object"
+    },
+    "RuntimeSubject": {
+      "additionalProperties": false,
+      "properties": {
+        "installation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "requirement": {
+          "$ref": "#/$defs/RuntimeRequirement"
+        }
+      },
+      "required": [
+        "installation_id",
+        "requirement"
+      ],
+      "type": "object"
+    },
+    "SchemaRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "type": "string"
+    },
+    "SnapshotConsistency": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verified_per_file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "native_snapshot",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "profile",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "role": {
+          "$ref": "#/$defs/SourceRole"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "path",
+        "role",
+        "blob",
+        "source_revision"
+      ],
+      "type": "object"
+    },
+    "SourceEntryRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "max_bytes": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "role": {
+          "$ref": "#/$defs/SourceRole"
+        }
+      },
+      "required": [
+        "path",
+        "role",
+        "max_bytes"
+      ],
+      "type": "object"
+    },
+    "SourceFileWrite": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "expected": {
+          "$ref": "#/$defs/ExpectedRevision"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "expected"
+      ],
+      "type": "object"
+    },
+    "SourceFileWriteOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "written",
+              "type": "string"
+            },
+            "source_revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "source_revision",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "unchanged",
+              "type": "string"
+            },
+            "source_revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "source_revision",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/PortErrorDto"
+            },
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "not_attempted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourcePath": {
+      "additionalProperties": false,
+      "properties": {
+        "segments": {
+          "items": {
+            "minLength": 1,
+            "not": {
+              "enum": [
+                ".",
+                ".."
+              ]
+            },
+            "pattern": "^[^/\\\\\\u0000]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "segments"
+      ],
+      "type": "object"
+    },
+    "SourceRole": {
+      "enum": [
+        "project_config",
+        "lock",
+        "change",
+        "fragment",
+        "scenario",
+        "values",
+        "targets",
+        "native_asset"
+      ],
+      "type": "string"
+    },
+    "SourceSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "end_byte": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "source": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "start_byte": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "source",
+        "start_byte",
+        "end_byte"
+      ],
+      "type": "object"
+    },
+    "SourceViewCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "$ref": "#/$defs/ExpectedRevision"
+        },
+        "key": {
+          "$ref": "#/$defs/ProjectRecordKey"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "project_id",
+        "key",
+        "expected"
+      ],
+      "type": "object"
+    },
+    "SourceWriteItem": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SourceFileWriteOutcome"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "SourceWriteReport": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/SourceWriteItem"
+          },
+          "type": "array"
+        },
+        "observed_view_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "operation_id",
+        "items"
+      ],
+      "type": "object"
+    },
+    "StagingDisposition": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "retained",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "reason_code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "reason_code"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StoreOperationObservation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "not_recorded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "committed",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/StoreOperationResult"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "kind",
+            "result",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/PortErrorDto"
+            },
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_refs": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "partial": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StoreOperationResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "evidence_refs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StoreOperationResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source_captured",
+              "type": "string"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/CapturedSourceSnapshot"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "blob_published",
+              "type": "string"
+            },
+            "publication": {
+              "$ref": "#/$defs/BlobPublish"
+            }
+          },
+          "required": [
+            "kind",
+            "publication"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "artifact_published",
+              "type": "string"
+            },
+            "publication": {
+              "$ref": "#/$defs/ArtifactPublication"
+            }
+          },
+          "required": [
+            "kind",
+            "publication"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project_written",
+              "type": "string"
+            },
+            "record": {
+              "$ref": "#/$defs/ProjectRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "record"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "batch": {
+              "$ref": "#/$defs/ProjectBatchResult"
+            },
+            "kind": {
+              "const": "project_batch_written",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "batch"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pin_changed",
+              "type": "string"
+            },
+            "pin": {
+              "$ref": "#/$defs/PinRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "pin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "prune_applied",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/PruneResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "disposition": {
+              "$ref": "#/$defs/StagingDisposition"
+            },
+            "kind": {
+              "const": "staging_aborted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "disposition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "archive_fetched",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/ArchiveFetched"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source_written",
+              "type": "string"
+            },
+            "report": {
+              "$ref": "#/$defs/SourceWriteReport"
+            }
+          },
+          "required": [
+            "kind",
+            "report"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "explicit_output_written",
+              "type": "string"
+            },
+            "report": {
+              "$ref": "#/$defs/ExplicitOutputReport"
+            }
+          },
+          "required": [
+            "kind",
+            "report"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StoredClosure": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "blobs": {
+          "items": {
+            "$ref": "#/$defs/BlobRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "protected_dependencies": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "root": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "runtimes": {
+          "items": {
+            "$ref": "#/$defs/RuntimeRequirement"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "root",
+        "artifacts",
+        "blobs",
+        "runtimes",
+        "protected_dependencies",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "TargetNameIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/TargetNameKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        },
+        "target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "name",
+        "target_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "TargetNameKind": {
+      "enum": [
+        "migra.target_name"
+      ],
+      "type": "string"
+    },
+    "TombstoneCommand": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "prepare",
+              "type": "string"
+            },
+            "record": {
+              "$ref": "#/$defs/TombstonePrepare"
+            }
+          },
+          "required": [
+            "kind",
+            "record",
+            "expected_generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected": {
+              "$ref": "#/$defs/Revision"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "resolve",
+              "type": "string"
+            },
+            "next": {
+              "$ref": "#/$defs/TombstoneState"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "expected",
+            "next"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TombstonePrepare": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_resource_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "prune_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "retention_evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        }
+      },
+      "required": [
+        "id",
+        "prune_id",
+        "subject",
+        "expected_resource_revision",
+        "retention_evidence"
+      ],
+      "type": "object"
+    },
+    "TombstoneRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_resource_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "prune_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "retention_evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "state": {
+          "$ref": "#/$defs/TombstoneState"
+        },
+        "subject": {
+          "$ref": "#/$defs/ResourceSubject"
+        }
+      },
+      "required": [
+        "id",
+        "prune_id",
+        "subject",
+        "expected_resource_revision",
+        "state",
+        "revision",
+        "retention_evidence"
+      ],
+      "type": "object"
+    },
+    "TombstoneState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "prepared",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "delete_unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "deleted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/ArtifactRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "missing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UInt64Decimal": {
+      "description": "Exact unsigned 64-bit decimal text, including the upper bound.",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "type": "string"
+    },
+    "UnavailableReason": {
+      "enum": [
+        "not_created",
+        "not_observed",
+        "withheld",
+        "unavailable",
+        "not_applicable"
+      ],
+      "type": "string"
+    },
+    "UniqueIndexState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "released",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UploadChunk": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "$ref": "#/$defs/Base64Bytes"
+        },
+        "offset": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "offset",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "UploadProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "accepted_length"
+      ],
+      "type": "object"
+    },
+    "WorktreeContextKind": {
+      "enum": [
+        "migra.worktree_context"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source_entry_request",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SourceEntryRequest"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source_snapshot",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CapturedSourceSnapshot"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source_file_write",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SourceFileWrite"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source_view_condition",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SourceViewCondition"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source_write_report",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SourceWriteReport"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "explicit_output_report",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ExplicitOutputReport"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "read_range",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ReadRange"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "read_chunk",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ReadChunk"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "upload_chunk",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/UploadChunk"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "upload_progress",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/UploadProgress"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "stored_closure",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/StoredClosure"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "runtime_subject",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/RuntimeSubject"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "pin_record",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/PinRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "named_artifact_ref",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/NamedArtifactRefRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "environment_name",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/EnvironmentNameIndexRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "target_name",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/TargetNameIndexRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "binding_name",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/BindingNameIndexRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "worktree_context",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ContextForWorktreeIndexRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "project_record",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProjectRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "project_name_lookup",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProjectNameLookup"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "project_page",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProjectRecordPage"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "project_filter",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProjectRecordFilter"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "archive_receipt",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ArchiveReceipt"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "archive_verification",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ArchiveVerification"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "archive_hold",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ArchiveHold"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "prune_decision",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/PruneDecision"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "prune_result",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/PruneResult"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "store_operation",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/StoreOperationObservation"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_location",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogLocation"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_profile",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogProfile"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "materialization_marker",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/MaterializationMarker"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_transaction",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogTransactionSpec"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_snapshot",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogSnapshot"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_commit",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogCommitOutcome"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_operation",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogOperationObservation"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "catalog_rollback",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/CatalogRollback"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "StorageProtocolDocument"
+}

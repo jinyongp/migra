@@ -1,0 +1,288 @@
+{
+  "$defs": {
+    "DiagnosticCode": {
+      "pattern": "^migra\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "FailureCategory": {
+      "enum": [
+        "input",
+        "unsupported",
+        "authority",
+        "conflict",
+        "execution",
+        "unknown",
+        "incomplete",
+        "dependency",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "FailureEvidenceKind": {
+      "enum": [
+        "cause_observation",
+        "responsibility",
+        "source_snapshot",
+        "revision_comparison",
+        "locked_closure",
+        "dispatch_boundary",
+        "effect_boundary",
+        "authorization_decision",
+        "original_mapping",
+        "retained_output",
+        "trust_decision",
+        "query_coverage",
+        "sink_boundary",
+        "publication_boundary",
+        "invariant_identity",
+        "catalog_identity"
+      ],
+      "type": "string"
+    },
+    "FailureObservation": {
+      "description": "Closed semantic observations from independently scoped validation or evidence.\nA value claims an observed cause, never merely a transport/native error class.",
+      "enum": [
+        "input_contract_rejected",
+        "command_path_absent",
+        "argument_domain_rejected",
+        "option_set_contradiction",
+        "output_choice_contradiction",
+        "request_identity_malformed",
+        "cli_api_not_readable",
+        "input_encoding_not_utf8",
+        "json_grammar_rejected",
+        "json_trailing_value_observed",
+        "object_member_repeated",
+        "undeclared_document_member",
+        "required_document_member_absent",
+        "document_value_rejected",
+        "exact_schema_rejected",
+        "document_reader_not_available",
+        "admission_budget_exhausted",
+        "toml_grammar_rejected",
+        "root_version_member_observed",
+        "diagnostic_lookup_absent",
+        "source_language_not_admitted",
+        "source_reference_unresolved",
+        "source_graph_cycle_observed",
+        "expression_type_rejected",
+        "inline_secret_observed",
+        "ambient_compile_dependency_observed",
+        "source_revision_changed",
+        "formatting_meaning_not_proven",
+        "upgrade_meaning_lost",
+        "writer_payload_rejected",
+        "compilation_budget_exhausted",
+        "selection_has_multiple_candidates",
+        "binding_and_selection_disagree",
+        "physical_incarnation_changed",
+        "extent_ownership_overlap",
+        "planned_scope_revision_changed",
+        "history_identity_repeated",
+        "operation_capability_absent",
+        "execution_profile_not_admitted",
+        "profile_conformance_absent",
+        "materialized_descriptor_changed",
+        "ambient_connection_source_observed",
+        "provider_framing_rejected",
+        "current_permission_denied",
+        "same_scope_credential_absent",
+        "credential_lease_invalidated",
+        "required_review_absent",
+        "target_authority_absent",
+        "original_authority_unestablished",
+        "bootstrap_ownership_disagrees",
+        "authoritative_revision_changed",
+        "reserved_meaning_disagrees",
+        "retained_removal_observed",
+        "resource_owner_disagrees",
+        "applicable_cli_pin_disagrees",
+        "original_closure_disagrees",
+        "guard_admission_exhausted",
+        "guarded_session_unestablished",
+        "control_generation_disagrees",
+        "original_operation_failure_confirmed",
+        "declared_constraint_failure_confirmed",
+        "atomic_transaction_guarantee_absent",
+        "commit_acknowledgement_absent",
+        "original_effect_unresolved",
+        "original_receipt_unestablished",
+        "retained_output_absent",
+        "cancel_termination_unconfirmed",
+        "rollback_acknowledgement_absent",
+        "required_predicate_false",
+        "required_predicate_undecidable",
+        "job_admission_acknowledgement_absent",
+        "original_job_unobservable",
+        "original_worker_unobservable",
+        "durable_job_lifetime_absent",
+        "completion_wait_bound_reached",
+        "original_run_durably_paused",
+        "cancellation_before_dispatch_verified",
+        "exact_dependency_unobtainable",
+        "pinned_bytes_absent",
+        "fixed_digest_disagrees",
+        "publication_acknowledgement_absent",
+        "existing_catalog_reader_absent",
+        "catalog_invariant_rejected",
+        "catalog_access_bound_reached",
+        "existing_catalog_unopenable",
+        "durable_publication_unconfirmed",
+        "live_preservation_pin_observed",
+        "deletion_generation_disagrees",
+        "archive_closure_incomplete",
+        "protected_closure_unrestorable",
+        "managed_root_escape_observed",
+        "opened_object_identity_changed",
+        "native_guarantee_absent",
+        "child_creation_unconfirmed",
+        "release_document_rejected",
+        "exact_release_absent",
+        "current_release_trust_denied",
+        "signer_proof_rejected",
+        "authorized_provenance_disagrees",
+        "revocation_freshness_unestablished",
+        "archive_extraction_boundary_rejected",
+        "installation_publication_unconfirmed",
+        "activation_ownership_disagrees",
+        "original_observation_unobtainable",
+        "requested_coverage_incomplete",
+        "cursor_binding_disagrees",
+        "cursor_snapshot_not_retained",
+        "historical_evidence_not_retained",
+        "result_delivery_contract_unmet",
+        "stdout_sink_rejected",
+        "result_encoding_rejected",
+        "diagnostic_emission_budget_exhausted",
+        "supplier_diagnostic_claim_rejected",
+        "supplier_parameter_claim_rejected",
+        "supplier_evidence_claim_rejected",
+        "supplier_reason_not_registered",
+        "consumer_meaning_not_readable",
+        "internal_invariant_interrupted",
+        "proposed_result_contradicts_facts",
+        "fixed_diagnostic_catalog_absent",
+        "fixed_diagnostic_catalog_rejected",
+        "diagnostic_catalog_reader_absent",
+        "lock_projection_bytes_disagree",
+        "lock_dependency_escapes_closure",
+        "lock_component_not_pinned",
+        "squash_rewrite_proof_absent",
+        "squash_preserved_identity_disagrees",
+        "squash_historical_receipt_invented",
+        "squash_replacement_cycle_observed",
+        "squash_route_policy_absent",
+        "squash_original_effect_unresolved",
+        "squash_reverse_assets_absent",
+        "squash_publication_revision_changed"
+      ],
+      "type": "string"
+    },
+    "FailureScenarioRule": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        "diagnostic": {
+          "$ref": "#/$defs/DiagnosticCode"
+        },
+        "id": {
+          "type": "string"
+        },
+        "observation": {
+          "$ref": "#/$defs/FailureObservation"
+        },
+        "phases": {
+          "items": {
+            "$ref": "#/$defs/Phase"
+          },
+          "type": "array"
+        },
+        "required_evidence": {
+          "description": "References establish the observation, including evidence that an ack is\nunavailable. They never promote missing receipts to confirmed effects.",
+          "items": {
+            "$ref": "#/$defs/FailureEvidenceKind"
+          },
+          "type": "array"
+        },
+        "subjects": {
+          "items": {
+            "$ref": "#/$defs/FailureSubject"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "observation",
+        "subjects",
+        "diagnostic",
+        "category",
+        "phases",
+        "required_evidence"
+      ],
+      "type": "object"
+    },
+    "FailureSubject": {
+      "enum": [
+        "user_request",
+        "source_snapshot",
+        "fixed_closure",
+        "target",
+        "original_run",
+        "original_output",
+        "catalog",
+        "native_object",
+        "runtime",
+        "release",
+        "diagnostic_supplier",
+        "diagnostic_consumer",
+        "result_delivery",
+        "squash"
+      ],
+      "type": "string"
+    },
+    "Phase": {
+      "enum": [
+        "before_dispatch",
+        "observation",
+        "materialization",
+        "reporting"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "format": "uint16",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "kind": {
+      "const": "migra.failure_scenario_policy",
+      "type": "string"
+    },
+    "provider_verified": {
+      "const": false,
+      "type": "boolean"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/FailureScenarioRule"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "provider_verified",
+    "rules"
+  ],
+  "title": "FailureScenarioPolicy",
+  "type": "object"
+}

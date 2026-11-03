@@ -1,0 +1,276 @@
+{
+  "$defs": {
+    "CompletionContract": {
+      "enum": [
+        "query",
+        "mutation",
+        "acceptance",
+        "gate",
+        "completion",
+        "wait"
+      ],
+      "type": "string"
+    },
+    "CompletionFact": {
+      "enum": [
+        "met",
+        "accepted_durably",
+        "not_reached",
+        "wait_expired",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ConditionStatus": {
+      "enum": [
+        "not_checked",
+        "satisfied",
+        "unsatisfied",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "DispatchStage": {
+      "enum": [
+        "not_applicable",
+        "not_sent",
+        "sent",
+        "may_have_sent"
+      ],
+      "type": "string"
+    },
+    "EffectResolution": {
+      "description": "Confirmed means evidence resolved the scope, including confirmed rollback.\nIt does not mean that sending or receiving an acknowledgement proves success.",
+      "enum": [
+        "not_applicable",
+        "confirmed",
+        "unresolved"
+      ],
+      "type": "string"
+    },
+    "EffectStatus": {
+      "enum": [
+        "none",
+        "not_started",
+        "partial",
+        "complete",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "FailureBasis": {
+      "enum": [
+        "invalid_input",
+        "unsupported",
+        "authority_denied",
+        "state_conflict",
+        "confirmed_execution_failure",
+        "unsatisfied_condition",
+        "unknown_condition",
+        "unknown_effect",
+        "completion_not_reached",
+        "unavailable_dependency",
+        "reporting_failure",
+        "internal_failure"
+      ],
+      "type": "string"
+    },
+    "FailureCategory": {
+      "enum": [
+        "input",
+        "unsupported",
+        "authority",
+        "conflict",
+        "execution",
+        "unknown",
+        "incomplete",
+        "dependency",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "FailureObligation": {
+      "oneOf": [
+        {
+          "enum": [
+            "contract"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "retained_output",
+          "description": "Retrieval of a retained output from an already confirmed producer.\nThis fact must come from that original receipt, not output availability.",
+          "type": "string"
+        }
+      ]
+    },
+    "OutputKnowledge": {
+      "enum": [
+        "not_required",
+        "available",
+        "unavailable",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Phase": {
+      "enum": [
+        "before_dispatch",
+        "observation",
+        "materialization",
+        "reporting"
+      ],
+      "type": "string"
+    },
+    "TypedFailureFact": {
+      "additionalProperties": false,
+      "description": "The causal rank is assigned from the intended operation graph, not diagnostic\nlist order. Equal ranks are resolved by the shipped typed basis priority.",
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/FailureBasis"
+        },
+        "category": {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        "causal_rank": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "obligation": {
+          "$ref": "#/$defs/FailureObligation",
+          "default": "contract",
+          "description": "Omission has the declared internal default `contract`; only an explicit\ntyped output-retrieval failure may request output recovery."
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        }
+      },
+      "required": [
+        "basis",
+        "category",
+        "phase",
+        "causal_rank"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "contract": {
+            "const": "gate"
+          }
+        },
+        "required": [
+          "contract"
+        ]
+      },
+      "then": {
+        "properties": {
+          "required_condition": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "contract": {
+            "enum": [
+              "completion",
+              "wait"
+            ]
+          }
+        },
+        "required": [
+          "contract"
+        ]
+      },
+      "then": {
+        "properties": {
+          "required_completion": {
+            "const": true
+          }
+        }
+      }
+    }
+  ],
+  "description": "Knowledge for the responsibility of this invocation. A queried run's state\nbelongs in `queried_subject_effect`, never in the query's own effect field.\n`same_request_verified` concerns read/re-observation only in this policy;\nit never authorizes replaying an effect or acquiring broader authority.\nGate always requires its predicate. Completion and Wait always require\ncompletion knowledge; callers cannot weaken a CommandSpec by flipping flags.",
+  "properties": {
+    "completion": {
+      "$ref": "#/$defs/CompletionFact"
+    },
+    "condition": {
+      "$ref": "#/$defs/ConditionStatus"
+    },
+    "contract": {
+      "$ref": "#/$defs/CompletionContract"
+    },
+    "dispatch": {
+      "$ref": "#/$defs/DispatchStage"
+    },
+    "effect": {
+      "$ref": "#/$defs/EffectStatus"
+    },
+    "effect_resolution": {
+      "$ref": "#/$defs/EffectResolution"
+    },
+    "failures": {
+      "items": {
+        "$ref": "#/$defs/TypedFailureFact"
+      },
+      "type": "array"
+    },
+    "output": {
+      "$ref": "#/$defs/OutputKnowledge"
+    },
+    "queried_subject_effect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EffectStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Internal verification metadata, outside the public result envelope.\nOmission and explicit null both mean no queried-subject projection was\nsupplied; neither is evidence that the subject had no effects."
+    },
+    "reporting_failed": {
+      "type": "boolean"
+    },
+    "required_completion": {
+      "type": "boolean"
+    },
+    "required_condition": {
+      "type": "boolean"
+    },
+    "required_effect": {
+      "type": "boolean"
+    },
+    "same_request_verified": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "contract",
+    "completion",
+    "dispatch",
+    "effect",
+    "effect_resolution",
+    "condition",
+    "output",
+    "required_effect",
+    "required_condition",
+    "required_completion",
+    "same_request_verified",
+    "reporting_failed",
+    "failures"
+  ],
+  "title": "TypedFailureFacts",
+  "type": "object"
+}

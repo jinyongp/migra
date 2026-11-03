@@ -1,0 +1,318 @@
+{
+  "$defs": {
+    "ContextualDiagnosticCandidates": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/DiagnosticCode"
+          },
+          "type": "array"
+        },
+        "family": {
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/MappingSubject"
+        }
+      },
+      "required": [
+        "family",
+        "subject",
+        "candidates"
+      ],
+      "type": "object"
+    },
+    "DiagnosticCode": {
+      "pattern": "^migra\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "DiagnosticSelection": {
+      "oneOf": [
+        {
+          "const": "native_fallback_proposal_with_scoped_evidence",
+          "description": "Only when there is no supplied public diagnostic: candidates bound a\nproposed native-reason fallback. Order is immaterial; a variant alone\ncannot select the first candidate or determine outcome/effect/retry.",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorCarrier": {
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ErrorCarrierKind"
+        },
+        "required_facts": {
+          "items": {
+            "$ref": "#/$defs/MappingFact"
+          },
+          "type": "array"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "item",
+        "kind",
+        "required_facts"
+      ],
+      "type": "object"
+    },
+    "ErrorCarrierKind": {
+      "oneOf": [
+        {
+          "const": "pre_dispatch_diagnostic_claims",
+          "description": "Diagnostics are already public claims; validate registry membership,\nparameters and scoped evidence. There is no invented native enum.",
+          "type": "string"
+        },
+        {
+          "const": "protocol_numeric_with_optional_diagnostic",
+          "description": "An i32 JSON-RPC error code is protocol metadata, not a business error\nenum, durable rejection receipt, outcome, effect, or retry instruction.",
+          "type": "string"
+        }
+      ]
+    },
+    "MappingFact": {
+      "enum": [
+        "responsibility_scope",
+        "phase",
+        "original_identity",
+        "dispatch_boundary",
+        "effect_knowledge",
+        "subject_kind",
+        "validation_evidence",
+        "expected_and_observed_revision",
+        "dependency_identity",
+        "authority_decision",
+        "publication_boundary",
+        "observation_scope",
+        "output_boundary",
+        "trust_evidence",
+        "required_obligations",
+        "supplier_claim_evidence"
+      ],
+      "type": "string"
+    },
+    "MappingInvariant": {
+      "enum": [
+        "validate_catalog_parameters_context_and_evidence",
+        "preserve_original_identity_and_recovery",
+        "preserve_effect_knowledge",
+        "unknown_mutation_requires_reconciliation",
+        "observation_failure_preserves_queried_subject",
+        "reporting_failure_never_redispatches_producer",
+        "no_retry_or_exit_from_native_code_alone",
+        "partial_outcome_retains_every_member",
+        "native_text_and_os_codes_are_not_public_messages",
+        "protocol_error_does_not_prove_no_effect",
+        "assessment_policy_owns_precedence",
+        "missing_evidence_never_proves_rejection_or_rollback"
+      ],
+      "type": "string"
+    },
+    "MappingStatus": {
+      "enum": [
+        "specified"
+      ],
+      "type": "string"
+    },
+    "MappingSubject": {
+      "enum": [
+        "user_input",
+        "fixed_artifact",
+        "provider_message",
+        "result_encoding"
+      ],
+      "type": "string"
+    },
+    "NativeErrorFamily": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/NativeVariantPolicy"
+        },
+        "required_facts": {
+          "items": {
+            "$ref": "#/$defs/MappingFact"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "Repository-relative source and exact declaration name, checked via AST.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "item",
+        "required_facts",
+        "policy"
+      ],
+      "type": "object"
+    },
+    "NativeVariantMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/DiagnosticCode"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "required_facts": {
+          "items": {
+            "$ref": "#/$defs/MappingFact"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "candidates",
+        "required_facts"
+      ],
+      "type": "object"
+    },
+    "NativeVariantPolicy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "mapped",
+              "type": "string"
+            },
+            "variants": {
+              "additionalProperties": {
+                "$ref": "#/$defs/NativeVariantMapping"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "variants"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Exact mirrored variant sets only. This is not wildcard inheritance.",
+          "properties": {
+            "family": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "mirror",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "family"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SuppliedDiagnosticPolicy": {
+      "oneOf": [
+        {
+          "const": "validate_and_preserve_registered_scoped_claims",
+          "description": "A coarse native reason does not erase valid detailed public claims.\nValidate catalog membership, parameters, phase, scope and evidence;\npreserve the validated claims without applying native fallback bounds.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "assessment_policy": {
+      "description": "The one existing outcome/effect/exit precedence policy. This registry\ncannot replace it with a native-code-to-exit lookup table.",
+      "type": "string"
+    },
+    "carriers": {
+      "items": {
+        "$ref": "#/$defs/ErrorCarrier"
+      },
+      "type": "array"
+    },
+    "contextual_candidates": {
+      "description": "A listed family's subject must be supplied, and both its variant and\nsubject bounds must admit the claim. No default-to-user-input exists.",
+      "items": {
+        "$ref": "#/$defs/ContextualDiagnosticCandidates"
+      },
+      "type": "array"
+    },
+    "diagnostic_catalog": {
+      "type": "string"
+    },
+    "families": {
+      "items": {
+        "$ref": "#/$defs/NativeErrorFamily"
+      },
+      "type": "array"
+    },
+    "invalid_claim": {
+      "$ref": "#/$defs/DiagnosticCode"
+    },
+    "invariants": {
+      "items": {
+        "$ref": "#/$defs/MappingInvariant"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "selection": {
+      "$ref": "#/$defs/DiagnosticSelection"
+    },
+    "status": {
+      "$ref": "#/$defs/MappingStatus"
+    },
+    "supplied_diagnostics": {
+      "$ref": "#/$defs/SuppliedDiagnosticPolicy"
+    },
+    "unrecognized_reason": {
+      "$ref": "#/$defs/DiagnosticCode"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "status",
+    "assessment_policy",
+    "diagnostic_catalog",
+    "selection",
+    "supplied_diagnostics",
+    "unrecognized_reason",
+    "invalid_claim",
+    "invariants",
+    "families",
+    "contextual_candidates",
+    "carriers"
+  ],
+  "title": "ErrorMappingCatalog",
+  "type": "object"
+}

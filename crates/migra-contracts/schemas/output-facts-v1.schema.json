@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "EffectStatus": {
+      "enum": [
+        "none",
+        "not_started",
+        "partial",
+        "complete",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "FormatSelection": {
+      "description": "`Ambiguous` covers repeated, contradictory, or incomplete format options.\nThe original argument bytes are deliberately absent from this contract.",
+      "enum": [
+        "default",
+        "text",
+        "json",
+        "jsonl",
+        "ambiguous"
+      ],
+      "type": "string"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "OutputCommandSupport": {
+      "enum": [
+        "ordinary",
+        "run_events"
+      ],
+      "type": "string"
+    },
+    "OutputInputState": {
+      "enum": [
+        "parsed",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "OutputTermination": {
+      "enum": [
+        "normal",
+        "interrupted",
+        "killed",
+        "out_of_memory"
+      ],
+      "type": "string"
+    },
+    "StdoutState": {
+      "enum": [
+        "available",
+        "failed_before_write",
+        "failed_after_prefix"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "assessed_exit": {
+      "format": "uint8",
+      "maximum": 8,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "command": {
+      "$ref": "#/$defs/OutputCommandSupport"
+    },
+    "effect_status": {
+      "$ref": "#/$defs/EffectStatus"
+    },
+    "incomplete_event_cursor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A truncated line cannot advance the recovery cursor."
+    },
+    "input": {
+      "$ref": "#/$defs/OutputInputState"
+    },
+    "last_complete_event_cursor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "quiet": {
+      "type": "boolean"
+    },
+    "selection": {
+      "$ref": "#/$defs/FormatSelection"
+    },
+    "stderr_available": {
+      "type": "boolean"
+    },
+    "stdout": {
+      "$ref": "#/$defs/StdoutState"
+    },
+    "stdout_is_terminal": {
+      "description": "This never selects a machine output mode automatically.",
+      "type": "boolean"
+    },
+    "termination": {
+      "$ref": "#/$defs/OutputTermination"
+    }
+  },
+  "required": [
+    "selection",
+    "command",
+    "input",
+    "termination",
+    "stdout",
+    "stderr_available",
+    "quiet",
+    "stdout_is_terminal",
+    "assessed_exit",
+    "effect_status"
+  ],
+  "title": "OutputFacts",
+  "type": "object"
+}

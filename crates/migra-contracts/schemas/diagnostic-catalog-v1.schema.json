@@ -1,0 +1,790 @@
+{
+  "$defs": {
+    "ContextAvailability": {
+      "enum": [
+        "observed",
+        "not_created",
+        "not_observed",
+        "withheld",
+        "unavailable",
+        "not_applicable"
+      ],
+      "type": "string"
+    },
+    "ContextSlot": {
+      "enum": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "project",
+        "source_snapshot",
+        "source_location",
+        "selection",
+        "binding_revision",
+        "physical_identity",
+        "operation",
+        "authority",
+        "expected_revision",
+        "observed_revision",
+        "run",
+        "effect",
+        "attempt",
+        "session_generation",
+        "profile",
+        "artifact",
+        "closure",
+        "runtime_requirement",
+        "runtime_catalog",
+        "query",
+        "subject",
+        "coverage",
+        "observed_at"
+      ],
+      "type": "string"
+    },
+    "ContextSlots": {
+      "additionalProperties": false,
+      "properties": {
+        "minimum": {
+          "items": {
+            "$ref": "#/$defs/ContextSlot"
+          },
+          "type": "array"
+        },
+        "observed_values": {
+          "type": "string"
+        },
+        "states": {
+          "items": {
+            "$ref": "#/$defs/ContextAvailability"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "states",
+        "observed_values",
+        "minimum"
+      ],
+      "type": "object"
+    },
+    "DiagnosticEntry": {
+      "additionalProperties": false,
+      "description": "One group reference plus explicit overrides; no recursive inheritance is possible.",
+      "properties": {
+        "allowed_severities": {
+          "items": {
+            "$ref": "#/$defs/Severity"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "category": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureCategory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "context": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_severity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Severity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "evidence": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "owner": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parameters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "phases": {
+          "items": {
+            "$ref": "#/$defs/Phase"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recovery_recipes": {
+          "items": {
+            "type": "string"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "retry_policy": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SeverityPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "group",
+        "summary",
+        "template",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "DiagnosticGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_severities": {
+          "items": {
+            "$ref": "#/$defs/Severity"
+          },
+          "type": "array"
+        },
+        "category": {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        "context": {
+          "type": "string"
+        },
+        "default_severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "phases": {
+          "items": {
+            "$ref": "#/$defs/Phase"
+          },
+          "type": "array"
+        },
+        "recovery_recipes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "retry_policy": {
+          "type": "string"
+        },
+        "severity_policy": {
+          "$ref": "#/$defs/SeverityPolicy"
+        }
+      },
+      "required": [
+        "owner",
+        "category",
+        "default_severity",
+        "allowed_severities",
+        "severity_policy",
+        "context",
+        "evidence",
+        "retry_policy",
+        "recovery_recipes",
+        "phases"
+      ],
+      "type": "object"
+    },
+    "EvidenceAvailability": {
+      "enum": [
+        "available",
+        "not_observed",
+        "unavailable",
+        "withheld",
+        "not_applicable"
+      ],
+      "type": "string"
+    },
+    "EvidenceContract": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "states": {
+          "items": {
+            "$ref": "#/$defs/EvidenceAvailability"
+          },
+          "type": "array"
+        },
+        "unknown_rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "states",
+        "available",
+        "unknown_rule",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "EvidenceProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/EvidenceSlot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slots"
+      ],
+      "type": "object"
+    },
+    "EvidenceSlot": {
+      "enum": [
+        "validated_contract",
+        "violation_location",
+        "dispatch_boundary",
+        "source_snapshot",
+        "validation_result",
+        "requested_selection",
+        "resolved_binding",
+        "identity_observation",
+        "required_permission",
+        "policy_revision",
+        "authorization_decision",
+        "expected_revision",
+        "observed_revision",
+        "original_request_mapping",
+        "mutation_boundary",
+        "original_mapping",
+        "effect_observation",
+        "receipt_observation",
+        "guard_observation",
+        "output_observation",
+        "expected_digest",
+        "observed_digest",
+        "publication_boundary",
+        "catalog_observation",
+        "release_or_runtime_requirement",
+        "trust_observation",
+        "materialization_boundary",
+        "selection_revision",
+        "pin_observation",
+        "query_scope",
+        "observed_at",
+        "authority_revision",
+        "coverage",
+        "original_subject_observation",
+        "original_result",
+        "output_boundary",
+        "redaction_decision",
+        "last_confirmed_boundary",
+        "invariant_id",
+        "protected_incident_ref"
+      ],
+      "type": "string"
+    },
+    "FactsRequirement": {
+      "description": "Every registered public diagnostic carries explicit slot availability,\nincluding pre-dispatch errors whose request/effect identities do not yet exist.",
+      "enum": [
+        "required"
+      ],
+      "type": "string"
+    },
+    "FailureCategory": {
+      "enum": [
+        "input",
+        "unsupported",
+        "authority",
+        "conflict",
+        "execution",
+        "unknown",
+        "incomplete",
+        "dependency",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "GenerationContract": {
+      "additionalProperties": false,
+      "properties": {
+        "implemented": {
+          "type": "boolean"
+        },
+        "planned_outputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "validation": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "planned_outputs",
+        "validation",
+        "implemented"
+      ],
+      "type": "object"
+    },
+    "LegacyMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "parameter_sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParameterSource"
+          },
+          "type": "object"
+        },
+        "predicate": {
+          "$ref": "#/$defs/MappingPredicate"
+        },
+        "source_code": {
+          "type": "string"
+        },
+        "source_namespace": {
+          "$ref": "#/$defs/NativeNamespace"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_namespace",
+        "source_code",
+        "predicate",
+        "target",
+        "parameter_sources"
+      ],
+      "type": "object"
+    },
+    "MappingPredicate": {
+      "enum": [
+        "declared_input_violation",
+        "exact_schema_violation",
+        "unsupported_adapter_operation",
+        "unsupported_adapter_profile",
+        "current_authority_denied",
+        "required_credential_unavailable",
+        "fixed_target_identity_mismatch",
+        "expected_revision_mismatch",
+        "guard_not_acquired",
+        "exact_dependency_unavailable",
+        "original_evidence_outside_retention",
+        "locked_provider_protocol_violation",
+        "input_budget_before_dispatch",
+        "possible_effect_after_dispatch",
+        "original_observation_unavailable",
+        "unexpected_internal_failure",
+        "retained_removal_tombstone",
+        "applicable_cli_pin_mismatch",
+        "cursor_snapshot_not_retained"
+      ],
+      "type": "string"
+    },
+    "NativeNamespace": {
+      "enum": [
+        "planning_diagnostic",
+        "foundation_reason",
+        "catalog_reason",
+        "platform_reason",
+        "release_reason",
+        "driver_reason"
+      ],
+      "type": "string"
+    },
+    "ParameterSource": {
+      "enum": [
+        "declared_contract",
+        "declared_schema",
+        "declared_operation",
+        "locked_profile",
+        "declared_action",
+        "declared_dependency",
+        "locked_protocol",
+        "declared_budget"
+      ],
+      "type": "string"
+    },
+    "ParameterType": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_unavailable": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "validation": {
+          "$ref": "#/$defs/ParameterValidation"
+        },
+        "wire_kind": {
+          "$ref": "#/$defs/ParameterWireKind"
+        }
+      },
+      "required": [
+        "wire_kind",
+        "validation",
+        "allow_unavailable",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ParameterValidation": {
+      "enum": [
+        "trusted_label",
+        "schema_field",
+        "registered_diagnostic_code",
+        "unsigned64",
+        "exact_version"
+      ],
+      "type": "string"
+    },
+    "ParameterWireKind": {
+      "enum": [
+        "text_safe",
+        "id_ref",
+        "revision_ref",
+        "uint_bounded",
+        "enum",
+        "bool",
+        "public_digest"
+      ],
+      "type": "string"
+    },
+    "Phase": {
+      "enum": [
+        "before_dispatch",
+        "observation",
+        "materialization",
+        "reporting"
+      ],
+      "type": "string"
+    },
+    "RecoveryRecipe": {
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "type": "object"
+    },
+    "Retry": {
+      "enum": [
+        "never",
+        "same_request",
+        "reconcile_first",
+        "after_input",
+        "after_dependency"
+      ],
+      "type": "string"
+    },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "eligible": {
+          "items": {
+            "$ref": "#/$defs/Retry"
+          },
+          "type": "array"
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "eligible",
+        "rule"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "enum": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "type": "string"
+    },
+    "SeverityPolicy": {
+      "enum": [
+        "error_only",
+        "subject_observation_only",
+        "partial_query_only",
+        "reporting_failure",
+        "internal_failure"
+      ],
+      "type": "string"
+    },
+    "SlotProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/ContextSlot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slots"
+      ],
+      "type": "object"
+    },
+    "TemplateContract": {
+      "additionalProperties": false,
+      "properties": {
+        "escaping": {
+          "type": "string"
+        },
+        "forbidden_values": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grammar": {
+          "type": "string"
+        },
+        "localization": {
+          "type": "string"
+        },
+        "machine_branching": {
+          "type": "string"
+        },
+        "parameter_rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "grammar",
+        "parameter_rule",
+        "escaping",
+        "localization",
+        "forbidden_values",
+        "machine_branching"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The human-maintained TOML source, expressed as a closed serializable contract.",
+  "properties": {
+    "api_version": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "categories": {
+      "items": {
+        "$ref": "#/$defs/FailureCategory"
+      },
+      "type": "array"
+    },
+    "code_pattern": {
+      "type": "string"
+    },
+    "context_slots": {
+      "$ref": "#/$defs/ContextSlots"
+    },
+    "contexts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SlotProfile"
+      },
+      "type": "object"
+    },
+    "default_locale": {
+      "type": "string"
+    },
+    "diagnostics": {
+      "additionalProperties": {
+        "$ref": "#/$defs/DiagnosticEntry"
+      },
+      "type": "object"
+    },
+    "evidence": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EvidenceProfile"
+      },
+      "type": "object"
+    },
+    "evidence_contract": {
+      "$ref": "#/$defs/EvidenceContract"
+    },
+    "facts_requirement": {
+      "$ref": "#/$defs/FactsRequirement"
+    },
+    "generation": {
+      "$ref": "#/$defs/GenerationContract"
+    },
+    "groups": {
+      "additionalProperties": {
+        "$ref": "#/$defs/DiagnosticGroup"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "legacy_mappings": {
+      "items": {
+        "$ref": "#/$defs/LegacyMapping"
+      },
+      "type": "array"
+    },
+    "parameter_types": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ParameterType"
+      },
+      "type": "object"
+    },
+    "phases": {
+      "items": {
+        "$ref": "#/$defs/Phase"
+      },
+      "type": "array"
+    },
+    "recovery_recipes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RecoveryRecipe"
+      },
+      "type": "object"
+    },
+    "retry_policies": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RetryPolicy"
+      },
+      "type": "object"
+    },
+    "status": {
+      "type": "string"
+    },
+    "template_contract": {
+      "$ref": "#/$defs/TemplateContract"
+    },
+    "unknown_consumer_code_policy": {
+      "type": "string"
+    },
+    "unknown_provider_code": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "status",
+    "default_locale",
+    "facts_requirement",
+    "code_pattern",
+    "unknown_provider_code",
+    "unknown_consumer_code_policy",
+    "categories",
+    "phases",
+    "template_contract",
+    "parameter_types",
+    "context_slots",
+    "contexts",
+    "evidence_contract",
+    "evidence",
+    "retry_policies",
+    "recovery_recipes",
+    "groups",
+    "diagnostics",
+    "legacy_mappings",
+    "generation"
+  ],
+  "title": "CatalogSource",
+  "type": "object"
+}

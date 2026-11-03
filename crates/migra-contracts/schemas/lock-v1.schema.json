@@ -1,0 +1,607 @@
+{
+  "$defs": {
+    "Access": {
+      "enum": [
+        "read",
+        "write"
+      ],
+      "type": "string"
+    },
+    "ArtifactEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "name",
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "digest",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "CliPin": {
+      "additionalProperties": false,
+      "properties": {
+        "platforms": {
+          "items": {
+            "$ref": "#/$defs/CliPlatformPin"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "release_manifest_ref": {
+          "$ref": "#/$defs/ReleaseManifestIdentity"
+        },
+        "version": {
+          "$ref": "#/$defs/ExactVersion"
+        }
+      },
+      "required": [
+        "version",
+        "release_manifest_ref",
+        "platforms"
+      ],
+      "type": "object"
+    },
+    "CliPlatformPin": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "executable_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "target": {
+          "$ref": "#/$defs/NativeTarget"
+        }
+      },
+      "required": [
+        "target",
+        "archive_digest",
+        "executable_digest"
+      ],
+      "type": "object"
+    },
+    "Digest": {
+      "description": "A digest whose domain is fixed by the containing kind/schema/profile.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "DocumentKind": {
+      "enum": [
+        "project",
+        "fragment",
+        "change",
+        "test_suite",
+        "values",
+        "targets"
+      ],
+      "type": "string"
+    },
+    "DocumentProfile": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "dsl_version": {
+                "const": 1
+              }
+            },
+            "required": [
+              "dsl_version"
+            ]
+          },
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "project"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "dsl_version"
+              ]
+            }
+          }
+        }
+      ],
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "dsl_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositiveInt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/DocumentKind"
+        },
+        "normalizer": {
+          "$ref": "#/$defs/PinnedComponent"
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        }
+      },
+      "required": [
+        "kind",
+        "schema",
+        "normalizer",
+        "defaults"
+      ],
+      "type": "object"
+    },
+    "EffectScope": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/Access"
+        },
+        "resource": {
+          "$ref": "#/$defs/Name"
+        },
+        "selection": {
+          "$ref": "#/$defs/EffectSelection"
+        }
+      },
+      "required": [
+        "resource",
+        "access",
+        "selection"
+      ],
+      "type": "object"
+    },
+    "EffectSelection": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "precise",
+              "type": "string"
+            },
+            "selector": {
+              "$ref": "#/$defs/ObjectSelector"
+            }
+          },
+          "required": [
+            "kind",
+            "selector"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "opaque",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "upper_bound": {
+              "$ref": "#/$defs/ObjectSelector"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "upper_bound"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExactVersion": {
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "type": "string"
+    },
+    "FixedRuntimeProfileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "descriptor": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "profile_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "runtime_manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "adapter_id",
+        "descriptor",
+        "profile_id",
+        "runtime_manifest"
+      ],
+      "type": "object"
+    },
+    "LockDocumentKind": {
+      "enum": [
+        "migra.lock"
+      ],
+      "type": "string"
+    },
+    "Name": {
+      "pattern": "^[^\\x00]+$",
+      "type": "string"
+    },
+    "NativeTarget": {
+      "enum": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc"
+      ],
+      "type": "string"
+    },
+    "ObjectSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "type": {
+          "$ref": "#/$defs/Name"
+        },
+        "value": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "version": {
+          "$ref": "#/$defs/PositiveInt"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "schema",
+        "value"
+      ],
+      "type": "object"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "OperationRegistration": {
+      "additionalProperties": false,
+      "properties": {
+        "payload_schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "profiles": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "required_capabilities": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "type": {
+          "$ref": "#/$defs/Name"
+        },
+        "version": {
+          "$ref": "#/$defs/PositiveInt"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "schema",
+        "payload_schema",
+        "profiles",
+        "required_capabilities"
+      ],
+      "type": "object"
+    },
+    "PinnedComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/ArtifactEntry"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "^(?!latest$)(?!.*[~^*<>=|\\s]).+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "manifest",
+        "assets"
+      ],
+      "type": "object"
+    },
+    "PositiveInt": {
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ProjectConfigPins": {
+      "additionalProperties": false,
+      "properties": {
+        "normalizer_ref": {
+          "$ref": "#/$defs/PinnedComponent",
+          "description": "This exact manifest and asset closure also fixes normalization defaults."
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/SchemaRef"
+        }
+      },
+      "required": [
+        "schema_ref",
+        "normalizer_ref"
+      ],
+      "type": "object"
+    },
+    "ReleaseManifestIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "id",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "SchemaClosure": {
+      "additionalProperties": false,
+      "properties": {
+        "documents": {
+          "items": {
+            "$ref": "#/$defs/ArtifactEntry"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "items": {
+            "$ref": "#/$defs/SchemaRef"
+          },
+          "type": "array"
+        },
+        "supported_vocabularies": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "roots",
+        "documents",
+        "supported_vocabularies"
+      ],
+      "type": "object"
+    },
+    "SchemaRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "UInt64Decimal": {
+      "description": "Exact unsigned 64-bit decimal text, including the upper bound.",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "type": "string"
+    },
+    "WriterBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_effects": {
+          "items": {
+            "$ref": "#/$defs/EffectScope"
+          },
+          "type": "array"
+        },
+        "component": {
+          "$ref": "#/$defs/PinnedComponent"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "input_schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "kind": {
+          "$ref": "#/$defs/WriterKind"
+        },
+        "output_schema": {
+          "$ref": "#/$defs/SchemaRef"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "component",
+        "input_schema",
+        "output_schema",
+        "allowed_effects"
+      ],
+      "type": "object"
+    },
+    "WriterKind": {
+      "enum": [
+        "builtin_static",
+        "external"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Complete generated lock bytes. Source/native file snapshots remain owned by\nSourceSnapshot; dependency assets are fixed by the component/schema/runtime\nclosure below. No host installation, mutable revision, or self digest lives\nin this content-addressed document.",
+  "properties": {
+    "cli": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CliPin"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Initial creation without verified release metadata remains representable;\nit does not establish locked execution eligibility.",
+      "not": {
+        "type": "null"
+      }
+    },
+    "compiler": {
+      "$ref": "#/$defs/PinnedComponent"
+    },
+    "document_profiles": {
+      "items": {
+        "$ref": "#/$defs/DocumentProfile"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/LockDocumentKind"
+    },
+    "lock_version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "operations": {
+      "items": {
+        "$ref": "#/$defs/OperationRegistration"
+      },
+      "type": "array"
+    },
+    "profiles": {
+      "items": {
+        "$ref": "#/$defs/FixedRuntimeProfileRef"
+      },
+      "type": "array"
+    },
+    "project_config": {
+      "$ref": "#/$defs/ProjectConfigPins"
+    },
+    "project_id": {
+      "$ref": "#/$defs/OpaqueId"
+    },
+    "schemas": {
+      "$ref": "#/$defs/SchemaClosure"
+    },
+    "writers": {
+      "items": {
+        "$ref": "#/$defs/WriterBinding"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "lock_version",
+    "project_id",
+    "project_config",
+    "document_profiles",
+    "compiler",
+    "writers",
+    "profiles",
+    "schemas",
+    "operations"
+  ],
+  "title": "LockDocument",
+  "type": "object"
+}

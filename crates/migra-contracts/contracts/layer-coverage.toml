@@ -1,0 +1,671 @@
+revision = 1
+verification = "declaration_surface"
+provider_status = "not_run"
+scope = ["foundation", "domain_authoring", "execution", "storage_platform", "delivery_cli", "conformance", "management"]
+
+# Independent requirements transcribed from the accepted layer contracts.
+# Presence is only a declaration check. Shape checks below add field, variant and
+# method obligations; neither check certifies a provider or semantic algorithm.
+
+[[surface]]
+area = "foundation"
+source = "crates/migra-core/src/foundation.rs"
+items = ["Id", "Name", "UInt64", "Int64", "PositiveInt", "Timestamp", "DurationMs", "Revision", "Digest", "JsonPointer", "CanonicalJson", "RequestId", "InvocationId", "RunId", "ActivationId", "EffectId", "AttemptId", "SessionGeneration", "PhysicalTargetId", "RegisteredTargetId", "IncarnationId", "ProjectId", "ScopeId", "GraphId", "EnvironmentId", "BindingId", "WorktreeId", "OperationId", "ActorId", "HistoryKey", "ArtifactRef", "BlobRef", "SchemaRef", "ExpectedRevision", "EvidenceRef", "ReconcileKey", "Budget", "Observation", "Page", "SourceSpan", "Location", "Diagnostic", "Diagnostics", "Retry", "ErrorCode", "Phase"]
+
+[[surface]]
+area = "foundation"
+source = "crates/migra-app/src/foundation.rs"
+items = ["Deadline", "CallContext", "PortError", "PortFuture", "MutationOutcome", "CommandEntryContext"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-core/src/domain.rs"
+items = ["PublicValue", "ValueExpr", "InputDecl", "ResourceDecl", "SecretDecl", "OutputContract", "ObjectSelector", "EffectScope", "ObjectCoverage", "Evidence", "RecoveryContract", "Operation", "Expectation", "Condition", "StepHeader", "InvokeStep", "AssertStep", "AtomicStep", "BatchStep", "Step", "Obligation", "ReverseRecipe", "CandidateContext", "RecipeIr", "SourceFile", "SourceSnapshot", "PinnedComponent", "ProjectConfigProfile", "SchemaClosure", "OperationRegistration", "LockSnapshot", "CompileInput", "CompilationSnapshot", "AssetEntry", "ProvenanceEntry", "CandidateManifest", "CandidateBundle", "CandidateValidationInput", "BindingIdentity", "PlanBinding", "SemanticSecretBinding", "BoundPlanCore", "PlanObservation", "BoundPlanManifest", "BoundPlanBundle", "ValidationProof", "ValueEnvironment", "ResolvedValue", "OutputValue", "Readiness", "DocumentKind", "DocumentProfile", "ReaderProfile", "ReaderSelection", "SourceLocation", "SourceMapEntry", "ParsedDocument", "CheckLayer", "LayerResult", "WriterBinding", "WriterAttemptRef", "Determinism", "LoweringSnapshot", "LoweredOperations", "WriterInput", "ArtifactSelector", "GoalSelection", "ScalarTargetSelection", "ResourcePlanSelection", "PlanSelection", "PlanIntent", "MetadataCandidateInput", "DomainSemantics"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-core/src/state.rs"
+items = ["DispatchKnowledge", "CompletionKnowledge", "ChangeKnowledge", "OutputKnowledge", "AttemptState", "EffectState", "RunState", "EffectFact", "TransitionEvent", "StateDelta", "RunAssessment", "RunSemantics"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-core/src/squash.rs"
+items = ["OperationRef", "ObligationRef", "SquashGraphNode", "SquashGraphEdge", "SquashGraphRange", "LeafLineage", "RewriteRule", "SquashOperationMapping", "SquashObligationMapping", "SquashEntryCondition", "SquashRoute", "SquashEntry", "RewriteApplication", "PreservedBoundary", "PreservedSegment", "SquashReverseCheckpoint", "SquashManifest", "SquashVerificationReport", "SquashCatalogRecord", "SquashSemantics"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-app/src/authoring.rs"
+items = ["ParseRequest", "CheckRequest", "CheckReport", "CompileRequest", "CompileOutcome", "FormatRequest", "FormatReport", "UpgradeRequest", "DocumentDiff", "UpgradeIssue", "UpgradeReport", "BuildRequest", "ComposeRequest", "AuthoringPort", "AuthoringUseCases"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-app/src/planning.rs"
+items = ["CreatePlanRequest", "PlanReceipt", "PlanChildOutcome", "PlanSetIndex", "PlanOutcome", "PlanningUseCases", "ProjectRequestWorkflow", "ProjectRequestResult", "ProjectRequestState", "ProjectRequestRecord"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-contracts/src/domain.rs"
+items = ["DraftRecord", "DraftView", "CompileAttemptState", "CompileAttemptRecord", "BuildReceipt", "BuildOutcome", "ComposedSource", "ComposeOutcome", "MetadataCandidateSource", "PlanReceipt", "PlanChildOutcome", "PlanSetIndex", "PlanOutcome", "ProjectRequestWorkflow", "ProjectRequestResult", "ProjectRequestState", "ProjectRequestRecord"]
+
+[[surface]]
+area = "execution"
+source = "crates/migra-core/src/execution.rs"
+items = ["TargetBinding", "InspectionTarget", "ObservedTargetIdentity", "IdentityObservation", "ActorScope", "ExecutionBinding", "AttemptRef", "ObservationStamp", "Coverage", "CheckResult", "Fact", "RecoveryKey", "AuthorizationAction", "ManagementAction", "AuthorizationScope", "AuthorizationRule", "AuthorizationSnapshot", "AuthorizationVerdict", "OperationKey", "OperationDescriptor", "Role", "CapabilityDeclaration", "ProfileDescriptor", "AdapterDescriptor", "ValidatedOperation", "AtomicMember", "UnitTemplate", "PlannedUnit", "ExecutionManifest", "Inspection", "AuthorityLookup", "AuthorityLookupTarget", "AdmissionRecord", "AuthorityItem", "AuthorityRecovery", "AuthorityObservation", "BootstrapContext", "BootstrapBinding", "AuthorityBootstrapManifest", "BootstrapRecord", "BootstrapRecoveryKey", "Precondition", "ValidationEntry", "ValidationReport", "GuardState", "AdmissionMode", "EffectIdentity", "EffectIntent", "AdmissionChange", "EffectTicket", "ExecutionUnit", "DispatchStage", "OutputState", "EffectOutcome", "Continuation", "DispatchReport", "CloseReport", "EffectObservation", "TrustedProgram", "WriterResult", "RunnerCapability", "RunnerRef", "RunnerInspection", "ExecutionPins", "RunnerAcceptance", "RunnerObservation", "ExecutionOwner", "RunExecutionState", "ExecutionResult", "WaitOutcome", "CredentialTarget", "SecretMetadata", "SecretDelivery", "SecretDeliveryReceipt", "BuiltinSecretRecipient", "SecretUseReceipt", "AdapterPackageSource", "AdapterMaterialization"]
+
+[[surface]]
+area = "execution"
+source = "crates/migra-app/src/execution.rs"
+items = ["AuthorizationQuery", "AuthorizationDecision", "AuthorizationRecheck", "AuthHandle", "AuthorizationPort", "InspectRequest", "AuthorityQuery", "AuthorityBootstrapRequest", "BootstrapReport", "GuardRequest", "ControlRequest", "ValidationRequest", "AdmissionRequest", "AdmissionOutcome", "DispatchRequest", "ObserveRequest", "CancelRequest", "CancelOutcome", "TargetAdapter", "GuardedExecution", "ExecutionControl", "StaticWriter", "WriterRequest", "WriterReport", "WriterQuery", "WriterStopRequest", "WriterStopOutcome", "WriterPort", "RunnerInspectRequest", "RunnerSubmission", "RunnerOutcome", "RunnerQuery", "RunnerControlRequest", "RunnerPort", "ApplyRequest", "RunRequest", "ResumeRequest", "RunCancelRequest", "WaitRunRequest", "ExecutionOutcome", "ExecutionUseCases", "SecretRequest", "SecretDeliveryRequest", "SecretRefreshRequest", "BuiltinSecretUse", "SecretBytesView", "BuiltinSecretConsumer", "SecretProvider", "SecretLease", "AdapterMaterializationRequest", "AdapterMaterializationOutcome", "AdapterMaterializationQuery", "AdapterMaterializationPort"]
+
+[[surface]]
+area = "execution"
+source = "crates/migra-contracts/src/execution.rs"
+items = ["InitializeParams", "InitializeResult", "CompileParams", "CompileResult", "InvokeParams", "InvokeResult", "ObserveParams", "ObserveResult", "CancelParams", "CancelResult"]
+
+[[surface]]
+area = "storage_platform"
+source = "crates/migra-contracts/src/storage.rs"
+items = ["StoredClosure", "RuntimeRequirement", "RuntimeSubject", "ResourceSubject", "PinOwner", "PinRecord", "PinState", "SourcePath", "SourceRole", "SourceEntryRequest", "SourceEntry", "CapturedSourceSnapshot", "SnapshotConsistency", "SourceFileWrite", "SourceFileWriteOutcome", "SourceWriteItem", "SourceWriteReport", "ExplicitOutputReport", "BlobPublish", "StagingDisposition", "ArtifactPublication", "StoreOperationResult", "DurableCommitEvidence", "PublicationStage", "ProjectRecordKey", "ProjectRecord", "NamedArtifactRefRecord", "UniqueIndexState", "EnvironmentNameIndexRecord", "TargetNameIndexRecord", "BindingNameIndexRecord", "ContextForWorktreeIndexRecord", "ProjectReadCondition", "ProjectBatchResult", "ProjectUniqueSelector", "ProjectNameLookup", "ProjectRecordNamespace", "ProjectRecordFilter", "ProjectRecordPage", "ArchiveProfileRef", "ArchiveSubject", "ArchiveObject", "ArchiveFetched", "ArchiveVerification", "ArchiveHoldState", "PruneCandidate", "PruneProposal", "PruneDecision", "PruneItemResult", "PruneResult", "CatalogLocation", "CatalogViewKind", "CatalogSnapshot", "CatalogNamespace", "CatalogKey", "CatalogRecord", "CatalogBody", "CatalogReadCondition", "CatalogPut", "PinCommand", "PinAcquireRequestBody", "PinTransitionRequestBody", "ResourceRecord", "MaterializationMarker", "ResourceCommand", "TombstoneRecord", "TombstoneState", "TombstonePrepare", "TombstoneCommand", "CatalogCommit", "CatalogCommitOutcome", "CatalogOperationObservation", "CatalogRollback", "CatalogError", "CatalogErrorCode", "CatalogPhase", "CatalogRetry"]
+
+[[surface]]
+area = "storage_platform"
+source = "crates/migra-app/src/storage.rs"
+items = ["SourceSnapshotRequest", "SourceViewCondition", "SourceWriteRequest", "ExplicitOutputRequest", "ArtifactReadRequest", "BlobReadRequest", "ReadRange", "ReadChunk", "ArtifactReader", "UploadBegin", "BlobUpload", "UploadChunk", "UploadProgress", "ArtifactPublishRequest", "StoreOperationObservation", "ProjectRecordRead", "ProjectRecordWrite", "ProjectRecordBatch", "ProjectNameRead", "ProjectRecordScan", "ProjectRequestEntry", "ProjectRequestReserve", "ArchivePublishRequest", "ArchiveFetchRequest", "ArchiveVerifyRequest", "ArchiveHoldRequest", "ArchiveHoldRelease", "PinAcquireRequest", "PinTransitionRequest", "PrunePrepare", "PruneApply", "SourceSnapshotPort", "SourceWritePort", "ExplicitOutputPort", "ArtifactStorePort", "ProjectStorePort", "ArchivePort", "RuntimePinPort", "PrunePort"]
+
+[[surface]]
+area = "storage_platform"
+source = "crates/migra-catalog/src/lib.rs"
+items = ["CatalogDeadline", "CatalogBudget", "CatalogContext", "CatalogOpenRequest", "CatalogCreateRequest", "CatalogView", "CatalogReadRequest", "CatalogScanRequest", "CatalogOpen", "CatalogTransaction"]
+
+[[surface]]
+area = "storage_platform"
+source = "crates/migra-platform/src/lib.rs"
+items = ["NativeOperationId", "NativePath", "RelativePath", "FileIdentity", "ChangeToken", "Sha256Bytes", "NativeObjectKey", "NativeFileEvidence", "PlatformContext", "PlatformError", "PlatformErrorCode", "PlatformPhase", "FsMutation", "NativeDurability", "FsCapabilities", "RootHandle", "RootMutationGuard", "ExecutableHandle", "OwnedNativeHandle", "RootOpen", "RootMode", "ReadOpen", "ReadHandle", "FileObservation", "NativeReadRange", "NativeChunk", "StageCreate", "StageKind", "StageEntry", "StagingHandle", "PublishedEntry", "FsPlatform", "ExecutableOpen", "EnvironmentEntry", "InheritedIo", "SpawnRequest", "SpawnResult", "ProcessObservation", "WaitResult", "StopRequest", "StopKind", "StopResult", "PipeName", "ProcessPlatform", "ChildHandle", "IoHandle", "IpcAddress", "PeerConstraint", "PeerObservation", "PeerMechanism", "IpcListen", "IpcConnect", "IpcPlatform", "IpcListenerHandle", "IpcChannelHandle"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-contracts/src/commands.rs"
+items = ["ContractId", "DecodeRequest", "CodecLimits", "Decoded", "CodecError", "CodecErrorCode", "SchemaDocument", "CommandKey", "CommandSpec", "ParameterSpec", "ScalarType", "DefaultValue", "InputConstraint", "CapabilityRequirement", "ServiceKind", "CompletionSpec", "ExitCase", "CommandExample", "CommandSupport", "ContractCodec", "CommandRegistry"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-contracts/src/release.rs"
+items = ["NativeTarget", "ExactVersion", "ReleaseManifestIdentity", "SourceIdentity", "ReleaseManifest", "ReleaseProfiles", "ProfileRef", "PlatformRelease", "ReleaseAssetRole", "ReleaseAsset", "ArchiveMember", "Prerequisite", "BootstrapAsset", "ReleaseEvidence", "InstallBundle", "BundleAsset", "TrustSnapshot", "SourceConstraint", "ReleaseAction", "ReleaseGrantView", "VerificationCheck", "VerifiedReleaseSummary", "ReleaseError", "InstallationRecord", "SelectionRecord", "InstallProgress", "InstallationState", "ActivationState", "InstallOutcome", "ActivateOutcome", "InstallationList", "PinSummary", "CatalogScope", "ExactReleaseLocation", "SignedArtifactEvidence", "FixedVerificationCheck", "FixedVerificationSummary", "MaterializedInstallation", "MaterializeOutcome", "RetentionView", "CliPin"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-release/src/lib.rs"
+items = ["ReleaseContext", "ReleasePermissionQuery", "ReleaseAuthorization", "ReleaseAuthorityHandle", "FileSnapshot", "VerifyReleaseRequest", "AssetSnapshot", "VerificationOutcome", "VerifiedReleaseToken", "ReleaseSource", "InstallRequest", "ActivateRequest", "ReleaseLookup", "ReleaseFetch", "FixedArtifactVerificationRequest", "FixedArtifactVerificationOutcome", "VerifiedArtifactToken", "MaterializeRequest", "ReleaseTrustProvider", "ReleaseLocator", "ReleaseTransport", "ReleaseService"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-contracts/src/installer.rs"
+items = ["InstallerRequest", "InstallInput", "InstallListInput", "ActivateInput", "InstallerData", "InstallData", "ActivateData", "InstallListData", "RecoveryHint"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-contracts/src/cli.rs"
+items = ["CliRequest", "InvocationOptions", "PageInput", "ReadScope", "GateResult", "FileResult", "SelectionInput", "FilterInput", "ExpectedInput", "CreateInput", "TypedValues", "PlanRefInput", "ArtifactInput", "ValuesInput", "BoundSelectionView", "SelectionResolved", "ResourceSelectionView", "Empty", "SchemaInput", "SchemaData", "VersionData", "CapabilityInput", "CapabilityData", "LiveCapabilityView", "CompletionInput", "CompletionData", "HelpInput", "HelpData", "InitInput", "InitData", "DoctorInput", "DoctorData", "EnvironmentView", "BindingView", "EnvCreateInput", "EnvUpdateInput", "EnvRemoveInput", "EnvBindInput", "EnvUnbindInput", "TargetView", "PhysicalIdentityView", "TargetRegisterInput", "TargetUpdateInput", "TargetRemoveInput", "ContextView", "ContextSetInput", "ContextClearInput", "RemovalPayload", "EnvironmentRecord", "TargetRecord", "BindingRecord", "ContextRecord", "AdapterView", "AdapterShowInput", "AdapterCheckInput", "AdapterInstallInput", "AdapterInstallData", "ChangeNewInput", "ChangeEditInput", "SourceEdit", "ChangeRebaseInput", "ChangeSplitInput", "ChangeSplitData", "ChangeRemoveInput", "BuildInput", "BuildData", "SourceComposeInput", "SourceCheckInput", "SourceShowInput", "SourceData", "DocumentCheckInput", "DocumentFormatInput", "DocumentUpgradeInput", "DocumentCheckData", "DocumentFormatData", "DocumentUpgradeData", "MeaningDiff", "LockCheckInput", "LockUpdateInput", "ExactDependency", "LockCheckData", "LockUpdateData", "LockView", "InspectInput", "StatusInput", "DiffInput", "StateRef", "InspectData", "StatusRow", "DiffData", "PlanCreateInput", "PlanIntentInput", "PruneObject", "TargetEntry", "PlanCreateData", "PlanSummary", "PlanSetEntry", "PlanShowInput", "PlanListInput", "PlanExportInput", "PlanShowData", "ApplyInput", "VerifyInput", "VerifyData", "RunSummary", "RunStatus", "RunData", "RunIdInput", "RunEventsInput", "RunEvent", "RunEventsData", "RunWaitInput", "RunResumeInput", "RunCancelInput", "RunCancelData", "RequestShowInput", "RequestData", "WorkerServeInput", "WorkerShowInput", "WorkerData", "TestRunInput", "TestListInput", "TestShowInput", "TestCaseView", "TestRunData", "ArtifactView", "ExportBundle", "ArtifactShowInput", "ArtifactImportInput", "ArtifactExportInput", "ArtifactPublishInput", "ArtifactPublishView", "SquashCreateInput", "SquashView", "SquashIdInput", "SquashExplainInput", "SquashExplainData", "SquashPublishInput", "SquashRetireInput", "SquashRestoreData", "WaiverRequestInput", "WaiverIssueInput", "WaiverView", "WaiverShowInput", "WaiverRevokeInput", "PolicyShowInput", "PolicyCheckInput", "PolicyData", "ReportInput", "ReportData"]
+
+[[surface]]
+area = "conformance"
+source = "crates/migra-test-support/src/harness.rs"
+items = ["FixtureSpec", "Boundary", "InjectedFault", "FaultSpec", "TraceKind", "TraceEvent", "TraceSelector", "Expectation", "BoundaryReached", "AssertionReport", "AssertionFailure", "FixtureCleanup", "ConformanceEvidence", "HarnessFactory", "Harness"]
+
+[[surface]]
+area = "management"
+source = "crates/migra-app/src/foundation.rs"
+items = ["UseCaseContext", "ManagementEntryContext", "ManagementContext", "UseCaseResult"]
+
+[[surface]]
+area = "management"
+source = "crates/migra-app/src/management.rs"
+items = ["IdentityPurpose", "AllocatedIdentity", "UseCaseResources", "ProjectInitReservation", "ProjectInitRequest", "InitializedProject", "InitMapping", "InitPhase", "InitObservation", "MetadataRequirement", "MetadataQuery", "ResolvedMetadata", "EditorRequest", "EditorOutcome", "EditorQuery", "WaiverStatement", "WaiverIssueRequest", "WaiverRevokeRequest", "WaiverGrant", "WaiverAuthorityQuery", "ScenarioSuite", "ScenarioCase", "ScenarioAction", "ScenarioAssertion", "ScenarioBuildRequest", "FixtureAccessRequest", "FixtureAccess", "FixtureFacts", "FixtureRelease", "ScenarioProcessRequest", "ScenarioProcessReceipt", "ScenarioProcessOutcome", "ScenarioProcessQuery", "IdentitySourcePort", "ProjectInitPort", "MetadataSourcePort", "EditorPort", "WaiverAuthorityPort", "ScenarioBuilderPort", "FixturePort", "ScenarioProcessPort"]
+
+# Exact field and closed-variant sets protect the assumptions that make these
+# boundaries safe. Additive changes here require an intentional inventory edit.
+
+[[shape]]
+source = "crates/migra-core/src/foundation.rs"
+item = "HistoryKey"
+fields = ["physical_target_id", "target_incarnation", "project_id", "scope_id", "graph_id"]
+
+[[shape]]
+source = "crates/migra-app/src/foundation.rs"
+item = "PortError"
+fields = ["code", "diagnostics", "retry", "phase"]
+
+[[shape]]
+source = "crates/migra-app/src/foundation.rs"
+item = "MutationOutcome"
+variants = ["Committed", "Unchanged", "Rejected", "Unknown"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "PublicValue"
+variants = ["Boolean", "Integer", "String", "List", "Object"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "ValueExpr"
+variants = ["Literal", "Null", "Input", "Resource", "Secret", "StepOutput"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "AtomicChild"
+variants = ["Invoke", "Assert"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "BatchChild"
+variants = ["Invoke", "Assert", "Atomic"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "Step"
+variants = ["Invoke", "Assert", "Atomic", "Batch"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "RuntimeProfileRef"
+fields = ["adapter_id", "descriptor", "profile_id", "runtime_manifest"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "RecipeIr"
+fields = ["kind", "ir_version", "context", "change_id", "resources", "inputs", "secrets", "steps", "obligations", "reverse"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "CandidateManifest"
+fields = ["kind", "candidate_version", "context", "ir", "source", "source_digest", "lock", "compiler", "writer_attempt", "schemas", "assets", "provenance"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "CandidateValidationInput"
+variants = ["SourceCompilation", "MetadataBuild"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "PlanIntent"
+variants = ["Forward", "Down", "Revert", "Recover", "Adopt", "Baseline", "Repair", "Scope", "Restore", "Prune"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "PlanSelection"
+variants = ["Single", "Resources", "ExplicitSet", "Storage", "ScopeTransition"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "BindingIdentity"
+variants = ["DatabaseGraph", "DatabaseScope", "Storage", "Resource"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "DomainSemantics"
+methods = ["validate_source", "validate_lock_projection", "validate_recipe", "validate_candidate", "validate_plan_core", "qualify_steps", "resolve_value", "ready_steps"]
+
+[[shape]]
+source = "crates/migra-core/src/state.rs"
+item = "RunSemantics"
+methods = ["reduce_run", "assess_run"]
+
+[[shape]]
+source = "crates/migra-core/src/squash.rs"
+item = "SquashSemantics"
+methods = ["validate_squash", "select_squash_entry", "validate_squash_transition"]
+
+[[shape]]
+source = "crates/migra-app/src/authoring.rs"
+item = "AuthoringPort"
+methods = ["parse", "check", "compile", "format", "upgrade"]
+
+[[shape]]
+source = "crates/migra-app/src/authoring.rs"
+item = "AuthoringUseCases"
+methods = ["build", "compose"]
+
+[[shape]]
+source = "crates/migra-app/src/planning.rs"
+item = "PlanningUseCases"
+methods = ["create_plan"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "AuthorizationPort"
+methods = ["snapshot", "authorize", "revalidate"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "TargetAdapter"
+methods = ["inspect", "read_authority", "initialize_authority", "open_guarded", "open_control"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "GuardedExecution"
+methods = ["validate", "admit", "dispatch", "close"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "ExecutionControl"
+methods = ["observe", "request_cancel"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "StaticWriter"
+methods = ["lower"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "WriterPort"
+methods = ["compile", "observe", "request_stop"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "RunnerPort"
+methods = ["inspect", "submit", "observe", "request_cancel"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "ExecutionUseCases"
+methods = ["apply", "reconcile", "resume", "cancel", "wait"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "SecretProvider"
+methods = ["resolve"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "SecretLease"
+methods = ["metadata", "deliver", "with_builtin_consumer", "refresh", "close"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "AdapterMaterializationPort"
+methods = ["materialize", "lookup"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "SourceSnapshotPort"
+methods = ["capture", "read"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "SourceWritePort"
+methods = ["compare_write", "resolve_operation"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "ExplicitOutputPort"
+methods = ["write_absent", "resolve_operation"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "ArtifactReader"
+methods = ["read", "close"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "BlobUpload"
+methods = ["append", "finish", "abort"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "ArtifactStorePort"
+methods = ["open_artifact", "open_blob", "begin_blob", "publish", "resolve_operation"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "ProjectStorePort"
+methods = ["read", "compare_put", "compare_batch", "read_by_name", "scan", "resolve_operation", "lookup_request", "reserve_request"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "ArchivePort"
+methods = ["publish", "fetch", "verify", "resolve", "acquire_hold", "release_hold", "read_hold"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "RuntimePinPort"
+methods = ["acquire", "transition", "read"]
+
+[[shape]]
+source = "crates/migra-app/src/storage.rs"
+item = "PrunePort"
+methods = ["prepare", "apply", "reconcile"]
+
+[[shape]]
+source = "crates/migra-catalog/src/lib.rs"
+item = "CatalogOpen"
+methods = ["open_existing_read_only", "open_existing_read_write", "create_new"]
+
+[[shape]]
+source = "crates/migra-catalog/src/lib.rs"
+item = "CatalogView"
+methods = ["read", "scan", "begin", "lookup_operation", "close"]
+
+[[shape]]
+source = "crates/migra-catalog/src/lib.rs"
+item = "CatalogTransaction"
+methods = ["check", "put", "pin", "resource", "tombstone", "commit", "rollback"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "FsPlatform"
+methods = ["probe", "open_root", "open_read", "create_stage", "publish_no_replace", "acquire_mutation_guard", "replace_under_guard", "remove_if_identity", "observe_entry", "reopen_evidenced", "close_root"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "ReadHandle"
+methods = ["observe", "capture_evidence", "read", "close"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "StagingHandle"
+methods = ["create_entry", "write", "sync", "observe"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "ProcessPlatform"
+methods = ["open_executable", "spawn"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "ChildHandle"
+methods = ["observe", "wait", "request_stop", "take_pipe", "close"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "IoHandle"
+methods = ["read", "write", "close"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "IpcPlatform"
+methods = ["listen", "connect"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "IpcListenerHandle"
+methods = ["accept", "close"]
+
+[[shape]]
+source = "crates/migra-platform/src/lib.rs"
+item = "IpcChannelHandle"
+methods = ["peer", "read", "write", "close"]
+
+[[shape]]
+source = "crates/migra-contracts/src/commands.rs"
+item = "ContractCodec"
+methods = ["decode_request", "decode_artifact", "decode_installer", "encode_result", "encode_installer", "canonicalize", "schema"]
+
+[[shape]]
+source = "crates/migra-contracts/src/commands.rs"
+item = "CommandRegistry"
+methods = ["lookup", "index", "schemas"]
+
+[[shape]]
+source = "crates/migra-release/src/lib.rs"
+item = "ReleaseTrustProvider"
+methods = ["authorize", "revalidate"]
+
+[[shape]]
+source = "crates/migra-release/src/lib.rs"
+item = "ReleaseLocator"
+methods = ["locate_exact"]
+
+[[shape]]
+source = "crates/migra-release/src/lib.rs"
+item = "ReleaseTransport"
+methods = ["fetch"]
+
+[[shape]]
+source = "crates/migra-release/src/lib.rs"
+item = "ReleaseService"
+methods = ["verify_release", "verify_fixed_artifact", "install", "materialize", "activate", "list", "reconcile_install"]
+
+[[shape]]
+source = "crates/migra-test-support/src/harness.rs"
+item = "HarnessFactory"
+methods = ["create"]
+
+[[shape]]
+source = "crates/migra-test-support/src/harness.rs"
+item = "Harness"
+methods = ["arm", "await_boundary", "release", "trace", "probe_coverage", "collected_output", "evaluate", "close"]
+
+[[shape]]
+source = "crates/migra-test-support/src/harness.rs"
+item = "ConformanceEvidence"
+fields = ["suite_id", "suite_revision", "case_id", "provider_descriptor", "runtime_closure", "profile", "environment_facts", "result", "trace", "diagnostics", "observed_at", "verification_level", "assertions", "cleanup"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "IdentitySourcePort"
+methods = ["allocate"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "ProjectInitPort"
+methods = ["reserve", "initialize", "lookup"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "MetadataSourcePort"
+methods = ["resolve"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "EditorPort"
+methods = ["edit", "observe"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "WaiverAuthorityPort"
+methods = ["issue", "revoke", "lookup"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "ScenarioBuilderPort"
+methods = ["compile"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "FixturePort"
+methods = ["open_existing"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "FixtureAccess"
+methods = ["facts", "release"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "ScenarioProcessPort"
+methods = ["run", "observe"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-cli/src/lib.rs"
+items = ["ExplicitServiceSet", "OutputSink", "CliInputError", "RenderError", "CliFrontend"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-installer/src/lib.rs"
+items = ["SelectorRequest", "SelectorOutcome", "InstallerFrontend", "Selector"]
+
+[[shape]]
+source = "crates/migra-cli/src/lib.rs"
+item = "CliFrontend"
+methods = ["parse", "dispatch", "render"]
+
+[[shape]]
+source = "crates/migra-installer/src/lib.rs"
+item = "InstallerFrontend"
+methods = ["parse", "dispatch", "render"]
+
+[[shape]]
+source = "crates/migra-installer/src/lib.rs"
+item = "Selector"
+methods = ["launch"]
+
+[[surface]]
+area = "foundation"
+source = "crates/migra-core/src/foundation.rs"
+items = ["ResourceBudget", "SafeInt", "VirtualPath", "StepPath", "DomainViolation", "identity::ArchiveReceipt", "ArchiveReceiptId", "identity::ArchiveHold", "ArchiveHoldId", "identity::CatalogProfile", "CatalogProfileId"]
+
+[[surface]]
+area = "storage_platform"
+source = "crates/migra-contracts/src/storage.rs"
+items = ["ArchiveReceipt", "ArchiveHold", "CatalogProfile"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-core/src/domain.rs"
+items = ["TypeRef", "SchemaBoundPayload", "RuntimeProfileRef", "ArtifactEntry", "AtomicChild", "BatchChild"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-core/src/laws.rs"
+items = ["ValidationBoundary", "SemanticLaw", "ValidationLaw"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-authoring/src/lib.rs"
+items = ["UnsupportedTomlValueKind", "DuplicateDefinition", "TomlProfileIssue", "NormalizationInput", "NormalizationOutcome", "TomlFrontend", "StaticValidationInput", "StaticValidationReport", "StaticSemanticValidator", "AssemblyInput", "CandidateAssembler", "FormatProvider", "UpgradeProvider", "AuthoringBoundaryFailure"]
+
+[[surface]]
+area = "storage_platform"
+source = "crates/migra-store/src/lib.rs"
+items = ["StorePorts", "StoreOpenRequest", "StoreOpenMode", "StoreProviderFactory", "ProviderConformanceStatus", "StorageProviderEvidence", "StoreComposition"]
+
+[[surface]]
+area = "execution"
+source = "crates/migra-host/src/lib.rs"
+items = ["HostProviders", "HostProviderFactory", "ProviderRole", "ImplementationStatus", "ConformanceStatus", "FactoryConstruction", "DiscoveryPolicy", "AuthorizationPolicy", "SecretPolicy", "ExternalProgramPolicy", "MaterializationPolicy", "HostFactoryDescriptor"]
+
+[[surface]]
+area = "execution"
+source = "crates/migra-adapter-postgres/src/lib.rs"
+items = ["ImplementationStatus", "ConformanceStatus", "RuntimeClosureStatus", "OperationRegistryStatus", "DriverSelection", "Topology", "TopologyEligibility", "TopologyRequirement", "TlsPolicy", "SessionPolicy", "BoundOperationPolicy", "AtomicGroupPolicy", "NativeScriptPolicy", "CancellationPolicy", "ConnectionLossPolicy", "RuntimeRetentionPolicy", "FailureEvidencePolicy", "UncertaintyPolicy", "UnavailableOutputPolicy", "HistoryPolicy", "ServerPatchPolicy", "Capability", "CapabilityClaim", "PlannedPostgresProfile"]
+
+[[shape]]
+source = "crates/migra-app/src/management.rs"
+item = "UseCaseResources"
+fields = ["identities", "authorization", "source", "source_write", "output", "project_init", "artifacts", "project", "archive", "pins", "prune", "authoring", "builtin_writers", "targets", "writer", "runner", "secrets", "adapters", "metadata", "editor", "waivers", "fixtures", "scenarios", "scenario_builder"]
+
+[[shape]]
+source = "crates/migra-contracts/src/commands.rs"
+item = "CommandExample"
+fields = ["argv", "request", "expected_contract"]
+
+[[surface]]
+area = "foundation"
+source = "crates/migra-contracts/src/error_mapping.rs"
+items = ["ErrorMappingCatalog", "MappingStatus", "DiagnosticSelection", "SuppliedDiagnosticPolicy", "MappingFact", "MappingInvariant", "NativeErrorFamily", "NativeVariantPolicy", "NativeVariantMapping", "ContextualDiagnosticCandidates", "MappingSubject", "ErrorCarrier", "ErrorCarrierKind"]
+
+[[shape]]
+source = "crates/migra-contracts/src/error_mapping.rs"
+item = "ErrorMappingCatalog"
+fields = ["kind", "api_version", "status", "assessment_policy", "diagnostic_catalog", "selection", "supplied_diagnostics", "unrecognized_reason", "invalid_claim", "invariants", "families", "contextual_candidates", "carriers"]
+
+[[shape]]
+source = "crates/migra-contracts/src/error_mapping.rs"
+item = "NativeErrorFamily"
+fields = ["id", "source", "item", "required_facts", "policy"]
+
+[[shape]]
+source = "crates/migra-contracts/src/error_mapping.rs"
+item = "NativeVariantPolicy"
+variants = ["Mapped", "Mirror"]
+
+[[shape]]
+source = "crates/migra-contracts/src/error_mapping.rs"
+item = "NativeVariantMapping"
+fields = ["candidates", "required_facts"]
+
+[[shape]]
+source = "crates/migra-contracts/src/error_mapping.rs"
+item = "ErrorCarrier"
+fields = ["source", "item", "kind", "required_facts"]
+
+[[shape]]
+source = "crates/migra-contracts/src/error_mapping.rs"
+item = "ContextualDiagnosticCandidates"
+fields = ["family", "subject", "candidates"]
+
+[[shape]]
+source = "crates/migra-app/src/foundation.rs"
+item = "CommandEntryContext"
+fields = ["use_case", "request_id"]
+
+[[surface]]
+area = "foundation"
+source = "crates/migra-contracts/src/failure_scenarios.rs"
+items = ["FailureObservation", "FailureSubject", "FailureEvidenceKind", "FailureResponsibility", "FailureScenarioPolicy", "FailureScenarioRule", "FailureScenarioIdentity", "FailureScenarioContext", "FailureScenarioDiagnostic", "FailureHandlingAction", "FailureScenarioHandling", "FailureScenarioExpectation", "FailureScenarioCase", "FailureScenarioCorpus"]
+
+[[shape]]
+source = "crates/migra-contracts/src/failure_scenarios.rs"
+item = "FailureScenarioRule"
+fields = ["id", "observation", "subjects", "diagnostic", "category", "phases", "required_evidence"]
+
+[[shape]]
+source = "crates/migra-contracts/src/failure_scenarios.rs"
+item = "FailureScenarioCase"
+fields = ["id", "justification", "observation", "context_profile", "facts_profile", "expected_diagnostics", "expected_profile", "expected_required_evidence"]
+
+[[shape]]
+source = "crates/migra-contracts/src/failure_scenarios.rs"
+item = "FailureScenarioCorpus"
+fields = ["kind", "api_version", "provider_verified", "context_profiles", "additional_facts_profiles", "output_profiles", "expected_profiles", "cases"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-contracts/src/commands.rs"
+items = ["ParameterDeclaration", "ParameterDestination", "ParameterBinding", "DefaultVariant", "CommandDeclaration"]
+
+[[shape]]
+source = "crates/migra-contracts/src/commands.rs"
+item = "ParameterSpec"
+fields = ["field_path", "semantic_path", "alternatives", "binding", "when", "spelling", "value", "required", "default", "source", "secret"]
+
+[[shape]]
+source = "crates/migra-contracts/src/commands.rs"
+item = "ParameterBinding"
+variants = ["Constant", "WithVariant", "RegisteredArtifact", "TargetsFile"]
+
+[[shape]]
+source = "crates/migra-contracts/src/commands.rs"
+item = "DefaultVariant"
+fields = ["discriminator_path", "variant"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-core/src/domain.rs"
+items = ["ValidationProofClaims", "SchemaValidationAttestation"]
+
+[[surface]]
+area = "domain_authoring"
+source = "crates/migra-authoring/src/lib.rs"
+items = ["SchemaValidationBytes", "SchemaValidationRequest", "SchemaValidationResult", "SchemaValidationProvider"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "ValidationProofClaims"
+fields = ["schema", "subject", "validator", "report"]
+
+[[shape]]
+source = "crates/migra-core/src/domain.rs"
+item = "SchemaValidationAttestation"
+methods = ["claims"]
+
+[[shape]]
+source = "crates/migra-authoring/src/lib.rs"
+item = "SchemaValidationProvider"
+methods = ["validator", "validate"]
+
+[[shape]]
+source = "crates/migra-authoring/src/lib.rs"
+item = "SchemaValidationRequest"
+fields = ["subject", "schema", "schemas", "schema_documents", "validator", "budget"]

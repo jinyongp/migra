@@ -1,0 +1,107 @@
+{
+  "kind": "migra.lock",
+  "lock_version": 1,
+  "project_id": "project-orders",
+  "project_config": {
+    "schema_ref": {
+      "id": "urn:migra:schema:project:1",
+      "revision": 1,
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "normalizer_ref": {
+      "id": "migra.toml-normalizer",
+      "version": "1.0.0",
+      "manifest": {"kind":"migra.component","format_revision":1,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","byte_length":"41"},
+      "assets": [{"name":"normalization-defaults","artifact":{"kind":"migra.defaults","format_revision":1,"digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","byte_length":"17"}}]
+    }
+  },
+  "document_profiles": [
+    {
+      "kind": "project",
+      "schema": {"id":"urn:migra:schema:project:1","revision":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "normalizer": {
+        "id": "migra.toml-normalizer",
+        "version": "1.0.0",
+        "manifest": {"kind":"migra.component","format_revision":1,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","byte_length":"41"},
+        "assets": [{"name":"normalization-defaults","artifact":{"kind":"migra.defaults","format_revision":1,"digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","byte_length":"17"}}]
+      },
+      "defaults": {"kind":"migra.defaults","format_revision":1,"digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","byte_length":"17"}
+    },
+    {
+      "kind": "change",
+      "dsl_version": 1,
+      "schema": {"id":"urn:migra:schema:change:1","revision":1,"digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+      "normalizer": {
+        "id": "migra.toml-normalizer",
+        "version": "1.0.0",
+        "manifest": {"kind":"migra.component","format_revision":1,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","byte_length":"41"},
+        "assets": [{"name":"normalization-defaults","artifact":{"kind":"migra.defaults","format_revision":1,"digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","byte_length":"17"}}]
+      },
+      "defaults": {"kind":"migra.defaults","format_revision":1,"digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","byte_length":"17"}
+    }
+  ],
+  "compiler": {
+    "id": "migra.static-compiler",
+    "version": "1.0.0",
+    "manifest": {"kind":"migra.component","format_revision":1,"digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","byte_length":"53"},
+    "assets": [{"name":"compiler-executable","artifact":{"kind":"migra.executable","format_revision":1,"digest":"sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","byte_length":"101"}}]
+  },
+  "writers": [
+    {
+      "id": "writer-static",
+      "kind": "builtin_static",
+      "component": {
+        "id":"migra.static-writer",
+        "version":"1.0.0",
+        "manifest":{"kind":"migra.component","format_revision":1,"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","byte_length":"29"},
+        "assets":[]
+      },
+      "input_schema":{"id":"urn:migra:schema:writer-input:1","revision":1,"digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"},
+      "output_schema":{"id":"urn:migra:schema:writer-output:1","revision":1,"digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333"},
+      "allowed_effects":[]
+    }
+  ],
+  "profiles": [
+    {
+      "adapter_id":"postgres",
+      "descriptor":{"kind":"migra.adapter","format_revision":1,"digest":"sha256:4444444444444444444444444444444444444444444444444444444444444444","byte_length":"47"},
+      "profile_id":"postgres-typed-v1",
+      "runtime_manifest":{"kind":"migra.runtime","format_revision":1,"digest":"sha256:5555555555555555555555555555555555555555555555555555555555555555","byte_length":"67"}
+    }
+  ],
+  "schemas": {
+    "roots": [
+      {"id":"urn:migra:schema:project:1","revision":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"id":"urn:migra:schema:change:1","revision":1,"digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+      {"id":"urn:migra:schema:writer-input:1","revision":1,"digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"},
+      {"id":"urn:migra:schema:writer-output:1","revision":1,"digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333"},
+      {"id":"urn:migra:schema:operation:1","revision":1,"digest":"sha256:6666666666666666666666666666666666666666666666666666666666666666"}
+    ],
+    "documents": [
+      {"name":"project","artifact":{"kind":"migra.schema","format_revision":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byte_length":"71"}},
+      {"name":"change","artifact":{"kind":"migra.schema","format_revision":1,"digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","byte_length":"73"}},
+      {"name":"writer-input","artifact":{"kind":"migra.schema","format_revision":1,"digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222","byte_length":"79"}},
+      {"name":"writer-output","artifact":{"kind":"migra.schema","format_revision":1,"digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333","byte_length":"83"}},
+      {"name":"operation","artifact":{"kind":"migra.schema","format_revision":1,"digest":"sha256:6666666666666666666666666666666666666666666666666666666666666666","byte_length":"89"}}
+    ],
+    "supported_vocabularies": ["https://json-schema.org/draft/2020-12/vocab/core","https://json-schema.org/draft/2020-12/vocab/validation"]
+  },
+  "operations": [
+    {
+      "type":"postgres.add_column",
+      "version":1,
+      "schema":{"id":"urn:migra:schema:operation:1","revision":1,"digest":"sha256:6666666666666666666666666666666666666666666666666666666666666666"},
+      "payload_schema":{"id":"urn:migra:schema:operation:1","revision":1,"digest":"sha256:6666666666666666666666666666666666666666666666666666666666666666"},
+      "profiles":["postgres-typed-v1"],
+      "required_capabilities":["postgres.typed_ddl"]
+    }
+  ],
+  "cli": {
+    "version":"1.2.3",
+    "release_manifest_ref":{"id":"migra-release-1.2.3","digest":"sha256:7777777777777777777777777777777777777777777777777777777777777777"},
+    "platforms":[
+      {"target":"x86_64-unknown-linux-gnu","archive_digest":"sha256:8888888888888888888888888888888888888888888888888888888888888888","executable_digest":"sha256:9999999999999999999999999999999999999999999999999999999999999999"},
+      {"target":"aarch64-apple-darwin","archive_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","executable_digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    ]
+  }
+}

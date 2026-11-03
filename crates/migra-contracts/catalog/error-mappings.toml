@@ -1,0 +1,264 @@
+kind = "migra.error_mapping_catalog"
+api_version = 1
+status = "specified"
+assessment_policy = "policy/assessment-rules.toml"
+diagnostic_catalog = "catalog/diagnostics.toml"
+selection = "native_fallback_proposal_with_scoped_evidence"
+supplied_diagnostics = "validate_and_preserve_registered_scoped_claims"
+unrecognized_reason = "migra.protocol.unknown_native_reason"
+invalid_claim = "migra.protocol.invalid_diagnostic"
+invariants = ["validate_catalog_parameters_context_and_evidence", "preserve_original_identity_and_recovery", "preserve_effect_knowledge", "unknown_mutation_requires_reconciliation", "observation_failure_preserves_queried_subject", "reporting_failure_never_redispatches_producer", "no_retry_or_exit_from_native_code_alone", "partial_outcome_retains_every_member", "native_text_and_os_codes_are_not_public_messages", "protocol_error_does_not_prove_no_effect", "assessment_policy_owns_precedence", "missing_evidence_never_proves_rejection_or_rollback"]
+
+# Candidate sets bound a proposed native fallback only if no public diagnostic
+# is already supplied. Existing typed public diagnostics are validated against
+# their own catalog/parameter/phase/scope/evidence contracts and then preserved;
+# a coarse enum does not replace them with a less specific diagnostic.
+# Candidate sets are unordered, never a first-match classifier. A fallback
+# requires scoped context/evidence. Missing facts retain their availability; no inference from
+# text, OS codes or the ordinary error class can establish no effect or retry.
+# Effect/outcome/exit precedence remains in assessment-rules.toml.
+
+[[families]]
+id = "core_port"
+source = "crates/migra-core/src/foundation.rs"
+item = "ErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidInput = { candidates = ["migra.input.invalid"], required_facts = ["validation_evidence"] }
+Unsupported = { candidates = ["migra.input.unsupported_contract", "migra.adapter.unsupported_operation", "migra.adapter.unsupported_profile", "migra.platform.unsupported_guarantee", "migra.storage.catalog_unsupported", "migra.runner.unsupported_detach"], required_facts = ["subject_kind"] }
+Denied = { candidates = ["migra.authority.denied", "migra.authority.credential_unavailable", "migra.authority.credential_expired", "migra.authority.review_required", "migra.authority.missing", "migra.authority.lost"], required_facts = ["authority_decision"] }
+Conflict = { candidates = ["migra.conflict.revision_conflict", "migra.conflict.request_meaning_conflict", "migra.conflict.resource_removed", "migra.conflict.ownership_conflict", "migra.conflict.closure_mismatch", "migra.conflict.cli_pin_mismatch", "migra.authority.bootstrap_conflict"], required_facts = ["subject_kind", "expected_and_observed_revision"] }
+NotFound = { candidates = ["migra.storage.bytes_missing", "migra.release.version_missing", "migra.observation.unavailable", "migra.dependency.unavailable"], required_facts = ["subject_kind", "observation_scope"] }
+Unavailable = { candidates = ["migra.dependency.unavailable", "migra.observation.unavailable", "migra.execution.receipt_unavailable", "migra.execution.output_unavailable", "migra.guard.unavailable", "migra.runner.job_unavailable", "migra.storage.catalog_unavailable"], required_facts = ["subject_kind", "dependency_identity"] }
+CursorExpired = { candidates = ["migra.observation.cursor_expired"], required_facts = ["observation_scope"] }
+BudgetExceeded = { candidates = ["migra.input.budget_exceeded", "migra.authoring.compilation_limit", "migra.reporting.diagnostic_budget_exceeded"], required_facts = ["subject_kind", "required_obligations"] }
+CancelledBeforeStart = { candidates = ["migra.wait.cancelled_before_start"], required_facts = ["required_obligations"] }
+IntegrityFailed = { candidates = ["migra.storage.integrity_mismatch", "migra.adapter.descriptor_mismatch", "migra.release.signature_invalid", "migra.release.provenance_mismatch", "migra.storage.catalog_corrupt"], required_facts = ["subject_kind", "validation_evidence"] }
+Internal = { candidates = ["migra.internal.unexpected", "migra.internal.invalid_result", "migra.protocol.invalid_diagnostic", "migra.protocol.invalid_parameters", "migra.protocol.invalid_evidence", "migra.adapter.protocol_violation"], required_facts = ["validation_evidence"] }
+
+[[families]]
+id = "wire_port"
+source = "crates/migra-contracts/src/domain.rs"
+item = "ProviderErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+policy = { kind = "mirror", family = "core_port" }
+
+[[families]]
+id = "core_domain"
+source = "crates/migra-core/src/foundation.rs"
+item = "DomainViolationCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidShape = { candidates = ["migra.input.schema_mismatch", "migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+DuplicateIdentity = { candidates = ["migra.input.invalid_value", "migra.selection.duplicate_history_tuple"], required_facts = ["subject_kind", "validation_evidence"] }
+UnresolvedReference = { candidates = ["migra.authoring.unresolved_dependency"], required_facts = ["dependency_identity"] }
+DependencyCycle = { candidates = ["migra.authoring.dependency_cycle"], required_facts = ["validation_evidence"] }
+TypeMismatch = { candidates = ["migra.authoring.type_mismatch"], required_facts = ["validation_evidence"] }
+PhaseMismatch = { candidates = ["migra.input.invalid_value", "migra.authoring.type_mismatch"], required_facts = ["validation_evidence"] }
+UnsupportedSemantics = { candidates = ["migra.authoring.unsupported_profile", "migra.adapter.unsupported_operation", "migra.input.unsupported_contract"], required_facts = ["subject_kind"] }
+DigestMismatch = { candidates = ["migra.storage.integrity_mismatch"], required_facts = ["validation_evidence"] }
+IdentityMismatch = { candidates = ["migra.selection.target_identity_mismatch", "migra.adapter.descriptor_mismatch", "migra.conflict.closure_mismatch"], required_facts = ["subject_kind", "validation_evidence"] }
+MissingFixedBytes = { candidates = ["migra.storage.bytes_missing", "migra.storage.protected_closure_unavailable"], required_facts = ["dependency_identity"] }
+StaleRevision = { candidates = ["migra.conflict.revision_conflict", "migra.authoring.source_changed", "migra.selection.stale_scope"], required_facts = ["subject_kind", "expected_and_observed_revision"] }
+InvalidTransition = { candidates = ["migra.input.invalid_value", "migra.internal.invalid_result"], required_facts = ["subject_kind", "validation_evidence"] }
+UnresolvedEffect = { candidates = ["migra.execution.outcome_unknown", "migra.execution.commit_unknown", "migra.execution.rollback_unconfirmed"], required_facts = ["subject_kind", "required_obligations"] }
+OutputUnavailable = { candidates = ["migra.execution.output_unavailable"], required_facts = ["output_boundary"] }
+ScopeViolation = { candidates = ["migra.authority.denied", "migra.input.invalid_value", "migra.selection.scope_overlap"], required_facts = ["subject_kind", "validation_evidence"] }
+BudgetExceeded = { candidates = ["migra.input.budget_exceeded", "migra.authoring.compilation_limit"], required_facts = ["subject_kind", "required_obligations"] }
+
+[[families]]
+id = "wire_domain"
+source = "crates/migra-contracts/src/domain.rs"
+item = "DomainViolationCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+policy = { kind = "mirror", family = "core_domain" }
+
+[[families]]
+id = "catalog"
+source = "crates/migra-contracts/src/storage.rs"
+item = "CatalogErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "publication_boundary", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Invalid = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+Missing = { candidates = ["migra.storage.bytes_missing", "migra.observation.unavailable"], required_facts = ["subject_kind", "observation_scope"] }
+UnsupportedProfile = { candidates = ["migra.storage.catalog_unsupported"], required_facts = ["dependency_identity"] }
+Inaccessible = { candidates = ["migra.authority.denied", "migra.storage.catalog_unavailable"], required_facts = ["subject_kind", "authority_decision"] }
+Conflict = { candidates = ["migra.conflict.revision_conflict", "migra.conflict.request_meaning_conflict", "migra.conflict.ownership_conflict", "migra.storage.tombstone_conflict", "migra.storage.pin_active"], required_facts = ["subject_kind", "expected_and_observed_revision"] }
+Busy = { candidates = ["migra.storage.catalog_busy"], required_facts = ["dependency_identity"] }
+BudgetExceeded = { candidates = ["migra.input.budget_exceeded"], required_facts = ["required_obligations"] }
+Corrupt = { candidates = ["migra.storage.catalog_corrupt"], required_facts = ["validation_evidence"] }
+StorageUnavailable = { candidates = ["migra.storage.catalog_unavailable"], required_facts = ["dependency_identity"] }
+Internal = { candidates = ["migra.internal.unexpected", "migra.internal.invalid_result"], required_facts = ["validation_evidence"] }
+
+[[families]]
+id = "platform"
+source = "crates/migra-platform/src/lib.rs"
+item = "PlatformErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "subject_kind", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidPath = { candidates = ["migra.platform.unsafe_path"], required_facts = ["validation_evidence"] }
+Missing = { candidates = ["migra.storage.bytes_missing", "migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+PermissionDenied = { candidates = ["migra.authority.denied"], required_facts = ["authority_decision"] }
+AlreadyExists = { candidates = ["migra.conflict.revision_conflict", "migra.conflict.ownership_conflict"], required_facts = ["expected_and_observed_revision"] }
+IdentityChanged = { candidates = ["migra.platform.object_identity_changed"], required_facts = ["validation_evidence"] }
+Unsupported = { candidates = ["migra.platform.unsupported_guarantee"], required_facts = ["dependency_identity"] }
+Busy = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+Deadline = { candidates = ["migra.wait.deadline_exceeded", "migra.dependency.unavailable"], required_facts = ["required_obligations"] }
+BudgetExceeded = { candidates = ["migra.input.budget_exceeded"], required_facts = ["required_obligations"] }
+Corrupt = { candidates = ["migra.storage.integrity_mismatch"], required_facts = ["validation_evidence"] }
+Io = { candidates = ["migra.dependency.unavailable", "migra.observation.unavailable", "migra.reporting.stdout_unavailable"], required_facts = ["dependency_identity", "required_obligations"] }
+Internal = { candidates = ["migra.internal.unexpected"], required_facts = ["validation_evidence"] }
+
+[[families]]
+id = "release"
+source = "crates/migra-contracts/src/release.rs"
+item = "ReleaseErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "subject_kind", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+UnsupportedProfile = { candidates = ["migra.platform.unsupported_guarantee", "migra.input.unsupported_contract"], required_facts = ["dependency_identity"] }
+InvalidInput = { candidates = ["migra.input.invalid_value", "migra.release.manifest_invalid"], required_facts = ["validation_evidence"] }
+TrustDenied = { candidates = ["migra.release.trust_denied", "migra.release.signature_invalid", "migra.release.revocation_unknown"], required_facts = ["trust_evidence"] }
+IntegrityMismatch = { candidates = ["migra.storage.integrity_mismatch", "migra.release.signature_invalid"], required_facts = ["trust_evidence", "validation_evidence"] }
+SourceMismatch = { candidates = ["migra.release.provenance_mismatch"], required_facts = ["trust_evidence"] }
+IdentityConflict = { candidates = ["migra.platform.object_identity_changed", "migra.conflict.closure_mismatch"], required_facts = ["validation_evidence"] }
+RevisionConflict = { candidates = ["migra.release.activation_conflict", "migra.conflict.revision_conflict", "migra.conflict.cli_pin_mismatch"], required_facts = ["expected_and_observed_revision"] }
+OwnershipConflict = { candidates = ["migra.conflict.ownership_conflict"], required_facts = ["validation_evidence"] }
+DependencyUnavailable = { candidates = ["migra.release.version_missing", "migra.dependency.unavailable", "migra.storage.bytes_missing"], required_facts = ["dependency_identity"] }
+InvalidArchive = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+BudgetExceeded = { candidates = ["migra.input.budget_exceeded"], required_facts = ["required_obligations"] }
+PublishFailed = { candidates = ["migra.dependency.unavailable", "migra.storage.catalog_unavailable", "migra.platform.unsupported_guarantee"], required_facts = ["publication_boundary", "dependency_identity"] }
+SelectionFailed = { candidates = ["migra.release.activation_conflict", "migra.dependency.unavailable", "migra.conflict.revision_conflict", "migra.platform.object_identity_changed"], required_facts = ["publication_boundary", "expected_and_observed_revision"] }
+Internal = { candidates = ["migra.internal.unexpected", "migra.internal.invalid_result"], required_facts = ["validation_evidence"] }
+
+[[families]]
+id = "codec"
+source = "crates/migra-contracts/src/commands.rs"
+item = "CodecErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "validation_evidence", "supplier_claim_evidence", "subject_kind", "output_boundary", "required_obligations"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidUtf8 = { candidates = ["migra.input.invalid_utf8", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.internal.invalid_result"], required_facts = [] }
+DuplicateKey = { candidates = ["migra.input.duplicate_key", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.internal.invalid_result"], required_facts = [] }
+TrailingDocument = { candidates = ["migra.input.trailing_document", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.internal.invalid_result"], required_facts = [] }
+InvalidJson = { candidates = ["migra.input.invalid_json", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = [] }
+UnknownField = { candidates = ["migra.input.unknown_field", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = [] }
+MissingField = { candidates = ["migra.input.missing_field", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = [] }
+InvalidType = { candidates = ["migra.input.schema_mismatch", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = [] }
+InvalidValue = { candidates = ["migra.input.invalid_value", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = [] }
+UnsupportedContract = { candidates = ["migra.input.unsupported_contract", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = ["dependency_identity"] }
+UnresolvedSchema = { candidates = ["migra.dependency.unavailable", "migra.input.unsupported_contract", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = ["dependency_identity"] }
+NoncanonicalValue = { candidates = ["migra.input.invalid_value", "migra.storage.integrity_mismatch", "migra.adapter.protocol_violation", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = [] }
+ResourceLimit = { candidates = ["migra.input.budget_exceeded", "migra.reporting.serialization_failed", "migra.internal.invalid_result"], required_facts = ["required_obligations"] }
+
+[[families]]
+id = "cli_render"
+source = "crates/migra-cli/src/lib.rs"
+item = "RenderErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "output_boundary", "required_obligations", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+BrokenPipe = { candidates = ["migra.reporting.stdout_unavailable"], required_facts = [] }
+Encoding = { candidates = ["migra.reporting.serialization_failed"], required_facts = [] }
+WriteFailed = { candidates = ["migra.reporting.failed", "migra.reporting.stdout_unavailable"], required_facts = ["subject_kind"] }
+
+[[families]]
+id = "installer_render"
+source = "crates/migra-installer/src/lib.rs"
+item = "InstallerRenderErrorCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "output_boundary", "required_obligations", "supplier_claim_evidence"]
+policy = { kind = "mirror", family = "cli_render" }
+
+[[families]]
+id = "authoring"
+source = "crates/migra-authoring/src/lib.rs"
+item = "AuthoringBoundaryFailure"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidUtf8 = { candidates = ["migra.input.invalid_utf8"], required_facts = ["validation_evidence"] }
+TomlSyntax = { candidates = ["migra.input.invalid_toml"], required_facts = ["validation_evidence"] }
+DuplicateDefinition = { candidates = ["migra.input.duplicate_key"], required_facts = ["validation_evidence"] }
+UnsupportedTomlValue = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+UnsafeInteger = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+UnknownDocumentKind = { candidates = ["migra.input.unsupported_contract"], required_facts = ["validation_evidence"] }
+UnsupportedReader = { candidates = ["migra.authoring.unsupported_profile"], required_facts = ["dependency_identity"] }
+UnsupportedDslVersion = { candidates = ["migra.input.unsupported_contract"], required_facts = ["dependency_identity"] }
+UnknownSemanticField = { candidates = ["migra.input.unknown_field"], required_facts = ["validation_evidence"] }
+ProjectInlineVersion = { candidates = ["migra.input.forbidden_config_version"], required_facts = ["validation_evidence"] }
+MissingPinnedBytes = { candidates = ["migra.storage.bytes_missing"], required_facts = ["dependency_identity"] }
+LockProjectionMismatch = { candidates = ["migra.conflict.closure_mismatch"], required_facts = ["validation_evidence"] }
+SchemaClosureEscape = { candidates = ["migra.input.unsupported_contract"], required_facts = ["validation_evidence"] }
+UnsupportedVocabulary = { candidates = ["migra.input.unsupported_contract"], required_facts = ["validation_evidence"] }
+InvalidVirtualPath = { candidates = ["migra.platform.unsafe_path"], required_facts = ["validation_evidence"] }
+BudgetExceeded = { candidates = ["migra.authoring.compilation_limit"], required_facts = ["required_obligations"] }
+DuplicateIdentity = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+UnresolvedReference = { candidates = ["migra.authoring.unresolved_dependency"], required_facts = ["dependency_identity"] }
+DependencyCycle = { candidates = ["migra.authoring.dependency_cycle"], required_facts = ["validation_evidence"] }
+TypeMismatch = { candidates = ["migra.authoring.type_mismatch"], required_facts = ["validation_evidence"] }
+PhaseMismatch = { candidates = ["migra.authoring.type_mismatch"], required_facts = ["validation_evidence"] }
+ContainerScopeEscape = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+UnsupportedOperation = { candidates = ["migra.adapter.unsupported_operation"], required_facts = ["dependency_identity"] }
+UnsupportedCapability = { candidates = ["migra.adapter.unsupported_profile"], required_facts = ["dependency_identity"] }
+TransactionMismatch = { candidates = ["migra.execution.unsupported_atomic_group"], required_facts = ["validation_evidence"] }
+MissingObligationMapping = { candidates = ["migra.authoring.type_mismatch"], required_facts = ["validation_evidence"] }
+WriterRequired = { candidates = ["migra.authoring.unsupported_profile"], required_facts = ["dependency_identity"] }
+WriterAttemptMismatch = { candidates = ["migra.conflict.request_meaning_conflict"], required_facts = ["validation_evidence"] }
+WriterOutcomeUnknown = { candidates = ["migra.execution.outcome_unknown"], required_facts = ["required_obligations"] }
+GeneratedBlobMismatch = { candidates = ["migra.authoring.writer_output_invalid"], required_facts = ["validation_evidence"] }
+FormatSemanticChange = { candidates = ["migra.authoring.format_equivalence_failed"], required_facts = ["validation_evidence"] }
+CommentAttachmentChanged = { candidates = ["migra.authoring.format_equivalence_failed"], required_facts = ["validation_evidence"] }
+UnsupportedUpgrade = { candidates = ["migra.input.unsupported_contract"], required_facts = ["dependency_identity"] }
+LossyUpgrade = { candidates = ["migra.authoring.upgrade_loss"], required_facts = ["validation_evidence"] }
+StaleSourceRevision = { candidates = ["migra.authoring.source_changed"], required_facts = ["expected_and_observed_revision"] }
+PublicationUnknown = { candidates = ["migra.storage.publish_unknown"], required_facts = ["publication_boundary"] }
+
+[[contextual_candidates]]
+family = "codec"
+subject = "user_input"
+candidates = ["migra.input.invalid_utf8", "migra.input.duplicate_key", "migra.input.trailing_document", "migra.input.invalid_json", "migra.input.unknown_field", "migra.input.missing_field", "migra.input.schema_mismatch", "migra.input.invalid_value", "migra.input.unsupported_contract", "migra.input.budget_exceeded", "migra.dependency.unavailable"]
+
+[[contextual_candidates]]
+family = "codec"
+subject = "fixed_artifact"
+candidates = ["migra.storage.integrity_mismatch", "migra.internal.invalid_result", "migra.dependency.unavailable"]
+
+[[contextual_candidates]]
+family = "codec"
+subject = "provider_message"
+candidates = ["migra.adapter.protocol_violation", "migra.internal.invalid_result", "migra.dependency.unavailable"]
+
+[[contextual_candidates]]
+family = "codec"
+subject = "result_encoding"
+candidates = ["migra.reporting.serialization_failed", "migra.internal.invalid_result", "migra.dependency.unavailable"]
+
+[[carriers]]
+source = "crates/migra-cli/src/lib.rs"
+item = "CliInputError"
+kind = "pre_dispatch_diagnostic_claims"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "validation_evidence", "supplier_claim_evidence"]
+
+[[carriers]]
+source = "crates/migra-installer/src/lib.rs"
+item = "InstallerInputError"
+kind = "pre_dispatch_diagnostic_claims"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "validation_evidence", "supplier_claim_evidence"]
+
+[[carriers]]
+source = "crates/migra-contracts/src/execution.rs"
+item = "AdapterRpcErrorBody"
+kind = "protocol_numeric_with_optional_diagnostic"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]

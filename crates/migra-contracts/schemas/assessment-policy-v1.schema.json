@@ -1,0 +1,204 @@
+{
+  "$defs": {
+    "AssessmentFallback": {
+      "enum": [
+        "reject_invalid_facts"
+      ],
+      "type": "string"
+    },
+    "AssessmentMatch": {
+      "description": "Closed typed keys, not an expression language or provider supplied script.",
+      "enum": [
+        "required_effect_unknown",
+        "required_condition_unknown",
+        "required_completion_unknown",
+        "accepted_durably",
+        "query_met",
+        "contract_met",
+        "invalid_input",
+        "unsupported",
+        "authority_denied",
+        "state_conflict",
+        "confirmed_failure",
+        "output_dependency",
+        "output_internal",
+        "missing_dependency",
+        "incomplete_contract",
+        "reporting_failure",
+        "internal_failure"
+      ],
+      "type": "string"
+    },
+    "AssessmentReason": {
+      "enum": [
+        "contract_met",
+        "accepted_durably",
+        "invalid_input",
+        "unsupported",
+        "authority_denied",
+        "state_conflict",
+        "confirmed_failure",
+        "unknown_required_fact",
+        "incomplete_contract",
+        "missing_dependency",
+        "reporting_failure",
+        "internal_failure"
+      ],
+      "type": "string"
+    },
+    "AssessmentRule": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_code": {
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "$ref": "#/$defs/AssessmentMatch"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CommandOutcome"
+        },
+        "reason": {
+          "$ref": "#/$defs/AssessmentReason"
+        },
+        "recovery": {
+          "$ref": "#/$defs/RecoveryIntent"
+        },
+        "retry_policy": {
+          "$ref": "#/$defs/RetryAssessmentPolicy"
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "reason",
+        "outcome",
+        "exit_code",
+        "retry_policy",
+        "recovery"
+      ],
+      "type": "object"
+    },
+    "CommandOutcome": {
+      "enum": [
+        "succeeded",
+        "accepted",
+        "incomplete",
+        "rejected",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "FailureBasis": {
+      "enum": [
+        "invalid_input",
+        "unsupported",
+        "authority_denied",
+        "state_conflict",
+        "confirmed_execution_failure",
+        "unsatisfied_condition",
+        "unknown_condition",
+        "unknown_effect",
+        "completion_not_reached",
+        "unavailable_dependency",
+        "reporting_failure",
+        "internal_failure"
+      ],
+      "type": "string"
+    },
+    "PlanSetExitPolicy": {
+      "enum": [
+        "required_unknown_then_first_nonzero_input_order"
+      ],
+      "type": "string"
+    },
+    "RecoveryIntent": {
+      "description": "Recovery intent is not executable argv or authority. Public NextAction\nprojection must separately verify original identity, prerequisites and CAS.",
+      "enum": [
+        "none",
+        "fix_input",
+        "inspect_original",
+        "restore_dependency",
+        "obtain_authority",
+        "reconcile_original",
+        "repeat_read",
+        "wait_original",
+        "recover_output",
+        "preserve_and_report",
+        "inspect_support"
+      ],
+      "type": "string"
+    },
+    "RetryAssessmentPolicy": {
+      "enum": [
+        "never",
+        "after_input",
+        "after_dependency",
+        "reconcile_original",
+        "read_same_request_if_verified",
+        "observe_same_request_if_verified"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "causal_tiebreaker": {
+      "items": {
+        "$ref": "#/$defs/FailureBasis"
+      },
+      "type": "array"
+    },
+    "evaluation": {
+      "pattern": "^validate_facts_then_required_unknown_then_causal_minimum_then_typed_tiebreaker_then_exactly_one_key$",
+      "type": "string"
+    },
+    "fallback": {
+      "$ref": "#/$defs/AssessmentFallback"
+    },
+    "kind": {
+      "pattern": "^migra\\.assessment_policy$",
+      "type": "string"
+    },
+    "plan_set_exit": {
+      "$ref": "#/$defs/PlanSetExitPolicy"
+    },
+    "required_unknown_priority": {
+      "items": {
+        "$ref": "#/$defs/AssessmentMatch"
+      },
+      "type": "array"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/AssessmentRule"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "evaluation",
+    "fallback",
+    "plan_set_exit",
+    "required_unknown_priority",
+    "causal_tiebreaker",
+    "rules"
+  ],
+  "title": "AssessmentPolicy",
+  "type": "object"
+}

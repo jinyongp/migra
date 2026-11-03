@@ -1,0 +1,349 @@
+{
+  "$defs": {
+    "EffectStatus": {
+      "enum": [
+        "none",
+        "not_started",
+        "partial",
+        "complete",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "EnvelopeDisposition": {
+      "enum": [
+        "exactly_one_if_write_succeeds",
+        "never",
+        "never_append",
+        "not_guaranteed"
+      ],
+      "type": "string"
+    },
+    "FormatSelection": {
+      "description": "`Ambiguous` covers repeated, contradictory, or incomplete format options.\nThe original argument bytes are deliberately absent from this contract.",
+      "enum": [
+        "default",
+        "text",
+        "json",
+        "jsonl",
+        "ambiguous"
+      ],
+      "type": "string"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "OutputCase": {
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "$ref": "#/$defs/OutputDirective"
+        },
+        "facts_profile": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "justification": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "justification",
+        "facts_profile",
+        "expected"
+      ],
+      "type": "object"
+    },
+    "OutputCommandSupport": {
+      "enum": [
+        "ordinary",
+        "run_events"
+      ],
+      "type": "string"
+    },
+    "OutputDirective": {
+      "additionalProperties": false,
+      "description": "Conformance expectation, not a receipt proving that bytes were delivered.",
+      "properties": {
+        "dispatch": {
+          "$ref": "#/$defs/OutputDispatchPolicy"
+        },
+        "effect_status": {
+          "$ref": "#/$defs/EffectStatus"
+        },
+        "exit": {
+          "$ref": "#/$defs/OutputExitExpectation"
+        },
+        "final_envelope": {
+          "$ref": "#/$defs/EnvelopeDisposition"
+        },
+        "mode": {
+          "$ref": "#/$defs/OutputMode"
+        },
+        "progress": {
+          "$ref": "#/$defs/ProgressDisposition"
+        },
+        "recovery": {
+          "$ref": "#/$defs/OutputRecovery"
+        },
+        "recovery_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stderr": {
+          "$ref": "#/$defs/StderrDisposition"
+        },
+        "stdout": {
+          "$ref": "#/$defs/StdoutDisposition"
+        }
+      },
+      "required": [
+        "mode",
+        "stdout",
+        "final_envelope",
+        "stderr",
+        "progress",
+        "exit",
+        "dispatch",
+        "recovery",
+        "effect_status"
+      ],
+      "type": "object"
+    },
+    "OutputDispatchPolicy": {
+      "enum": [
+        "original_authorization_required",
+        "forbidden",
+        "no_redispatch"
+      ],
+      "type": "string"
+    },
+    "OutputExitExpectation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "format": "uint8",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "assessed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "host_defined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OutputFacts": {
+      "additionalProperties": false,
+      "properties": {
+        "assessed_exit": {
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "command": {
+          "$ref": "#/$defs/OutputCommandSupport"
+        },
+        "effect_status": {
+          "$ref": "#/$defs/EffectStatus"
+        },
+        "incomplete_event_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A truncated line cannot advance the recovery cursor."
+        },
+        "input": {
+          "$ref": "#/$defs/OutputInputState"
+        },
+        "last_complete_event_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quiet": {
+          "type": "boolean"
+        },
+        "selection": {
+          "$ref": "#/$defs/FormatSelection"
+        },
+        "stderr_available": {
+          "type": "boolean"
+        },
+        "stdout": {
+          "$ref": "#/$defs/StdoutState"
+        },
+        "stdout_is_terminal": {
+          "description": "This never selects a machine output mode automatically.",
+          "type": "boolean"
+        },
+        "termination": {
+          "$ref": "#/$defs/OutputTermination"
+        }
+      },
+      "required": [
+        "selection",
+        "command",
+        "input",
+        "termination",
+        "stdout",
+        "stderr_available",
+        "quiet",
+        "stdout_is_terminal",
+        "assessed_exit",
+        "effect_status"
+      ],
+      "type": "object"
+    },
+    "OutputInputState": {
+      "enum": [
+        "parsed",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "OutputMode": {
+      "enum": [
+        "text",
+        "json",
+        "jsonl"
+      ],
+      "type": "string"
+    },
+    "OutputRecovery": {
+      "enum": [
+        "none",
+        "fix_input",
+        "recover_original_result",
+        "reconnect_from_complete_cursor",
+        "inspect_original"
+      ],
+      "type": "string"
+    },
+    "OutputTermination": {
+      "enum": [
+        "normal",
+        "interrupted",
+        "killed",
+        "out_of_memory"
+      ],
+      "type": "string"
+    },
+    "ProgressDisposition": {
+      "enum": [
+        "stderr_only",
+        "suppressed"
+      ],
+      "type": "string"
+    },
+    "StderrDisposition": {
+      "enum": [
+        "progress_and_safe_diagnostics",
+        "minimal_safe_diagnostic_and_recovery",
+        "unavailable",
+        "no_guarantee"
+      ],
+      "type": "string"
+    },
+    "StdoutDisposition": {
+      "enum": [
+        "text_result",
+        "json_envelope_document",
+        "run_event_lines",
+        "empty",
+        "written_prefix_only",
+        "may_be_absent"
+      ],
+      "type": "string"
+    },
+    "StdoutState": {
+      "enum": [
+        "available",
+        "failed_before_write",
+        "failed_after_prefix"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/OutputCase"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "profiles": {
+      "additionalProperties": {
+        "$ref": "#/$defs/OutputFacts"
+      },
+      "type": "object"
+    },
+    "provider_verified": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "provider_verified",
+    "profiles",
+    "cases"
+  ],
+  "title": "OutputCaseCorpus",
+  "type": "object"
+}

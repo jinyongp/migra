@@ -1,0 +1,2613 @@
+{
+  "$defs": {
+    "AdapterRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "provider": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "version": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "digest",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "AuthoredDocument": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectDocument"
+        },
+        {
+          "$ref": "#/$defs/FragmentDocument"
+        },
+        {
+          "$ref": "#/$defs/ChangeDocument"
+        },
+        {
+          "$ref": "#/$defs/TestSuiteDocument"
+        },
+        {
+          "$ref": "#/$defs/ValuesDocument"
+        },
+        {
+          "$ref": "#/$defs/TargetsDocument"
+        }
+      ]
+    },
+    "ChangeDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "change_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "description": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dsl_version": {
+          "$ref": "#/$defs/DslVersionOne"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/SourceInput"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChangeKind"
+        },
+        "obligations": {
+          "items": {
+            "$ref": "#/$defs/SourceObligation"
+          },
+          "type": "array"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/SourceResource"
+          },
+          "type": "array"
+        },
+        "reverse": {
+          "items": {
+            "$ref": "#/$defs/SourceReverse"
+          },
+          "type": "array"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SourceSecret"
+          },
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/SourceStep"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "dsl_version",
+        "change_id",
+        "resources",
+        "inputs",
+        "steps",
+        "obligations"
+      ],
+      "type": "object"
+    },
+    "ChangeKind": {
+      "enum": [
+        "migra.change"
+      ],
+      "type": "string"
+    },
+    "CheckpointAtomicity": {
+      "enum": [
+        "same_commit",
+        "recoverable_separate"
+      ],
+      "type": "string"
+    },
+    "ConnectionDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "credential": {
+          "$ref": "#/$defs/CredentialReference"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/ConnectionEndpoint"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "id",
+        "adapter",
+        "endpoint",
+        "credential"
+      ],
+      "type": "object"
+    },
+    "ConnectionEndpoint": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "database": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "host": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "tcp_database",
+              "type": "string"
+            },
+            "port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tls": {
+              "$ref": "#/$defs/TlsPolicy"
+            },
+            "user": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "host",
+            "port",
+            "database",
+            "user",
+            "tls"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "local_database",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/VirtualPath"
+            },
+            "profile_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "profile_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "registered",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "profile_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "profile_ref",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CredentialReference": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "provider",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "reference": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DatabaseEnvironmentBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "goal_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "graph_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "resource": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "scope_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "target_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "resource",
+        "target_ref",
+        "scope_ref",
+        "graph_ref"
+      ],
+      "type": "object"
+    },
+    "DiagnosticCode": {
+      "pattern": "^migra\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "Digest": {
+      "description": "A digest whose domain is fixed by the containing kind/schema/profile.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "DslVersionOne": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "EffectStatus": {
+      "enum": [
+        "none",
+        "not_started",
+        "partial",
+        "complete",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "EnvironmentBinding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DatabaseEnvironmentBinding"
+        },
+        {
+          "$ref": "#/$defs/ResourceEnvironmentBinding"
+        }
+      ]
+    },
+    "EnvironmentDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/EnvironmentBinding"
+          },
+          "type": "array"
+        },
+        "name": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "name",
+        "bindings"
+      ],
+      "type": "object"
+    },
+    "FragmentDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "fragment_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "required_coverage": {
+          "$ref": "#/$defs/SourceCoverage"
+        }
+      },
+      "required": [
+        "fragment_id",
+        "digest",
+        "required_coverage"
+      ],
+      "type": "object"
+    },
+    "FragmentDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/SourcePayload"
+        },
+        "dependencies": {
+          "items": {
+            "$ref": "#/$defs/FragmentDependency"
+          },
+          "type": "array"
+        },
+        "dsl_version": {
+          "$ref": "#/$defs/DslVersionOne"
+        },
+        "format_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/FragmentKind"
+        },
+        "obligations": {
+          "items": {
+            "$ref": "#/$defs/SourceObligation"
+          },
+          "type": "array"
+        },
+        "ownership": {
+          "items": {
+            "$ref": "#/$defs/FragmentOwnership"
+          },
+          "type": "array"
+        },
+        "predicates": {
+          "items": {
+            "$ref": "#/$defs/SourcePayload"
+          },
+          "type": "array"
+        },
+        "source_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "writer_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "dsl_version",
+        "source_id",
+        "writer_ref",
+        "format_ref",
+        "definition",
+        "ownership",
+        "dependencies",
+        "obligations",
+        "predicates"
+      ],
+      "type": "object"
+    },
+    "FragmentKind": {
+      "enum": [
+        "migra.fragment"
+      ],
+      "type": "string"
+    },
+    "FragmentOwnership": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "whole_object",
+              "type": "string"
+            },
+            "selector": {
+              "$ref": "#/$defs/SourceSelector"
+            }
+          },
+          "required": [
+            "kind",
+            "selector"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "facets": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "kind": {
+              "const": "facets",
+              "type": "string"
+            },
+            "selector": {
+              "$ref": "#/$defs/SourceSelector"
+            }
+          },
+          "required": [
+            "kind",
+            "selector",
+            "facets"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GraphDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "source_refs"
+      ],
+      "type": "object"
+    },
+    "InputPhase": {
+      "enum": [
+        "build",
+        "plan"
+      ],
+      "type": "string"
+    },
+    "Name": {
+      "pattern": "^[^\\x00]+$",
+      "type": "string"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
+    },
+    "Pointer": {
+      "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+      "type": "string"
+    },
+    "PostgresqlSchemasSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "$ref": "#/$defs/PostgresqlSelectorKind"
+        },
+        "version": {
+          "$ref": "#/$defs/DslVersionOne"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "names"
+      ],
+      "type": "object"
+    },
+    "PostgresqlSelectorKind": {
+      "enum": [
+        "postgresql.schemas"
+      ],
+      "type": "string"
+    },
+    "ProjectDocument": {
+      "additionalProperties": false,
+      "description": "No inline config/CLI version. Exact reader and release pins live in the lock.",
+      "properties": {
+        "adapters": {
+          "items": {
+            "$ref": "#/$defs/AdapterRequirement"
+          },
+          "type": "array"
+        },
+        "connections": {
+          "items": {
+            "$ref": "#/$defs/ConnectionDeclaration"
+          },
+          "type": "array"
+        },
+        "environments": {
+          "items": {
+            "$ref": "#/$defs/EnvironmentDeclaration"
+          },
+          "type": "array"
+        },
+        "graphs": {
+          "items": {
+            "$ref": "#/$defs/GraphDeclaration"
+          },
+          "type": "array"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/SourceInput"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectKind"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "scopes": {
+          "items": {
+            "$ref": "#/$defs/ScopeDeclaration"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ProjectSource"
+          },
+          "type": "array"
+        },
+        "store_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "project_id",
+        "store_ref",
+        "sources",
+        "scopes",
+        "graphs",
+        "environments"
+      ],
+      "type": "object"
+    },
+    "ProjectKind": {
+      "enum": [
+        "migra.project"
+      ],
+      "type": "string"
+    },
+    "ProjectSource": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "id",
+        "file"
+      ],
+      "type": "object"
+    },
+    "PublicValue": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/SafeInt"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/PublicValue"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/PublicValue"
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Ordinary JSON objects remain objects, including an object with `kind=null`."
+    },
+    "RegisteredSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/SourcePayload"
+        },
+        "type": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "payload"
+      ],
+      "type": "object"
+    },
+    "ResourceEnvironmentBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "binding_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "goal_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "profile_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "resource": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "resource",
+        "binding_ref",
+        "profile_ref"
+      ],
+      "type": "object"
+    },
+    "ReverseKind": {
+      "enum": [
+        "structural_reverse",
+        "compensation",
+        "restore"
+      ],
+      "type": "string"
+    },
+    "SafeInt": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "ScenarioCheck": {
+      "enum": [
+        "forward",
+        "down_up",
+        "resume",
+        "original_versus_squash"
+      ],
+      "type": "string"
+    },
+    "ScopeDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "selector": {
+          "$ref": "#/$defs/SourceSelector"
+        }
+      },
+      "required": [
+        "id",
+        "adapter",
+        "selector"
+      ],
+      "type": "object"
+    },
+    "SecretPurpose": {
+      "enum": [
+        "semantic_payload",
+        "credential"
+      ],
+      "type": "string"
+    },
+    "SourceAccess": {
+      "enum": [
+        "read",
+        "write"
+      ],
+      "type": "string"
+    },
+    "SourceAtomicOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/SourceOutputContract"
+        },
+        "source": {
+          "$ref": "#/$defs/ValueExpr"
+        }
+      },
+      "required": [
+        "source",
+        "contract"
+      ],
+      "type": "object"
+    },
+    "SourceBatchBodyStep": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "invoke",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "operation": {
+              "$ref": "#/$defs/SourceOperation"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "operation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "coverage": {
+              "$ref": "#/$defs/SourceCoverage"
+            },
+            "expect": {
+              "$ref": "#/$defs/SourceExpectation"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "assert",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "on_unknown": {
+              "$ref": "#/$defs/UnknownPolicy"
+            },
+            "probe": {
+              "$ref": "#/$defs/SourceOperation"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "probe",
+            "expect",
+            "coverage",
+            "on_unknown"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bindings": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueExpr"
+              },
+              "type": "object"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "atomic",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "outputs": {
+              "additionalProperties": {
+                "$ref": "#/$defs/SourceAtomicOutput"
+              },
+              "type": "object"
+            },
+            "resource": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/SourceLeafStep"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "resource",
+            "bindings",
+            "steps",
+            "outputs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceBatchBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_size": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "concurrency": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "execution": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\x00-\\x1F\\x7F-\\x9F]+$": {
+              "$ref": "#/$defs/UInt64Decimal"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "batch_size",
+        "concurrency",
+        "execution"
+      ],
+      "type": "object"
+    },
+    "SourceBatchIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "key_type": {
+          "$ref": "#/$defs/SourceTypeRef"
+        },
+        "source_set_policy": {
+          "$ref": "#/$defs/SourcePayload"
+        },
+        "source_version": {
+          "$ref": "#/$defs/ValueExpr"
+        },
+        "stable_key": {
+          "$ref": "#/$defs/Pointer"
+        }
+      },
+      "required": [
+        "stable_key",
+        "key_type",
+        "source_version",
+        "source_set_policy"
+      ],
+      "type": "object"
+    },
+    "SourceCheckpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "codec": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "effect_atomicity": {
+          "$ref": "#/$defs/CheckpointAtomicity"
+        },
+        "recovery": {
+          "$ref": "#/$defs/SourceRecovery"
+        }
+      },
+      "required": [
+        "codec",
+        "effect_atomicity",
+        "recovery"
+      ],
+      "type": "object"
+    },
+    "SourceCompletion": {
+      "enum": [
+        "effect_receipt",
+        "state_satisfaction"
+      ],
+      "type": "string"
+    },
+    "SourceCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SourceCoverageMode"
+        },
+        "required_facets": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array"
+        },
+        "selection": {
+          "$ref": "#/$defs/SourceSelector"
+        }
+      },
+      "required": [
+        "selection",
+        "mode",
+        "required_facets"
+      ],
+      "type": "object"
+    },
+    "SourceCoverageMode": {
+      "enum": [
+        "whole_object",
+        "declared_subset"
+      ],
+      "type": "string"
+    },
+    "SourceEffect": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/SourceAccess"
+        },
+        "resource": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "selection": {
+          "$ref": "#/$defs/SourceEffectSelection"
+        }
+      },
+      "required": [
+        "resource",
+        "access",
+        "selection"
+      ],
+      "type": "object"
+    },
+    "SourceEffectSelection": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "precise",
+              "type": "string"
+            },
+            "selector": {
+              "$ref": "#/$defs/SourceSelector"
+            }
+          },
+          "required": [
+            "kind",
+            "selector"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "opaque",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "upper_bound": {
+              "$ref": "#/$defs/SourceSelector"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "upper_bound"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceExpectation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "boolean",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "typed",
+              "type": "string"
+            },
+            "predicate": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "type": {
+              "$ref": "#/$defs/SourceTypeRef"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "predicate"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceInput": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "name": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "phase": {
+          "$ref": "#/$defs/InputPhase"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/SourceTypeRef"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "phase",
+        "required"
+      ],
+      "type": "object"
+    },
+    "SourceLeafStep": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "invoke",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "operation": {
+              "$ref": "#/$defs/SourceOperation"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "operation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "coverage": {
+              "$ref": "#/$defs/SourceCoverage"
+            },
+            "expect": {
+              "$ref": "#/$defs/SourceExpectation"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "assert",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "on_unknown": {
+              "$ref": "#/$defs/UnknownPolicy"
+            },
+            "probe": {
+              "$ref": "#/$defs/SourceOperation"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "probe",
+            "expect",
+            "coverage",
+            "on_unknown"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceObligation": {
+      "additionalProperties": false,
+      "properties": {
+        "completion": {
+          "$ref": "#/$defs/SourceCompletion"
+        },
+        "coverage": {
+          "$ref": "#/$defs/SourceCoverage"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "required_evidence_schema": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "revision": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "step": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "completion",
+        "step",
+        "coverage",
+        "required_evidence_schema"
+      ],
+      "type": "object"
+    },
+    "SourceOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "completion": {
+          "$ref": "#/$defs/SourceCompletion"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/SourceEffect"
+          },
+          "type": "array"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceOutputContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "payload": {
+          "$ref": "#/$defs/SourcePayload"
+        },
+        "recovery": {
+          "$ref": "#/$defs/SourceRecovery"
+        },
+        "required_capabilities": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array"
+        },
+        "resource": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "transaction": {
+          "$ref": "#/$defs/SourceTransaction"
+        },
+        "type": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "resource",
+        "payload",
+        "effects",
+        "transaction",
+        "completion",
+        "recovery"
+      ],
+      "type": "object"
+    },
+    "SourceOutputContract": {
+      "additionalProperties": false,
+      "properties": {
+        "required_for_completion": {
+          "type": "boolean"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/SourceSensitivity"
+        },
+        "type": {
+          "$ref": "#/$defs/SourceTypeRef"
+        }
+      },
+      "required": [
+        "type",
+        "sensitivity",
+        "required_for_completion"
+      ],
+      "type": "object"
+    },
+    "SourcePayload": {
+      "additionalProperties": false,
+      "description": "Asset bytes and registered schema define the body. Bindings are declared typed slots.",
+      "properties": {
+        "bindings": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(?:/(?:[^~/]|~[01])*)*$": {
+              "$ref": "#/$defs/ValueExpr"
+            }
+          },
+          "type": "object"
+        },
+        "file": {
+          "$ref": "#/$defs/VirtualPath"
+        }
+      },
+      "required": [
+        "file",
+        "bindings"
+      ],
+      "type": "object"
+    },
+    "SourceRecovery": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "strategy": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "receipt_schema": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "strategy": {
+              "const": "transaction_receipt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy",
+            "receipt_schema"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key_input": {
+              "$ref": "#/$defs/ValueExpr"
+            },
+            "lookup": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "strategy": {
+              "const": "provider_idempotency",
+              "type": "string"
+            },
+            "validity": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "strategy",
+            "key_input",
+            "validity",
+            "lookup"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "coverage": {
+              "$ref": "#/$defs/SourceCoverage"
+            },
+            "probe": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "strategy": {
+              "const": "effect_probe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy",
+            "probe",
+            "coverage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint_schema": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "protocol": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "strategy": {
+              "const": "resumable_executor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy",
+            "checkpoint_schema",
+            "protocol"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceResource": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "name": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SourceReverse": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReverseKind"
+        },
+        "prerequisites": {
+          "items": {
+            "$ref": "#/$defs/SourcePayload"
+          },
+          "type": "array"
+        },
+        "recipe": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "retained_assets": {
+          "items": {
+            "$ref": "#/$defs/VirtualPath"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "recipe",
+        "prerequisites",
+        "retained_assets"
+      ],
+      "type": "object"
+    },
+    "SourceSecret": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "purpose": {
+          "$ref": "#/$defs/SecretPurpose"
+        },
+        "type": {
+          "$ref": "#/$defs/SourceTypeRef"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "purpose"
+      ],
+      "type": "object"
+    },
+    "SourceSelector": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PostgresqlSchemasSelector"
+        },
+        {
+          "$ref": "#/$defs/RegisteredSelector"
+        }
+      ]
+    },
+    "SourceSensitivity": {
+      "enum": [
+        "public",
+        "protected"
+      ],
+      "type": "string"
+    },
+    "SourceStep": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "invoke",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "operation": {
+              "$ref": "#/$defs/SourceOperation"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "operation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "coverage": {
+              "$ref": "#/$defs/SourceCoverage"
+            },
+            "expect": {
+              "$ref": "#/$defs/SourceExpectation"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "assert",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "on_unknown": {
+              "$ref": "#/$defs/UnknownPolicy"
+            },
+            "probe": {
+              "$ref": "#/$defs/SourceOperation"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "probe",
+            "expect",
+            "coverage",
+            "on_unknown"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bindings": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueExpr"
+              },
+              "type": "object"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "atomic",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "outputs": {
+              "additionalProperties": {
+                "$ref": "#/$defs/SourceAtomicOutput"
+              },
+              "type": "object"
+            },
+            "resource": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/SourceLeafStep"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "resource",
+            "bindings",
+            "steps",
+            "outputs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bindings": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueExpr"
+              },
+              "type": "object"
+            },
+            "body": {
+              "items": {
+                "$ref": "#/$defs/SourceBatchBodyStep"
+              },
+              "type": "array"
+            },
+            "budget": {
+              "$ref": "#/$defs/SourceBatchBudget"
+            },
+            "checkpoint": {
+              "$ref": "#/$defs/SourceCheckpoint"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "identity": {
+              "$ref": "#/$defs/SourceBatchIdentity"
+            },
+            "item_input": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "iterator": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "kind": {
+              "const": "batch",
+              "type": "string"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourceOutputContract"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            },
+            "termination": {
+              "$ref": "#/$defs/SourceTermination"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "needs",
+            "bindings",
+            "item_input",
+            "iterator",
+            "identity",
+            "body",
+            "checkpoint",
+            "termination",
+            "budget"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SourceTermination": {
+      "additionalProperties": false,
+      "properties": {
+        "predicate": {
+          "$ref": "#/$defs/SourcePayload"
+        },
+        "required_coverage": {
+          "$ref": "#/$defs/SourceCoverage"
+        }
+      },
+      "required": [
+        "predicate",
+        "required_coverage"
+      ],
+      "type": "object"
+    },
+    "SourceTransaction": {
+      "enum": [
+        "required",
+        "forbidden",
+        "executor_defined"
+      ],
+      "type": "string"
+    },
+    "SourceTypeRef": {
+      "additionalProperties": false,
+      "properties": {
+        "pointer": {
+          "$ref": "#/$defs/Pointer"
+        },
+        "schema": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "schema",
+        "pointer"
+      ],
+      "type": "object"
+    },
+    "StepPath": {
+      "items": {
+        "$ref": "#/$defs/Name"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "TargetSelectionDocument": {
+      "additionalProperties": false,
+      "dependentRequired": {
+        "binding": [
+          "env"
+        ]
+      },
+      "properties": {
+        "binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "env": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "graph": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "scope": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "target": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "values_file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VirtualPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "scope",
+        "graph"
+      ],
+      "type": "object"
+    },
+    "TargetsDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "dsl_version": {
+          "$ref": "#/$defs/DslVersionOne"
+        },
+        "kind": {
+          "$ref": "#/$defs/TargetsKind"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/TargetSelectionDocument"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "dsl_version",
+        "targets"
+      ],
+      "type": "object"
+    },
+    "TargetsKind": {
+      "enum": [
+        "migra.targets"
+      ],
+      "type": "string"
+    },
+    "TestCandidate": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "registered",
+              "type": "string"
+            },
+            "reference": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/VirtualPath"
+            },
+            "graph_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "source",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file",
+            "graph_ref"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TestCleanup": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "retain",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "owned_isolated",
+              "type": "string"
+            },
+            "ownership_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "recipe": {
+              "$ref": "#/$defs/VirtualPath"
+            }
+          },
+          "required": [
+            "kind",
+            "ownership_ref",
+            "recipe"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TestEntry": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "empty",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "registered",
+              "type": "string"
+            },
+            "reference": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TestExpectation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "success",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/TestPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "phase"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostic_code": {
+              "$ref": "#/$defs/DiagnosticCode"
+            },
+            "effect": {
+              "$ref": "#/$defs/EffectStatus"
+            },
+            "exit_code": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "failure",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/TestPhase"
+            },
+            "predicate": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourcePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "exit_code",
+            "diagnostic_code",
+            "effect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "predicate",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/TestPhase"
+            },
+            "predicate": {
+              "$ref": "#/$defs/SourcePayload"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "predicate",
+            "expected"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TestFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "file": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "media_type": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "file",
+        "digest",
+        "media_type"
+      ],
+      "type": "object"
+    },
+    "TestPhase": {
+      "enum": [
+        "setup",
+        "migration",
+        "assertion",
+        "cleanup"
+      ],
+      "type": "string"
+    },
+    "TestRunner": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/SourceEffect"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ValueExpr"
+          },
+          "type": "object"
+        },
+        "executable": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "runtime_ref": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "runtime_ref",
+        "executable",
+        "argv",
+        "cwd",
+        "env",
+        "effects"
+      ],
+      "type": "object"
+    },
+    "TestScenario": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/TestCandidate"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/ScenarioCheck"
+          },
+          "type": "array"
+        },
+        "cleanup": {
+          "$ref": "#/$defs/TestCleanup"
+        },
+        "entry": {
+          "$ref": "#/$defs/TestEntry"
+        },
+        "expectations": {
+          "items": {
+            "$ref": "#/$defs/TestExpectation"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "fixtures": {
+          "items": {
+            "$ref": "#/$defs/TestFixture"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "runner": {
+          "$ref": "#/$defs/TestRunner"
+        }
+      },
+      "required": [
+        "id",
+        "entry",
+        "candidate",
+        "fixtures",
+        "runner",
+        "expectations",
+        "cleanup",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "TestSuiteDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "dsl_version": {
+          "$ref": "#/$defs/DslVersionOne"
+        },
+        "kind": {
+          "$ref": "#/$defs/TestSuiteKind"
+        },
+        "scenarios": {
+          "items": {
+            "$ref": "#/$defs/TestScenario"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "suite_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "dsl_version",
+        "suite_id",
+        "scenarios"
+      ],
+      "type": "object"
+    },
+    "TestSuiteKind": {
+      "enum": [
+        "migra.test_suite"
+      ],
+      "type": "string"
+    },
+    "TlsPolicy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verify_full",
+              "type": "string"
+            },
+            "trust_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "trust_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verify_ca",
+              "type": "string"
+            },
+            "trust_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "trust_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "disabled",
+              "type": "string"
+            },
+            "policy_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "policy_ref"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UInt64Decimal": {
+      "description": "Exact unsigned 64-bit decimal text, including the upper bound.",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "type": "string"
+    },
+    "UnknownPolicy": {
+      "enum": [
+        "block"
+      ],
+      "type": "string"
+    },
+    "ValueExpr": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "literal",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/PublicValue"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "null",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "input",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            },
+            "pointer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pointer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resource",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "secret",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "step_output",
+              "type": "string"
+            },
+            "pointer": {
+              "$ref": "#/$defs/Pointer"
+            },
+            "step": {
+              "$ref": "#/$defs/StepPath"
+            }
+          },
+          "required": [
+            "kind",
+            "step",
+            "pointer"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ValuesDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "dsl_version": {
+          "$ref": "#/$defs/DslVersionOne"
+        },
+        "kind": {
+          "$ref": "#/$defs/ValuesKind"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ValueExpr"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "dsl_version",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ValuesKind": {
+      "enum": [
+        "migra.values"
+      ],
+      "type": "string"
+    },
+    "VirtualPath": {
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*\\\\)(?!.*\\x00)(?!\\.{1,2}(?:/|$))(?!.*(?:/\\.{1,2})(?:/|$))[^/]+(?:/[^/]+)*$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/AuthoredDocument"
+    },
+    {
+      "$ref": "#/$defs/ProjectDocument"
+    },
+    {
+      "$ref": "#/$defs/ChangeDocument"
+    },
+    {
+      "$ref": "#/$defs/FragmentDocument"
+    },
+    {
+      "$ref": "#/$defs/ValuesDocument"
+    },
+    {
+      "$ref": "#/$defs/TargetsDocument"
+    },
+    {
+      "$ref": "#/$defs/TestSuiteDocument"
+    }
+  ],
+  "title": "AuthoredDocuments"
+}
