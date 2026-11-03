@@ -392,7 +392,22 @@ fn distinct_effects_may_share_a_guard_session_generation() {
 #[test]
 fn weaker_output_observation_cannot_erase_retained_output() {
     let mut original = fact(CompletionKnowledge::Committed, ChangeKnowledge::Complete);
-    original.output = OutputKnowledge::Available { values: vec![] };
+    let proof = evidence();
+    original.output = OutputKnowledge::Available {
+        values: vec![OutputValue {
+            step: StandardScalars.step_path(vec![name("change")]).unwrap(),
+            iteration_key: None,
+            value: ResolvedValue::Public {
+                r#type: TypeRef {
+                    schema: proof.coverage.selection.schema.clone(),
+                    pointer: StandardScalars.pointer("".into()).unwrap(),
+                },
+                value: PublicValue::Boolean(true),
+            },
+            evidence: vec![proof],
+            visibility: OutputVisibility::Committed,
+        }],
+    };
     let delta = StandardRunSemantics
         .reduce_run(
             &dispatched(),
@@ -420,4 +435,144 @@ fn weaker_output_observation_cannot_erase_retained_output() {
         delta.get().next.effects[0].output,
         OutputKnowledge::Available { .. }
     ));
+}
+
+#[test]
+fn stopped_writer_with_only_running_observation_is_not_safe_to_retry() {
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &dispatched(),
+            TransitionEvent::Observe {
+                expected_revision: revision("r2"),
+                fact: fact(CompletionKnowledge::Running, ChangeKnowledge::None),
+            },
+        )
+        .unwrap();
+    let state = StandardRunSemantics.advance(delta, revision("r3")).unwrap();
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &state,
+            TransitionEvent::CloseAttempt {
+                expected_revision: revision("r3"),
+                effect_id: id("effect-original"),
+                attempt_id: id("attempt-original"),
+                generation: id("generation-original"),
+                resource_state: ResourceState::Released,
+                evidence: vec![evidence()],
+            },
+        )
+        .unwrap();
+    let state = StandardRunSemantics.advance(delta, revision("r4")).unwrap();
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &state,
+            TransitionEvent::ReconcileBoundary {
+                expected_revision: revision("r4"),
+                effect_id: id("effect-original"),
+                evidence: vec![evidence()],
+                original_writer_stopped: true,
+                original_guard_released: true,
+                current_preconditions: Condition::Satisfied {
+                    evidence: vec![evidence()],
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        delta.get().next.effects[0].recovery,
+        RecoveryState::ReconcileRequired
+    );
+}
+
+#[test]
+fn cancel_and_close_observations_cannot_downgrade_confirmed_history() {
+    let mut state = dispatched();
+    for (n, transmitted) in [(2, true), (3, false)] {
+        let delta = StandardRunSemantics
+            .reduce_run(
+                &state,
+                TransitionEvent::RequestCancel {
+                    expected_revision: revision(&format!("r{n}")),
+                    effect_id: id("effect-original"),
+                    attempt_id: id("attempt-original"),
+                    generation: id("generation-original"),
+                    transmitted,
+                    evidence: vec![],
+                },
+            )
+            .unwrap();
+        state = StandardRunSemantics
+            .advance(delta, revision(&format!("r{}", n + 1)))
+            .unwrap();
+    }
+    assert_eq!(
+        state.get().effects[0].attempts[0].cancel,
+        CancelKnowledge::Attempted
+    );
+    for (n, resource_state) in [(4, ResourceState::Released), (5, ResourceState::Unknown)] {
+        let delta = StandardRunSemantics
+            .reduce_run(
+                &state,
+                TransitionEvent::CloseAttempt {
+                    expected_revision: revision(&format!("r{n}")),
+                    effect_id: id("effect-original"),
+                    attempt_id: id("attempt-original"),
+                    generation: id("generation-original"),
+                    resource_state,
+                    evidence: vec![evidence()],
+                },
+            )
+            .unwrap();
+        state = StandardRunSemantics
+            .advance(delta, revision(&format!("r{}", n + 1)))
+            .unwrap();
+    }
+    assert_eq!(
+        state.get().effects[0].attempts[0].status,
+        AttemptStatus::Closed
+    );
+    assert_eq!(
+        state.get().effects[0].completion,
+        CompletionKnowledge::Unknown
+    );
+}
+
+#[test]
+fn empty_output_is_not_proof_of_available_producer_value() {
+    let mut original = fact(CompletionKnowledge::Committed, ChangeKnowledge::Complete);
+    original.output = OutputKnowledge::Available { values: vec![] };
+    assert!(
+        StandardRunSemantics
+            .reduce_run(
+                &dispatched(),
+                TransitionEvent::Observe {
+                    expected_revision: revision("r2"),
+                    fact: original
+                }
+            )
+            .is_err()
+    );
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &dispatched(),
+            TransitionEvent::Observe {
+                expected_revision: revision("r2"),
+                fact: fact(CompletionKnowledge::Committed, ChangeKnowledge::Complete),
+            },
+        )
+        .unwrap();
+    let state = StandardRunSemantics.advance(delta, revision("r3")).unwrap();
+    assert!(
+        StandardRunSemantics
+            .reduce_run(
+                &state,
+                TransitionEvent::StoreOutput {
+                    expected_revision: revision("r3"),
+                    effect_id: id("effect-original"),
+                    values: vec![],
+                    evidence: vec![evidence()]
+                }
+            )
+            .is_err()
+    );
 }

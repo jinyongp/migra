@@ -214,10 +214,11 @@ impl RunSemantics for StandardRunSemantics {
                     }
                     if old.recovery != RecoveryState::Open
                         || unresolved(old)
-                        || matches!(
+                        || !(matches!(
                             old.completion,
-                            CompletionKnowledge::Committed | CompletionKnowledge::StateSatisfied
-                        )
+                            CompletionKnowledge::RolledBack | CompletionKnowledge::FailedConfirmed
+                        ) || (old.completion == CompletionKnowledge::Pending
+                            && old.dispatch == DispatchKnowledge::NotStarted))
                         || old.changes != ChangeKnowledge::None
                         || old
                             .attempts
@@ -325,15 +326,18 @@ impl RunSemantics for StandardRunSemantics {
                     ));
                 }
                 if let OutputKnowledge::Available { values } = &fact.output {
-                    if !matches!(
-                        fact.completion,
-                        CompletionKnowledge::Committed | CompletionKnowledge::StateSatisfied
-                    ) || values.iter().any(|v| {
-                        v.step != effect.step
-                            || v.iteration_key != effect.iteration_key
-                            || v.visibility != OutputVisibility::Committed
-                            || v.evidence.is_empty()
-                    }) {
+                    if values.is_empty()
+                        || !matches!(
+                            fact.completion,
+                            CompletionKnowledge::Committed | CompletionKnowledge::StateSatisfied
+                        )
+                        || values.iter().any(|v| {
+                            v.step != effect.step
+                                || v.iteration_key != effect.iteration_key
+                                || v.visibility != OutputVisibility::Committed
+                                || v.evidence.is_empty()
+                        })
+                    {
                         return Err(reject(
                             "Output must be visible from the original completed producer.",
                         ));
@@ -381,6 +385,11 @@ impl RunSemantics for StandardRunSemantics {
                 ..
             } => {
                 evidence_present(&evidence)?;
+                if values.is_empty() {
+                    return Err(reject(
+                        "Available output must contain an original producer value.",
+                    ));
+                }
                 let effect = effect_mut(&mut next, &effect_id)?;
                 if !matches!(
                     effect.completion,
@@ -424,10 +433,12 @@ impl RunSemantics for StandardRunSemantics {
                     return Err(reject("A closed attempt cannot receive a cancellation."));
                 }
                 attempt.dispatch_fenced = true;
-                attempt.cancel = if transmitted {
-                    CancelKnowledge::Attempted
-                } else {
-                    CancelKnowledge::Requested
+                attempt.cancel = match (attempt.cancel, transmitted) {
+                    (CancelKnowledge::None | CancelKnowledge::Requested, true) => {
+                        CancelKnowledge::Attempted
+                    }
+                    (CancelKnowledge::None, false) => CancelKnowledge::Requested,
+                    (existing, _) => existing,
                 };
                 required_evidence.extend(evidence.iter().map(|e| e.artifact.clone()));
                 effect.evidence.extend(evidence);
@@ -448,7 +459,8 @@ impl RunSemantics for StandardRunSemantics {
                 if resource_state == ResourceState::Released {
                     evidence_present(&evidence)?;
                 }
-                attempt.status = if resource_state == ResourceState::Released {
+                let already_closed = attempt.status == AttemptStatus::Closed;
+                attempt.status = if already_closed || resource_state == ResourceState::Released {
                     AttemptStatus::Closed
                 } else {
                     AttemptStatus::Unknown
@@ -456,7 +468,7 @@ impl RunSemantics for StandardRunSemantics {
                 attempt.dispatch_fenced = true;
                 required_evidence.extend(evidence.iter().map(|e| e.artifact.clone()));
                 effect.evidence.extend(evidence);
-                if resource_state == ResourceState::Unknown {
+                if !already_closed && resource_state == ResourceState::Unknown {
                     effect.recovery = RecoveryState::ReconcileRequired;
                 }
                 changed_effects.insert(effect_id);
@@ -489,7 +501,10 @@ impl RunSemantics for StandardRunSemantics {
                     Condition::Satisfied { evidence }
                         if !evidence.is_empty()
                             && effect.completion != CompletionKnowledge::Unknown
-                            && effect.changes != ChangeKnowledge::Unknown =>
+                            && effect.changes != ChangeKnowledge::Unknown
+                            && (terminal(effect.completion)
+                                || (effect.completion == CompletionKnowledge::Pending
+                                    && effect.dispatch == DispatchKnowledge::NotStarted)) =>
                     {
                         RecoveryState::Open
                     }
