@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "CLI boundary contracts; no parser, dispatcher or executable"
+description = "Registry-driven CLI parsing, dispatch composition and presentation"
 
 [dependencies]
 migra-contracts = { path = "../migra-contracts" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

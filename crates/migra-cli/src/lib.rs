@@ -1,6 +1,8 @@
-//! CLI composition boundary declarations. No binary entry point or runtime.
+//! CLI composition boundaries and registry-driven argument binding.
 
 #![forbid(unsafe_code)]
+
+pub mod argv;
 
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};
 use migra_contracts::commands::{CommandKey, CommandRegistry, ContractCodec, ServiceKind};
