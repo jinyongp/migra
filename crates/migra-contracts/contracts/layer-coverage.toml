@@ -669,3 +669,43 @@ methods = ["validator", "validate"]
 source = "crates/migra-authoring/src/lib.rs"
 item = "SchemaValidationRequest"
 fields = ["subject", "schema", "schemas", "schema_documents", "validator", "budget"]
+
+[[surface]]
+area = "delivery_cli"
+source = "crates/migra-contracts/src/text.rs"
+items = ["TextSection", "TextStatus", "TextProfile", "TextPresentationContext", "TextWidthRule", "TextWrapRule", "TextOverflowRule", "TextStyleRule", "TextColorRule", "TextBudgetRule", "TextOmissionRule", "TextSafetyRule", "TextDetailRule", "TextChannelRule", "TextProgressRule", "TextActionRule", "TextCommandProfile", "TextPolicy", "TextStream", "TextBlock", "TextRequiredFact", "TextWidthException", "TextScreenSample", "TextScreenCorpus"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextSection"
+variants = ["Headline", "Scope", "Result", "Diagnostics", "Next"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextStatus"
+variants = ["Ok", "Accepted", "Incomplete", "Blocked", "Failed", "Unknown"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextProfile"
+variants = ["Summary", "List", "Events", "Help", "Content"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextPresentationContext"
+fields = ["stdout_is_terminal", "stderr_is_terminal", "stdout_columns", "stderr_columns", "no_color"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextPolicy"
+fields = ["kind", "api_version", "section_order", "preferred_columns", "stack_below_columns", "label_columns", "indent_columns", "summary_line_budget", "preview_rows", "diagnostic_limit", "next_action_limit", "width", "wrap", "overflow", "style", "color", "budget", "omissions", "safety", "details", "channels", "progress", "actions", "command_profiles"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextScreenSample"
+fields = ["id", "justification", "command", "status", "context", "quiet", "stdout", "stderr", "progress", "required_facts", "forbidden_text", "width_exceptions"]
+
+[[shape]]
+source = "crates/migra-contracts/src/text.rs"
+item = "TextScreenCorpus"
+fields = ["kind", "api_version", "provider_verified", "samples"]

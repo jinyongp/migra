@@ -1,0 +1,68 @@
+kind = "migra.text_policy"
+api_version = 1
+section_order = ["headline", "scope", "result", "diagnostics", "next"]
+preferred_columns = 80
+stack_below_columns = 60
+label_columns = 12
+indent_columns = 2
+summary_line_budget = 24
+preview_rows = 8
+diagnostic_limit = 3
+next_action_limit = 1
+width = "sink_columns_minus_one_capped_at_preferred"
+wrap = "words_then_graphemes_ambiguous_width_one"
+overflow = "exact_recovery_token_status_word_or_single_grapheme_only"
+style = "ascii_status_words_aligned_labels_no_borders"
+color = "status_and_heading_only_never_meaning_alone"
+budget = "compact_summary_preserve_safety_allow_narrow_wrap"
+omissions = "returned_page_counts_and_read_only_continuation_never_invent_total"
+safety = "preserve_partial_unknown_acceptance_and_observed_subject_state"
+details = "task_facts_and_recovery_only_no_dto_debug_secrets_or_implicit_fetch"
+channels = "standalone_stdout_result_stderr_diagnostics_no_cross_stream_order"
+progress = "append_only_stage_changes_on_stderr_quiet_suppresses_progress_only"
+actions = "one_advisory_action_exact_argv_only_when_shell_known_never_rerun_for_output"
+
+# Policy applies to the CLI and installer; this map covers CLI registry IDs.
+# Formatting and schema commands summarize explicit content; they must not dump
+# nested DTOs. Requested generated source belongs to the content profile and
+# preserves its syntax instead of applying the compact summary line budget.
+
+[[command_profiles]]
+profile = "help"
+commands = ["help"]
+
+[[command_profiles]]
+profile = "content"
+commands = ["completion"]
+
+[[command_profiles]]
+profile = "events"
+commands = ["run_events"]
+
+# Index and paginated read commands share compact record previews. Schema and
+# capability discovery keep their task-specific labels within the list shape.
+[[command_profiles]]
+profile = "list"
+commands = [
+  "schema", "capabilities", "env_list", "target_list", "adapter_list",
+  "status", "plan_list", "test_list", "run_list", "artifact_list", "waiver_list",
+]
+
+[[command_profiles]]
+profile = "summary"
+commands = [
+  "version", "init", "doctor", "env_show", "env_create", "env_update",
+  "env_remove", "env_bind", "env_unbind", "target_show", "target_register",
+  "target_update", "target_remove", "adapter_show", "adapter_check",
+  "adapter_install", "context_show", "context_set", "context_clear", "change_new",
+  "change_show", "change_edit", "change_rebase", "change_split", "change_remove",
+  "change_build", "source_compose", "source_check", "source_show", "document_check",
+  "document_format", "document_upgrade", "lock_check", "lock_update", "inspect",
+  "diff", "plan_create", "plan_show", "plan_export", "apply", "verify", "test_run",
+  "test_show", "run_show", "run_wait", "run_reconcile", "run_resume", "run_cancel",
+  "worker_serve", "worker_show", "request_show", "artifact_show", "artifact_import",
+  "artifact_export", "artifact_publish", "squash_create", "squash_check",
+  "squash_show", "squash_explain", "squash_publish", "squash_retire",
+  "squash_restore_source", "waiver_request", "waiver_issue", "waiver_show",
+  "waiver_revoke", "policy_show", "policy_check", "report_create",
+]

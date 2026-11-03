@@ -81,5 +81,6 @@ pub trait CliFrontend {
         result: &ResultEnvelope<CommandData>,
         output: OutputSink<Self::Stdout, Self::Stderr>,
         options: &InvocationOptions,
+        context: &migra_contracts::text::TextPresentationContext,
     ) -> Result<RenderedResult, RenderError>;
 }

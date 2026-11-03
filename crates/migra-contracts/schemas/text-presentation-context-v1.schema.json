@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Host observations for each sink, not process-global environment discovery.\nUnknown/zero columns use the profile fallback. `no_color` suppresses auto\ncolor; explicit `--color` overrides it. Machine output always stays plain.",
+  "properties": {
+    "no_color": {
+      "type": "boolean"
+    },
+    "stderr_columns": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "stderr_is_terminal": {
+      "type": "boolean"
+    },
+    "stdout_columns": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "stdout_is_terminal": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "stdout_is_terminal",
+    "stderr_is_terminal",
+    "no_color"
+  ],
+  "title": "TextPresentationContext",
+  "type": "object"
+}

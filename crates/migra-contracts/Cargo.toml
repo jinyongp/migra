@@ -20,6 +20,8 @@ serde_json.workspace = true
 jsonschema.workspace = true
 taplo.workspace = true
 syn.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true

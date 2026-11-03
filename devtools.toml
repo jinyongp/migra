@@ -28,6 +28,9 @@ exec = ["cargo", "test", "--workspace", "--doc", "--features", "schema", "--lock
 [commands."test:scenarios"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "failure_scenarios_contract", "--test", "raw_json_contract", "--features", "schema", "--locked"]
 
+[commands."test:text"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--test", "text_contract", "--features", "schema", "--locked"]
+
 [commands."test:dependencies"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "workspace_boundary", "--test", "dependency_boundary", "--test", "command_binding_contract", "--features", "schema", "--locked"]
 

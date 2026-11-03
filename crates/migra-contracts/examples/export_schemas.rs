@@ -1,5 +1,6 @@
 //! Development-only generation/checking. Does not execute a migra command.
 
+use migra_contracts::text::{TextPolicy, TextPresentationContext, TextScreenCorpus};
 use migra_contracts::{
     AssessmentCaseCorpus, AssessmentPolicy, CommandDiagnostic, DiagnosticFactsDto,
     DiagnosticParameterValue, NextAction, OutputCaseCorpus, OutputDirective, OutputFacts,
@@ -91,6 +92,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         (
             "output-directive-v1.schema.json",
             serde_json::to_value(schema_for!(OutputDirective))?,
+        ),
+        (
+            "text-policy-v1.schema.json",
+            serde_json::to_value(schema_for!(TextPolicy))?,
+        ),
+        (
+            "text-screens-v1.schema.json",
+            serde_json::to_value(schema_for!(TextScreenCorpus))?,
+        ),
+        (
+            "text-presentation-context-v1.schema.json",
+            serde_json::to_value(schema_for!(TextPresentationContext))?,
         ),
         (
             "foundation-v1.schema.json",

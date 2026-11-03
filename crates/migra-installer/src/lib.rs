@@ -66,6 +66,7 @@ pub trait InstallerFrontend<P: PlatformTypes, R: ReleaseService<P>> {
         result: InstallerEnvelope,
         output: InstallerOutputSink<P>,
         options: InstallerInvocationOptions,
+        context: &migra_contracts::text::TextPresentationContext,
     ) -> Result<u32, InstallerRenderError>;
 }
 

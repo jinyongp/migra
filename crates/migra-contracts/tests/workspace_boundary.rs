@@ -159,7 +159,14 @@ fn packages(metadata: &Value) -> Vec<&Value> {
 fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
     if dev {
         return match owner {
-            "migra-contracts" => &["serde_json", "jsonschema", "taplo", "syn"],
+            "migra-contracts" => &[
+                "serde_json",
+                "jsonschema",
+                "taplo",
+                "syn",
+                "unicode-width",
+                "unicode-segmentation",
+            ],
             "migra-platform" => &["serde_json", "jsonschema"],
             "migra-authoring" => &["serde_json", "jsonschema", "schemars", "taplo"],
             "migra-release" => &["serde", "serde_json", "jsonschema", "schemars"],

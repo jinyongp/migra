@@ -1,0 +1,279 @@
+{
+  "$defs": {
+    "TextActionRule": {
+      "enum": [
+        "one_advisory_action_exact_argv_only_when_shell_known_never_rerun_for_output"
+      ],
+      "type": "string"
+    },
+    "TextBudgetRule": {
+      "oneOf": [
+        {
+          "const": "compact_summary_preserve_safety_allow_narrow_wrap",
+          "description": "Ordinary summaries aim for 6-12 lines; the default compact budget is 24\nfinal lines across both sinks. Omit optional detail before essential\nfacts. Mandatory safety information or narrow reflow may exceed it.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextChannelRule": {
+      "enum": [
+        "standalone_stdout_result_stderr_diagnostics_no_cross_stream_order"
+      ],
+      "type": "string"
+    },
+    "TextColorRule": {
+      "oneOf": [
+        {
+          "const": "status_and_heading_only_never_meaning_alone",
+          "description": "Optional bold headline/status only: OK green, ACCEPTED cyan,\nINCOMPLETE/BLOCKED/UNKNOWN yellow, FAILED red. Body and labels retain the\nterminal foreground, never faint text. Disabling SGR changes no words.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextCommandProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/TextProfile"
+        }
+      },
+      "required": [
+        "commands",
+        "profile"
+      ],
+      "type": "object"
+    },
+    "TextDetailRule": {
+      "oneOf": [
+        {
+          "const": "task_facts_and_recovery_only_no_dto_debug_secrets_or_implicit_fetch",
+          "description": "Show scope only when supplied by the result. For example, RunData has\na plan ID, but no inline environment/target or per-step counts; rendering\nit must not invent those facts or perform a plan/target lookup for them.\nEscape C0/C1, ESC, forged line breaks, bidi overrides and bidi isolates\nin user values before measuring/wrapping; redact secrets first.\nDiagnostic prose comes first, with the stable code on a secondary line.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextOmissionRule": {
+      "oneOf": [
+        {
+          "const": "returned_page_counts_and_read_only_continuation_never_invent_total",
+          "description": "Preview up to eight records in provider/input order. Include omitted\ncounts and all relevant failure/unknown counts from the returned page.\nNext-page availability is separate from local preview omission. Never\ninfer a global total or hide an unavailable scope as an empty result.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextOverflowRule": {
+      "oneOf": [
+        {
+          "const": "exact_recovery_token_status_word_or_single_grapheme_only",
+          "description": "At extremely small widths the complete status word may occupy its own\nline, even when the terminal is narrower than that word. This bounded\nexception preserves meaning without pretending the viewport is wider.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextProfile": {
+      "oneOf": [
+        {
+          "enum": [
+            "summary",
+            "list",
+            "events",
+            "help"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "content",
+          "description": "Explicitly requested generated source is verbatim stdout, with no status\nheader or summary width/line budget. Diagnostics stay on stderr. This\npreserves shell syntax; it never exposes a Debug/DTO representation.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextProgressRule": {
+      "enum": [
+        "append_only_stage_changes_on_stderr_quiet_suppresses_progress_only"
+      ],
+      "type": "string"
+    },
+    "TextSafetyRule": {
+      "enum": [
+        "preserve_partial_unknown_acceptance_and_observed_subject_state"
+      ],
+      "type": "string"
+    },
+    "TextSection": {
+      "enum": [
+        "headline",
+        "scope",
+        "result",
+        "diagnostics",
+        "next"
+      ],
+      "type": "string"
+    },
+    "TextStyleRule": {
+      "oneOf": [
+        {
+          "const": "ascii_status_words_aligned_labels_no_borders",
+          "description": "Headline is STATUS + two spaces + a short sentence. Nonempty sections\nhave one blank line between them. Labels occupy twelve display cells\nplus one separator; continuation/stacked values indent up to two cells,\nreserving at least one cell for content. A headline status may occupy\nits own line when status plus two spaces will not fit.\nBelow the threshold, labels stack above values. Lists have at most three\nshort columns and become stacked records when those columns do not fit.\nNo boxes, vertical borders, decorative emoji, automatic pager or tabs.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextWidthRule": {
+      "enum": [
+        "sink_columns_minus_one_capped_at_preferred"
+      ],
+      "type": "string"
+    },
+    "TextWrapRule": {
+      "enum": [
+        "words_then_graphemes_ambiguous_width_one"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Soft compactness budgets apply to summaries, not explicit help/content or\nan unbounded event stream. Mandatory uncertainty, partial effects, omitted\ncounts and original recovery identity outrank the line budget. A formatter\nmay not truncate an exact recovery token to satisfy the preferred width.",
+  "properties": {
+    "actions": {
+      "$ref": "#/$defs/TextActionRule"
+    },
+    "api_version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "budget": {
+      "$ref": "#/$defs/TextBudgetRule"
+    },
+    "channels": {
+      "$ref": "#/$defs/TextChannelRule"
+    },
+    "color": {
+      "$ref": "#/$defs/TextColorRule"
+    },
+    "command_profiles": {
+      "items": {
+        "$ref": "#/$defs/TextCommandProfile"
+      },
+      "type": "array"
+    },
+    "details": {
+      "$ref": "#/$defs/TextDetailRule"
+    },
+    "diagnostic_limit": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "indent_columns": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "label_columns": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "next_action_limit": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "omissions": {
+      "$ref": "#/$defs/TextOmissionRule"
+    },
+    "overflow": {
+      "$ref": "#/$defs/TextOverflowRule"
+    },
+    "preferred_columns": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "preview_rows": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "progress": {
+      "$ref": "#/$defs/TextProgressRule"
+    },
+    "safety": {
+      "$ref": "#/$defs/TextSafetyRule"
+    },
+    "section_order": {
+      "items": {
+        "$ref": "#/$defs/TextSection"
+      },
+      "type": "array"
+    },
+    "stack_below_columns": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "style": {
+      "$ref": "#/$defs/TextStyleRule"
+    },
+    "summary_line_budget": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "width": {
+      "$ref": "#/$defs/TextWidthRule"
+    },
+    "wrap": {
+      "$ref": "#/$defs/TextWrapRule"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "section_order",
+    "preferred_columns",
+    "stack_below_columns",
+    "label_columns",
+    "indent_columns",
+    "summary_line_budget",
+    "preview_rows",
+    "diagnostic_limit",
+    "next_action_limit",
+    "width",
+    "wrap",
+    "overflow",
+    "style",
+    "color",
+    "budget",
+    "omissions",
+    "safety",
+    "details",
+    "channels",
+    "progress",
+    "actions",
+    "command_profiles"
+  ],
+  "title": "TextPolicy",
+  "type": "object"
+}

@@ -1,0 +1,229 @@
+{
+  "$defs": {
+    "TextBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "section": {
+          "$ref": "#/$defs/TextSection"
+        },
+        "text": {
+          "description": "Plain LF-terminated sample; one blank line separates nonempty blocks.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TextPresentationContext": {
+      "additionalProperties": false,
+      "description": "Host observations for each sink, not process-global environment discovery.\nUnknown/zero columns use the profile fallback. `no_color` suppresses auto\ncolor; explicit `--color` overrides it. Machine output always stays plain.",
+      "properties": {
+        "no_color": {
+          "type": "boolean"
+        },
+        "stderr_columns": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stderr_is_terminal": {
+          "type": "boolean"
+        },
+        "stdout_columns": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stdout_is_terminal": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stdout_is_terminal",
+        "stderr_is_terminal",
+        "no_color"
+      ],
+      "type": "object"
+    },
+    "TextRequiredFact": {
+      "additionalProperties": false,
+      "properties": {
+        "stream": {
+          "$ref": "#/$defs/TextStream"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TextScreenSample": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Registry command ID, or absent for commandless invocation failures.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context": {
+          "$ref": "#/$defs/TextPresentationContext"
+        },
+        "forbidden_text": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "justification": {
+          "type": "string"
+        },
+        "progress": {
+          "description": "Independently authored stage notices, never a result or receipt.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quiet": {
+          "type": "boolean"
+        },
+        "required_facts": {
+          "items": {
+            "$ref": "#/$defs/TextRequiredFact"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/TextStatus"
+        },
+        "stderr": {
+          "items": {
+            "$ref": "#/$defs/TextBlock"
+          },
+          "type": "array"
+        },
+        "stdout": {
+          "items": {
+            "$ref": "#/$defs/TextBlock"
+          },
+          "type": "array"
+        },
+        "width_exceptions": {
+          "items": {
+            "$ref": "#/$defs/TextWidthException"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "justification",
+        "status",
+        "context",
+        "quiet",
+        "stdout",
+        "stderr",
+        "progress",
+        "required_facts",
+        "forbidden_text",
+        "width_exceptions"
+      ],
+      "type": "object"
+    },
+    "TextSection": {
+      "enum": [
+        "headline",
+        "scope",
+        "result",
+        "diagnostics",
+        "next"
+      ],
+      "type": "string"
+    },
+    "TextStatus": {
+      "enum": [
+        "ok",
+        "accepted",
+        "incomplete",
+        "blocked",
+        "failed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "TextStream": {
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    },
+    "TextWidthException": {
+      "additionalProperties": false,
+      "properties": {
+        "stream": {
+          "$ref": "#/$defs/TextStream"
+        },
+        "token": {
+          "description": "Exact indivisible recovery token, never an entire prose line/command.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "token"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "provider_verified": {
+      "type": "boolean"
+    },
+    "samples": {
+      "items": {
+        "$ref": "#/$defs/TextScreenSample"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "api_version",
+    "provider_verified",
+    "samples"
+  ],
+  "title": "TextScreenCorpus",
+  "type": "object"
+}

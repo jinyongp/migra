@@ -24,6 +24,7 @@ pub mod recovery;
 pub mod release;
 pub mod result;
 pub mod storage;
+pub mod text;
 
 pub use assessment::*;
 pub use diagnostic::*;
