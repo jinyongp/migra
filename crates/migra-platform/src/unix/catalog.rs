@@ -358,7 +358,7 @@ impl ManagedDirectory {
     }
     pub fn admit(root: Directory, ctx: &PlatformContext) -> Result<Self, PlatformError> {
         live(ctx, PlatformPhase::Opened)?;
-        let directory: File = rustix::io::dup(&root.fd)
+        let directory: File = rustix::io::fcntl_dupfd_cloexec(&root.fd, 3)
             .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?
             .into();
         private(&directory, true, ctx)?;
@@ -541,7 +541,7 @@ impl CatalogFile {
                 false,
             ));
         }
-        let root_file: File = rustix::io::dup(&self.root.fd)
+        let root_file: File = rustix::io::fcntl_dupfd_cloexec(&self.root.fd, 3)
             .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?
             .into();
         private(&root_file, true, ctx)?;

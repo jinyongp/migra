@@ -251,7 +251,7 @@ impl SourceDirectory {
             FsMutation::Applied { value, .. } => {
                 let verify = (|| {
                     let identity = identity_digest(value.identity, &ctx)?;
-                    let file = rustix::io::dup(&old.file.file)
+                    let file = rustix::io::fcntl_dupfd_cloexec(&old.file.file, 3)
                         .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
                     let retained = OpenFile {
                         file: file.into(),

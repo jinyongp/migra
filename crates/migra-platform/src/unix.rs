@@ -1,6 +1,8 @@
 //! Opened-directory native primitives. No ambient path is reopened after root
 //! acquisition. Higher layers retain publication journals and managed markers.
 //! The process/IPC providers compose these primitives separately.
+//! Every duplicated capability descriptor uses atomic CLOEXEC duplication;
+//! ordinary dup clears it and races concurrent writer/adapter process spawning.
 
 use crate::{paths, *};
 use rustix::{
@@ -188,7 +190,7 @@ fn parent_at(
             false,
         ));
     }
-    let mut parent = rustix::io::dup(root)
+    let mut parent = rustix::io::fcntl_dupfd_cloexec(root, 3)
         .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))?;
     for segment in &relative.segments[..relative.segments.len() - 1] {
         parent = directory_at(&parent, component(segment, ctx)?, ctx)?;
@@ -440,7 +442,7 @@ impl Directory {
             Mode::RUSR | Mode::WUSR,
         )
         .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
-        let parent = rustix::io::dup(&self.fd)
+        let parent = rustix::io::fcntl_dupfd_cloexec(&self.fd, 3)
             .map_err(|e| native_error(&ctx, e, PlatformPhase::Staged, true))?;
         Ok(StagedFile {
             parent,
@@ -531,7 +533,7 @@ impl Directory {
             ));
         }
         Ok(StagedFile {
-            parent: rustix::io::dup(&self.fd)
+            parent: rustix::io::fcntl_dupfd_cloexec(&self.fd, 3)
                 .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?,
             name,
             file,
@@ -957,7 +959,7 @@ impl StagedFile {
     }
     pub fn digest(&mut self) -> Result<Sha256Bytes, PlatformError> {
         let before = observation(&self.file, &self.ctx)?;
-        let file = rustix::io::dup(&self.file)
+        let file = rustix::io::fcntl_dupfd_cloexec(&self.file, 3)
             .map_err(|e| native_error(&self.ctx, e, PlatformPhase::Staged, false))?;
         let snapshot = OpenFile {
             file: file.into(),

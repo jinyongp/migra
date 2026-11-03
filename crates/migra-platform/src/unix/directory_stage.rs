@@ -134,7 +134,7 @@ impl StagedDirectory {
             e.may_have_mutated = true;
             e
         })?;
-        let parent = rustix::io::dup(&root.fd)
+        let parent = rustix::io::fcntl_dupfd_cloexec(&root.fd, 3)
             .map_err(|e| native_error(&ctx, e, PlatformPhase::Staged, true))?;
         Ok(Self {
             parent,
@@ -225,7 +225,7 @@ impl StagedDirectory {
             );
         }
         let stage = Self {
-            parent: rustix::io::dup(&root.fd)
+            parent: rustix::io::fcntl_dupfd_cloexec(&root.fd, 3)
                 .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?,
             directory,
             name,
@@ -738,7 +738,7 @@ impl StagedDirectory {
             Ok(v) => v,
             Err(e) => return reject(native_error(&self.ctx, e, PlatformPhase::Staged, false)),
         };
-        let metadata: File = match rustix::io::dup(&self.directory) {
+        let metadata: File = match rustix::io::fcntl_dupfd_cloexec(&self.directory, 3) {
             Ok(v) => v.into(),
             Err(e) => return reject(native_error(&self.ctx, e, PlatformPhase::Staged, false)),
         };

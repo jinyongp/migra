@@ -14,6 +14,42 @@ struct Fixture(PathBuf);
 
 #[cfg(target_os = "linux")]
 #[test]
+fn native_descriptor_child() {
+    let Some(root) = std::env::var_os("MIGRA_DESCRIPTOR_TEST_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    for entry in fs::read_dir("/proc/self/fd").unwrap() {
+        if let Ok(path) = fs::read_link(entry.unwrap().path()) {
+            assert!(
+                !path.starts_with(&root),
+                "a source/storage descriptor crossed exec"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn owned_source_and_duplicate_stage_descriptors_do_not_cross_exec() {
+    use migra_platform::unix::source::SourceDirectory;
+    let fixture = Fixture::new();
+    let root =
+        SourceDirectory::admit(fixture.root(), &context(1024)).unwrap_or_else(|_| panic!("source"));
+    let stage = root
+        .stage_owned_file(context(1024))
+        .unwrap_or_else(|_| panic!("stage"));
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "native_descriptor_child", "--nocapture"])
+        .env("MIGRA_DESCRIPTOR_TEST_ROOT", &fixture.0)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    drop(stage);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn empty_output_requires_no_payload_read_bytes() {
     use migra_platform::unix::source::SourceDirectory;
     use sha2::{Digest, Sha256};
