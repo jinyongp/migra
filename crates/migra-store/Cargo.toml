@@ -1,0 +1,17 @@
+[package]
+name = "migra-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Storage provider declarations; no storage backend implementation"
+
+[dependencies]
+migra-app = { path = "../migra-app" }
+migra-core = { path = "../migra-core" }
+migra-contracts = { path = "../migra-contracts" }
+migra-catalog = { path = "../migra-catalog" }
+migra-platform = { path = "../migra-platform" }
+
+[lints]
+workspace = true
