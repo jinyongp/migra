@@ -214,6 +214,27 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
             validators: Mutex::new(BTreeMap::new()),
         }
     }
+    /// One actual authority event for run/events JSONL. A final result envelope
+    /// or synthetic stream-completion event is never substituted for this type.
+    pub fn encode_run_event(&self, event: &RunEvent) -> Result<Vec<u8>, CodecError> {
+        let spec = self.registry.lookup(
+            &CommandKey {
+                executable: Program::Migra,
+                path: vec!["run".into(), "events".into()],
+            },
+            1,
+        )?;
+        let reference = spec
+            .event
+            .as_ref()
+            .ok_or_else(|| self.reject(CodecErrorCode::UnsupportedContract))?;
+        let value =
+            serde_json::to_value(event).map_err(|_| self.reject(CodecErrorCode::InvalidType))?;
+        self.validate(reference, &value)?;
+        Ok(canonical_json(&domain(&id(reference)), &value)
+            .map_err(|error| self.reject(error.code))?
+            .bytes)
+    }
     fn reject(&self, code: CodecErrorCode) -> CodecError {
         self.registry.rejection(code)
     }
