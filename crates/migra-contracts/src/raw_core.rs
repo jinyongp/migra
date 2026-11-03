@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "raw_core/tests.rs"]
 mod tests;
 type Result<T> = std::result::Result<T, CodecFailure>;
+#[path = "raw_core/execution.rs"]
+mod execution;
+pub use execution::{operation, step};
 fn invalid<T>(_: T) -> CodecFailure {
     CodecErrorCode::InvalidValue.into()
 }
@@ -222,7 +225,7 @@ fn writer(value: &d::WriterBinding) -> Result<c::WriterBinding> {
             .collect::<Result<_>>()?,
     })
 }
-fn operation(value: &d::OperationRegistration) -> Result<c::OperationRegistration> {
+fn operation_registration(value: &d::OperationRegistration) -> Result<c::OperationRegistration> {
     Ok(c::OperationRegistration {
         r#type: name(&value.r#type)?,
         version: StandardScalars
@@ -303,7 +306,7 @@ pub fn lock(
         operations: value
             .operations
             .iter()
-            .map(operation)
+            .map(operation_registration)
             .collect::<Result<_>>()?,
     };
     if semantic_json::lock(&lock).map_err(invalid)? != *value {

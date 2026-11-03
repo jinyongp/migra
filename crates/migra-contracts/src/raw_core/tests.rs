@@ -147,3 +147,160 @@ fn references_and_explicit_null_preserve_kind_without_resolving_or_reading_anyth
         CodecErrorCode::ResourceLimit
     );
 }
+
+fn execution_fixture() -> serde_json::Value {
+    use serde_json::json;
+    let schema =
+        json!({"id":"test.payload","revision":1,"digest":format!("sha256:{}", "1".repeat(64))});
+    let artifact = json!({"kind":"migra.test_asset","format_revision":1,
+        "digest":format!("sha256:{}", "2".repeat(64)),"byte_length":"1"});
+    let payload = json!({"schema":schema,"template":artifact,"bindings":{}});
+    let coverage = json!({"selection":{"type":"object","version":1,"schema":schema,"value":artifact},
+        "mode":"declared_subset","required_facets":["rows"]});
+    let operation = json!({"type":"test.write","version":1,"schema":schema,"resource":"db",
+        "payload":payload,"effects":[{"resource":"db","access":"write",
+            "selection":{"kind":"opaque","reason":"provider SQL","upper_bound":coverage["selection"]}}],
+        "transaction":"required","completion":"effect_receipt","recovery":{"kind":"none"},
+        "required_capabilities":["transactions"]});
+    let assertion = json!({"kind":"assert","header":{"id":"verify","needs":["write"]},
+        "probe":operation,"expect":{"kind":"typed","type":{"schema":schema,"pointer":""},"predicate":payload},
+        "coverage":coverage,"on_unknown":"block"});
+    let atomic = json!({"kind":"atomic","header":{"id":"tx","needs":[]},"resource":"db",
+        "bindings":{"value":{"kind":"null"}},
+        "steps":[{"kind":"invoke","header":{"id":"write","needs":[]},"operation":operation},assertion],
+        "outputs":{"result":{"source":{"kind":"step_output","step":["write"],"pointer":"/result"},
+            "contract":{"type":{"schema":schema,"pointer":""},"sensitivity":"protected","required_for_completion":true}}}});
+    json!({"kind":"batch","header":{"id":"backfill","needs":[]},"bindings":{},
+        "item_input":"item","iterator":payload,"identity":{"stable_key":"/id",
+            "key_type":{"schema":schema,"pointer":""},"source_version":{"kind":"input","name":"source_version"},
+            "source_set_policy":payload},"body":[atomic],
+        "checkpoint":{"codec":schema,"effect_atomicity":"recoverable_separate",
+            "recovery":{"kind":"transaction_receipt","receipt_schema":schema}},
+        "termination":{"predicate":payload,"required_coverage":coverage},
+        "budget":{"batch_size":"100","concurrency":"2","execution":{"limits":{"rows":"500"}}}})
+}
+fn execution_budget() -> ValueBudget {
+    ValueBudget {
+        nodes: 512,
+        max_depth: 16,
+        string_bytes: 16384,
+    }
+}
+#[test]
+fn batch_atomic_assertions_outputs_and_recovery_survive_raw_admission() {
+    let wire: d::Step = serde_json::from_value(execution_fixture()).unwrap();
+    let native = step(&wire, &mut execution_budget()).unwrap();
+    let c::Step::Batch(batch) = &native else {
+        panic!("batch lost")
+    };
+    assert_eq!(batch.budget.batch_size, 100);
+    assert_eq!(
+        batch
+            .budget
+            .execution
+            .limits
+            .values()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![500]
+    );
+    assert_eq!(
+        batch.checkpoint.effect_atomicity,
+        c::CheckpointAtomicity::RecoverableSeparate
+    );
+    let c::BatchChild::Atomic(atomic) = &batch.body[0] else {
+        panic!("atomic lost")
+    };
+    assert_eq!(atomic.bindings.values().next(), Some(&c::ValueExpr::Null));
+    assert!(
+        matches!(&atomic.steps[1], c::AtomicChild::Assert(value) if value.on_unknown == c::UnknownConditionPolicy::Block)
+    );
+    assert_eq!(
+        atomic.outputs.values().next().unwrap().contract.sensitivity,
+        c::Sensitivity::Protected
+    );
+    let recipe = c::RecipeIr {
+        kind: c::RecipeKind::MigraIr,
+        ir_version: StandardScalars.positive_int(1).unwrap(),
+        context: c::CandidateContext::Graph {
+            project_id: identity(&w::OpaqueId("project".into())).unwrap(),
+            graph_id: identity(&w::OpaqueId("graph".into())).unwrap(),
+        },
+        change_id: identity(&w::OpaqueId("change".into())).unwrap(),
+        resources: vec![],
+        inputs: vec![],
+        secrets: vec![],
+        steps: vec![native],
+        obligations: vec![],
+        reverse: vec![],
+    };
+    assert_eq!(semantic_json::recipe(&recipe).unwrap().steps, vec![wire]);
+}
+#[test]
+fn execution_admission_rejects_duplicates_zero_batches_and_exhaustion_with_exact_codes() {
+    let fixture = execution_fixture();
+    for path in ["/budget/batch_size", "/budget/concurrency"] {
+        let mut value = fixture.clone();
+        *value.pointer_mut(path).unwrap() = serde_json::json!("0");
+        let wire = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            step(&wire, &mut execution_budget()).unwrap_err().code,
+            CodecErrorCode::InvalidValue
+        );
+    }
+    let mut value = fixture.clone();
+    value["body"][0]["steps"][0]["operation"]["required_capabilities"] =
+        serde_json::json!(["same", "same"]);
+    assert_eq!(
+        step(
+            &serde_json::from_value(value).unwrap(),
+            &mut execution_budget()
+        )
+        .unwrap_err()
+        .code,
+        CodecErrorCode::InvalidValue
+    );
+    let wire = serde_json::from_value(fixture).unwrap();
+    let mut limited = execution_budget();
+    limited.nodes = 2;
+    assert_eq!(
+        step(&wire, &mut limited).unwrap_err().code,
+        CodecErrorCode::ResourceLimit
+    );
+}
+#[test]
+fn recovery_modes_never_collapse_into_automatic_retry_authority() {
+    use serde_json::json;
+    let fixture = execution_fixture();
+    let mut value = fixture["body"][0]["steps"][0]["operation"].clone();
+    let payload = value["payload"].clone();
+    let schema = value["schema"].clone();
+    for recovery in [
+        json!({"kind":"none"}),
+        json!({"kind":"transaction_receipt","receipt_schema":schema}),
+        json!({"kind":"provider_idempotency","key_input":{"kind":"input","name":"key"},"validity":"1000","lookup":payload}),
+        json!({"kind":"effect_probe","probe":payload,"coverage":fixture["termination"]["required_coverage"]}),
+        json!({"kind":"resumable_executor","checkpoint_schema":schema,"protocol":payload}),
+    ] {
+        value["recovery"] = recovery;
+        let wire: d::Operation = serde_json::from_value(value.clone()).unwrap();
+        let native = operation(&wire, &mut execution_budget()).unwrap();
+        assert!(match (&wire.recovery, native.recovery) {
+            (d::RecoveryContract::None {}, c::RecoveryContract::None)
+            | (
+                d::RecoveryContract::TransactionReceipt { .. },
+                c::RecoveryContract::TransactionReceipt { .. },
+            )
+            | (d::RecoveryContract::EffectProbe { .. }, c::RecoveryContract::EffectProbe { .. })
+            | (
+                d::RecoveryContract::ResumableExecutor { .. },
+                c::RecoveryContract::ResumableExecutor { .. },
+            ) => true,
+            (
+                d::RecoveryContract::ProviderIdempotency { .. },
+                c::RecoveryContract::ProviderIdempotency { validity, .. },
+            ) => validity.0 == 1000,
+            _ => false,
+        });
+    }
+}
