@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod format;
+pub mod lowering;
+pub mod project;
 pub mod toml;
 
 use migra_app::authoring::{FormatReport, FormatRequest, UpgradeReport, UpgradeRequest};
