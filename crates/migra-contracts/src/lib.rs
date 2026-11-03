@@ -8,6 +8,7 @@
 
 pub mod assessment;
 pub mod catalog;
+pub mod classifier;
 pub mod cli;
 pub mod codec;
 pub mod commands;

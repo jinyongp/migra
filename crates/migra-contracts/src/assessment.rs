@@ -1,7 +1,6 @@
-//! Declarative assessment contracts. These types contain no classifier.
-//!
-//! The rule image and independent scenario corpus are interpreted only by the
-//! contract tests. Neither diagnostic codes nor prose determine process exits.
+//! Typed assessment contracts. The offline runtime classifier lives in
+//! `classifier`; independent scenario expectations remain outside that runtime.
+//! Neither diagnostic codes nor prose determine process exits.
 
 use crate::{CommandOutcome, ConditionStatus, EffectStatus, FailureCategory, Phase, Retry};
 use serde::{Deserialize, Serialize};
