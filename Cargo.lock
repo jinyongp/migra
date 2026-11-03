@@ -460,6 +460,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "migra-installer"
+version = "0.0.0"
+dependencies = [
+ "jsonschema",
+ "migra-contracts",
+ "migra-platform",
+ "migra-release",
+ "schemars",
+ "serde_json",
+]
+
+[[package]]
 name = "migra-platform"
 version = "0.0.0"
 dependencies = [

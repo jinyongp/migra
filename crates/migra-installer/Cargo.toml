@@ -1,0 +1,21 @@
+[package]
+name = "migra-installer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Installer frontend and selector contracts; no executable or installation runtime"
+
+[dependencies]
+migra-contracts = { path = "../migra-contracts" }
+migra-release = { path = "../migra-release" }
+migra-platform = { path = "../migra-platform" }
+
+[dev-dependencies]
+serde_json.workspace = true
+jsonschema.workspace = true
+schemars.workspace = true
+migra-contracts = { path = "../migra-contracts", features = ["schema"] }
+
+[lints]
+workspace = true
