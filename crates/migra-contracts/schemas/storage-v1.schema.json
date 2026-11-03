@@ -888,6 +888,19 @@
           "not": {
             "type": "null"
           }
+        },
+        "store_result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoreOperationResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         }
       },
       "required": [
@@ -1385,6 +1398,147 @@
       ],
       "type": "object"
     },
+    "CatalogResultTemplate": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blob": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "durability": {
+              "$ref": "#/$defs/DurableCommitEvidence"
+            },
+            "kind": {
+              "const": "blob_published",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "blob",
+            "durability"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "closure": {
+              "$ref": "#/$defs/StoredClosure"
+            },
+            "kind": {
+              "const": "artifact_published",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact",
+            "closure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/ProjectRecordKey"
+            },
+            "kind": {
+              "const": "project_written",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "keys": {
+              "items": {
+                "$ref": "#/$defs/ProjectRecordKey"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "project_batch_written",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "keys"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "pin_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "items": {
+                "$ref": "#/$defs/PruneItemResult"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "prune_applied",
+              "type": "string"
+            },
+            "prune_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "prune_id",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "fixed",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/StoreOperationResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "CatalogRetry": {
       "enum": [
         "never",
@@ -1515,6 +1669,19 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "store_result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogResultTemplate"
             },
             {
               "type": "null"

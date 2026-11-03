@@ -56,6 +56,7 @@ pub struct CatalogChanges {
     pub resources: Vec<ResourceCommand>,
     pub tombstones: Vec<TombstoneCommand>,
     pub result_ref: Option<migra_contracts::ArtifactRef>,
+    pub store_result: Option<CatalogResultTemplate>,
 }
 
 impl<V: CatalogView + Send> CatalogSession<V> {
@@ -83,6 +84,7 @@ impl<V: CatalogView + Send> CatalogSession<V> {
             "checks": changes.checks, "puts": changes.puts, "pins": changes.pins,
             "resources": changes.resources, "tombstones": changes.tombstones,
             "result_ref": changes.result_ref,
+            "store_result": changes.store_result,
         });
         codec::canonical_json("migra/catalog-mutation/1/jcs-rfc8785-v1", &value)
             .map(|document| document.digest)
@@ -179,14 +181,17 @@ impl<V: CatalogView + Send> CatalogSession<V> {
                 for put in changes.puts {
                     transaction.put(put)?;
                 }
-                for pin in changes.pins {
-                    transaction.pin(pin)?;
-                }
                 for resource in changes.resources {
                     transaction.resource(resource)?;
                 }
+                for pin in changes.pins {
+                    transaction.pin(pin)?;
+                }
                 for tombstone in changes.tombstones {
                     transaction.tombstone(tombstone)?;
+                }
+                if let Some(result) = changes.store_result {
+                    transaction.set_store_result(result)?;
                 }
                 Ok::<_, CatalogError>(())
             })();
@@ -384,6 +389,7 @@ mod tests {
             generation: Revision("original-generation".into()),
             changed: vec![],
             observed: vec![],
+            store_result: None,
             result_ref: None,
         };
         session.view.get_mut().unwrap().observation = Ok(CatalogOperationObservation::Committed {
@@ -407,6 +413,7 @@ mod tests {
                     generation: Revision("g".into()),
                     changed: vec![],
                     observed: vec![],
+                    store_result: None,
                     result_ref: None,
                 },
                 payload_digest: Digest(format!("sha256:{}", "0".repeat(64))),
@@ -462,6 +469,7 @@ mod tests {
             generation: Revision("original-generation".into()),
             changed: vec![],
             observed: vec![],
+            store_result: None,
             result_ref: None,
         };
         session.view.get_mut().unwrap().concurrent_commit =

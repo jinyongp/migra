@@ -255,6 +255,7 @@ impl SqliteCatalog {
                     let generation = Revision(format!("catalog:{incarnation}:1"));
                     let commit = CatalogCommit {
                         observed: Vec::new(),
+                        store_result: None,
                         generation: generation.clone(),
                         changed: vec![],
                         result_ref: None,

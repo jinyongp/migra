@@ -6,6 +6,15 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Scoped storage providers and native content publication"
 
+[features]
+default = []
+sqlite = ["migra-catalog/sqlite"]
+sqlite-bundled = ["sqlite", "migra-catalog/sqlite-bundled"]
+
+[[test]]
+name = "blob_lifecycle"
+required-features = ["sqlite"]
+
 [dependencies]
 migra-app = { path = "../migra-app" }
 migra-core = { path = "../migra-core" }

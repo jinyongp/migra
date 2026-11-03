@@ -160,6 +160,9 @@ fn digest_text(bytes: &[u8; 32]) -> String {
 }
 
 impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
+    pub fn profile_id(&self) -> &str {
+        self.root.profile_id()
+    }
     pub fn new(root: ManagedDirectory, diagnostics: Arc<E>) -> Self {
         Self {
             root: Arc::new(root),
@@ -505,6 +508,9 @@ fn open_object<E: StoreDiagnostics + 'static>(
 }
 
 impl<E: StoreDiagnostics + 'static> PendingObject<E> {
+    pub fn marker_ref(&self) -> &wire::ArtifactRef {
+        &self.marker_ref
+    }
     pub fn accepted_length(&self) -> u64 {
         self.accepted
     }

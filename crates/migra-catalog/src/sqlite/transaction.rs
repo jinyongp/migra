@@ -17,6 +17,7 @@ pub struct SqliteTransaction<'view> {
     observed: BTreeMap<Vec<u8>, CatalogKey>,
     commands: BTreeMap<Vec<u8>, Vec<u8>>,
     poisoned: Option<CatalogError>,
+    store_result: Option<migra_contracts::storage::CatalogResultTemplate>,
 }
 
 pub(super) fn begin(
@@ -59,6 +60,7 @@ pub(super) fn begin(
         observed: BTreeMap::new(),
         commands: BTreeMap::new(),
         poisoned: None,
+        store_result: None,
     })
 }
 
@@ -219,6 +221,34 @@ impl TransactionRecords for Records<'_, '_> {
 }
 
 impl CatalogTransaction for SqliteTransaction<'_> {
+    fn set_store_result(
+        &mut self,
+        result: migra_contracts::storage::CatalogResultTemplate,
+    ) -> Result<(), CatalogError> {
+        if let Some(error) = &self.poisoned {
+            return Err(error.clone());
+        }
+        let checked = (|| {
+            self.budget.charge(0, encode(&result)?.len() as u64)?;
+            if self
+                .store_result
+                .as_ref()
+                .is_some_and(|previous| previous != &result)
+            {
+                return Err(failure(
+                    CatalogErrorCode::Invalid,
+                    CatalogPhase::TransactionOpen,
+                    "The transaction contains conflicting storage results.",
+                ));
+            }
+            self.store_result = Some(result);
+            Ok(())
+        })();
+        if let Err(error) = &checked {
+            self.poisoned = Some(error.clone());
+        }
+        checked
+    }
     fn check(&mut self, condition: CatalogReadCondition) -> Result<(), CatalogError> {
         if let Some(error) = &self.poisoned {
             return Err(error.clone());
@@ -226,6 +256,9 @@ impl CatalogTransaction for SqliteTransaction<'_> {
         let result = transitions::check(&Records { owner: self }, &condition);
         if let Err(error) = &result {
             self.poisoned = Some(error.clone());
+        } else if !matches!(condition.expected, ExpectedRevision::Absent {}) {
+            self.observed
+                .insert(rows::key_bytes(&condition.key)?, condition.key);
         }
         result
     }
@@ -290,7 +323,7 @@ impl CatalogTransaction for SqliteTransaction<'_> {
     }
 
     fn commit(
-        self,
+        mut self,
         operation_id: OperationId,
         payload_digest: Digest,
         result_ref: Option<ArtifactRef>,
@@ -393,12 +426,19 @@ impl CatalogTransaction for SqliteTransaction<'_> {
             Ok(observed) => observed,
             Err(error) => return self.reject(error, operation),
         };
-        let commit = CatalogCommit {
+        let mut commit = CatalogCommit {
             generation: next.clone(),
             changed: self.changed.values().cloned().collect(),
             observed,
+            store_result: None,
             result_ref,
         };
+        if let Some(template) = self.store_result.take() {
+            commit.store_result = match crate::results::bind(template, &commit) {
+                Ok(result) => Some(result),
+                Err(error) => return self.reject(error, operation),
+            };
+        }
         let unchanged = self.changed.is_empty();
         let record = CatalogRecord {
             key,

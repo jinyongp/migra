@@ -118,6 +118,9 @@ fn no_op_transition_replay_uses_journaled_snapshot_without_reading_current_pin()
     let request = request();
     let empty = CatalogSession::new(View(CatalogOperationObservation::NotRecorded {}), scope());
     let changes = CatalogChanges {
+        store_result: Some(CatalogResultTemplate::PinChanged {
+            id: wire::OpaqueId("pin".into()),
+        }),
         pins: vec![PinCommand::Transition {
             request: PinTransitionRequestBody {
                 operation_id: wire::OpaqueId("original".into()),
@@ -158,6 +161,7 @@ fn no_op_transition_replay_uses_journaled_snapshot_without_reading_current_pin()
                     revision: pin.revision.clone(),
                 }],
                 result_ref: None,
+                store_result: None,
             },
         }),
         scope(),

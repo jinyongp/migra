@@ -58,6 +58,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> CatalogPins<V, E> {
     ) -> MutationOutcome<PinRecord> {
         let changes = CatalogChanges {
             pins: vec![command],
+            store_result: Some(CatalogResultTemplate::PinChanged { id: pin_id.clone() }),
             ..Default::default()
         };
         let meaning = match self.catalog.meaning(&operation_id, &changes) {
@@ -135,31 +136,10 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> CatalogPins<V, E> {
     }
 }
 fn expected(value: core::ExpectedRevision) -> ExpectedRevision {
-    match value {
-        core::ExpectedRevision::Absent => ExpectedRevision::Absent {},
-        core::ExpectedRevision::Exact { revision } => ExpectedRevision::Exact {
-            revision: wire::Revision(revision.as_str().into()),
-        },
-    }
+    crate::bridge::expected(value)
 }
 fn evidence(values: Vec<core::ArtifactRef>) -> Vec<wire::ArtifactRef> {
-    values
-        .into_iter()
-        .map(|value| wire::ArtifactRef {
-            kind: value.kind.as_str().into(),
-            format_revision: value.format_revision.get(),
-            digest: wire::Digest(format!(
-                "sha256:{}",
-                value
-                    .digest
-                    .bytes()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            )),
-            byte_length: wire::UInt64Decimal(value.byte_length.to_string()),
-        })
-        .collect()
+    values.iter().map(crate::bridge::artifact).collect()
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> RuntimePinPort for CatalogPins<V, E> {
     fn acquire(&self, request: PinAcquireRequest) -> PortFuture<'_, MutationOutcome<PinRecord>> {

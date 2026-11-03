@@ -303,6 +303,18 @@ union!(StoreOperationResult {
     StagingAborted { disposition: StagingDisposition }, ArchiveFetched { result: ArchiveFetched }, SourceWritten { report: SourceWriteReport }, ExplicitOutputWritten { report: ExplicitOutputReport }
 });
 
+// Catalog-owned revisions and final rows are bound inside the committing
+// transaction. Callers never guess the revision of a future successful commit.
+union!(CatalogResultTemplate {
+    BlobPublished { blob: BlobRef, durability: DurableCommitEvidence },
+    ArtifactPublished { artifact: ArtifactRef, closure: StoredClosure },
+    ProjectWritten { key: ProjectRecordKey },
+    ProjectBatchWritten { keys: Vec<ProjectRecordKey> },
+    PinChanged { id: OpaqueId },
+    PruneApplied { prune_id: OpaqueId, items: Vec<PruneItemResult> },
+    Fixed { result: Box<StoreOperationResult> }
+});
+
 record!(CatalogLocation {
     root_locator: OpaqueId,
     #[cfg_attr(feature = "schema", schemars(length(min = 1), regex(pattern = r"^[^/\\\u0000:]+$"), extend("not" = {"enum":[".",".."]})))]
@@ -385,6 +397,8 @@ record!(CatalogCommit {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     observed: Vec<CatalogRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    store_result: Option<StoreOperationResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     result_ref: Option<ArtifactRef>
 });
 union!(CatalogOperationObservation { NotRecorded {}, Committed { commit: CatalogCommit, payload_digest: Digest }, Rejected { error: CatalogError, payload_digest: Digest }, Unknown { operation_id: OpaqueId } });
@@ -439,7 +453,7 @@ pub enum CatalogCommitOutcome<T> {
 
 // A declarative atomic catalog transaction, usable by conformance tools.
 // It is not a transaction executor and contains no native connection.
-record!(CatalogTransactionSpec { view: CatalogViewKind, operation_id: OpaqueId, payload_digest: Digest, #[serde(skip_serializing_if = "Option::is_none")] expected_generation: Option<Revision>, checks: Vec<CatalogReadCondition>, puts: Vec<CatalogPut>, pins: Vec<PinCommand>, resources: Vec<ResourceCommand>, tombstones: Vec<TombstoneCommand>, #[serde(skip_serializing_if = "Option::is_none")] result_ref: Option<ArtifactRef> });
+record!(CatalogTransactionSpec { view: CatalogViewKind, operation_id: OpaqueId, payload_digest: Digest, #[serde(skip_serializing_if = "Option::is_none")] expected_generation: Option<Revision>, checks: Vec<CatalogReadCondition>, puts: Vec<CatalogPut>, pins: Vec<PinCommand>, resources: Vec<ResourceCommand>, tombstones: Vec<TombstoneCommand>, #[serde(skip_serializing_if = "Option::is_none")] store_result: Option<CatalogResultTemplate>, #[serde(skip_serializing_if = "Option::is_none")] result_ref: Option<ArtifactRef> });
 
 // Closed schema root for every storage carrier family. It carries values only;
 // it does not select a backend or perform a storage operation.

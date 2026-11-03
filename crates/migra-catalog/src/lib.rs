@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod results;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod transitions;
@@ -122,6 +123,21 @@ pub trait CatalogView: Sized {
 /// }
 /// ```
 pub trait CatalogTransaction: Sized {
+    /// Store results are journaled atomically with their mutation. Providers that
+    /// cannot preserve them must explicitly reject this capability.
+    fn set_store_result(
+        &mut self,
+        _result: migra_contracts::storage::CatalogResultTemplate,
+    ) -> Result<(), CatalogError> {
+        Err(CatalogError {
+            code: CatalogErrorCode::UnsupportedProfile,
+            message: "This catalog cannot journal a typed storage result.".into(),
+            record_key: None,
+            observed_revision: None,
+            phase: CatalogPhase::TransactionOpen,
+            retry: CatalogRetry::Never,
+        })
+    }
     fn check(&mut self, condition: CatalogReadCondition) -> Result<(), CatalogError>;
     fn put(&mut self, put: CatalogPut) -> Result<(), CatalogError>;
     fn pin(&mut self, command: PinCommand) -> Result<(), CatalogError>;

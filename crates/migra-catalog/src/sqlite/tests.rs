@@ -142,12 +142,22 @@ fn unchanged_receipt_keeps_original_row_after_a_later_write() {
     };
     let mut tx = engine.begin(None, context("unchanged-original")).unwrap();
     tx.put(unchanged).unwrap();
+    let CatalogKey::Project { key: result_key } = key("record") else {
+        unreachable!()
+    };
+    tx.set_store_result(
+        migra_contracts::storage::CatalogResultTemplate::ProjectWritten { key: result_key },
+    )
+    .unwrap();
     let receipt = match tx.commit(operation("unchanged-original"), digest("unchanged"), None) {
         CatalogCommitOutcome::Unchanged { value, .. } => value,
         other => panic!("expected unchanged: {other:?}"),
     };
     assert!(receipt.changed.is_empty());
     assert_eq!(receipt.observed, vec![original.clone()]);
+    assert!(matches!(&receipt.store_result,
+        Some(migra_contracts::storage::StoreOperationResult::ProjectWritten { record })
+            if record.revision == original.revision));
     let mut replacement = put("record");
     replacement.expected = ExpectedRevision::Exact {
         revision: original.revision,

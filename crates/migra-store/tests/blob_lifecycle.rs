@@ -1,0 +1,442 @@
+//! Actual native/catalog/blob integration. Compile during implementation; run
+//! only in the final group. Diagnostic spies do not attest public diagnostics.
+#![cfg(target_os = "linux")]
+use migra_app::{
+    foundation::*,
+    storage::{
+        BlobReadRequest, BlobUpload, ReadRange, StoreOperationObservation, UploadBegin, UploadChunk,
+    },
+};
+use migra_catalog::{
+    sqlite::{ENGINE_SOURCE_ID, ENGINE_VERSION, SqliteView, native::SqliteCatalog},
+    *,
+};
+use migra_contracts::{self as wire, codec, storage::*};
+use migra_core::{self as core, ScalarSemantics, StandardScalars};
+use migra_platform::{
+    unix::{self, Directory, catalog::ManagedDirectory},
+    *,
+};
+use migra_store::{
+    blobs::LocalBlobs, catalog::CatalogSession, coordinator::StoreCoordinator, diagnostics::*,
+    objects::ObjectBytes,
+};
+use std::{
+    future::Future,
+    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
+
+struct Diagnostics;
+impl StoreDiagnostics for Diagnostics {
+    fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
+        let code = match request.source {
+            StoreFailureSource::Catalog(error) => match error.code {
+                CatalogErrorCode::Conflict => core::ErrorCode::Conflict,
+                CatalogErrorCode::Missing => core::ErrorCode::NotFound,
+                _ => core::ErrorCode::Unavailable,
+            },
+            StoreFailureSource::Validation(_) => core::ErrorCode::IntegrityFailed,
+            StoreFailureSource::Native(_) => core::ErrorCode::Unavailable,
+        };
+        PortError {
+            code,
+            diagnostics: vec![],
+            retry: core::Retry::Never,
+            phase: request.phase,
+        }
+    }
+}
+fn ready<T>(mut future: PortFuture<'_, T>) -> T {
+    match Future::poll(future.as_mut(), &mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("native fixture unexpectedly suspended"),
+    }
+}
+fn operation(value: &str) -> core::OperationId {
+    StandardScalars.identity(value.into()).unwrap()
+}
+fn call() -> CallContext {
+    CallContext {
+        correlation_id: StandardScalars
+            .identity("fixture-invocation".into())
+            .unwrap(),
+        deadline: None,
+        budget: core::Budget {
+            limits: [
+                ("catalog.records", 1000),
+                ("catalog.bytes", 16 * 1024 * 1024),
+                ("catalog.operations", 1000),
+                ("store.read_bytes", 16 * 1024 * 1024),
+                ("store.write_bytes", 16 * 1024 * 1024),
+                ("store.entries", 128),
+                ("store.chunks", 32),
+            ]
+            .into_iter()
+            .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))
+            .collect(),
+        },
+    }
+}
+fn catalog_context(value: &str) -> CatalogContext {
+    CatalogContext {
+        operation_id: operation(value),
+        deadline: None,
+        budget: CatalogBudget {
+            limits: [
+                ("catalog.records".into(), 1000),
+                ("catalog.bytes".into(), 16 * 1024 * 1024),
+                ("catalog.operations".into(), 1000),
+            ]
+            .into(),
+        },
+    }
+}
+fn native_context() -> PlatformContext {
+    PlatformContext {
+        operation_id: NativeOperationId(b"fixture".to_vec()),
+        deadline_monotonic_ns: None,
+        max_read_bytes: 16 * 1024 * 1024,
+        max_write_bytes: 16 * 1024 * 1024,
+        max_entries: 128,
+        max_processes: 0,
+    }
+}
+fn directory(path: &Path) -> ManagedDirectory {
+    std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    let root = Directory::open(RootOpen {
+        path: NativePath::Unix {
+            bytes: path.as_os_str().as_bytes().to_vec(),
+        },
+        mode: RootMode::ExistingReadWrite,
+        ctx: native_context(),
+    })
+    .unwrap_or_else(|_| panic!("open fixture root"));
+    ManagedDirectory::admit(root, &native_context())
+        .unwrap_or_else(|_| panic!("supported private local filesystem required"))
+}
+struct Fixture {
+    blobs: LocalBlobs<SqliteView, Diagnostics>,
+    session: Arc<CatalogSession<SqliteView>>,
+    path: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "migra-blob-flow-{}-{}",
+            std::process::id(),
+            unix::monotonic_ns()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        let root = directory(&path.join("catalog"));
+        let objects = directory(&path.join("objects"));
+        let schema = wire::SchemaRef {
+            id: "fixture.catalog".into(),
+            revision: 1,
+            digest: codec::sha256(b"schema"),
+        };
+        let profile = CatalogProfile {
+            id: wire::OpaqueId("fixture.sqlite".into()),
+            format_revision: 1,
+            reader_schema: schema.clone(),
+            writer_schema: Some(schema),
+            engine_version: ENGINE_VERSION.into(),
+            engine_source_id: ENGINE_SOURCE_ID.into(),
+            build_provenance: wire::ArtifactRef {
+                kind: "fixture.build".into(),
+                format_revision: 1,
+                digest: codec::sha256(b"build"),
+                byte_length: wire::UInt64Decimal("5".into()),
+            },
+            fs_profile: wire::OpaqueId(root.profile_id().into()),
+        };
+        let catalog = SqliteCatalog::new([(wire::OpaqueId("root".into()), root)]).unwrap();
+        let scope = CatalogViewKind::Project {
+            project_id: wire::OpaqueId("fixture-project".into()),
+        };
+        let view = match catalog.create_new(CatalogCreateRequest {
+            open: CatalogOpenRequest {
+                location: CatalogLocation {
+                    root_locator: wire::OpaqueId("root".into()),
+                    relative_name: "state.sqlite".into(),
+                },
+                view: scope.clone(),
+                profile,
+                ctx: catalog_context("create"),
+            },
+            operation_id: operation("create"),
+            expected: Absent,
+        }) {
+            CatalogCommitOutcome::Committed { value, .. } => value,
+            _ => panic!("native catalog creation must commit"),
+        };
+        let session = Arc::new(CatalogSession::new(view, scope));
+        let diagnostics = Arc::new(Diagnostics);
+        let authority = core::ArtifactRef {
+            kind: StandardScalars.name("fixture.authority".into()).unwrap(),
+            format_revision: StandardScalars.positive_int(1).unwrap(),
+            digest: StandardScalars
+                .digest(
+                    StandardScalars.name("fixture".into()).unwrap(),
+                    core::DigestAlgorithm::Sha256,
+                    [0; 32],
+                )
+                .unwrap(),
+            byte_length: 0,
+        };
+        let coordinator = Arc::new(StoreCoordinator::new(
+            session.clone(),
+            diagnostics.clone(),
+            authority,
+        ));
+        let blobs = LocalBlobs::new(
+            coordinator,
+            Arc::new(ObjectBytes::new(objects, diagnostics)),
+        );
+        Self {
+            blobs,
+            session,
+            path,
+        }
+    }
+    fn begin(&self, id: &str, bytes: &[u8]) -> Box<dyn BlobUpload> {
+        ready(self.blobs.begin_blob(UploadBegin {
+            operation_id: operation(id),
+            expected: blob(bytes),
+            ctx: call(),
+        }))
+        .unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+fn blob(bytes: &[u8]) -> core::BlobRef {
+    let digest = codec::sha256(bytes);
+    let mut raw = [0; 32];
+    for (index, pair) in digest.0.as_bytes()[7..].chunks_exact(2).enumerate() {
+        raw[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    core::BlobRef {
+        digest: StandardScalars
+            .digest(
+                StandardScalars
+                    .name("migra/blob/1/raw-sha256".into())
+                    .unwrap(),
+                core::DigestAlgorithm::Sha256,
+                raw,
+            )
+            .unwrap(),
+        byte_length: bytes.len() as u64,
+    }
+}
+fn finish(upload: Box<dyn BlobUpload>) -> (BlobPublish, core::Revision) {
+    match ready(upload.finish()) {
+        MutationOutcome::Committed { value, revision }
+        | MutationOutcome::Unchanged { value, revision } => (value, revision),
+        other => panic!("upload did not commit: {other:?}"),
+    }
+}
+
+#[test]
+fn upload_read_and_original_receipt_replay_are_one_usable_flow() {
+    let fixture = Fixture::new();
+    let bytes = b"immutable-migration-bytes";
+    let mut upload = fixture.begin("original", bytes);
+    for _ in 0..2 {
+        assert_eq!(
+            ready(upload.append(UploadChunk {
+                offset: 0,
+                bytes: bytes.to_vec()
+            }))
+            .unwrap()
+            .accepted_length,
+            bytes.len() as u64
+        );
+    }
+    let (publication, revision) = finish(upload);
+    assert_eq!(publication.publication_revision.0, revision.as_str());
+    assert!(matches!(
+        publication.durability,
+        DurableCommitEvidence::Confirmed { .. }
+    ));
+    let mut reader = ready(fixture.blobs.open_blob(BlobReadRequest {
+        blob: blob(bytes),
+        ctx: call(),
+    }))
+    .unwrap();
+    assert_eq!(
+        ready(reader.read(ReadRange {
+            offset: 0,
+            max_bytes: 1024
+        }))
+        .unwrap()
+        .bytes,
+        bytes
+    );
+    ready(reader.close()).unwrap();
+    match ready(
+        fixture
+            .blobs
+            .resolve_operation(operation("original"), call()),
+    )
+    .unwrap()
+    {
+        StoreOperationObservation::Committed {
+            result:
+                StoreOperationResult::BlobPublished {
+                    publication: original,
+                },
+            revision: original_revision,
+        } => {
+            assert_eq!(original, publication);
+            assert_eq!(original_revision.as_str(), revision.as_str());
+        }
+        _ => panic!("lost original receipt"),
+    }
+    let mut replay = fixture.begin("original", bytes);
+    assert_eq!(
+        ready(replay.append(UploadChunk {
+            offset: 0,
+            bytes: bytes.to_vec()
+        }))
+        .err()
+        .expect("a completed upload rejects additional bytes")
+        .code,
+        core::ErrorCode::Conflict
+    );
+    let (original, original_revision) = finish(replay);
+    assert_eq!(original, publication);
+    assert_eq!(original_revision, revision);
+    assert_eq!(
+        ready(fixture.blobs.begin_blob(UploadBegin {
+            operation_id: operation("original"),
+            expected: blob(b"different"),
+            ctx: call()
+        }))
+        .err()
+        .unwrap()
+        .code,
+        core::ErrorCode::Conflict
+    );
+}
+
+#[test]
+fn another_operation_reuses_available_bytes_under_its_own_pin_and_receipt() {
+    let fixture = Fixture::new();
+    let bytes = b"same bytes";
+    let publish = |id: &str| {
+        let mut upload = fixture.begin(id, bytes);
+        ready(upload.append(UploadChunk {
+            offset: 0,
+            bytes: bytes.to_vec(),
+        }))
+        .unwrap();
+        finish(upload)
+    };
+    let (first, first_revision) = publish("first");
+    let (second, second_revision) = publish("second");
+    assert_eq!(first.blob, second.blob);
+    assert_ne!(first_revision, second_revision);
+    assert_ne!(first.publication_revision, second.publication_revision);
+}
+
+#[test]
+fn dropped_partial_upload_is_unknown_and_original_can_finish() {
+    let fixture = Fixture::new();
+    let bytes = b"complete";
+    let mut upload = fixture.begin("interrupted", bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: b"com".to_vec(),
+    }))
+    .unwrap();
+    drop(upload);
+    assert!(matches!(
+        ready(
+            fixture
+                .blobs
+                .resolve_operation(operation("interrupted"), call())
+        )
+        .unwrap(),
+        StoreOperationObservation::Unknown { .. }
+    ));
+    let mut retry = fixture.begin("interrupted", bytes);
+    ready(retry.append(UploadChunk {
+        offset: 0,
+        bytes: bytes.to_vec(),
+    }))
+    .unwrap();
+    finish(retry);
+}
+
+#[test]
+fn abort_records_retention_and_keeps_original_resource_and_pin() {
+    let fixture = Fixture::new();
+    let bytes = b"unfinished";
+    let upload = fixture.begin("abort-original", bytes);
+    assert!(matches!(
+        ready(upload.abort()),
+        MutationOutcome::Committed {
+            value: StagingDisposition::Retained { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        ready(
+            fixture
+                .blobs
+                .resolve_operation(operation("abort-original"), call())
+        )
+        .unwrap(),
+        StoreOperationObservation::Committed {
+            result: StoreOperationResult::StagingAborted {
+                disposition: StagingDisposition::Retained { .. }
+            },
+            ..
+        }
+    ));
+    let rows = fixture
+        .session
+        .scan(CatalogScanRequest {
+            namespace: CatalogNamespace::Resource,
+            limit: 32,
+            cursor: None,
+            ctx: catalog_context("inspect"),
+        })
+        .unwrap();
+    assert!(rows.records.iter().any(|record| matches!(
+        &record.body,
+        CatalogBody::Resource {
+            value: ResourceRecord {
+                state: ResourceState::Reserved { .. },
+                ..
+            }
+        }
+    )));
+    let pins = fixture
+        .session
+        .scan(CatalogScanRequest {
+            namespace: CatalogNamespace::Pin,
+            limit: 32,
+            cursor: None,
+            ctx: catalog_context("inspect"),
+        })
+        .unwrap();
+    assert!(pins.records.iter().any(|record| matches!(
+        &record.body,
+        CatalogBody::Pin {
+            value: PinRecord {
+                state: PinState::Pending { .. },
+                ..
+            }
+        }
+    )));
+}
