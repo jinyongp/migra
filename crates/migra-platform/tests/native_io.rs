@@ -14,6 +14,109 @@ struct Fixture(PathBuf);
 
 #[cfg(target_os = "linux")]
 #[test]
+fn owned_output_stage_recovers_and_resync_requires_the_original_file_identity() {
+    use migra_platform::unix::source::SourceDirectory;
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let root = SourceDirectory::admit(fixture.root(), &context(65536))
+        .unwrap_or_else(|_| panic!("source root"));
+    let mut stage = root
+        .stage_owned_file(context(65536))
+        .unwrap_or_else(|_| panic!("owned stage"));
+    stage
+        .append(0, b"immutable export")
+        .unwrap_or_else(|_| panic!("write stage"));
+    let identity = stage
+        .object_identity()
+        .unwrap_or_else(|_| panic!("native identity"));
+    drop(stage);
+    let stage = root
+        .recover_owned_file(context(65536))
+        .unwrap_or_else(|_| panic!("recover original stage"));
+    assert_eq!(stage.byte_length(), 16);
+    assert_eq!(
+        stage
+            .object_identity()
+            .unwrap_or_else(|_| panic!("recovered identity")),
+        identity
+    );
+    let digest: [u8; 32] = Sha256::digest(b"immutable export").into();
+    let published = match root.publish_absent(
+        stage,
+        relative(b"export.json"),
+        b"output-root",
+        digest,
+        context(65536),
+    ) {
+        FsMutation::Applied {
+            value,
+            durability: NativeDurability::Confirmed { .. },
+        } => value,
+        _ => panic!("verified absent publication"),
+    };
+    assert_eq!(published.observation.object_identity, identity);
+    let resumed = root
+        .resync_published(
+            relative(b"export.json"),
+            b"output-root",
+            identity,
+            digest,
+            16,
+            context(65536),
+        )
+        .unwrap_or_else(|_| panic!("resync original file"));
+    assert_eq!(resumed.revision, published.observation.revision);
+    fs::remove_file(fixture.0.join("export.json")).unwrap();
+    fs::write(fixture.0.join("export.json"), b"immutable export").unwrap();
+    assert!(matches!(
+        root.resync_published(
+            relative(b"export.json"),
+            b"output-root",
+            identity,
+            digest,
+            16,
+            context(65536)
+        ),
+        Err(PlatformError {
+            code: PlatformErrorCode::IdentityChanged,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn file_stage_sync_rejects_content_changed_after_hashing() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let mut stage = root
+        .stage_file(context(100))
+        .unwrap_or_else(|_| panic!("file stage"));
+    stage
+        .append(0, b"original")
+        .unwrap_or_else(|_| panic!("write"));
+    stage.digest().unwrap_or_else(|_| panic!("hash"));
+    let staging = fs::read_dir(&fixture.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .as_bytes()
+                .starts_with(b".migra-stage-")
+        })
+        .unwrap();
+    fs::write(staging, b"modified").unwrap();
+    assert!(matches!(
+        stage.sync(),
+        Err(PlatformError {
+            code: PlatformErrorCode::IdentityChanged,
+            ..
+        })
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn managed_root_permission_changes_are_rejected_after_admission() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();

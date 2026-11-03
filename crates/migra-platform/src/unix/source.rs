@@ -20,6 +20,34 @@ pub struct SourceObservation {
     pub object_identity: Sha256Bytes,
     pub byte_length: u64,
 }
+pub struct SourcePublication {
+    pub observation: SourceObservation,
+}
+
+pub(super) fn identity_digest(
+    identity: Identity,
+    ctx: &PlatformContext,
+) -> Result<Sha256Bytes, PlatformError> {
+    let NativeObjectKey::Posix {
+        device,
+        inode,
+        birthtime_ns: Some(birth),
+    } = identity.key
+    else {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::Unsupported,
+            PlatformPhase::Opened,
+            false,
+        ));
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"migra/source-file-identity/1/linux\0");
+    hash.update(device.to_le_bytes());
+    hash.update(inode.to_le_bytes());
+    hash.update(birth.to_le_bytes());
+    Ok(hash.finalize().into())
+}
 fn field(hash: &mut Sha256, value: &[u8]) {
     hash.update((value.len() as u64).to_le_bytes());
     hash.update(value);
@@ -67,6 +95,196 @@ impl SourceDirectory {
     }
     pub fn profile_id(&self) -> &str {
         self.profile
+    }
+    pub fn root_identity(&self) -> Sha256Bytes {
+        self.identity
+    }
+    pub fn stage_owned_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
+        catalog::source_root_current(&self.root, &ctx)?;
+        if root_identity(&self.root, &ctx)?.0 != self.identity {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.root.stage_owned_file(ctx)
+    }
+    pub fn recover_owned_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
+        catalog::source_root_current(&self.root, &ctx)?;
+        if root_identity(&self.root, &ctx)?.0 != self.identity {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.root.recover_owned_file(ctx)
+    }
+    pub fn resync_published(
+        &self,
+        relative: RelativePath,
+        root_scope: &[u8],
+        expected_identity: Sha256Bytes,
+        expected_digest: Sha256Bytes,
+        expected_length: u64,
+        ctx: PlatformContext,
+    ) -> Result<SourceObservation, PlatformError> {
+        let (parent, _) = parent_at(&self.root.fd, &relative, &ctx)?;
+        let file = self.read(
+            relative,
+            expected_length.max(1),
+            PlatformContext {
+                operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+                deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+                max_read_bytes: ctx.max_read_bytes,
+                max_write_bytes: 0,
+                max_entries: ctx.max_entries,
+                max_processes: 0,
+            },
+        )?;
+        let digest = file.digest()?;
+        let observed = file.observe(root_scope, digest)?;
+        if digest != expected_digest
+            || observed.object_identity != expected_identity
+            || observed.byte_length != expected_length
+        {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        file.file.sync_snapshot()?;
+        fs::fsync(&parent)
+            .and_then(|_| fs::fsync(&self.root.fd))
+            .map_err(|e| native_error(&ctx, e, PlatformPhase::Synced, true))?;
+        file.current()?;
+        Ok(observed)
+    }
+    pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
+        catalog::source_root_current(&self.root, &ctx)?;
+        if root_identity(&self.root, &ctx)?.0 != self.identity {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        self.root.stage_file(ctx)
+    }
+    pub fn publish_absent(
+        &self,
+        mut stage: StagedFile,
+        relative: RelativePath,
+        root_scope: &[u8],
+        expected_sha256: Sha256Bytes,
+        ctx: PlatformContext,
+    ) -> FsMutation<SourcePublication> {
+        let prepare = (|| {
+            if root_scope.is_empty() {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::InvalidPath,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                ));
+            }
+            catalog::source_root_current(&self.root, &ctx)?;
+            if root_identity(&self.root, &ctx)?.0 != self.identity
+                || catalog::local_profile(&self.root, &ctx)? != self.profile
+            {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            if stage.digest()? != expected_sha256 {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::Corrupt,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            stage.sync()?;
+            Ok(())
+        })();
+        if let Err(error) = prepare {
+            return FsMutation::Rejected { error };
+        }
+        let remaining = stage.remaining_read_bytes().min(ctx.max_read_bytes);
+        if remaining < stage.length {
+            return FsMutation::Rejected {
+                error: error(
+                    &ctx,
+                    PlatformErrorCode::BudgetExceeded,
+                    PlatformPhase::Staged,
+                    false,
+                ),
+            };
+        }
+        match stage.publish(&self.root, relative) {
+            FsMutation::Applied { value, .. } => {
+                let verify = (|| {
+                    let expected_identity = identity_digest(value.identity, &ctx)?;
+                    let file = self.read(
+                        value.relative,
+                        remaining,
+                        PlatformContext {
+                            operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+                            deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+                            max_read_bytes: remaining,
+                            max_write_bytes: 0,
+                            max_entries: ctx.max_entries,
+                            max_processes: 0,
+                        },
+                    )?;
+                    let digest = file.digest()?;
+                    let observation = file.observe(root_scope, digest)?;
+                    if digest != expected_sha256 || observation.object_identity != expected_identity
+                    {
+                        return Err(error(
+                            &ctx,
+                            PlatformErrorCode::IdentityChanged,
+                            PlatformPhase::NameChanged,
+                            true,
+                        ));
+                    }
+                    Ok(observation)
+                })();
+                match verify {
+                    Ok(observation) => FsMutation::Applied {
+                        value: SourcePublication { observation },
+                        durability: NativeDurability::Confirmed {
+                            profile_id: self.profile.as_bytes().to_vec(),
+                        },
+                    },
+                    Err(_) => FsMutation::Unknown {
+                        operation_id: ctx.operation_id,
+                        phase: PlatformPhase::NameChanged,
+                    },
+                }
+            }
+            FsMutation::Rejected { error } => FsMutation::Rejected { error },
+            FsMutation::Unknown {
+                operation_id,
+                phase,
+            } => FsMutation::Unknown {
+                operation_id,
+                phase,
+            },
+            FsMutation::Unchanged { .. } => FsMutation::Unknown {
+                operation_id: ctx.operation_id,
+                phase: PlatformPhase::NameChanged,
+            },
+        }
     }
     pub fn read(
         &self,

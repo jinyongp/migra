@@ -70,6 +70,8 @@ pub struct StagedFile {
     ctx: PlatformContext,
     length: u64,
     synced: Option<Change>,
+    verified: Option<Change>,
+    read: u64,
 }
 
 fn error(
@@ -395,6 +397,19 @@ impl Directory {
     /// The staging name is exclusive and retained after failures/drop for the
     /// original operation's reconciliation. Dropping is never an abort proof.
     pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
+        self.stage_file_kind(ctx, false)
+    }
+    pub(super) fn stage_owned_file(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedFile, PlatformError> {
+        self.stage_file_kind(ctx, true)
+    }
+    fn stage_file_kind(
+        &self,
+        ctx: PlatformContext,
+        owned: bool,
+    ) -> Result<StagedFile, PlatformError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         live(&ctx, PlatformPhase::BeforeOpen)?;
         if !self.writable {
@@ -415,15 +430,21 @@ impl Directory {
         }
         let digest = Sha256::digest(&ctx.operation_id.0);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        let name: OsString = format!(
-            ".migra-stage-{hex}-{:x}",
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        )
-        .into();
+        let name: OsString = if owned {
+            format!(".migra-owned-file-{hex}").into()
+        } else {
+            format!(
+                ".migra-stage-{hex}-{:x}-{:x}-{:x}",
+                std::process::id(),
+                monotonic_ns(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )
+            .into()
+        };
         let fd = fs::openat(
             &self.fd,
             &name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )
         .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
@@ -436,6 +457,66 @@ impl Directory {
             ctx,
             length: 0,
             synced: None,
+            verified: None,
+            read: 0,
+        })
+    }
+
+    pub(super) fn recover_owned_file(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedFile, PlatformError> {
+        live(&ctx, PlatformPhase::BeforeOpen)?;
+        if !self.writable {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let hex: String = Sha256::digest(&ctx.operation_id.0)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let name: OsString = format!(".migra-owned-file-{hex}").into();
+        let file: File = fs::openat(
+            &self.fd,
+            &name,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?
+        .into();
+        let stat = file
+            .metadata()
+            .map_err(|e| io_error(&ctx, e, PlatformPhase::Opened, false))?;
+        let root =
+            fs::fstat(&self.fd).map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+        if !stat.is_file()
+            || stat.nlink() != 1
+            || stat.uid() != rustix::process::geteuid().as_raw()
+            || stat.mode() & 0o777 != 0o600
+            || stat.dev() != root.st_dev
+            || stat.len() > ctx.max_write_bytes
+        {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(StagedFile {
+            parent: rustix::io::dup(&self.fd)
+                .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?,
+            name,
+            file,
+            ctx,
+            length: stat.len(),
+            synced: None,
+            verified: None,
+            read: 0,
         })
     }
 }
@@ -676,6 +757,49 @@ impl OpenFile {
 }
 
 impl StagedFile {
+    pub fn byte_length(&self) -> u64 {
+        self.length
+    }
+    pub fn remaining_read_bytes(&self) -> u64 {
+        self.ctx.max_read_bytes.saturating_sub(self.read)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn object_identity(&self) -> Result<Sha256Bytes, PlatformError> {
+        source::identity_digest(observation(&self.file, &self.ctx)?.identity, &self.ctx)
+    }
+    pub fn digest(&mut self) -> Result<Sha256Bytes, PlatformError> {
+        let before = observation(&self.file, &self.ctx)?;
+        let file = rustix::io::dup(&self.file)
+            .map_err(|e| native_error(&self.ctx, e, PlatformPhase::Staged, false))?;
+        let snapshot = OpenFile {
+            file: file.into(),
+            initial: observation(&self.file, &self.ctx)?.change,
+            ctx: PlatformContext {
+                operation_id: NativeOperationId(self.ctx.operation_id.0.clone()),
+                deadline_monotonic_ns: self.ctx.deadline_monotonic_ns,
+                max_read_bytes: self.ctx.max_read_bytes.saturating_sub(self.read),
+                max_write_bytes: 0,
+                max_entries: self.ctx.max_entries,
+                max_processes: 0,
+            },
+            limit: self.length,
+            consumed: Cell::new(0),
+        };
+        let digest = snapshot.digest();
+        self.read = self.read.saturating_add(snapshot.consumed.get());
+        let after = observation(&self.file, &self.ctx)?;
+        if before.change != after.change || before.byte_length != self.length {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        let digest = digest?;
+        self.verified = Some(after.change);
+        Ok(digest)
+    }
     pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<u64, PlatformError> {
         live(&self.ctx, PlatformPhase::Staged)?;
         if offset != self.length {
@@ -698,6 +822,7 @@ impl StagedFile {
                 )
             })?;
         self.synced = None;
+        self.verified = None;
         let mut written = 0;
         while written < bytes.len() {
             live(&self.ctx, PlatformPhase::Staged).map_err(|mut e| {
@@ -726,11 +851,33 @@ impl StagedFile {
 
     pub fn sync(&mut self) -> Result<(), PlatformError> {
         live(&self.ctx, PlatformPhase::Staged)?;
+        let before = observation(&self.file, &self.ctx)?;
+        if self
+            .verified
+            .as_ref()
+            .is_some_and(|change| change != &before.change)
+        {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
         self.file
             .sync_all()
             .and_then(|_| fs::fsync(&self.parent).map_err(Into::into))
             .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, true))?;
-        self.synced = Some(observation(&self.file, &self.ctx)?.change);
+        let after = observation(&self.file, &self.ctx)?;
+        if before.change != after.change {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                true,
+            ));
+        }
+        self.synced = Some(after.change);
         Ok(())
     }
 
@@ -822,7 +969,15 @@ impl StagedFile {
         }
         // These primitives cannot certify a filesystem's power-loss profile.
         // The conformance-tested profile is supplied only by the provider probe.
-        let _sync_result = fs::fsync(&parent).and_then(|_| fs::fsync(&self.parent));
+        if fs::fsync(&parent)
+            .and_then(|_| fs::fsync(&self.parent))
+            .is_err()
+        {
+            return FsMutation::Unknown {
+                operation_id: NativeOperationId(self.ctx.operation_id.0),
+                phase: PlatformPhase::NameChanged,
+            };
+        }
         FsMutation::Applied {
             value: PublishedEntry {
                 relative,
