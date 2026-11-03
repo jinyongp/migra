@@ -68,6 +68,12 @@ exec = ["cargo", "check", "-p", "migra-authoring", "--lib", "--locked"]
 [commands."test:authoring-reader"]
 exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "toml::tests", "--locked"]
 
+[commands."test:authoring-format"]
+exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "format::tests", "--locked"]
+
+[commands."check:authoring-fixtures"]
+exec = ["cargo", "check", "-p", "migra-authoring", "--tests", "--locked"]
+
 [commands."check:store-fixtures"]
 exec = ["cargo", "check", "-p", "migra-store", "--test", "object_io", "--locked"]
 

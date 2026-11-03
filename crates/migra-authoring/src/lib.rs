@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod format;
 pub mod toml;
 
 use migra_app::authoring::{FormatReport, FormatRequest, UpgradeReport, UpgradeRequest};
