@@ -31,6 +31,14 @@ impl From<argv::ArgumentFailure> for ParseFailure {
         value.cause.into()
     }
 }
+impl From<CodecError> for ParseFailure {
+    fn from(value: CodecError) -> Self {
+        Self {
+            cause: value.code.into(),
+            diagnostics: value.diagnostics,
+        }
+    }
+}
 fn invalid(code: CodecErrorCode) -> ParseFailure {
     CodecFailure::from(code).into()
 }
