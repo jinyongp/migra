@@ -409,6 +409,9 @@
           "$ref": "#/$defs/CompilationProjection"
         },
         {
+          "$ref": "#/$defs/MetadataCandidateInput"
+        },
+        {
           "$ref": "#/$defs/PublicValue",
           "description": "Explicitly selected JSON data, with no inferred reference positions.\nThe bound operation/type schema performs semantic validation separately."
         },
@@ -10860,6 +10863,51 @@
       ],
       "type": "object"
     },
+    "MetadataCandidateInput": {
+      "additionalProperties": false,
+      "properties": {
+        "builtin_recipe": {
+          "$ref": "#/$defs/PinnedComponent"
+        },
+        "expected_revisions": {
+          "items": {
+            "$ref": "#/$defs/ResourceRevision"
+          },
+          "type": "array"
+        },
+        "fixed_records": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "intent": {
+          "$ref": "#/$defs/PlanIntent"
+        },
+        "profiles": {
+          "items": {
+            "$ref": "#/$defs/FixedRuntimeProfileRef"
+          },
+          "type": "array"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "selection": {
+          "$ref": "#/$defs/PlanSelection"
+        }
+      },
+      "required": [
+        "project_id",
+        "intent",
+        "selection",
+        "expected_revisions",
+        "builtin_recipe",
+        "profiles",
+        "fixed_records"
+      ],
+      "type": "object"
+    },
     "MissingFact": {
       "additionalProperties": false,
       "properties": {
@@ -14581,6 +14629,22 @@
         "binding_ref",
         "binding_revision",
         "profile"
+      ],
+      "type": "object"
+    },
+    "ResourceRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "resource",
+        "revision"
       ],
       "type": "object"
     },

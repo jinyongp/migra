@@ -2936,6 +2936,16 @@
       "source": "cli"
     },
     {
+      "definition": "MetadataCandidateInput",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:e8f8c8482708569fc0201f8bf0a733371dcd7466d0dd20ea11a7aed490063e26",
+        "id": "migra.metadata_input",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "SourceClosureProjection",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

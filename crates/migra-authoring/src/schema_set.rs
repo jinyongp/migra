@@ -157,6 +157,21 @@ impl PreparedSchemas {
     pub(crate) fn closure(&self) -> &c::SchemaClosure {
         &self.closure
     }
+    pub(crate) fn check_type(&self, expected: &c::TypeRef) -> Result<(), SchemaFailure> {
+        if !self.closure.roots.contains(&expected.schema) {
+            return Err(schema::fail(Failure::SchemaClosureEscape));
+        }
+        let value = self
+            .documents
+            .iter()
+            .find(|(reference, _)| reference.digest == expected.schema.digest)
+            .and_then(|(_, value)| value.pointer(expected.pointer.as_str()))
+            .ok_or_else(|| schema::fail(Failure::SchemaClosureEscape))?;
+        if !jsonschema::draft202012::meta::is_valid(value) {
+            return Err(schema::fail(Failure::TypeMismatch));
+        }
+        Ok(())
+    }
     pub(crate) fn validate_value(
         &self,
         expected: &c::TypeRef,
@@ -240,6 +255,14 @@ impl PreparedSchemas {
                 })
                 .should_validate_formats(true)
                 .should_ignore_unknown_formats(false)
+                // Schemars emits these known Rust width annotations. JSON
+                // Schema formats apply to strings; numeric ranges remain the
+                // explicit schema bounds and typed DTO decoding constraints.
+                .with_format("uint8", |value: &str| value.parse::<u8>().is_ok())
+                .with_format("uint16", |value: &str| value.parse::<u16>().is_ok())
+                .with_format("uint32", |value: &str| value.parse::<u32>().is_ok())
+                .with_format("uint64", |value: &str| value.parse::<u64>().is_ok())
+                .with_format("int64", |value: &str| value.parse::<i64>().is_ok())
                 .with_pattern_options(
                     jsonschema::PatternOptions::fancy_regex()
                         .backtrack_limit(regex_limit as usize)

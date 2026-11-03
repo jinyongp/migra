@@ -20,6 +20,16 @@ pub fn component(
 pub fn schema_ref(value: &c::SchemaRef) -> Result<crate::SchemaRef, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn reader_profile(
+    value: &c::ReaderProfile,
+) -> Result<crate::domain::ReaderProfile, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn schema_closure(
+    value: &c::SchemaClosure,
+) -> Result<crate::domain::SchemaClosure, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn artifact_ref(value: &c::ArtifactRef) -> Result<crate::ArtifactRef, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
@@ -420,6 +430,7 @@ records! {
     SourceSnapshot { files,entry,source_digest,source_revision }
     PinnedComponent { id,version,manifest,assets }
     ProjectConfigProfile { schema,normalizer,defaults }
+    ReaderProfile { project_config,documents }
     DocumentProfile { kind,dsl_version,schema,normalizer,defaults }
     SchemaClosure { roots,documents,supported_vocabularies }
     OperationRegistration { r#type,version,schema,payload_schema,profiles,required_capabilities }

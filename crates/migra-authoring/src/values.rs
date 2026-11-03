@@ -71,6 +71,24 @@ impl<D: Fn(SchemaFailure) -> c::DomainViolation> TypedValues<D> {
     pub fn closure(&self) -> &c::SchemaClosure {
         self.schemas.closure()
     }
+    pub fn validate_type(&self, expected: &c::TypeRef) -> Result<(), c::DomainViolation> {
+        self.schemas
+            .check_type(expected)
+            .map_err(|failure| self.error_for(expected, failure))
+    }
+    pub(crate) fn validate_json(
+        &self,
+        expected: &c::TypeRef,
+        value: &serde_json::Value,
+    ) -> Result<(), c::DomainViolation> {
+        self.schemas
+            .validate_value(
+                expected,
+                value,
+                schema::limit(&self.budget, "schema.regex_backtracks"),
+            )
+            .map_err(|failure| self.error_for(expected, failure))
+    }
 }
 impl<D: Fn(SchemaFailure) -> c::DomainViolation> c::ValueSchemaValidator for TypedValues<D> {
     fn validate_value(

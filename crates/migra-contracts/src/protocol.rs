@@ -103,6 +103,7 @@ artifacts! {
     SourceClosure,"migra.source_closure",crate::domain::SourceClosureProjection;
     CompiledSource,"migra.source",crate::domain::SourceSnapshot;
     Compilation,"migra.compilation",crate::domain::CompilationProjection;
+    MetadataInput,"migra.metadata_input",crate::domain::MetadataCandidateInput;
     Schema,"migra.schema",JsonSchemaValue;
     ValidationReport,"migra.validation_report",SchemaValidationReport;
     Data,"migra.data",crate::domain::PublicValue;

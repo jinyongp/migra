@@ -11,6 +11,7 @@ migra-core = { path = "../migra-core" }
 migra-app = { path = "../migra-app" }
 migra-contracts = { path = "../migra-contracts" }
 serde_json.workspace = true
+serde.workspace = true
 taplo.workspace = true
 jsonschema.workspace = true
 

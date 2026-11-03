@@ -457,6 +457,7 @@ pub enum ArtifactDocument {
     SourceClosure(Box<crate::domain::SourceClosureProjection>),
     CompiledSource(Box<crate::domain::SourceSnapshot>),
     Compilation(Box<crate::domain::CompilationProjection>),
+    MetadataInput(Box<crate::domain::MetadataCandidateInput>),
     /// Explicitly selected JSON data, with no inferred reference positions.
     /// The bound operation/type schema performs semantic validation separately.
     Data(Box<crate::domain::PublicValue>),

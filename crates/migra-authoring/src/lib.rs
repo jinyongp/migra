@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod backend;
 pub mod format;
 pub mod frontend;
 pub mod lowering;

@@ -170,7 +170,10 @@ impl<D> BuiltinSchemaValidator<D> {
             bytes: self.manifest.clone(),
         }
     }
-    fn check(
+    pub(crate) fn descriptor(&self) -> &c::PinnedComponent {
+        &self.component
+    }
+    pub(crate) fn check(
         &self,
         request: SchemaValidationRequest,
     ) -> Result<SchemaValidationResult<CheckedSchema>, SchemaFailure> {
@@ -701,6 +704,30 @@ mod tests {
             validator.check(request).err().unwrap().kind,
             Failure::TypeMismatch,
             "a fragment check cannot issue a proof for the whole object schema"
+        );
+    }
+    #[test]
+    fn generated_integer_formats_are_known_but_unknown_formats_still_fail_closed() {
+        let (validator, value) = request(
+            serde_json::json!({"type":"string","format":"uint32"}),
+            serde_json::json!("4294967295"),
+        );
+        assert!(validator.check(value).is_ok());
+        let (validator, value) = request(
+            serde_json::json!({"type":"string","format":"uint32"}),
+            serde_json::json!("4294967296"),
+        );
+        assert_eq!(
+            validator.check(value).err().unwrap().kind,
+            Failure::TypeMismatch
+        );
+        let (validator, value) = request(
+            serde_json::json!({"type":"string","format":"unregistered-profile-format"}),
+            serde_json::json!("anything"),
+        );
+        assert_eq!(
+            validator.check(value).err().unwrap().kind,
+            Failure::UnsupportedVocabulary
         );
     }
 }

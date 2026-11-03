@@ -525,6 +525,7 @@ dependencies = [
  "migra-contracts",
  "migra-core",
  "schemars",
+ "serde",
  "serde_json",
  "taplo",
 ]
