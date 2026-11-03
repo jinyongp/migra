@@ -1,0 +1,25 @@
+kind = "migra.project"
+project_id = "orders"
+store_ref = "shared-history"
+sources = [{ id = "labels", file = "changes/labels/change.toml" }]
+scopes = [{ id = "app", adapter = "postgresql", selector = { type = "postgresql.schemas", version = 1, names = ["app"] } }]
+graphs = [{ id = "main", source_refs = ["labels"] }]
+
+[[environments]]
+name = "edge/eu-2"
+bindings = [{ resource = "orders", target_ref = "registered-eu", scope_ref = "app", graph_ref = "main", goal_ref = "labels-v2" }]
+
+[[environments]]
+name = "개인/실험-47"
+bindings = [{ resource = "orders", target_ref = "registered-eu", scope_ref = "app", graph_ref = "main", goal_ref = "labels-v1" }]
+
+[[adapters]]
+id = "postgresql"
+provider = "migra/builtin"
+version = "1.0.0"
+
+[[connections]]
+id = "orders-db"
+adapter = "postgresql"
+endpoint = { kind = "tcp_database", host = "db.example.test", port = 5432, database = "orders", user = "migration", tls = { kind = "verify_full", trust_ref = "org-ca" } }
+credential = { kind = "provider", provider = "secret-store", reference = "orders/credential" }

@@ -1,0 +1,22 @@
+[
+  {
+    "id": "unicode-crlf",
+    "source": "name = \"한글\"\r\nvalue = 3\r\n",
+    "normalized": { "name": "한글", "value": 3 },
+    "entries": [
+      { "pointer": "/name", "primary": { "path": "unicode.toml", "raw_start": "7", "raw_end": "15", "line": "1", "column": "8" }, "related": [] },
+      { "pointer": "/value", "primary": { "path": "unicode.toml", "raw_start": "25", "raw_end": "26", "line": "2", "column": "9" }, "related": [] }
+    ],
+    "raw_values": ["\"한글\"", "3"]
+  },
+  {
+    "id": "quoted-and-dotted-keys",
+    "source": "\"a.b\" = 1\na.b = 2\n",
+    "normalized": { "a.b": 1, "a": { "b": 2 } },
+    "entries": [
+      { "pointer": "/a.b", "primary": { "path": "keys.toml", "raw_start": "8", "raw_end": "9", "line": "1", "column": "9" }, "related": [] },
+      { "pointer": "/a/b", "primary": { "path": "keys.toml", "raw_start": "16", "raw_end": "17", "line": "2", "column": "7" }, "related": [] }
+    ],
+    "raw_values": ["1", "2"]
+  }
+]

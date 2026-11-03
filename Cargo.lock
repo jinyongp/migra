@@ -400,6 +400,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "migra-authoring"
+version = "0.0.0"
+dependencies = [
+ "jsonschema",
+ "migra-app",
+ "migra-contracts",
+ "migra-core",
+ "schemars",
+ "serde_json",
+ "taplo",
+]
+
+[[package]]
 name = "migra-catalog"
 version = "0.0.0"
 dependencies = [

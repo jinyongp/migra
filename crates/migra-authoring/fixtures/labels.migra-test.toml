@@ -1,0 +1,23 @@
+kind = "migra.test_suite"
+dsl_version = 1
+suite_id = "labels-regression"
+
+[[scenarios]]
+id = "original-and-squash"
+entry = { kind = "empty" }
+candidate = { kind = "registered", reference = "labels-v2" }
+fixtures = [{ file = "fixtures/labels.json", digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", media_type = "application/json" }]
+runner = { runtime_ref = "test-runtime-v1", executable = "bin/check-labels", argv = ["--fixture", "fixtures/labels.json"], cwd = "test-root", env = {}, effects = [] }
+expectations = [{ kind = "success", phase = "migration" }, { kind = "predicate", phase = "assertion", predicate = { file = "assertions/labels.json", bindings = {} }, expected = true }]
+cleanup = { kind = "owned_isolated", ownership_ref = "test-resource-claim", recipe = "cleanup/change.toml" }
+checks = ["forward", "original_versus_squash", "down_up", "resume"]
+
+[[scenarios]]
+id = "exact-expected-conflict"
+entry = { kind = "registered", reference = "labels-v1" }
+candidate = { kind = "source", file = "changes/labels/change.toml", graph_ref = "main" }
+fixtures = []
+runner = { runtime_ref = "test-runtime-v1", executable = "bin/check-conflict", argv = [], cwd = "test-root", env = {}, effects = [] }
+expectations = [{ kind = "failure", phase = "migration", exit_code = 4, diagnostic_code = "migra.conflict.stale_revision", effect = "not_started" }]
+cleanup = { kind = "retain" }
+checks = ["forward"]

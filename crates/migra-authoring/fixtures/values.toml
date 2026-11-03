@@ -1,0 +1,12 @@
+kind = "migra.values"
+dsl_version = 1
+
+[values]
+batch_size = { kind = "literal", value = 100 }
+literal_text = { kind = "literal", value = "${never_eval}" }
+nullable_label = { kind = "null" }
+context = { kind = "literal", value = { kind = "null" } }
+plan_input = { kind = "input", name = "limit", pointer = "/value" }
+resource = { kind = "resource", name = "orders" }
+secret = { kind = "secret", name = "payload-key" }
+output = { kind = "step_output", step = ["load", "result"], pointer = "/job_id" }

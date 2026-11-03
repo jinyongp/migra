@@ -1,0 +1,10 @@
+kind = "migra.fragment"
+dsl_version = 1
+source_id = "orders-definition"
+writer_ref = "builtin/fixture-schema"
+format_ref = "fixture.schema.v1"
+definition = { file = "definitions/orders.json", bindings = {} }
+ownership = [{ kind = "facets", selector = { type = "postgresql.schemas", version = 1, names = ["app"] }, facets = ["structure"] }]
+dependencies = []
+obligations = []
+predicates = [{ file = "predicates/orders.json", bindings = {} }]

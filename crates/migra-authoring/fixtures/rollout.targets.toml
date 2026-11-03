@@ -1,0 +1,20 @@
+kind = "migra.targets"
+dsl_version = 1
+
+[[targets]]
+id = "edge-eu-orders"
+target = "orders-eu"
+scope = "app"
+graph = "main"
+env = "edge/eu-2"
+binding = "orders"
+to = "labels-v2"
+values_file = "inputs/eu.toml"
+
+[[targets]]
+id = "personal-orders"
+target = "orders-local"
+scope = "app"
+graph = "main"
+env = "개인/실험-47"
+to = "labels-v1"

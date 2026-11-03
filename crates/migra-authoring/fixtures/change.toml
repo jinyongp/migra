@@ -1,0 +1,31 @@
+kind = "migra.change"
+dsl_version = 1
+change_id = "labels"
+description = "Literal ${not_evaluated} text"
+resources = [{ name = "orders", kind = "sql_database", adapter = "postgresql" }]
+inputs = [{ name = "batch_size", type = { schema = "types/count", pointer = "" }, phase = "build", required = false, default = { kind = "literal", value = 100 } }]
+obligations = []
+
+[[steps]]
+id = "write"
+kind = "invoke"
+needs = []
+
+[steps.operation]
+type = "fixture.bound_update"
+version = 1
+resource = "orders"
+payload = { file = "payloads/write.json", bindings = { "/batch_size" = { kind = "input", name = "batch_size" } } }
+effects = [{ resource = "orders", access = "write", selection = { kind = "precise", selector = { type = "postgresql.schemas", version = 1, names = ["app"] } } }]
+transaction = "required"
+completion = "effect_receipt"
+recovery = { strategy = "transaction_receipt", receipt_schema = "receipt/fixture-v1" }
+
+[[steps]]
+id = "verify"
+kind = "assert"
+needs = ["write"]
+probe = { type = "fixture.boolean_probe", version = 1, resource = "orders", payload = { file = "payloads/check.json", bindings = {} }, effects = [], transaction = "required", completion = "effect_receipt", recovery = { strategy = "none" } }
+expect = { kind = "boolean", value = true }
+coverage = { selection = { type = "postgresql.schemas", version = 1, names = ["app"] }, mode = "whole_object", required_facets = [] }
+on_unknown = "block"
