@@ -184,12 +184,13 @@ impl RunSemantics for StandardRunSemantics {
                 {
                     return Err(reject("A new attempt must be prepared and unfenced."));
                 }
-                if next.effects.iter().flat_map(|e| &e.attempts).any(|a| {
-                    a.attempt_id == attempt.attempt_id || a.generation == attempt.generation
-                }) {
-                    return Err(reject(
-                        "Attempt and session generation identities must be fresh.",
-                    ));
+                if next
+                    .effects
+                    .iter()
+                    .flat_map(|e| &e.attempts)
+                    .any(|a| a.attempt_id == attempt.attempt_id)
+                {
+                    return Err(reject("An attempt identity must be fresh."));
                 }
                 changed_effects.insert(effect.effect_id.clone());
                 if let Some(old) = next
@@ -197,6 +198,15 @@ impl RunSemantics for StandardRunSemantics {
                     .iter_mut()
                     .find(|e| e.effect_id == effect.effect_id)
                 {
+                    if old
+                        .attempts
+                        .iter()
+                        .any(|a| a.generation == attempt.generation)
+                    {
+                        return Err(reject(
+                            "A retried effect requires a fresh session generation.",
+                        ));
+                    }
                     if old.step != effect.step || old.iteration_key != effect.iteration_key {
                         return Err(reject(
                             "Retry cannot change original effect identity or iteration.",
@@ -348,7 +358,9 @@ impl RunSemantics for StandardRunSemantics {
                     effect.dispatch = fact.dispatch;
                     effect.completion = fact.completion;
                     effect.changes = fact.changes;
-                    if !matches!(fact.output, OutputKnowledge::Unknown) {
+                    if !matches!(effect.output, OutputKnowledge::Available { .. })
+                        && !matches!(fact.output, OutputKnowledge::Unknown)
+                    {
                         effect.output = fact.output;
                     }
                     // Settling a receipt does not prove the original writer or

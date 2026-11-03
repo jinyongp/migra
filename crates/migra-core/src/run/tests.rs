@@ -362,3 +362,62 @@ fn recovery_ownership_does_not_expire_or_get_stolen() {
             .is_err()
     );
 }
+
+#[test]
+fn distinct_effects_may_share_a_guard_session_generation() {
+    let state = prepared();
+    let (mut effect, mut attempt) = pending();
+    effect.effect_id = id("second-effect");
+    effect.step = StandardScalars
+        .step_path(vec![name("second-change")])
+        .unwrap();
+    attempt.attempt_id = id("second-attempt");
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &state,
+            TransitionEvent::Prepare {
+                expected_revision: revision("r1"),
+                effect: Box::new(effect),
+                attempt: Box::new(attempt),
+            },
+        )
+        .unwrap();
+    assert_eq!(delta.get().next.effects.len(), 2);
+    assert_eq!(
+        delta.get().next.effects[0].attempts[0].generation,
+        delta.get().next.effects[1].attempts[0].generation
+    );
+}
+
+#[test]
+fn weaker_output_observation_cannot_erase_retained_output() {
+    let mut original = fact(CompletionKnowledge::Committed, ChangeKnowledge::Complete);
+    original.output = OutputKnowledge::Available { values: vec![] };
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &dispatched(),
+            TransitionEvent::Observe {
+                expected_revision: revision("r2"),
+                fact: original,
+            },
+        )
+        .unwrap();
+    let state = StandardRunSemantics.advance(delta, revision("r3")).unwrap();
+    let mut weaker = fact(CompletionKnowledge::Committed, ChangeKnowledge::Complete);
+    weaker.output = OutputKnowledge::Unavailable {
+        diagnostics: vec![],
+    };
+    let delta = StandardRunSemantics
+        .reduce_run(
+            &state,
+            TransitionEvent::Observe {
+                expected_revision: revision("r3"),
+                fact: weaker,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        delta.get().next.effects[0].output,
+        OutputKnowledge::Available { .. }
+    ));
+}
