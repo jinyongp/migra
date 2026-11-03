@@ -95,6 +95,23 @@ record!(SourceEntry {
 });
 union!(SnapshotConsistency { VerifiedPerFile {}, NativeSnapshot { profile: OpaqueId, evidence: ArtifactRef } });
 record!(CapturedSourceSnapshot { manifest: ArtifactRef, entries: Vec<SourceEntry>, closure_digest: Digest, consistency: SnapshotConsistency, source_root: OpaqueId });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum SourceSnapshotManifestKind {
+    #[serde(rename = "migra.source_snapshot")]
+    SourceSnapshot,
+}
+// Exact persisted bytes exclude their own ArtifactRef. The returned
+// CapturedSourceSnapshot is a reference carrier, not a self-hashed manifest.
+record!(SourceSnapshotManifest {
+    kind: SourceSnapshotManifestKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_version: u32,
+    entries: Vec<SourceEntry>,
+    closure_digest: Digest,
+    consistency: SnapshotConsistency,
+    source_root: OpaqueId
+});
 record!(SourceFileWrite {
     path: SourcePath,
     content: BlobRef,
@@ -458,6 +475,7 @@ record!(CatalogTransactionSpec { view: CatalogViewKind, operation_id: OpaqueId, 
 // Closed schema root for every storage carrier family. It carries values only;
 // it does not select a backend or perform a storage operation.
 union!(StorageProtocolDocument {
+    SourceManifest { value: SourceSnapshotManifest },
     SourceEntryRequest { value: SourceEntryRequest }, SourceSnapshot { value: CapturedSourceSnapshot },
     SourceFileWrite { value: SourceFileWrite }, SourceViewCondition { value: SourceViewCondition },
     SourceWriteReport { value: SourceWriteReport }, ExplicitOutputReport { value: ExplicitOutputReport },

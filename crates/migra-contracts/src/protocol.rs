@@ -100,6 +100,8 @@ macro_rules! artifacts {
     };
 }
 artifacts! {
+    SourceSnapshot,"migra.source_snapshot",crate::storage::SourceSnapshotManifest;
+    ProjectRequest,"migra.project_request",crate::domain::ProjectRequestRecord;
     Ir,"migra.ir",crate::domain::RecipeIr;
     Candidate,"migra.candidate",crate::domain::CandidateManifest;
     Plan,"migra.plan",crate::domain::BoundPlanManifest;

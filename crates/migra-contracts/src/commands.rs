@@ -432,6 +432,8 @@ pub struct ProjectConfigPins {
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ArtifactDocument {
+    SourceSnapshot(Box<crate::storage::SourceSnapshotManifest>),
+    ProjectRequest(Box<crate::domain::ProjectRequestRecord>),
     Ir(Box<crate::domain::RecipeIr>),
     Candidate(Box<crate::domain::CandidateManifest>),
     Plan(Box<crate::domain::BoundPlanManifest>),

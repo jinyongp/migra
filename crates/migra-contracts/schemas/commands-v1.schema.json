@@ -334,6 +334,12 @@
     "ArtifactDocument": {
       "anyOf": [
         {
+          "$ref": "#/$defs/SourceSnapshotManifest"
+        },
+        {
+          "$ref": "#/$defs/ProjectRequestRecord"
+        },
+        {
           "$ref": "#/$defs/RecipeIr"
         },
         {
@@ -1547,6 +1553,55 @@
       "required": [
         "draft",
         "if_revision"
+      ],
+      "type": "object"
+    },
+    "BuildReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "compile_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "draft_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "draft_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "request_id",
+        "meaning_digest",
+        "draft_id",
+        "draft_revision",
+        "snapshot",
+        "candidate",
+        "receipt"
       ],
       "type": "object"
     },
@@ -13002,6 +13057,375 @@
       ],
       "type": "object"
     },
+    "ProjectRequestKind": {
+      "enum": [
+        "migra.project_request"
+      ],
+      "type": "string"
+    },
+    "ProjectRequestRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectRequestKind"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "state": {
+          "$ref": "#/$defs/ProjectRequestState"
+        },
+        "workflow": {
+          "$ref": "#/$defs/ProjectRequestWorkflow"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "request_id",
+        "meaning_digest",
+        "workflow",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ProjectRequestResult": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "build",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/BuildReceipt"
+            }
+          },
+          "required": [
+            "kind",
+            "receipt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "plan",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/PlanReceipt"
+            }
+          },
+          "required": [
+            "kind",
+            "receipt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "plan_set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "source_write",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "management",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectRequestState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closure": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "compile_attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OpaqueId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            },
+            "kind": {
+              "const": "prepared",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "closure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closure": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "compile_attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OpaqueId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            },
+            "kind": {
+              "const": "running",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "closure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "completed",
+              "type": "string"
+            },
+            "observed_at": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "result": {
+              "$ref": "#/$defs/ProjectRequestResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result",
+            "observed_at"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "compile_attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OpaqueId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            },
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "reconcile": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "evidence",
+            "reconcile"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/PortErrorDto"
+            },
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectRequestWorkflow": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "draft_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "draft_revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "graph_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "build",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "draft_id",
+            "draft_revision",
+            "graph_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "intent": {
+              "$ref": "#/$defs/PlanIntent"
+            },
+            "kind": {
+              "const": "plan",
+              "type": "string"
+            },
+            "selection": {
+              "$ref": "#/$defs/PlanSelection"
+            }
+          },
+          "required": [
+            "kind",
+            "intent",
+            "selection"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "source_write",
+              "type": "string"
+            },
+            "root_locator": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "root_locator",
+            "expected_revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "command_id": {
+              "$ref": "#/$defs/Name"
+            },
+            "kind": {
+              "const": "management",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "command_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProviderErrorCode": {
       "enum": [
         "invalid_input",
@@ -14766,6 +15190,44 @@
       ],
       "type": "string"
     },
+    "SnapshotConsistency": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verified_per_file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "native_snapshot",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "profile",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "SourceCheckInput": {
       "additionalProperties": false,
       "properties": {
@@ -14816,6 +15278,30 @@
       ],
       "type": "string"
     },
+    "SourceEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "role": {
+          "$ref": "#/$defs/SourceRole"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "path",
+        "role",
+        "blob",
+        "source_revision"
+      ],
+      "type": "object"
+    },
     "SourceFile": {
       "additionalProperties": false,
       "properties": {
@@ -14829,7 +15315,7 @@
           "$ref": "#/$defs/VirtualPath"
         },
         "role": {
-          "$ref": "#/$defs/SourceRole"
+          "$ref": "#/$defs/SourceRole2"
         }
       },
       "required": [
@@ -14910,7 +15396,44 @@
         }
       ]
     },
+    "SourcePath": {
+      "additionalProperties": false,
+      "properties": {
+        "segments": {
+          "items": {
+            "minLength": 1,
+            "not": {
+              "enum": [
+                ".",
+                ".."
+              ]
+            },
+            "pattern": "^[^/\\\\\\u0000]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "segments"
+      ],
+      "type": "object"
+    },
     "SourceRole": {
+      "enum": [
+        "project_config",
+        "lock",
+        "change",
+        "fragment",
+        "scenario",
+        "values",
+        "targets",
+        "native_asset"
+      ],
+      "type": "string"
+    },
+    "SourceRole2": {
       "enum": [
         "document",
         "native",
@@ -14956,6 +15479,50 @@
         "source_revision"
       ],
       "type": "object"
+    },
+    "SourceSnapshotManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "closure_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "consistency": {
+          "$ref": "#/$defs/SnapshotConsistency"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "array"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SourceSnapshotManifestKind"
+        },
+        "source_root": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "entries",
+        "closure_digest",
+        "consistency",
+        "source_root"
+      ],
+      "type": "object"
+    },
+    "SourceSnapshotManifestKind": {
+      "enum": [
+        "migra.source_snapshot"
+      ],
+      "type": "string"
     },
     "SourceSpan": {
       "additionalProperties": false,

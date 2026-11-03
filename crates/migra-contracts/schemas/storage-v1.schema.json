@@ -5680,6 +5680,50 @@
       ],
       "type": "string"
     },
+    "SourceSnapshotManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "closure_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "consistency": {
+          "$ref": "#/$defs/SnapshotConsistency"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "array"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SourceSnapshotManifestKind"
+        },
+        "source_root": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "entries",
+        "closure_digest",
+        "consistency",
+        "source_root"
+      ],
+      "type": "object"
+    },
+    "SourceSnapshotManifestKind": {
+      "enum": [
+        "migra.source_snapshot"
+      ],
+      "type": "string"
+    },
     "SourceSpan": {
       "additionalProperties": false,
       "properties": {
@@ -6461,6 +6505,23 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "source_manifest",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SourceSnapshotManifest"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "properties": {

@@ -2936,10 +2936,30 @@
       "source": "cli"
     },
     {
+      "definition": "SourceSnapshotManifest",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:e7c8d24c732a628e5041c71388c29ba6d88d4e2f0e245f4430659882bb190a54",
+        "id": "migra.source_snapshot",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "ProjectRequestRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:862cdac1f5d5c66edb7110002275eced98e082cbce846c116e402bfdab84386b",
+        "id": "migra.project_request",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "RecipeIr",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:36f5b653732f4b868ebdd85eea85b06a1cf51b9ddd2c70eab1dc5ad28a3b32ce",
+        "digest": "sha256:3de7fa7113358730c568512db3fae0d5570bc5a557e7992c7ba189a46b1d0c43",
         "id": "migra.ir",
         "revision": 1
       },
@@ -2949,7 +2969,7 @@
       "definition": "CandidateManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2627c77906a0d9be2f53fdb0f7b0b600a6f5317b700b4ac575d98eba60411f99",
+        "digest": "sha256:78550990da1ca37f142d474007ee30adec34e1ce28ca5ef193251c72bbc12f6c",
         "id": "migra.candidate",
         "revision": 1
       },

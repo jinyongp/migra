@@ -26,6 +26,10 @@ pub fn validate_stored_closure(value: &serde_json::Value) -> Result<(), JsonBoun
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "StoredClosure", &VALIDATOR)
 }
+pub fn validate_source_manifest(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    validate(value, "SourceSnapshotManifest", &VALIDATOR)
+}
 
 fn validate(
     value: &serde_json::Value,
@@ -59,6 +63,20 @@ fn validate(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn source_manifest_excludes_its_own_reference_and_keeps_observed_consistency() {
+        let manifest = json!({"kind":"migra.source_snapshot","format_version":1,
+            "entries":[],"closure_digest":format!("sha256:{}", "a".repeat(64)),
+            "consistency":{"kind":"verified_per_file"},"source_root":"root"});
+        assert!(validate_source_manifest(&manifest).is_ok());
+        let mut self_reference = manifest.clone();
+        self_reference["manifest"] = json!({"kind":"migra.source_snapshot","format_revision":1,
+            "digest":format!("sha256:{}", "a".repeat(64)),"byte_length":"1"});
+        assert!(validate_source_manifest(&self_reference).is_err());
+        let mut fabricated_snapshot = manifest;
+        fabricated_snapshot["consistency"] = json!({"kind":"native_snapshot"});
+        assert!(validate_source_manifest(&fabricated_snapshot).is_err());
+    }
 
     #[test]
     fn operation_journal_has_a_closed_body_without_fabricated_artifact_refs() {
