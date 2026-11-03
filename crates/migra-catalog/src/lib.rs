@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 pub mod transitions;
 
 use migra_core::OperationId;

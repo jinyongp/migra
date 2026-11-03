@@ -6,9 +6,17 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Owned catalog backend interfaces and transaction conformance contracts"
 
+[features]
+default = []
+sqlite = ["dep:rusqlite", "dep:serde", "dep:serde_json"]
+sqlite-bundled = ["sqlite", "rusqlite/bundled"]
+
 [dependencies]
 migra-core = { path = "../migra-core" }
 migra-contracts = { path = "../migra-contracts" }
+rusqlite = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -343,7 +343,7 @@ record!(CatalogRecord {
     body: CatalogBody,
     revision: Revision
 });
-union!(CatalogBody { Content { schema: SchemaRef, payload: ArtifactRef, references: Vec<ResourceSubject> }, Resource { value: ResourceRecord }, Pin { value: PinRecord }, Tombstone { value: TombstoneRecord } });
+union!(CatalogBody { Content { schema: SchemaRef, payload: ArtifactRef, references: Vec<ResourceSubject> }, Resource { value: ResourceRecord }, Pin { value: PinRecord }, Tombstone { value: TombstoneRecord }, Operation { value: CatalogOperationObservation } });
 record!(CatalogReadCondition {
     key: CatalogKey,
     expected: ExpectedRevision

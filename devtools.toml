@@ -20,10 +20,10 @@ exec = ["cargo", "run", "-p", "migra-contracts", "--features", "schema", "--exam
 exec = ["cargo", "run", "-p", "migra-platform", "--features", "schema", "--example", "export_schemas", "--locked", "--", "--check"]
 
 [commands."test:contracts"]
-exec = ["cargo", "test", "--workspace", "--all-targets", "--features", "schema", "--locked"]
+exec = ["cargo", "test", "--workspace", "--all-targets", "--all-features", "--locked"]
 
 [commands."test:docs"]
-exec = ["cargo", "test", "--workspace", "--doc", "--features", "schema", "--locked"]
+exec = ["cargo", "test", "--workspace", "--doc", "--all-features", "--locked"]
 
 [commands."test:scenarios"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "failure_scenarios_contract", "--test", "raw_json_contract", "--features", "schema", "--locked"]
@@ -52,6 +52,13 @@ exec = ["cargo", "check", "-p", "migra-platform", "--test", "native_io", "--no-d
 [commands."test:catalog-policy"]
 exec = ["cargo", "test", "-p", "migra-catalog", "--lib", "--no-default-features", "--locked"]
 
+# Type-check the Rust binding without building/linking bundled SQLite C.
+[commands."check:catalog-sqlite"]
+exec = ["cargo", "check", "-p", "migra-catalog", "--lib", "--no-default-features", "--features", "sqlite", "--locked"]
+
+[commands."check:catalog-sqlite-fixtures"]
+exec = ["cargo", "check", "-p", "migra-catalog", "--tests", "--no-default-features", "--features", "sqlite", "--locked"]
+
 [commands."test:codec"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "codec::tests", "--locked"]
 
@@ -72,6 +79,9 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "diagnostics::tests",
 
 [commands."test:semantic-codec"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "semantic_json::tests", "--locked"]
+
+[commands."test:storage-codec"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "storage_codec::tests", "--locked"]
 
 [commands."test:error-inventory"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contract", "all_actual_error_enums_and_every_variant_have_closed_mapping_policies", "--locked"]

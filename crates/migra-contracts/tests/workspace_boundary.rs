@@ -186,6 +186,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "serde_json_canonicalizer",
         ],
         "migra-platform" => &["serde", "schemars", "sha2", "rustix"],
+        "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-test-support" => &["serde"],
         _ => &[],
     }
@@ -339,19 +340,23 @@ fn resolved_errors(metadata: &Value) -> Vec<String> {
                 if child == "jsonschema" && ["migra-core", "migra-platform"].contains(&name) {
                     errors.push(format!("offline schema runtime leaked into {name}"));
                 }
-                if [
-                    "taplo",
-                    "tokio",
-                    "clap",
-                    "tokio-postgres",
-                    "rusqlite",
-                    "reqwest",
-                ]
-                .contains(&child)
-                {
+                if ["taplo", "tokio", "clap", "tokio-postgres", "reqwest"].contains(&child) {
                     errors.push(format!(
                         "execution/verification dependency in {name}: {child}"
                     ));
+                }
+                if child == "rusqlite"
+                    && [
+                        "migra-core",
+                        "migra-contracts",
+                        "migra-platform",
+                        "migra-app",
+                        "migra-authoring",
+                        "migra-adapter-postgres",
+                    ]
+                    .contains(&name)
+                {
+                    errors.push(format!("SQLite backend leaked into {name}"));
                 }
                 if name == "migra-installer"
                     && [

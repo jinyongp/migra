@@ -20,6 +20,7 @@ unicode-segmentation = "=1.13.3"
 sha2 = { version = "=0.11.1", default-features = false }
 serde_json_canonicalizer = "=0.4.1"
 rustix = { version = "=1.1.6", features = ["fs", "time", "process"] }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["cache", "modern_sqlite", "limits"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

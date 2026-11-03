@@ -1,5 +1,5 @@
 #!/bin/sh
-# Contract checks only. Requires the pinned Rust toolchain and resolved crates.
+# Final integration group. Run only after all implementation work units finish.
 # Project entry point: devtools run check:contracts.
 set -eu
 
@@ -11,6 +11,6 @@ cargo check --workspace --lib --no-default-features --locked
 cargo run -p migra-contracts --features schema --example export_schemas --locked -- --check
 cargo run -p migra-platform --features schema --example export_schemas --locked -- --check
 cargo run -p migra-contracts --example export_registry --locked -- --check
-cargo test --workspace --all-targets --features schema --locked
-cargo test --workspace --doc --features schema --locked
+cargo test --workspace --all-targets --all-features --locked
+cargo test --workspace --doc --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
