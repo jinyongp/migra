@@ -4849,6 +4849,9 @@
               "const": "begin_publication",
               "type": "string"
             },
+            "original_operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
             "publication_pin": {
               "$ref": "#/$defs/PinAcquireRequestBody"
             },
@@ -4859,6 +4862,7 @@
           "required": [
             "kind",
             "subject",
+            "original_operation_id",
             "expected",
             "closure_members",
             "publication_pin"
@@ -4883,6 +4887,9 @@
               "type": "array",
               "uniqueItems": true
             },
+            "original_operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
             "subject": {
               "$ref": "#/$defs/ResourceSubject"
             }
@@ -4890,6 +4897,7 @@
           "required": [
             "kind",
             "subject",
+            "original_operation_id",
             "expected",
             "materialization_evidence"
           ],

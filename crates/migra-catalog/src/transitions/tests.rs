@@ -239,6 +239,7 @@ fn settled_deletion_can_republish_with_new_generation_and_old_receipt_cannot_tou
     resource_command(
         &mut rows,
         ResourceCommand::BeginPublication {
+            original_operation_id: id("republish"),
             subject: subject(),
             expected: ExpectedRevision::Exact {
                 revision: revision("r3"),
@@ -315,4 +316,58 @@ fn generic_put_cannot_bypass_resource_lifecycle_and_cas_rejects_stale_reads() {
         CatalogErrorCode::Conflict
     );
     assert_eq!(rows.0.len(), 1);
+}
+
+#[test]
+fn child_transactions_preserve_the_original_publication_owner() {
+    let mut rows = Rows(vec![]);
+    resource_command(
+        &mut rows,
+        ResourceCommand::BeginPublication {
+            subject: subject(),
+            original_operation_id: id("publication-root"),
+            expected: ExpectedRevision::Absent {},
+            closure_members: vec![],
+            publication_pin: Box::new(PinAcquireRequestBody {
+                operation_id: id("reserve-child"),
+                pin_id: id("publication-pin"),
+                subject: subject(),
+                owner: PinOwner::Publication {
+                    operation_id: id("publication-root"),
+                },
+                expected: ExpectedRevision::Absent {},
+                evidence_refs: vec![],
+            }),
+        },
+        id("reserve-child"),
+        revision("reserved-r1"),
+    )
+    .unwrap();
+    let confirm = |owner| ResourceCommand::ConfirmPublication {
+        subject: subject(),
+        original_operation_id: id(owner),
+        expected: revision("reserved-r1"),
+        materialization_evidence: vec![evidence()],
+    };
+    assert_eq!(
+        resource_command(
+            &mut rows,
+            confirm("different-root"),
+            id("finish-child"),
+            revision("available-r2")
+        )
+        .unwrap_err()
+        .code,
+        CatalogErrorCode::Conflict
+    );
+    resource_command(
+        &mut rows,
+        confirm("publication-root"),
+        id("finish-child"),
+        revision("available-r2"),
+    )
+    .unwrap();
+    let resource = resource(&rows, &subject()).unwrap();
+    assert!(matches!(resource.state, ResourceState::Available {}));
+    assert_eq!(resource.materialization_generation, revision("reserved-r1"));
 }

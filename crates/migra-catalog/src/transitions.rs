@@ -287,12 +287,20 @@ fn acquire_pin(
     if deletion_pending(records, &request.subject)? {
         return Err(conflict("An original deletion fence blocks new pins."));
     }
-    if matches!(target.state,ResourceState::Reserved { ref operation_id } if *operation_id!=request.operation_id)
-        && matches!(request.owner, PinOwner::Publication { .. })
+    if let (
+        ResourceState::Reserved {
+            operation_id: reserved,
+        },
+        PinOwner::Publication {
+            operation_id: owner,
+        },
+    ) = (&target.state, &request.owner)
     {
-        return Err(conflict(
-            "A publication pin belongs to its original reservation operation.",
-        ));
+        if reserved != owner {
+            return Err(conflict(
+                "A publication pin belongs to its original reservation operation.",
+            ));
+        }
     }
     fresh(&next_revision, current.as_ref())?;
     let value = PinRecord {
@@ -322,6 +330,7 @@ pub fn resource_command(
     match command {
         ResourceCommand::BeginPublication {
             subject,
+            original_operation_id,
             expected,
             closure_members,
             publication_pin,
@@ -366,7 +375,7 @@ pub fn resource_command(
                 || publication_pin.operation_id != operation_id
                 || publication_pin.owner
                     != (PinOwner::Publication {
-                        operation_id: operation_id.clone(),
+                        operation_id: original_operation_id.clone(),
                     })
                 || !matches!(publication_pin.expected, ExpectedRevision::Absent {})
             {
@@ -389,7 +398,7 @@ pub fn resource_command(
                 materialization_generation: next_revision.clone(),
                 closure_members,
                 state: ResourceState::Reserved {
-                    operation_id: operation_id.clone(),
+                    operation_id: original_operation_id,
                 },
                 materialization_evidence: vec![],
             };
@@ -402,6 +411,7 @@ pub fn resource_command(
         }
         ResourceCommand::ConfirmPublication {
             subject,
+            original_operation_id,
             expected,
             materialization_evidence,
         } => {
@@ -420,7 +430,7 @@ pub fn resource_command(
                 &key,
             )?;
             let mut value = resource(records, &subject)?;
-            if !matches!(value.state,ResourceState::Reserved { operation_id:ref owner } if *owner==operation_id)
+            if !matches!(value.state,ResourceState::Reserved { operation_id:ref owner } if *owner==original_operation_id)
             {
                 return Err(conflict(
                     "Only the original reserved publication can be confirmed.",

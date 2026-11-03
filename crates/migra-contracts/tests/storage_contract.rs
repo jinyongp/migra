@@ -241,11 +241,10 @@ fn unknown_source_and_store_operation_cannot_be_reported_as_absent_or_rolled_bac
 #[test]
 fn publication_confirmation_or_abort_requires_nonempty_materialization_evidence() {
     for kind in ["confirm_publication", "abort_publication"] {
-        let mut value = json!({"kind":kind,"subject":subject(),"expected":"revision-a"});
+        let mut value = json!({"kind":kind,"subject":subject(),"expected":"revision-a","original_operation_id":"operation-a"});
         let field = if kind == "confirm_publication" {
             "materialization_evidence"
         } else {
-            value["original_operation_id"] = json!("operation-a");
             "no_publication_evidence"
         };
         value[field] = json!([]);
@@ -344,7 +343,7 @@ fn large_payload_indirection_keeps_exact_json_object_shape() {
         json!({"kind":"complete","receipt":receipt,"evidence":[artifact()]}),
     );
     unchanged::<ResourceCommand>(
-        json!({"kind":"begin_publication","subject":subject(),"expected":{"kind":"absent"},
+        json!({"kind":"begin_publication","subject":subject(),"original_operation_id":"operation-a","expected":{"kind":"absent"},
         "closure_members":[],"publication_pin":{"operation_id":"operation-a","pin_id":"pin-a","subject":subject(),
             "owner":{"kind":"publication","operation_id":"operation-a"},"expected":{"kind":"absent"},"evidence_refs":[]}}),
     );
