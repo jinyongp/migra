@@ -36,6 +36,13 @@ fn budget() -> c::ResourceBudget {
             ("schema.report_bytes", 65_536),
             ("compiler.bytes", 16_777_216),
             ("compiler.objects", 128),
+            ("source.files", 64),
+            ("source.bytes", 1_048_576),
+            ("source.file_bytes", 1_048_576),
+            ("authoring.nodes", 65_536),
+            ("authoring.depth", 64),
+            ("authoring.string_bytes", 262_144),
+            ("authoring.steps", 4096),
         ]
         .into_iter()
         .map(|(key, value)| (schema::name(key), value))
@@ -88,16 +95,7 @@ fn fixture() -> (
             bytes: document.bytes,
         });
     }
-    let manifest = fixed(
-        "migra.data",
-        serde_json::json!({"implementation":"fixture.compiler","version":"1.0.0"}),
-    );
-    let compiler = c::PinnedComponent {
-        id: schema::name("fixture.compiler"),
-        version: "1.0.0".into(),
-        manifest: manifest.reference.clone(),
-        assets: vec![],
-    };
+    let (compiler, manifest) = crate::compiler::builtin_descriptor();
     objects.push(manifest);
     let reader = semantic_json::reader_profile(frontend.reader()).unwrap();
     let locked = w::commands::LockDocument {
@@ -416,4 +414,82 @@ fn assembler_returns_a_real_core_validated_candidate_without_publishing() {
         })
         .unwrap_err();
     assert_eq!(error.code, c::ErrorCode::IntegrityFailed);
+}
+
+fn compile_error(failure: crate::compiler::CompileFailure) -> migra_app::foundation::PortError {
+    migra_app::foundation::PortError {
+        code: c::ErrorCode::InvalidInput,
+        diagnostics: failure
+            .domain
+            .map(|error| error.diagnostics)
+            .unwrap_or_default(),
+        retry: c::Retry::Never,
+        phase: c::Phase::BeforeDispatch,
+    }
+}
+#[test]
+fn actual_toml_entry_compiles_through_lowering_proofs_and_candidate_assembly() {
+    use migra_app::{
+        authoring::{CompileOutcome, CompileRequest},
+        foundation::CallContext,
+    };
+    let (backend, lock, _, lock_schema, recipe_schema, candidate_schema) = fixture();
+    let snapshot = snapshot(&backend, lock);
+    let frontend = crate::frontend::BuiltinTomlFrontend::new(frontend_error).unwrap();
+    let policy = c::ValidationPolicy {
+        validator: backend.validator().clone(),
+        lock_schema,
+        recipe_schema,
+        candidate_schema,
+        source_budget: c::ResourceBudget {
+            limits: [
+                ("source.files", 64),
+                ("source.bytes", 1_048_576),
+                ("source.file_bytes", 1_048_576),
+            ]
+            .into_iter()
+            .map(|(key, value)| (schema::name(key), value))
+            .collect(),
+        },
+    };
+    let lowering = crate::lowering::FixedInputs::default();
+    let compiler = crate::compiler::ChangeCompiler::new(
+        &frontend,
+        &backend,
+        &lowering,
+        &policy,
+        compile_error,
+    );
+    let request = |snapshot| CompileRequest {
+        context: CallContext {
+            correlation_id: StandardScalars
+                .identity("compile-invocation".into())
+                .unwrap(),
+            deadline: None,
+            budget: budget(),
+        },
+        snapshot,
+        writer: c::WriterInput::StaticOnly,
+    };
+    let bundle = match compiler.compile(request(snapshot.clone())) {
+        CompileOutcome::Compiled { bundle, .. } => bundle,
+        _ => panic!("the actual fixed TOML source did not compile"),
+    };
+    assert_eq!(bundle.ir.change_id.as_str(), "initial");
+    assert_eq!(
+        bundle.manifest.compiler,
+        crate::compiler::builtin_descriptor().0
+    );
+    let mut changed = snapshot.clone();
+    changed.graph_id = StandardScalars.identity("different-graph".into()).unwrap();
+    assert!(matches!(
+        compiler.compile(request(changed)),
+        CompileOutcome::Rejected { .. }
+    ));
+    let mut changed = snapshot;
+    changed.lock.compiler.version = "999.0.0".into();
+    assert!(matches!(
+        compiler.compile(request(changed)),
+        CompileOutcome::Rejected { .. }
+    ));
 }

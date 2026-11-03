@@ -2,6 +2,7 @@
 
 pub mod assembly;
 pub mod backend;
+pub mod compiler;
 pub mod format;
 pub mod frontend;
 pub mod lowering;
