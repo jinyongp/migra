@@ -80,7 +80,18 @@ pub fn help(registry: &impl CommandRegistry, path: &[String]) -> Result<HelpData
         for parameter in &spec.parameters {
             if let ParameterSpelling::Flag { long } = &parameter.spelling {
                 let boolean = matches!(&parameter.value, ParameterValue::Scalar { scalar } if scalar.kind == ScalarKind::Bool);
-                let label = if boolean {
+                let label = if parameter.field_path == "/options/output" {
+                    let modes: Vec<_> = spec
+                        .output_modes
+                        .iter()
+                        .map(|mode| match mode {
+                            migra_contracts::OutputMode::Text => "text",
+                            migra_contracts::OutputMode::Json => "json",
+                            migra_contracts::OutputMode::Jsonl => "jsonl",
+                        })
+                        .collect();
+                    format!("{long} <{}>", modes.join("|"))
+                } else if boolean {
                     long.clone()
                 } else {
                     format!("{long} <{}>", parameter_label(parameter))
@@ -274,7 +285,7 @@ mod tests {
             leaf.text
                 .contains("Usage: migra env create <name> [options]")
         );
-        assert!(leaf.text.contains("--output <text|json|jsonl>"));
+        assert!(leaf.text.contains("--output <text|json>"));
         assert!(help(&registry, &["typo".into()]).is_err());
     }
     #[test]

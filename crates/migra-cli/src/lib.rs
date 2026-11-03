@@ -8,6 +8,7 @@ pub mod inputs;
 pub mod output;
 pub mod parse;
 pub mod text;
+pub mod views;
 
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};
 use migra_contracts::commands::{CommandKey, CommandRegistry, ContractCodec, ServiceKind};
