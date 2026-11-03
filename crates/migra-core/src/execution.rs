@@ -2,6 +2,7 @@
 use crate::*;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetBinding {
     pub binding: ArtifactRef,
     pub binding_revision: Revision,
@@ -9,6 +10,7 @@ pub struct TargetBinding {
     pub resource_name: Name,
     pub profile: RuntimeProfileRef,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InspectionTarget {
     pub registered_target_id: RegisteredTargetId,
     pub binding: ArtifactRef,
@@ -17,11 +19,13 @@ pub struct InspectionTarget {
     pub expected_identity: Option<ObservedTargetIdentity>,
     pub requested_scope: Option<ArtifactRef>,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorityPresence {
     Present,
     Absent,
     Unknown,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservedTargetIdentity {
     Database {
         physical_target_id: PhysicalTargetId,
@@ -40,6 +44,7 @@ pub enum ObservedTargetIdentity {
         revision: Revision,
     },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservationStamp {
     pub observed_at: Timestamp,
     pub evidence: Vec<ArtifactRef>,
@@ -57,6 +62,7 @@ pub enum IdentityObservation {
         diagnostics: Diagnostics,
     },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActorScope {
     pub actor: ActorId,
     pub principal: PrincipalId,
@@ -85,6 +91,7 @@ pub struct Coverage {
     pub excluded: Vec<Name>,
     pub unsupported: Vec<Name>,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckResult {
     Satisfied {
         stamp: ObservationStamp,
@@ -152,6 +159,7 @@ pub enum AuthorizationAction {
     DeliverSecret,
     Management { operation: ManagementAction },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorizationScope {
     Project {
         project_id: ProjectId,
@@ -183,10 +191,12 @@ pub enum AuthorizationScope {
         authority: ArtifactRef,
     },
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuleEffect {
     Permit,
     Deny,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthorizationRule {
     pub effect: RuleEffect,
     pub principal: PrincipalId,
@@ -195,6 +205,7 @@ pub struct AuthorizationRule {
     pub valid_from: Option<Timestamp>,
     pub valid_until: Option<Timestamp>,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthorizationSnapshot {
     pub actor: ActorScope,
     pub scope: AuthorizationScope,
@@ -489,11 +500,13 @@ pub enum AuthorityObservation {
         diagnostics: Diagnostics,
     },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BootstrapContext {
     pub project_id: ProjectId,
     pub scope_id: ScopeId,
     pub graph_id: Option<GraphId>,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BootstrapBinding {
     pub target: InspectionTarget,
     pub observed_physical_target_id: PhysicalTargetId,
@@ -723,6 +736,7 @@ pub enum SubsequentDispatch {
     Blocked,
     Unknown,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrustedProgram {
     pub executable: ArtifactRef,
     pub runtime: ArtifactRef,
@@ -749,6 +763,7 @@ pub struct RunnerCapability {
     pub receipt_retention: bool,
     pub credential_resolution: bool,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunnerRef {
     pub runner_id: RunnerId,
     pub registration: ArtifactRef,
@@ -821,10 +836,12 @@ pub enum WaitOutcome {
     Unknown { result: ExecutionResult },
     DeadlineReached { result: ExecutionResult },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CredentialTarget {
     Unresolved { target: InspectionTarget },
     Resolved { target: TargetBinding },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExecutionSecretPurpose {
     Semantic {
         slot: Name,

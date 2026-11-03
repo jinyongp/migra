@@ -2,6 +2,7 @@
 //! dependency enters this crate. Raw records remain distinct from validated data.
 #![forbid(unsafe_code)]
 
+pub mod authorization;
 mod domain;
 pub mod execution;
 mod foundation;
@@ -13,6 +14,9 @@ mod state;
 mod validation;
 mod values;
 
+pub use authorization::{
+    AuthorizationEvidenceVerifier, AuthorizationLimits, StandardAuthorizationSemantics,
+};
 pub use domain::*;
 pub use execution::*;
 pub use foundation::*;
