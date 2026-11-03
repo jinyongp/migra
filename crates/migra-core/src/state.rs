@@ -202,8 +202,8 @@ pub struct RunAssessment {
     pub diagnostics: Diagnostics,
 }
 
-/// No provider is supplied. Future implementations must preserve effect identity,
-/// generation fences, terminal evidence, separate output availability, and CAS.
+/// Providers preserve effect identity, generation fences, terminal evidence,
+/// separate output availability, and CAS.
 pub trait RunSemantics {
     fn reduce_run(
         &self,

@@ -229,6 +229,10 @@ impl Digest {
     }
 }
 impl<T> Validated<T> {
+    pub(crate) fn checked(value: T) -> Self {
+        Self(value)
+    }
+
     pub fn get(&self) -> &T {
         &self.0
     }
