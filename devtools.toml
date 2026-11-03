@@ -65,6 +65,9 @@ exec = ["cargo", "check", "-p", "migra-store", "--lib", "--locked"]
 [commands."check:store-fixtures"]
 exec = ["cargo", "check", "-p", "migra-store", "--test", "object_io", "--locked"]
 
+[commands."test:store-policy"]
+exec = ["cargo", "test", "-p", "migra-store", "--lib", "--locked"]
+
 [commands."test:codec"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "codec::tests", "--locked"]
 
