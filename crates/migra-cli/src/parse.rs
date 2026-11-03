@@ -1,0 +1,271 @@
+//! Exact command selection and request admission. Services are never opened here.
+use crate::{ParsedInvocation, argv};
+use migra_contracts::{
+    CommandDiagnostic, Program,
+    codec::{CodecFailure, parse_json},
+    commands::*,
+};
+use serde_json::Value;
+use std::{collections::BTreeMap, ffi::OsString};
+
+#[cfg(test)]
+#[path = "parse_tests.rs"]
+mod tests;
+
+#[derive(Clone, Debug)]
+pub struct ParseFailure {
+    pub cause: CodecFailure,
+    /// Already-issued diagnostics from a supplied codec are preserved verbatim.
+    pub diagnostics: Vec<CommandDiagnostic>,
+}
+impl From<CodecFailure> for ParseFailure {
+    fn from(cause: CodecFailure) -> Self {
+        Self {
+            cause,
+            diagnostics: vec![],
+        }
+    }
+}
+impl From<argv::ArgumentFailure> for ParseFailure {
+    fn from(value: argv::ArgumentFailure) -> Self {
+        value.cause.into()
+    }
+}
+fn invalid(code: CodecErrorCode) -> ParseFailure {
+    CodecFailure::from(code).into()
+}
+fn published(value: CodecError) -> ParseFailure {
+    ParseFailure {
+        cause: value.code.into(),
+        diagnostics: value.diagnostics,
+    }
+}
+
+/// Reads are limited to explicit invocation inputs. A host resolves relative
+/// paths against the supplied invocation cwd, never discovered project state.
+pub trait InvocationInputs {
+    fn request(&self, path: &str, limits: &CodecLimits) -> Result<Vec<u8>, CodecFailure>;
+    /// Admit UTF-8 migra.targets TOML through the selected document frontend and
+    /// return only its normalized, typed CLI TargetEntry array. No remote fetch.
+    fn targets(&self, path: &str, limits: &CodecLimits) -> Result<Value, CodecFailure>;
+}
+
+pub struct Selection<'a> {
+    pub spec: &'a CommandSpec,
+    pub arguments: Vec<OsString>,
+}
+fn global(parameter: &ParameterSpec) -> bool {
+    parameter.field_path.starts_with("/options/")
+        || parameter.field_path.starts_with("/transport/")
+        || ["/api_version", "/request_id"].contains(&parameter.field_path.as_str())
+}
+fn boolean(parameter: &ParameterSpec) -> bool {
+    matches!(&parameter.value, ParameterValue::Scalar { scalar } if scalar.kind == ScalarKind::Bool)
+}
+fn help<'a>(
+    registry: &'a impl CommandRegistry,
+    path: &[String],
+    mut arguments: Vec<OsString>,
+) -> Result<Selection<'a>, ParseFailure> {
+    let spec = registry
+        .lookup(
+            &CommandKey {
+                executable: Program::Migra,
+                path: vec!["--help".into()],
+            },
+            1,
+        )
+        .map_err(published)?;
+    arguments.push("--".into());
+    arguments.extend(path.iter().map(OsString::from));
+    Ok(Selection { spec, arguments })
+}
+/// `arguments` excludes argv[0]. No abbreviations, alias dispatch, correction,
+/// filesystem discovery, or plugin loading participates in path selection.
+pub fn select<'a>(
+    registry: &'a impl CommandRegistry,
+    arguments: &[OsString],
+) -> Result<Selection<'a>, ParseFailure> {
+    if arguments.len() > 4096 || arguments.iter().map(|v| v.len()).sum::<usize>() > 1_048_576 {
+        return Err(invalid(CodecErrorCode::ResourceLimit));
+    }
+    let mut path = Vec::<String>::new();
+    let mut prefix = vec![];
+    let mut index = 0;
+    while let Some(raw) = arguments.get(index) {
+        let word = raw
+            .to_str()
+            .ok_or_else(|| invalid(CodecErrorCode::InvalidUtf8))?;
+        if word == "--help" {
+            if path.is_empty() {
+                let spec = registry
+                    .lookup(
+                        &CommandKey {
+                            executable: Program::Migra,
+                            path: vec!["--help".into()],
+                        },
+                        1,
+                    )
+                    .map_err(published)?;
+                prefix.extend_from_slice(&arguments[index + 1..]);
+                return Ok(Selection {
+                    spec,
+                    arguments: prefix,
+                });
+            }
+            if index + 1 != arguments.len() {
+                return Err(invalid(CodecErrorCode::InvalidValue));
+            }
+            return help(registry, &path, prefix);
+        }
+        if word.starts_with('-') {
+            let (flag, attached) = word
+                .split_once('=')
+                .map_or((word, false), |(flag, _)| (flag, true));
+            let parameter = registry.index().iter().flat_map(|spec| &spec.parameters).find(|parameter| global(parameter) && matches!(&parameter.spelling, ParameterSpelling::Flag { long } if long == flag)).ok_or_else(|| invalid(CodecErrorCode::UnknownField))?;
+            prefix.push(raw.clone());
+            if !attached && !boolean(parameter) {
+                index += 1;
+                prefix.push(
+                    arguments
+                        .get(index)
+                        .ok_or_else(|| invalid(CodecErrorCode::MissingField))?
+                        .clone(),
+                );
+            }
+        } else {
+            path.push(word.into());
+            let matches: Vec<_> = registry
+                .index()
+                .iter()
+                .filter(|spec| spec.key.path.starts_with(&path))
+                .collect();
+            if matches.is_empty() {
+                return Err(invalid(CodecErrorCode::UnsupportedContract));
+            }
+            if let Some(spec) = matches.iter().find(|spec| spec.key.path == path) {
+                // A help flag is recognized only in an option position; an
+                // explicit option value or operand after -- remains literal.
+                let tail = &arguments[index + 1..];
+                let mut cursor = 0;
+                let mut help_globals = vec![];
+                let mut wants_help = false;
+                while let Some(value) = tail.get(cursor).and_then(|v| v.to_str()) {
+                    if value == "--" {
+                        break;
+                    }
+                    if value == "--help" {
+                        wants_help = true;
+                        cursor += 1;
+                        continue;
+                    }
+                    let flag = value.split_once('=').map_or(value, |(flag, _)| flag);
+                    if let Some(parameter) = spec.parameters.iter().find(
+                        |p| matches!(&p.spelling, ParameterSpelling::Flag { long } if long == flag),
+                    ) {
+                        if global(parameter) {
+                            help_globals.push(tail[cursor].clone());
+                        }
+                        if !value.contains('=') && !boolean(parameter) {
+                            cursor += 1;
+                            if global(parameter)
+                                && let Some(value) = tail.get(cursor)
+                            {
+                                help_globals.push(value.clone());
+                            }
+                        }
+                    }
+                    cursor += 1;
+                }
+                if wants_help {
+                    prefix.extend(help_globals);
+                    return help(registry, &path, prefix);
+                }
+                prefix.extend_from_slice(tail);
+                return Ok(Selection {
+                    spec,
+                    arguments: prefix,
+                });
+            }
+        }
+        index += 1;
+    }
+    help(registry, &path, prefix)
+}
+
+/// Bind a strict JSON request with disjoint CLI fields, then validate against
+/// the selected embedded request schema before exposing a typed invocation.
+pub fn parse(
+    registry: &impl CommandRegistry,
+    codec: &impl ContractCodec,
+    inputs: &impl InvocationInputs,
+    arguments: &[OsString],
+    limits: CodecLimits,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let selected = select(registry, arguments)?;
+    let spec = selected.spec;
+    let supplied = argv::scan(spec, &selected.arguments)?;
+    let input_path = supplied.iter().find_map(|(index, value)| {
+        (spec.parameters[*index].field_path == "/transport/input")
+            .then(|| value.as_str())
+            .flatten()
+    });
+    let structured = input_path
+        .map(|path| {
+            let bytes = inputs.request(path, &limits)?;
+            let value = parse_json(&bytes, &limits).map_err(CodecFailure::from)?;
+            // Transport/presentation options belong to argv. Removing unknown
+            // document fields would conceal mistakes before strict codec admission.
+            if !value.is_object()
+                || value.as_object().is_some_and(|fields| {
+                    fields.keys().any(|key| {
+                        !["api_version", "command", "request_id", "body"].contains(&key.as_str())
+                    })
+                })
+            {
+                return Err(CodecFailure::from(CodecErrorCode::UnknownField));
+            }
+            Ok(value)
+        })
+        .transpose()?;
+    let mut targets = BTreeMap::new();
+    for (index, value) in &supplied {
+        if matches!(
+            spec.parameters[*index].binding,
+            Some(ParameterBinding::TargetsFile { .. })
+        ) {
+            let path = value
+                .as_str()
+                .ok_or_else(|| invalid(CodecErrorCode::InvalidType))?;
+            if path == "-" {
+                return Err(invalid(CodecErrorCode::InvalidValue));
+            }
+            targets.insert(path.into(), inputs.targets(path, &limits)?);
+        }
+    }
+    let bound = argv::bind(spec, &selected.arguments, structured, &targets)?;
+    if !spec.output_modes.contains(&bound.options.output) {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
+    if bound.options.interactive && bound.options.no_input {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
+    let bytes =
+        serde_json::to_vec(&bound.request).map_err(|_| invalid(CodecErrorCode::InvalidValue))?;
+    let request = codec
+        .decode_request(DecodeRequest {
+            contract: ContractId {
+                kind: spec.input.id.clone(),
+                revision: spec.input.revision,
+            },
+            bytes: &bytes,
+            limits,
+        })
+        .map_err(published)?
+        .value;
+    Ok(ParsedInvocation {
+        request,
+        options: bound.options,
+        services: bound.services,
+    })
+}

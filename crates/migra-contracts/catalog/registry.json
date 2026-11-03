@@ -3319,7 +3319,26 @@
           "json"
         ],
         "parameter_sets": [],
-        "parameters": [],
+        "parameters": [
+          {
+            "alternatives": [],
+            "default": {
+              "type": "empty_array"
+            },
+            "enum_values": [],
+            "field_path": "/body/path",
+            "kind": "string",
+            "repeated": true,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "index": 0,
+              "type": "positional",
+              "variadic": true
+            }
+          }
+        ],
         "path": [
           "--help"
         ],

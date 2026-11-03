@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod argv;
+pub mod parse;
 
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};
 use migra_contracts::commands::{CommandKey, CommandRegistry, ContractCodec, ServiceKind};

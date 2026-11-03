@@ -253,7 +253,7 @@ summary="Show static help for the requested command path."
 profile="static"
 output_modes=["text","json"]
 parameter_sets=[]
-parameters=[]
+parameters=[{field_path="/body/path",spelling={type="positional",index=0,variadic=true},kind="string",repeated=true,default={type="empty_array"}}]
 constraints=[]
 [[commands]]
 id="version"

@@ -150,14 +150,11 @@ fn tag(
     write(root, path, json!(value))
         .map_err(|_| failure(spec, CodecErrorCode::InvalidType, Some(path)))
 }
-/// `structured` is one strict-decoded request document, and `targets` contains
-/// only explicit already-admitted targets-file arrays named by supplied flags.
-pub fn bind(
+/// Lex once without reading inputs or requiring fields that a document may fill.
+pub(crate) fn scan(
     spec: &CommandSpec,
     arguments: &[OsString],
-    structured: Option<Value>,
-    targets: &BTreeMap<String, Value>,
-) -> Result<BoundArguments, ArgumentFailure> {
+) -> Result<Vec<(usize, Value)>, ArgumentFailure> {
     if arguments.len() > 4096 {
         return Err(failure(spec, CodecErrorCode::ResourceLimit, None));
     }
@@ -171,27 +168,6 @@ pub fn bind(
         .collect::<Result<Vec<_>, _>>()?;
     if arguments.iter().map(|v| v.len()).sum::<usize>() > 1_048_576 {
         return Err(failure(spec, CodecErrorCode::ResourceLimit, None));
-    }
-    let original = structured.clone();
-    let mut root =
-        structured.unwrap_or_else(|| json!({"api_version":1,"command":spec.key.path,"body":{}}));
-    if !root.is_object()
-        || root
-            .get("command")
-            .is_some_and(|path| path != &json!(spec.key.path))
-    {
-        return Err(failure(
-            spec,
-            CodecErrorCode::InvalidValue,
-            Some("/command"),
-        ));
-    }
-    if root.get("command").is_none() {
-        write(&mut root, "/command", json!(spec.key.path))
-            .map_err(|_| failure(spec, CodecErrorCode::InvalidType, Some("/command")))?;
-    }
-    if root.get("body").is_none() {
-        root["body"] = json!({});
     }
     let mut supplied = Vec::<(usize, Value)>::new();
     let mut seen = BTreeSet::new();
@@ -260,6 +236,38 @@ pub fn bind(
         }
         supplied.push((parameter_index, scalar(spec, parameter, raw)?));
         index += 1;
+    }
+    Ok(supplied)
+}
+/// `structured` is one strict-decoded request document, and `targets` contains
+/// only explicit already-admitted targets-file arrays named by supplied flags.
+pub fn bind(
+    spec: &CommandSpec,
+    arguments: &[OsString],
+    structured: Option<Value>,
+    targets: &BTreeMap<String, Value>,
+) -> Result<BoundArguments, ArgumentFailure> {
+    let supplied = scan(spec, arguments)?;
+    let original = structured.clone();
+    let mut root =
+        structured.unwrap_or_else(|| json!({"api_version":1,"command":spec.key.path,"body":{}}));
+    if !root.is_object()
+        || root
+            .get("command")
+            .is_some_and(|path| path != &json!(spec.key.path))
+    {
+        return Err(failure(
+            spec,
+            CodecErrorCode::InvalidValue,
+            Some("/command"),
+        ));
+    }
+    if root.get("command").is_none() {
+        write(&mut root, "/command", json!(spec.key.path))
+            .map_err(|_| failure(spec, CodecErrorCode::InvalidType, Some("/command")))?;
+    }
+    if root.get("body").is_none() {
+        root["body"] = json!({});
     }
     // Explicit discriminator constants precede alternate-destination resolution;
     // flag order cannot select a different interpretation of --scope/--squash.
