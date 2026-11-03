@@ -44,12 +44,12 @@ fn fail(kind: Failure) -> SchemaFailure {
         observed_length: None,
     }
 }
-fn name(value: &str) -> c::Name {
+pub(crate) fn name(value: &str) -> c::Name {
     StandardScalars
         .name(value.into())
         .expect("fixed domain/name")
 }
-fn digest(value: &w::Digest, domain: &str) -> c::Digest {
+pub(crate) fn digest(value: &w::Digest, domain: &str) -> c::Digest {
     let mut bytes = [0; 32];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&value.0[7 + index * 2..9 + index * 2], 16)
@@ -59,7 +59,7 @@ fn digest(value: &w::Digest, domain: &str) -> c::Digest {
         .digest(name(domain), c::DigestAlgorithm::Sha256, bytes)
         .expect("fixed SHA-256")
 }
-fn artifact(kind: &str, document: &w::commands::CanonicalDocument) -> c::ArtifactRef {
+pub(crate) fn artifact(kind: &str, document: &w::commands::CanonicalDocument) -> c::ArtifactRef {
     c::ArtifactRef {
         kind: name(kind),
         format_revision: StandardScalars.positive_int(1).unwrap(),

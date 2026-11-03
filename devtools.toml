@@ -80,6 +80,9 @@ exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "project::tests", "--
 [commands."test:authoring-schema"]
 exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "schema::tests", "--locked"]
 
+[commands."test:authoring-frontend"]
+exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "frontend::tests", "--locked"]
+
 [commands."check:authoring-fixtures"]
 exec = ["cargo", "check", "-p", "migra-authoring", "--tests", "--locked"]
 
