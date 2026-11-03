@@ -328,10 +328,24 @@ union!(StoreOperationResult {
 });
 
 union!(StorageRequestDocument {
+    SourceWrite { operation_id: OpaqueId, project_id: OpaqueId, worktree_id: OpaqueId, root_locator: OpaqueId, root_identity: Digest, before_limit: UInt64Decimal,
+        files: Vec<SourceFileWrite>, #[serde(skip_serializing_if = "Option::is_none")] view: Option<SourceViewCondition>, runtime_pin_ids: Vec<OpaqueId> },
+    SourceFilePrepared { operation_id: OpaqueId, path: SourcePath, content: BlobRef, preparation: SourceFilePreparation },
+    SourceFileObserved { operation_id: OpaqueId, item: SourceWriteItem },
     ExplicitOutput { operation_id: OpaqueId, root_locator: OpaqueId, path: SourcePath, content: BlobRef, root_identity: Digest },
     OutputPrepared { operation_id: OpaqueId, native_identity: Digest },
     OutputObserved { operation_id: OpaqueId, native_identity: Digest, source_revision: Revision },
     ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision }
+});
+record!(SourceBeforeimage {
+    blob: BlobRef,
+    source_revision: Revision,
+    native_identity: Digest
+});
+union!(SourceFilePreparation {
+    Unchanged { before: SourceBeforeimage },
+    Create { native_identity: Digest },
+    Replace { before: SourceBeforeimage, native_identity: Digest }
 });
 
 // Catalog-owned revisions and final rows are bound inside the committing

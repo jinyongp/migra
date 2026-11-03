@@ -50,6 +50,9 @@ pub struct SourceWriteRequest {
     pub ctx: CallContext,
 }
 pub trait SourceWritePort: Send + Sync {
+    /// A committed report can contain known per-file failures/skips; callers
+    /// inspect every item rather than treating report persistence as all-written.
+    /// Uncertain native effects keep the root unresolved with partial observations.
     fn compare_write(
         &self,
         request: SourceWriteRequest,

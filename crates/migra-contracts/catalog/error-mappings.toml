@@ -89,6 +89,8 @@ PreparedManifestMismatch = { candidates = ["migra.storage.integrity_mismatch", "
 BudgetExceeded = { candidates = ["migra.input.budget_exceeded"], required_facts = ["required_obligations"] }
 SnapshotRootMismatch = { candidates = ["migra.input.invalid_value", "migra.platform.object_identity_changed"], required_facts = [] }
 UnsupportedConsistency = { candidates = ["migra.platform.unsupported_guarantee"], required_facts = ["dependency_identity"] }
+StaleSourceRevision = { candidates = ["migra.authoring.source_changed", "migra.conflict.revision_conflict"], required_facts = ["expected_and_observed_revision"] }
+PinNotLive = { candidates = ["migra.input.invalid_value", "migra.storage.protected_closure_unavailable"], required_facts = ["dependency_identity"] }
 
 [[families]]
 id = "wire_domain"

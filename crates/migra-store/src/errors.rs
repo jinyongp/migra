@@ -31,6 +31,15 @@ pub enum ObjectValidationError {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceValidationError {
+    StaleSourceRevision {
+        path: migra_contracts::storage::SourcePath,
+        expected: migra_contracts::storage::ExpectedRevision,
+        observed: Option<migra_contracts::Revision>,
+    },
+    PinNotLive {
+        id: migra_contracts::OpaqueId,
+        state: Option<migra_contracts::storage::PinState>,
+    },
     InvalidRequest,
     InvalidPath,
     DuplicatePath {

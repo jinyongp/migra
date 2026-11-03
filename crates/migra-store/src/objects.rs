@@ -162,6 +162,25 @@ fn digest_text(bytes: &[u8; 32]) -> String {
 }
 
 impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
+    pub fn source_writer(
+        &self,
+        root: &migra_platform::unix::source::SourceDirectory,
+        operation: &OperationId,
+        call: &CallContext,
+    ) -> Result<migra_platform::unix::source::SourceWriterGuard, PortError> {
+        root.acquire_writer(&self.root, &native(call, Some(operation)))
+            .map_err(|error| {
+                report(
+                    &*self.diagnostics,
+                    StoreFailureSource::Native(error),
+                    StoreDiagnosticScope::SourceWrite,
+                    Phase::Materialization,
+                    Some(operation),
+                    None,
+                    call,
+                )
+            })
+    }
     pub fn lock_operation(
         &self,
         operation: &OperationId,

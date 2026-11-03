@@ -34,6 +34,172 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn source_writes_preserve_beforeimages_replay_receipts_and_reject_stale_revisions() {
+    use migra_app::storage::{
+        SourceSnapshotPort, SourceSnapshotRequest, SourceWritePort, SourceWriteRequest,
+    };
+    use migra_store::{
+        snapshots::{SourceRootBinding, SourceSnapshots},
+        source_writes::SourceWrites,
+    };
+    let fixture = Fixture::new();
+    let path = fixture.path.join("editable-source");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("a.toml"), b"old\r\n").unwrap();
+    std::fs::write(path.join("b.toml"), b"unchanged\n").unwrap();
+    let source = Arc::new(
+        unix::source::SourceDirectory::admit(
+            Directory::open(RootOpen {
+                path: NativePath::Unix {
+                    bytes: path.as_os_str().as_bytes().to_vec(),
+                },
+                mode: RootMode::ExistingReadWrite,
+                ctx: native_context(),
+            })
+            .unwrap_or_else(|_| panic!("open source")),
+            &native_context(),
+        )
+        .unwrap_or_else(|_| panic!("admit source")),
+    );
+    let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let protocol = wire::protocol::ProtocolCodec::new(&registry);
+    let artifacts = Arc::new(LocalArtifacts::new(
+        fixture.blobs.clone(),
+        ProtocolArtifactAdmission {
+            codec: &protocol,
+            errors: |_: wire::commands::CodecError| PortError {
+                code: core::ErrorCode::IntegrityFailed,
+                diagnostics: vec![],
+                retry: core::Retry::Never,
+                phase: core::Phase::BeforeDispatch,
+            },
+        },
+    ));
+    let binding = || {
+        (
+            StandardScalars.identity("source-root".into()).unwrap(),
+            SourceRootBinding {
+                project_id: StandardScalars.identity("project".into()).unwrap(),
+                worktree_id: StandardScalars.identity("worktree".into()).unwrap(),
+                directory: source.clone(),
+            },
+        )
+    };
+    let snapshots =
+        Arc::new(SourceSnapshots::new(fixture.blobs.clone(), artifacts, [binding()]).unwrap());
+    let captured = match ready(
+        snapshots.capture(SourceSnapshotRequest {
+            operation_id: operation("source-before"),
+            project_id: StandardScalars.identity("project".into()).unwrap(),
+            worktree_id: StandardScalars.identity("worktree".into()).unwrap(),
+            root_locator: StandardScalars.identity("source-root".into()).unwrap(),
+            entries: ["a.toml", "b.toml"]
+                .into_iter()
+                .map(|name| SourceEntryRequest {
+                    path: SourcePath {
+                        segments: vec![name.into()],
+                    },
+                    role: SourceRole::NativeAsset,
+                    expected_digest: None,
+                    max_bytes: wire::UInt64Decimal("4096".into()),
+                })
+                .collect(),
+            ctx: call(),
+        }),
+    ) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("before capture: {outcome:?}"),
+    };
+    let mut upload = fixture.begin("source-new-content", b"new\n");
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: b"new\n".to_vec(),
+    }))
+    .unwrap();
+    finish(upload);
+    let writer = SourceWrites::new(
+        fixture.blobs.clone(),
+        fixture.project_catalog(),
+        snapshots,
+        [binding()],
+    )
+    .unwrap();
+    let request = |id: &str| SourceWriteRequest {
+        operation_id: operation(id),
+        root_locator: StandardScalars.identity("source-root".into()).unwrap(),
+        files: captured
+            .entries
+            .iter()
+            .map(|entry| SourceFileWrite {
+                path: entry.path.clone(),
+                content: if entry.path.segments == ["a.toml"] {
+                    wire::BlobRef {
+                        digest: codec::sha256(b"new\n"),
+                        byte_length: wire::UInt64Decimal("4".into()),
+                    }
+                } else {
+                    entry.blob.clone()
+                },
+                expected: ExpectedRevision::Exact {
+                    revision: entry.source_revision.clone(),
+                },
+            })
+            .collect(),
+        view: None,
+        runtime_pin_ids: vec![],
+        ctx: call(),
+    };
+    let report = match ready(writer.compare_write(request("write-sources"))) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("source write: {outcome:?}"),
+    };
+    assert!(matches!(
+        report.items[0].outcome,
+        SourceFileWriteOutcome::Written { .. }
+    ));
+    assert!(matches!(
+        report.items[1].outcome,
+        SourceFileWriteOutcome::Unchanged { .. }
+    ));
+    assert_eq!(std::fs::read(path.join("a.toml")).unwrap(), b"new\n");
+    assert_eq!(std::fs::read(path.join("b.toml")).unwrap(), b"unchanged\n");
+    std::fs::write(path.join("a.toml"), b"subsequent user edit").unwrap();
+    assert!(
+        matches!(ready(writer.compare_write(request("write-sources"))), MutationOutcome::Unchanged { value, .. } if value == report)
+    );
+    let stale = match ready(writer.compare_write(request("stale-sources"))) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("known stale result was not recorded: {outcome:?}"),
+    };
+    assert!(
+        matches!(&stale.items[0].outcome, SourceFileWriteOutcome::Rejected { error } if error.code == wire::foundation::ProviderErrorCode::Conflict)
+    );
+    assert!(matches!(
+        stale.items[1].outcome,
+        SourceFileWriteOutcome::NotAttempted {}
+    ));
+    assert_eq!(
+        std::fs::read(path.join("a.toml")).unwrap(),
+        b"subsequent user edit"
+    );
+    let mut changed = request("write-sources");
+    changed.files.clear();
+    assert!(matches!(
+        ready(writer.compare_write(changed)),
+        MutationOutcome::Rejected {
+            error: PortError {
+                code: core::ErrorCode::Conflict,
+                ..
+            }
+        }
+    ));
+}
+
+#[test]
 fn explicit_outputs_resume_original_stage_preserve_existing_files_and_replay_original_result() {
     use migra_app::storage::{Absent as OutputAbsent, ExplicitOutputPort, ExplicitOutputRequest};
     use migra_store::outputs::LocalOutputs;
@@ -446,6 +612,10 @@ impl StoreDiagnostics for Diagnostics {
             },
             StoreFailureSource::Validation(_) => core::ErrorCode::IntegrityFailed,
             StoreFailureSource::Native(_) => core::ErrorCode::Unavailable,
+            StoreFailureSource::SourceValidation(
+                migra_store::errors::SourceValidationError::StaleSourceRevision { .. }
+                | migra_store::errors::SourceValidationError::PinNotLive { .. },
+            ) => core::ErrorCode::Conflict,
             StoreFailureSource::SourceValidation(_) => core::ErrorCode::IntegrityFailed,
         };
         PortError {

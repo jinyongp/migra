@@ -5529,6 +5529,26 @@
         }
       ]
     },
+    "SourceBeforeimage": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "native_identity": {
+          "$ref": "#/$defs/Digest"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "blob",
+        "source_revision",
+        "native_identity"
+      ],
+      "type": "object"
+    },
     "SourceEntry": {
       "additionalProperties": false,
       "properties": {
@@ -5585,6 +5605,65 @@
         "max_bytes"
       ],
       "type": "object"
+    },
+    "SourceFilePreparation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/SourceBeforeimage"
+            },
+            "kind": {
+              "const": "unchanged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "create",
+              "type": "string"
+            },
+            "native_identity": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "native_identity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/SourceBeforeimage"
+            },
+            "kind": {
+              "const": "replace",
+              "type": "string"
+            },
+            "native_identity": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "before",
+            "native_identity"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "SourceFileWrite": {
       "additionalProperties": false,
@@ -5924,6 +6003,117 @@
     },
     "StorageRequestDocument": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "before_limit": {
+              "$ref": "#/$defs/UInt64Decimal"
+            },
+            "files": {
+              "items": {
+                "$ref": "#/$defs/SourceFileWrite"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "source_write",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "project_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "root_identity": {
+              "$ref": "#/$defs/Digest"
+            },
+            "root_locator": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "runtime_pin_ids": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourceViewCondition"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "worktree_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "project_id",
+            "worktree_id",
+            "root_locator",
+            "root_identity",
+            "before_limit",
+            "files",
+            "runtime_pin_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "kind": {
+              "const": "source_file_prepared",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "path": {
+              "$ref": "#/$defs/SourcePath"
+            },
+            "preparation": {
+              "$ref": "#/$defs/SourceFilePreparation"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "path",
+            "content",
+            "preparation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/SourceWriteItem"
+            },
+            "kind": {
+              "const": "source_file_observed",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "item"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {

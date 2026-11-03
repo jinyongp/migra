@@ -34,6 +34,8 @@ pub struct StoreDiagnosticRequest {
     pub call: CallContext,
 }
 pub trait StoreDiagnostics: Send + Sync {
+    /// Invocation-owned publication is synchronous and must not call back into
+    /// storage, catalogs, targets or filesystem providers to fill missing facts.
     fn issue(&self, request: StoreDiagnosticRequest) -> PortError;
     /// Return the complete already-published wire diagnostic for this exact
     /// invocation/error. Generic core diagnostics cannot reconstruct omitted

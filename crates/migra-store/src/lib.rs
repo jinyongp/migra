@@ -22,6 +22,8 @@ pub mod pins;
 pub mod projects;
 #[cfg(target_os = "linux")]
 pub mod snapshots;
+#[cfg(target_os = "linux")]
+pub mod source_writes;
 
 use migra_app::foundation::{CallContext, PortError, PortFuture};
 use migra_app::storage::{
