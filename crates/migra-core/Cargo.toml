@@ -1,0 +1,10 @@
+[package]
+name = "migra-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Pure migration meaning and abstract semantic contracts; no runtime"
+
+[lints]
+workspace = true
