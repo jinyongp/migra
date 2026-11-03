@@ -1,0 +1,85 @@
+//! CLI composition boundary declarations. No binary entry point or runtime.
+
+#![forbid(unsafe_code)]
+
+use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};
+use migra_contracts::commands::{CommandKey, CommandRegistry, ContractCodec, ServiceKind};
+use migra_contracts::{CommandDiagnostic, ResultEnvelope};
+use std::{ffi::OsString, future::Future};
+
+pub struct ExplicitServiceSet<'a, AppServices, ReleaseService, Registry, Codec> {
+    pub app: Option<&'a AppServices>,
+    pub release: Option<&'a ReleaseService>,
+    pub registry: &'a Registry,
+    pub codec: &'a Codec,
+}
+
+pub struct ParsedInvocation {
+    pub request: CommandInput,
+    pub options: InvocationOptions,
+    pub services: Vec<ServiceKind>,
+}
+
+pub struct OutputSink<Stdout, Stderr> {
+    pub stdout: Stdout,
+    pub stderr: Stderr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CliInputError {
+    pub diagnostics: Vec<CommandDiagnostic>,
+    pub suggested_commands: Vec<CommandKey>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderErrorCode {
+    BrokenPipe,
+    Encoding,
+    WriteFailed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderError {
+    pub code: RenderErrorCode,
+    pub result_receipt: Option<migra_contracts::ArtifactRef>,
+    pub diagnostics: Vec<CommandDiagnostic>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderedResult {
+    pub exit_code: u8,
+}
+
+/// Parsing cannot initialize runtime services; it only declares requirements.
+/// Dispatch is a separately injected boundary, never embedded in the registry.
+pub trait CliFrontend {
+    type AppServices;
+    type ReleaseService;
+    type Registry: CommandRegistry;
+    type Codec: ContractCodec;
+    type Stdout;
+    type Stderr;
+    fn parse(
+        &self,
+        argv: &[OsString],
+        cwd: &AbsolutePath,
+    ) -> Result<ParsedInvocation, CliInputError>;
+    fn dispatch(
+        &self,
+        request: CommandInput,
+        options: InvocationOptions,
+        services: ExplicitServiceSet<
+            '_,
+            Self::AppServices,
+            Self::ReleaseService,
+            Self::Registry,
+            Self::Codec,
+        >,
+    ) -> impl Future<Output = ResultEnvelope<CommandData>>;
+    fn render(
+        &self,
+        result: &ResultEnvelope<CommandData>,
+        output: OutputSink<Self::Stdout, Self::Stderr>,
+        options: &InvocationOptions,
+    ) -> Result<RenderedResult, RenderError>;
+}

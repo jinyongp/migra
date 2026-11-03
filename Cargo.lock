@@ -429,6 +429,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "migra-cli"
+version = "0.0.0"
+dependencies = [
+ "migra-contracts",
+]
+
+[[package]]
 name = "migra-contracts"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,13 @@
+[package]
+name = "migra-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "CLI boundary contracts; no parser, dispatcher or executable"
+
+[dependencies]
+migra-contracts = { path = "../migra-contracts" }
+
+[lints]
+workspace = true
