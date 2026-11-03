@@ -498,8 +498,13 @@ fn comments_crlf_and_array_table_attachment_preserve_decoded_meaning() {
     let value = normalize(lf.as_bytes()).unwrap();
     assert_eq!(value["items"][0]["value"]["x"], 1);
     assert_eq!(value["items"][1]["value"]["x"], 2);
-    // This checks the selected library plus the test-only profile harness;
-    // no production formatter or raw-byte source-map provider exists yet.
+    // The independent harness still checks the selected library profile.
+    assert_eq!(
+        migra_authoring::toml::parse(lf.as_bytes(), Default::default())
+            .unwrap()
+            .value,
+        value
+    );
 }
 
 #[test]
@@ -761,10 +766,25 @@ fn source_map_fixtures_preserve_raw_utf8_ranges_and_unicode_scalar_columns() {
     for case in cases.as_array().unwrap() {
         let source = case["source"].as_str().unwrap();
         assert_eq!(normalize(source.as_bytes()).unwrap(), case["normalized"]);
+        let actual = migra_authoring::toml::parse(source.as_bytes(), Default::default()).unwrap();
+        assert_eq!(actual.value, case["normalized"]);
         for (index, entry) in case["entries"].as_array().unwrap().iter().enumerate() {
             assert!(validator.is_valid(entry));
             let parsed: migra_contracts::domain::SourceMapEntry =
                 serde_json::from_value(entry.clone()).unwrap();
+            let actual_range = &actual
+                .source_map
+                .iter()
+                .find(|mapped| mapped.pointer == entry["pointer"].as_str().unwrap())
+                .unwrap()
+                .ranges[0];
+            assert_eq!(
+                actual_range.raw_start.to_string(),
+                parsed.primary.raw_start.0
+            );
+            assert_eq!(actual_range.raw_end.to_string(), parsed.primary.raw_end.0);
+            assert_eq!(actual_range.line.to_string(), parsed.primary.line.0);
+            assert_eq!(actual_range.column.to_string(), parsed.primary.column.0);
             assert_eq!(serde_json::to_value(parsed).unwrap(), *entry);
             let location = &entry["primary"];
             let start: usize = location["raw_start"].as_str().unwrap().parse().unwrap();
@@ -790,6 +810,5 @@ fn source_map_fixtures_preserve_raw_utf8_ranges_and_unicode_scalar_columns() {
         zero_line["primary"]["line"] = json!("0");
         assert!(!validator.is_valid(&zero_line));
     }
-    // These are independent acceptance data for a future SourceMap producer;
-    // there is deliberately no production source-map generator under test yet.
+    // Independent acceptance data now exercise the production source mapper.
 }

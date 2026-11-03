@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod toml;
+
 use migra_app::authoring::{FormatReport, FormatRequest, UpgradeReport, UpgradeRequest};
 use migra_app::foundation::PortError;
 use migra_core::*;

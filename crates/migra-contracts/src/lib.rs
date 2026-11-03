@@ -14,6 +14,7 @@ pub mod codec;
 pub mod commands;
 pub mod diagnostic;
 pub mod diagnostics;
+pub mod document_codec;
 pub mod documents;
 pub mod domain;
 pub mod error_mapping;
