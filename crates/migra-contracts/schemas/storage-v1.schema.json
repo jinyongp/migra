@@ -870,6 +870,12 @@
         "generation": {
           "$ref": "#/$defs/Revision"
         },
+        "observed": {
+          "items": {
+            "$ref": "#/$defs/CatalogRecord"
+          },
+          "type": "array"
+        },
         "result_ref": {
           "anyOf": [
             {

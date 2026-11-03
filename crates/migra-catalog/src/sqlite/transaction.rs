@@ -14,6 +14,7 @@ pub struct SqliteTransaction<'view> {
     next_counter: u64,
     ordinal: u64,
     changed: BTreeMap<Vec<u8>, CatalogRecord>,
+    observed: BTreeMap<Vec<u8>, CatalogKey>,
     commands: BTreeMap<Vec<u8>, Vec<u8>>,
     poisoned: Option<CatalogError>,
 }
@@ -55,6 +56,7 @@ pub(super) fn begin(
         next_counter,
         ordinal: 0,
         changed: BTreeMap::new(),
+        observed: BTreeMap::new(),
         commands: BTreeMap::new(),
         poisoned: None,
     })
@@ -72,6 +74,7 @@ impl SqliteTransaction<'_> {
         }
         let result = (|| {
             self.budget.charge(0, 0)?;
+            let command_key = key.clone();
             let key = rows::key_bytes(&key)?;
             let bytes = encode(command)?;
             self.budget.charge(0, bytes.len() as u64)?;
@@ -85,13 +88,15 @@ impl SqliteTransaction<'_> {
                     "The transaction contains conflicting mutations of one key.",
                 ));
             }
-            self.commands.insert(key, bytes);
+            self.commands.insert(key.clone(), bytes);
             self.ordinal += 1;
             let revision = Revision(format!(
                 "catalog:{}:{}:r:{}",
                 self.incarnation, self.next_counter, self.ordinal
             ));
-            apply(self, revision)
+            apply(self, revision)?;
+            self.observed.insert(key, command_key);
+            Ok(())
         })();
         if let Err(error) = &result {
             self.poisoned = Some(error.clone());
@@ -371,9 +376,27 @@ impl CatalogTransaction for SqliteTransaction<'_> {
             "catalog:{}:{}",
             self.incarnation, self.next_counter
         ));
+        let observed = self
+            .observed
+            .values()
+            .map(|key| {
+                rows::get(&self.tx, key, self.view, &self.budget)?.ok_or_else(|| {
+                    failure(
+                        CatalogErrorCode::Corrupt,
+                        CatalogPhase::TransactionOpen,
+                        "A successful mutation has no final record snapshot.",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let observed = match observed {
+            Ok(observed) => observed,
+            Err(error) => return self.reject(error, operation),
+        };
         let commit = CatalogCommit {
             generation: next.clone(),
             changed: self.changed.values().cloned().collect(),
+            observed,
             result_ref,
         };
         let unchanged = self.changed.is_empty();

@@ -377,7 +377,16 @@ union!(TombstoneState { Prepared {}, DeleteUnknown { evidence: Vec<ArtifactRef> 
 record!(TombstonePrepare { id: OpaqueId, prune_id: OpaqueId, subject: ResourceSubject, expected_resource_revision: Revision, retention_evidence: Vec<ArtifactRef> });
 union!(TombstoneCommand { Prepare { record: TombstonePrepare, expected_generation: Revision }, Resolve { id: OpaqueId, expected: Revision, next: TombstoneState } });
 record!(CatalogSnapshot { generation: Revision, records: Vec<CatalogRecord>, #[serde(skip_serializing_if = "Option::is_none")] next_cursor: Option<String> });
-record!(CatalogCommit { generation: Revision, changed: Vec<CatalogRecord>, #[serde(skip_serializing_if = "Option::is_none")] result_ref: Option<ArtifactRef> });
+record!(CatalogCommit {
+    generation: Revision,
+    changed: Vec<CatalogRecord>,
+    // Final snapshots of requested mutation keys, including successful no-ops.
+    // These are journaled with the commit so a later replay never reads newer rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    observed: Vec<CatalogRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result_ref: Option<ArtifactRef>
+});
 union!(CatalogOperationObservation { NotRecorded {}, Committed { commit: CatalogCommit, payload_digest: Digest }, Rejected { error: CatalogError, payload_digest: Digest }, Unknown { operation_id: OpaqueId } });
 union!(CatalogRollback { Confirmed {}, Unknown { #[serde(skip_serializing_if = "Option::is_none")] #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))] operation_id: Option<OpaqueId> } });
 label!(CatalogErrorCode {

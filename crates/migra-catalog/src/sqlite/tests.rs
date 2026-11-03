@@ -131,6 +131,46 @@ fn commit_rows(engine: &mut SqliteView, id: &str, names: &[&str]) -> CatalogComm
 }
 
 #[test]
+fn unchanged_receipt_keeps_original_row_after_a_later_write() {
+    let fixture = Fixture::new();
+    let mut engine = fixture.engine();
+    let created = commit_rows(&mut engine, "create", &["record"]);
+    let original = created.changed[0].clone();
+    let mut unchanged = put("record");
+    unchanged.expected = ExpectedRevision::Exact {
+        revision: original.revision.clone(),
+    };
+    let mut tx = engine.begin(None, context("unchanged-original")).unwrap();
+    tx.put(unchanged).unwrap();
+    let receipt = match tx.commit(operation("unchanged-original"), digest("unchanged"), None) {
+        CatalogCommitOutcome::Unchanged { value, .. } => value,
+        other => panic!("expected unchanged: {other:?}"),
+    };
+    assert!(receipt.changed.is_empty());
+    assert_eq!(receipt.observed, vec![original.clone()]);
+    let mut replacement = put("record");
+    replacement.expected = ExpectedRevision::Exact {
+        revision: original.revision,
+    };
+    if let CatalogBody::Content { payload, .. } = &mut replacement.body {
+        payload.digest = digest("replacement");
+    }
+    let mut tx = engine.begin(None, context("later-write")).unwrap();
+    tx.put(replacement).unwrap();
+    assert!(matches!(
+        tx.commit(operation("later-write"), digest("later-write"), None),
+        CatalogCommitOutcome::Committed { .. }
+    ));
+    match engine
+        .lookup_operation(operation("unchanged-original"), context("observe"))
+        .unwrap()
+    {
+        CatalogOperationObservation::Committed { commit, .. } => assert_eq!(commit, receipt),
+        other => panic!("original receipt was lost: {other:?}"),
+    }
+}
+
+#[test]
 fn intermediate_error_poisoning_rolls_back_every_earlier_write() {
     let fixture = Fixture::new();
     let mut engine = fixture.engine();
