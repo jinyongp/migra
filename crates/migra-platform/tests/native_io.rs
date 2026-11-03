@@ -92,6 +92,86 @@ fn nofollow_checks_ancestors_and_final_entries() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn source_revisions_bind_root_scope_path_object_and_bytes() {
+    use migra_platform::unix::source::SourceDirectory;
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("first"), b"same").unwrap();
+    fs::write(fixture.0.join("second"), b"same").unwrap();
+    let root = SourceDirectory::admit(fixture.root(), &context(65536))
+        .unwrap_or_else(|_| panic!("supported local source root"));
+    let first = root
+        .read(relative(b"first"), 100, context(65536))
+        .unwrap_or_else(|_| panic!("first source"));
+    let second = root
+        .read(relative(b"second"), 100, context(65536))
+        .unwrap_or_else(|_| panic!("second source"));
+    let digest = first.digest().unwrap_or_else(|_| panic!("source digest"));
+    let original = first
+        .observe(b"root-one", digest)
+        .unwrap_or_else(|_| panic!("source observation"));
+    assert_ne!(
+        original.revision,
+        first
+            .observe(b"root-two", digest)
+            .unwrap_or_else(|_| panic!("other root scope"))
+            .revision
+    );
+    let other = second
+        .observe(
+            b"root-one",
+            second
+                .digest()
+                .unwrap_or_else(|_| panic!("other source digest")),
+        )
+        .unwrap_or_else(|_| panic!("other observation"));
+    assert_ne!(original.object_identity, other.object_identity);
+    assert_ne!(original.revision, other.revision);
+    fs::write(fixture.0.join("unrelated"), b"other").unwrap();
+    assert_eq!(
+        original.revision,
+        first
+            .observe(b"root-one", digest)
+            .unwrap_or_else(|_| panic!("unrelated write"))
+            .revision
+    );
+    fs::write(fixture.0.join("first"), b"edit").unwrap();
+    assert!(first.observe(b"root-one", digest).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn source_domain_hash_streams_raw_bytes_without_modifying_newlines() {
+    use migra_platform::unix::source::SourceDirectory;
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("source"), b"key = 1\r\n").unwrap();
+    let root = SourceDirectory::admit(fixture.root(), &context(65536))
+        .unwrap_or_else(|_| panic!("supported local source root"));
+    let source = root
+        .read(relative(b"source"), 100, context(65536))
+        .unwrap_or_else(|_| panic!("source file"));
+    let framed = source
+        .digest_domain(b"migra/source/project_config/1/raw")
+        .unwrap_or_else(|_| panic!("domain digest"));
+    let raw = source.digest().unwrap_or_else(|_| panic!("raw digest"));
+    assert_ne!(framed, raw);
+    assert_eq!(
+        framed
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+        "d9d05568d4ed95296de266faffd0b0d1e23fd052d3f698fac13a490ed981fde0"
+    );
+    let observed = source
+        .read_chunk(NativeReadRange {
+            offset: 0,
+            max_bytes: 100,
+        })
+        .unwrap_or_else(|_| panic!("source read"));
+    assert_eq!(observed.bytes, b"key = 1\r\n");
+}
+
 #[test]
 fn reads_consume_a_total_budget_and_reject_changes_between_chunks() {
     let fixture = Fixture::new();

@@ -23,6 +23,8 @@ use std::{
 #[cfg(target_os = "linux")]
 pub mod catalog;
 mod directory_stage;
+#[cfg(target_os = "linux")]
+pub mod source;
 pub use directory_stage::StagedDirectory;
 
 pub struct Directory {
@@ -557,8 +559,26 @@ impl OpenFile {
     }
 
     pub fn digest(&self) -> Result<Sha256Bytes, PlatformError> {
+        self.digest_framed(None)
+    }
+    pub fn digest_domain(&self, domain: &[u8]) -> Result<Sha256Bytes, PlatformError> {
+        if domain.is_empty() || domain.contains(&0) {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.digest_framed(Some(domain))
+    }
+    fn digest_framed(&self, domain: Option<&[u8]>) -> Result<Sha256Bytes, PlatformError> {
         let before = self.observe()?;
         let mut hash = Sha256::new();
+        if let Some(domain) = domain {
+            hash.update(domain);
+            hash.update([0]);
+        }
         let mut offset = 0;
         loop {
             let chunk = self.read_chunk(NativeReadRange {

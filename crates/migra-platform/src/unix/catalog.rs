@@ -332,34 +332,7 @@ impl ManagedDirectory {
             .into();
         private(&directory, true, ctx)?;
         root_current(&root, ctx)?;
-        let stat = fs::fstatfs(&root.fd)
-            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
-        let profile = match stat.f_type as u64 {
-            // EXT2/EXT3/EXT4 share this magic; do not claim an exact driver.
-            0xef53 => "linux.ext.local-v1",
-            0x9123683e => "linux.btrfs.local-v1",
-            0x58465342 => "linux.xfs.local-v1",
-            _ => {
-                return Err(error(
-                    ctx,
-                    PlatformErrorCode::Unsupported,
-                    PlatformPhase::Opened,
-                    false,
-                ));
-            }
-        };
-        // FS_CASEFOLD_FL is retained by rustix even though its IFlags type has
-        // no named constant. This profile requires exact, case-sensitive names.
-        let flags = fs::ioctl_getflags(&root.fd)
-            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
-        if flags.bits() & 0x4000_0000 != 0 {
-            return Err(error(
-                ctx,
-                PlatformErrorCode::Unsupported,
-                PlatformPhase::Opened,
-                false,
-            ));
-        }
+        let profile = local_profile(&root, ctx)?;
         // The profile requires the actual primitive to be available on this
         // opened filesystem; an OS name alone does not establish that fact.
         fs::fsync(&root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
@@ -476,6 +449,41 @@ impl ManagedDirectory {
             max_bytes: ctx.max_write_bytes,
         })
     }
+}
+
+/// Observation shared by private managed storage and ordinary source roots.
+/// Source admission does not inherit private-directory or durability claims.
+pub(super) fn local_profile(
+    root: &Directory,
+    ctx: &PlatformContext,
+) -> Result<&'static str, PlatformError> {
+    let stat =
+        fs::fstatfs(&root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+    let profile = match stat.f_type as u64 {
+        // EXT2/EXT3/EXT4 share one magic; no exact driver is inferred.
+        0xef53 => "linux.ext.local-v1",
+        0x9123683e => "linux.btrfs.local-v1",
+        0x58465342 => "linux.xfs.local-v1",
+        _ => {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+    };
+    let flags = fs::ioctl_getflags(&root.fd)
+        .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+    if flags.bits() & 0x4000_0000 != 0 {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::Unsupported,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    Ok(profile)
 }
 
 impl CatalogFile {
