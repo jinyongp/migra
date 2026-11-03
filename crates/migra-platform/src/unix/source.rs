@@ -13,7 +13,7 @@ pub struct SourceFile {
     root: Arc<Directory>,
     root_identity: Sha256Bytes,
     segments: Vec<Vec<u8>>,
-    file: OpenFile,
+    pub(super) file: OpenFile,
 }
 pub struct SourceObservation {
     pub revision: Sha256Bytes,
@@ -22,6 +22,25 @@ pub struct SourceObservation {
 }
 pub struct SourcePublication {
     pub observation: SourceObservation,
+}
+pub struct SourceWriterGuard {
+    root: Arc<Directory>,
+    _guard: catalog::ResourceWriterGuard,
+}
+pub enum SourceExpected {
+    Absent,
+    Exact { revision: Sha256Bytes },
+}
+pub struct RetainedSourceFile {
+    stage: StagedFile,
+}
+impl RetainedSourceFile {
+    pub fn byte_length(&self) -> u64 {
+        self.stage.byte_length()
+    }
+    pub fn read_chunk(&mut self, range: NativeReadRange) -> Result<NativeChunk, PlatformError> {
+        self.stage.read_chunk(range)
+    }
 }
 
 pub(super) fn identity_digest(
@@ -98,6 +117,264 @@ impl SourceDirectory {
     }
     pub fn root_identity(&self) -> Sha256Bytes {
         self.identity
+    }
+    /// All migra source writers sharing this registered root use the same
+    /// managed guard. External editors must still obey the source revision check.
+    pub fn acquire_writer(
+        &self,
+        guards: &catalog::ManagedDirectory,
+        ctx: &PlatformContext,
+    ) -> Result<SourceWriterGuard, PlatformError> {
+        catalog::source_root_current(&self.root, ctx)?;
+        if root_identity(&self.root, ctx)?.0 != self.identity {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let key: String = self.identity.iter().map(|b| format!("{b:02x}")).collect();
+        let guard = guards.acquire_resource_writer(&key, ctx)?;
+        Ok(SourceWriterGuard {
+            root: Arc::clone(&self.root),
+            _guard: guard,
+        })
+    }
+    pub fn compare_publish(
+        &self,
+        mut stage: StagedFile,
+        relative: RelativePath,
+        root_scope: &[u8],
+        expected: SourceExpected,
+        expected_sha256: Sha256Bytes,
+        guard: &SourceWriterGuard,
+        ctx: PlatformContext,
+    ) -> FsMutation<SourcePublication> {
+        if !Arc::ptr_eq(&self.root, &guard.root)
+            || root_scope.is_empty()
+            || stage.ctx.operation_id.0 != ctx.operation_id.0
+        {
+            return FsMutation::Rejected {
+                error: error(
+                    &ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                ),
+            };
+        }
+        let SourceExpected::Exact { revision } = expected else {
+            return self.publish_absent(stage, relative, root_scope, expected_sha256, ctx);
+        };
+        let prepare = (|| {
+            let old = self.read(
+                RelativePath {
+                    segments: relative
+                        .segments
+                        .iter()
+                        .map(|segment| match segment {
+                            NativePath::Unix { bytes } => NativePath::Unix {
+                                bytes: bytes.clone(),
+                            },
+                            NativePath::Windows { utf16 } => NativePath::Windows {
+                                utf16: utf16.clone(),
+                            },
+                        })
+                        .collect(),
+                },
+                ctx.max_read_bytes,
+                PlatformContext {
+                    operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+                    deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+                    max_read_bytes: ctx.max_read_bytes,
+                    max_write_bytes: 0,
+                    max_entries: ctx.max_entries,
+                    max_processes: 0,
+                },
+            )?;
+            let digest = old.digest()?;
+            if old.observe(root_scope, digest)?.revision != revision {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+            let mode = old
+                .file
+                .file
+                .metadata()
+                .map_err(|e| io_error(&ctx, e, PlatformPhase::Opened, false))?
+                .mode()
+                & 0o777;
+            use std::os::unix::fs::PermissionsExt;
+            stage
+                .file
+                .set_permissions(std::fs::Permissions::from_mode(mode))
+                .map_err(|e| io_error(&ctx, e, PlatformPhase::Staged, false))?;
+            stage.synced = None;
+            stage.verified = None;
+            if stage.digest()? != expected_sha256 {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::Corrupt,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            stage.sync()?;
+            let remaining = ctx
+                .max_read_bytes
+                .saturating_sub(old.byte_length())
+                .min(stage.ctx.max_read_bytes)
+                .saturating_sub(stage.read);
+            if remaining < stage.length.saturating_add(old.byte_length()) {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::BudgetExceeded,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            old.current()?;
+            Ok((old, remaining, digest))
+        })();
+        let (old, remaining, old_digest) = match prepare {
+            Ok(value) => value,
+            Err(error) => return FsMutation::Rejected { error },
+        };
+        let length = stage.length;
+        let operation_id = NativeOperationId(ctx.operation_id.0.clone());
+        match stage.publish_replacing(&self.root, relative, &old) {
+            FsMutation::Applied { value, .. } => {
+                let verify = (|| {
+                    let identity = identity_digest(value.identity, &ctx)?;
+                    let file = rustix::io::dup(&old.file.file)
+                        .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+                    let retained = OpenFile {
+                        file: file.into(),
+                        initial: old.file.observe()?.change,
+                        ctx: PlatformContext {
+                            operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+                            deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+                            max_read_bytes: remaining,
+                            max_write_bytes: 0,
+                            max_entries: ctx.max_entries,
+                            max_processes: 0,
+                        },
+                        limit: old.byte_length(),
+                        consumed: Cell::new(0),
+                    };
+                    if retained.digest()? != old_digest {
+                        return Err(error(
+                            &ctx,
+                            PlatformErrorCode::IdentityChanged,
+                            PlatformPhase::NameChanged,
+                            true,
+                        ));
+                    }
+                    retained.sync_snapshot()?;
+                    self.resync_published(
+                        value.relative,
+                        root_scope,
+                        identity,
+                        expected_sha256,
+                        length,
+                        PlatformContext {
+                            operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+                            deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+                            max_read_bytes: remaining.saturating_sub(retained.consumed.get()),
+                            max_write_bytes: ctx.max_write_bytes,
+                            max_entries: ctx.max_entries,
+                            max_processes: 0,
+                        },
+                    )
+                })();
+                match verify {
+                    Ok(observation) => FsMutation::Applied {
+                        value: SourcePublication { observation },
+                        durability: NativeDurability::Confirmed {
+                            profile_id: self.profile.as_bytes().to_vec(),
+                        },
+                    },
+                    Err(_) => FsMutation::Unknown {
+                        operation_id,
+                        phase: PlatformPhase::NameChanged,
+                    },
+                }
+            }
+            FsMutation::Rejected { error } => FsMutation::Rejected { error },
+            FsMutation::Unknown {
+                operation_id,
+                phase,
+            } => FsMutation::Unknown {
+                operation_id,
+                phase,
+            },
+            FsMutation::Unchanged { .. } => FsMutation::Unknown {
+                operation_id: ctx.operation_id,
+                phase: PlatformPhase::NameChanged,
+            },
+        }
+    }
+
+    pub fn recover_replacement_stage(
+        &self,
+        guard: &SourceWriterGuard,
+        expected_identity: Sha256Bytes,
+        ctx: PlatformContext,
+    ) -> Result<StagedFile, PlatformError> {
+        if !Arc::ptr_eq(&self.root, &guard.root) {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        catalog::source_root_current(&self.root, &ctx)?;
+        if root_identity(&self.root, &ctx)?.0 != self.identity {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let stage = self.root.recover_owned_replacement(ctx)?;
+        if stage.object_identity()? != expected_identity {
+            return Err(error(
+                &stage.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(stage)
+    }
+    /// The old file remains in the original operation's stage name after the
+    /// atomic exchange. Recovery must verify it as well as the new target.
+    pub fn retained_beforeimage(
+        &self,
+        guard: &SourceWriterGuard,
+        expected_identity: Sha256Bytes,
+        expected_digest: Sha256Bytes,
+        expected_length: u64,
+        ctx: PlatformContext,
+    ) -> Result<RetainedSourceFile, PlatformError> {
+        let mut stage = self.recover_replacement_stage(guard, expected_identity, ctx)?;
+        if stage.byte_length() != expected_length || stage.digest()? != expected_digest {
+            return Err(error(
+                &stage.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        stage.sync()?;
+        Ok(RetainedSourceFile { stage })
     }
     pub fn stage_owned_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
         catalog::source_root_current(&self.root, &ctx)?;
@@ -186,7 +463,7 @@ impl SourceDirectory {
         ctx: PlatformContext,
     ) -> FsMutation<SourcePublication> {
         let prepare = (|| {
-            if root_scope.is_empty() {
+            if root_scope.is_empty() || stage.ctx.operation_id.0 != ctx.operation_id.0 {
                 return Err(error(
                     &ctx,
                     PlatformErrorCode::InvalidPath,
@@ -331,7 +608,7 @@ impl SourceDirectory {
     }
 }
 impl SourceFile {
-    fn current(&self) -> Result<(), PlatformError> {
+    pub(super) fn current(&self) -> Result<(), PlatformError> {
         catalog::source_root_current(&self.root, &self.file.ctx)?;
         if root_identity(&self.root, &self.file.ctx)?.0 != self.root_identity {
             return Err(error(

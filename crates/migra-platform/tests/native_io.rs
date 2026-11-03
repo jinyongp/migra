@@ -14,6 +14,153 @@ struct Fixture(PathBuf);
 
 #[cfg(target_os = "linux")]
 #[test]
+fn empty_output_requires_no_payload_read_bytes() {
+    use migra_platform::unix::source::SourceDirectory;
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let root =
+        SourceDirectory::admit(fixture.root(), &context(0)).unwrap_or_else(|_| panic!("root"));
+    let stage = root
+        .stage_owned_file(context(0))
+        .unwrap_or_else(|_| panic!("empty stage"));
+    assert!(
+        matches!(root.publish_absent(stage, relative(b"empty"), b"output-root", Sha256::digest(b"").into(), context(0)), FsMutation::Applied { value, .. } if value.observation.byte_length == 0)
+    );
+    assert_eq!(fs::read(fixture.0.join("empty")).unwrap(), b"");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn source_compare_write_serializes_writers_preserves_beforeimage_and_rejects_stale_revision() {
+    use migra_platform::unix::{
+        catalog::ManagedDirectory,
+        source::{SourceDirectory, SourceExpected},
+    };
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("document.toml"), b"original").unwrap();
+    fs::set_permissions(
+        fixture.0.join("document.toml"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let guards_fixture = Fixture::new();
+    fs::set_permissions(&guards_fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let guards = ManagedDirectory::admit(guards_fixture.root(), &context(65536))
+        .unwrap_or_else(|_| panic!("managed guards"));
+    let root = SourceDirectory::admit(fixture.root(), &context(65536))
+        .unwrap_or_else(|_| panic!("source root"));
+    let old = root
+        .read(relative(b"document.toml"), 65536, context(65536))
+        .unwrap_or_else(|_| panic!("old source"));
+    let old_digest = old.digest().unwrap_or_else(|_| panic!("old digest"));
+    let original = old
+        .observe(b"source-root", old_digest)
+        .unwrap_or_else(|_| panic!("old revision"));
+    let guard = root
+        .acquire_writer(&guards, &context(65536))
+        .unwrap_or_else(|_| panic!("writer guard"));
+    assert!(matches!(
+        root.acquire_writer(&guards, &context(65536)),
+        Err(PlatformError {
+            code: PlatformErrorCode::Busy,
+            ..
+        })
+    ));
+    let mut stage = root
+        .stage_owned_file(context(65536))
+        .unwrap_or_else(|_| panic!("replacement stage"));
+    stage
+        .append(0, b"replacement bytes")
+        .unwrap_or_else(|_| panic!("replacement bytes"));
+    let digest: [u8; 32] = Sha256::digest(b"replacement bytes").into();
+    let after = match root.compare_publish(
+        stage,
+        relative(b"document.toml"),
+        b"source-root",
+        SourceExpected::Exact {
+            revision: original.revision,
+        },
+        digest,
+        &guard,
+        context(65536),
+    ) {
+        FsMutation::Applied {
+            value,
+            durability: NativeDurability::Confirmed { .. },
+        } => value.observation,
+        _ => panic!("source CAS publication"),
+    };
+    assert_eq!(after.byte_length, 17);
+    assert_eq!(
+        fs::read(fixture.0.join("document.toml")).unwrap(),
+        b"replacement bytes"
+    );
+    assert_eq!(
+        fs::metadata(fixture.0.join("document.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644
+    );
+    let mut retained = root
+        .retained_beforeimage(
+            &guard,
+            original.object_identity,
+            old_digest,
+            8,
+            context(65536),
+        )
+        .unwrap_or_else(|_| panic!("retained beforeimage"));
+    assert_eq!(
+        retained
+            .read_chunk(NativeReadRange {
+                offset: 0,
+                max_bytes: 64
+            })
+            .unwrap_or_else(|_| panic!("retained bytes"))
+            .bytes,
+        b"original"
+    );
+    let mut second_context = context(65536);
+    second_context.operation_id = NativeOperationId(b"stale-source-attempt".to_vec());
+    let mut stale = root
+        .stage_owned_file(second_context)
+        .unwrap_or_else(|_| panic!("stale stage"));
+    stale
+        .append(0, b"must not replace")
+        .unwrap_or_else(|_| panic!("stale bytes"));
+    let mut stale_context = context(65536);
+    stale_context.operation_id = NativeOperationId(b"stale-source-attempt".to_vec());
+    assert!(matches!(
+        root.compare_publish(
+            stale,
+            relative(b"document.toml"),
+            b"source-root",
+            SourceExpected::Exact {
+                revision: original.revision
+            },
+            Sha256::digest(b"must not replace").into(),
+            &guard,
+            stale_context
+        ),
+        FsMutation::Rejected {
+            error: PlatformError {
+                code: PlatformErrorCode::IdentityChanged,
+                ..
+            }
+        }
+    ));
+    assert_eq!(
+        fs::read(fixture.0.join("document.toml")).unwrap(),
+        b"replacement bytes"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn owned_output_stage_recovers_and_resync_requires_the_original_file_identity() {
     use migra_platform::unix::source::SourceDirectory;
     use sha2::{Digest, Sha256};

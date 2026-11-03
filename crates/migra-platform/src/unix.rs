@@ -348,14 +348,6 @@ impl Directory {
             ctx,
         } = request;
         live(&ctx, PlatformPhase::BeforeOpen)?;
-        if max_bytes == 0 || ctx.max_read_bytes == 0 {
-            return Err(error(
-                &ctx,
-                PlatformErrorCode::BudgetExceeded,
-                PlatformPhase::BeforeOpen,
-                false,
-            ));
-        }
         let (parent, name) = parent_at(&self.fd, &relative, &ctx)?;
         // NONBLOCK prevents a substituted FIFO/device from hanging before the
         // regular-file check. Every path component has already been no-follow.
@@ -466,6 +458,19 @@ impl Directory {
         &self,
         ctx: PlatformContext,
     ) -> Result<StagedFile, PlatformError> {
+        self.recover_owned_file_kind(ctx, true)
+    }
+    pub(super) fn recover_owned_replacement(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedFile, PlatformError> {
+        self.recover_owned_file_kind(ctx, false)
+    }
+    fn recover_owned_file_kind(
+        &self,
+        ctx: PlatformContext,
+        private: bool,
+    ) -> Result<StagedFile, PlatformError> {
         live(&ctx, PlatformPhase::BeforeOpen)?;
         if !self.writable {
             return Err(error(
@@ -486,6 +491,18 @@ impl Directory {
             OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )
+        .or_else(|e| {
+            if !private && e == rustix::io::Errno::ACCESS {
+                fs::openat(
+                    &self.fd,
+                    &name,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                    Mode::empty(),
+                )
+            } else {
+                Err(e)
+            }
+        })
         .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?
         .into();
         let stat = file
@@ -495,10 +512,16 @@ impl Directory {
             fs::fstat(&self.fd).map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
         if !stat.is_file()
             || stat.nlink() != 1
-            || stat.uid() != rustix::process::geteuid().as_raw()
-            || stat.mode() & 0o777 != 0o600
+            || (private && stat.uid() != rustix::process::geteuid().as_raw())
+            || (private && stat.mode() & 0o777 != 0o600)
+            || (private && stat.mode() & 0o7000 != 0)
             || stat.dev() != root.st_dev
-            || stat.len() > ctx.max_write_bytes
+            || stat.len()
+                > if private {
+                    ctx.max_write_bytes
+                } else {
+                    ctx.max_write_bytes.max(ctx.max_read_bytes)
+                }
         {
             return Err(error(
                 &ctx,
@@ -587,7 +610,7 @@ impl OpenFile {
     pub fn read_chunk(&self, range: NativeReadRange) -> Result<NativeChunk, PlatformError> {
         live(&self.ctx, PlatformPhase::Opened)?;
         let remaining = self.ctx.max_read_bytes.saturating_sub(self.consumed.get());
-        if range.max_bytes == 0 || remaining == 0 || range.offset > self.limit {
+        if range.max_bytes == 0 || range.offset > self.limit {
             return Err(error(
                 &self.ctx,
                 PlatformErrorCode::BudgetExceeded,
@@ -604,7 +627,8 @@ impl OpenFile {
                 false,
             ));
         }
-        if before.byte_length > self.limit {
+        if before.byte_length > self.limit || (remaining == 0 && range.offset < before.byte_length)
+        {
             return Err(error(
                 &self.ctx,
                 PlatformErrorCode::BudgetExceeded,
@@ -757,9 +781,121 @@ impl OpenFile {
 }
 
 impl StagedFile {
+    #[cfg(target_os = "linux")]
+    fn publish_replacing(
+        self,
+        root: &Directory,
+        relative: RelativePath,
+        expected: &source::SourceFile,
+    ) -> FsMutation<PublishedEntry<Identity>> {
+        let prepare = (|| {
+            if !root.writable {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::PermissionDenied,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                ));
+            }
+            expected.current()?;
+            let current = observation(&self.file, &self.ctx)?;
+            if self.synced.as_ref() != Some(&current.change)
+                || self.verified.as_ref() != Some(&current.change)
+            {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            let source = fs::statat(&self.parent, &self.name, fs::AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|e| native_error(&self.ctx, e, PlatformPhase::Staged, false))?;
+            if !matches!(&current.identity.key, NativeObjectKey::Posix { device, inode, .. } if source.st_dev == *device && source.st_ino == *inode)
+            {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            let (parent, name) = parent_at(&root.fd, &relative, &self.ctx)?;
+            let target = fs::statat(&parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|e| native_error(&self.ctx, e, PlatformPhase::Opened, false))?;
+            let old = expected.file.observe()?;
+            if !matches!(&old.identity.key, NativeObjectKey::Posix { device, inode, .. } if target.st_dev == *device && target.st_ino == *inode)
+            {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+            expected.current()?;
+            Ok((parent, name, current.identity))
+        })();
+        let (parent, name, identity) = match prepare {
+            Ok(value) => value,
+            Err(error) => return FsMutation::Rejected { error },
+        };
+        if let Err(e) = fs::renameat_with(
+            &self.parent,
+            &self.name,
+            &parent,
+            &name,
+            fs::RenameFlags::EXCHANGE,
+        ) {
+            if e == rustix::io::Errno::INTR || e == rustix::io::Errno::IO {
+                return FsMutation::Unknown {
+                    operation_id: self.ctx.operation_id,
+                    phase: PlatformPhase::NameChanged,
+                };
+            }
+            return FsMutation::Rejected {
+                error: native_error(&self.ctx, e, PlatformPhase::Staged, false),
+            };
+        }
+        // Exchange retains whichever file actually occupied the target. A
+        // racing external replacement is never unlinked or exchanged back.
+        let retained = fs::statat(&self.parent, &self.name, fs::AtFlags::SYMLINK_NOFOLLOW);
+        let original = expected.file.observe();
+        if !matches!((retained, original), (Ok(retained), Ok(original)) if matches!(original.identity.key,
+            NativeObjectKey::Posix { device, inode, .. } if retained.st_dev == device && retained.st_ino == inode))
+        {
+            return FsMutation::Unknown {
+                operation_id: self.ctx.operation_id,
+                phase: PlatformPhase::NameChanged,
+            };
+        }
+        let named = fs::statat(&parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW);
+        if !named.is_ok_and(|stat| matches!(&identity.key, NativeObjectKey::Posix { device, inode, .. } if stat.st_dev == *device && stat.st_ino == *inode))
+            || fs::fsync(&parent).and_then(|_| fs::fsync(&self.parent)).is_err() {
+            return FsMutation::Unknown { operation_id: self.ctx.operation_id, phase: PlatformPhase::NameChanged };
+        }
+        FsMutation::Applied {
+            value: PublishedEntry {
+                relative,
+                identity,
+                kind: StageKind::RegularFile,
+            },
+            durability: NativeDurability::Unknown {
+                profile_id: b"unix-openat-unverified".to_vec(),
+                phase: PlatformPhase::NameChanged,
+            },
+        }
+    }
     pub fn read_chunk(&mut self, range: NativeReadRange) -> Result<NativeChunk, PlatformError> {
         let before = observation(&self.file, &self.ctx)?;
-        if range.max_bytes == 0 || range.offset > self.length || before.byte_length != self.length {
+        if range.max_bytes == 0
+            || range.offset > self.length
+            || before.byte_length != self.length
+            || self
+                .verified
+                .as_ref()
+                .is_some_and(|change| change != &before.change)
+        {
             return Err(error(
                 &self.ctx,
                 PlatformErrorCode::InvalidPath,

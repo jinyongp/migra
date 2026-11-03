@@ -430,7 +430,10 @@ impl StagedDirectory {
             ));
         };
         let remaining = self.ctx.max_read_bytes.saturating_sub(self.read);
-        if range.max_bytes == 0 || remaining == 0 || range.offset > *length {
+        if range.max_bytes == 0
+            || (remaining == 0 && range.offset < *length)
+            || range.offset > *length
+        {
             return Err(error(
                 &self.ctx,
                 PlatformErrorCode::BudgetExceeded,
