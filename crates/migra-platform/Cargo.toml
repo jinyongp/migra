@@ -1,0 +1,26 @@
+[package]
+name = "migra-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Native filesystem, process, and IPC contracts without providers"
+
+[features]
+default = []
+schema = ["dep:schemars"]
+
+[dependencies]
+serde.workspace = true
+schemars = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+jsonschema.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "export_schemas"
+required-features = ["schema"]

@@ -1,0 +1,278 @@
+{
+  "$defs": {
+    "NativeObjectKey": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "birthtime_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "device": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "inode": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "posix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "device",
+            "inode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "file_id": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 16,
+              "minItems": 16,
+              "type": "array"
+            },
+            "kind": {
+              "const": "windows",
+              "type": "string"
+            },
+            "volume_serial": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "volume_serial",
+            "file_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "NativePath": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "encoding": {
+              "const": "unix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "encoding",
+            "bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "encoding": {
+              "const": "windows",
+              "type": "string"
+            },
+            "utf16": {
+              "items": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "encoding",
+            "utf16"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RelativePath": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "segments": {
+              "items": {
+                "properties": {
+                  "bytes": {
+                    "items": {
+                      "not": {
+                        "enum": [
+                          0,
+                          47
+                        ]
+                      }
+                    },
+                    "minItems": 1,
+                    "not": {
+                      "enum": [
+                        [
+                          46
+                        ],
+                        [
+                          46,
+                          46
+                        ]
+                      ]
+                    }
+                  },
+                  "encoding": {
+                    "const": "unix"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "segments": {
+              "items": {
+                "properties": {
+                  "encoding": {
+                    "const": "windows"
+                  },
+                  "utf16": {
+                    "items": {
+                      "not": {
+                        "enum": [
+                          0,
+                          47,
+                          92,
+                          58
+                        ]
+                      }
+                    },
+                    "minItems": 1,
+                    "not": {
+                      "enum": [
+                        [
+                          46
+                        ],
+                        [
+                          46,
+                          46
+                        ]
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/NativePath"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "segments"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "byte_length": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "content_sha256": {
+      "items": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 32,
+      "minItems": 32,
+      "type": "array"
+    },
+    "managed_generation": {
+      "items": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "marker_relative": {
+      "$ref": "#/$defs/RelativePath"
+    },
+    "marker_sha256": {
+      "items": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 32,
+      "minItems": 32,
+      "type": "array"
+    },
+    "object_key": {
+      "$ref": "#/$defs/NativeObjectKey"
+    },
+    "profile_id": {
+      "items": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "profile_id",
+    "object_key",
+    "managed_generation",
+    "marker_relative",
+    "marker_sha256",
+    "content_sha256",
+    "byte_length"
+  ],
+  "title": "NativeFileEvidence",
+  "type": "object"
+}
