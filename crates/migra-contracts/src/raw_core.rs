@@ -1,17 +1,17 @@
 //! Strict-admitted DTOs to raw core values. No Validated value, authority,
 //! runtime handle, schema attestation or execution eligibility is created here.
-use crate::{
-    self as w, domain as d,
-    semantic_json::{self, SemanticBridgeError as Error},
-};
+use crate::{self as w, codec::CodecFailure, commands::CodecErrorCode, domain as d, semantic_json};
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 #[path = "raw_core/tests.rs"]
 mod tests;
-type Result<T> = std::result::Result<T, Error>;
-fn invalid<T>(_: T) -> Error {
-    Error::Unrepresentable
+type Result<T> = std::result::Result<T, CodecFailure>;
+fn invalid<T>(_: T) -> CodecFailure {
+    CodecErrorCode::InvalidValue.into()
+}
+fn exhausted() -> CodecFailure {
+    CodecErrorCode::ResourceLimit.into()
 }
 pub fn identity<Tag>(value: &w::OpaqueId) -> Result<c::Id<Tag>> {
     StandardScalars.identity(value.0.clone()).map_err(invalid)
@@ -32,7 +32,7 @@ pub fn unsigned(value: &w::UInt64Decimal) -> Result<u64> {
         || !value.bytes().all(|byte| byte.is_ascii_digit())
         || (value.len() > 1 && value.starts_with('0'))
     {
-        return Err(Error::Unrepresentable);
+        return Err(invalid(()));
     }
     value.parse().map_err(invalid)
 }
@@ -42,13 +42,13 @@ pub fn digest(value: &w::Digest, domain: &str) -> Result<c::Digest> {
         .0
         .strip_prefix("sha256:")
         .filter(|value| value.len() == 64)
-        .ok_or(Error::Unrepresentable)?;
+        .ok_or_else(|| invalid(()))?;
     let mut bytes = [0; 32];
     for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
         let hex = |byte| match byte {
             b'0'..=b'9' => Ok(byte - b'0'),
             b'a'..=b'f' => Ok(byte - b'a' + 10),
-            _ => Err(Error::Unrepresentable),
+            _ => Err(invalid(())),
         };
         bytes[index] = hex(pair[0])? * 16 + hex(pair[1])?;
     }
@@ -65,7 +65,7 @@ pub fn artifact(value: &w::ArtifactRef) -> Result<c::ArtifactRef> {
         .kind
         .strip_prefix("migra.")
         .filter(|kind| !kind.is_empty())
-        .ok_or(Error::Unrepresentable)?;
+        .ok_or_else(|| invalid(()))?;
     Ok(c::ArtifactRef {
         kind: StandardScalars.name(value.kind.clone()).map_err(invalid)?,
         format_revision: StandardScalars
@@ -125,7 +125,7 @@ fn unique<T: Ord>(values: impl Iterator<Item = Result<T>>) -> Result<BTreeSet<T>
     let mut output = BTreeSet::new();
     for value in values {
         if !output.insert(value?) {
-            return Err(Error::Unrepresentable);
+            return Err(invalid(()));
         }
     }
     Ok(output)
@@ -244,12 +244,11 @@ pub fn lock(
     observed_revision: &w::Revision,
     selected_reader: &c::ReaderProfile,
 ) -> Result<c::LockSnapshot> {
-    if reference.kind != "migra.lock"
-        || reference.format_revision != 1
-        || value.lock_version != 1
-        || bytes.len() > 16_777_216
-    {
-        return Err(Error::Unrepresentable);
+    if bytes.len() > 16_777_216 {
+        return Err(exhausted());
+    }
+    if reference.kind != "migra.lock" || reference.format_revision != 1 || value.lock_version != 1 {
+        return Err(CodecErrorCode::UnsupportedContract.into());
     }
     let parsed = w::codec::parse_json(
         bytes,
@@ -259,26 +258,28 @@ pub fn lock(
             max_items: w::UInt64Decimal("65536".into()),
         },
     )
-    .map_err(invalid)?;
+    .map_err(CodecFailure::from)?;
     let decoded: w::commands::LockDocument =
         serde_json::from_value(parsed.clone()).map_err(invalid)?;
     if &decoded != value {
-        return Err(Error::Unrepresentable);
+        return Err(invalid(()));
     }
-    let canonical =
-        w::codec::canonical_json("migra/lock/1/jcs-rfc8785-v1", &parsed).map_err(invalid)?;
-    if canonical.bytes != bytes
-        || canonical.digest != reference.digest
+    let canonical = w::codec::canonical_json("migra/lock/1/jcs-rfc8785-v1", &parsed)
+        .map_err(CodecFailure::from)?;
+    if canonical.bytes != bytes {
+        return Err(CodecErrorCode::NoncanonicalValue.into());
+    }
+    if canonical.digest != reference.digest
         || unsigned(&reference.byte_length)? != bytes.len() as u64
     {
-        return Err(Error::Unrepresentable);
+        return Err(invalid(()));
     }
-    let reader = semantic_json::reader_profile(selected_reader)?;
+    let reader = semantic_json::reader_profile(selected_reader).map_err(invalid)?;
     if value.project_config.schema_ref != reader.project_config.schema
         || value.project_config.normalizer_ref != reader.project_config.normalizer
         || value.document_profiles != reader.documents
     {
-        return Err(Error::Unrepresentable);
+        return Err(CodecErrorCode::UnsupportedContract.into());
     }
     let lock = c::LockSnapshot {
         artifact: artifact(reference)?,
@@ -305,12 +306,14 @@ pub fn lock(
             .map(operation)
             .collect::<Result<_>>()?,
     };
-    if semantic_json::lock(&lock)? != *value {
-        return Err(Error::Unrepresentable);
+    if semantic_json::lock(&lock).map_err(invalid)? != *value {
+        return Err(CodecErrorCode::NoncanonicalValue.into());
     }
     Ok(lock)
 }
 
+/// Counts semantic expression/value nodes and binding/step entries. UTF-8
+/// accounting includes literal keys and symbolic name/pointer values.
 pub struct ValueBudget {
     pub nodes: usize,
     pub max_depth: usize,
@@ -319,7 +322,7 @@ pub struct ValueBudget {
 impl ValueBudget {
     fn node(&mut self, depth: usize) -> Result<()> {
         if self.nodes == 0 || depth > self.max_depth || depth > 64 {
-            return Err(Error::Unrepresentable);
+            return Err(exhausted());
         }
         self.nodes -= 1;
         Ok(())
@@ -328,7 +331,7 @@ impl ValueBudget {
         self.string_bytes = self
             .string_bytes
             .checked_sub(value.len())
-            .ok_or(Error::Unrepresentable)?;
+            .ok_or_else(exhausted)?;
         Ok(())
     }
 }
@@ -364,5 +367,85 @@ fn public_at(
             }
             c::PublicValue::Object(output)
         }
+    })
+}
+
+pub fn expression(value: &d::ValueExpr, budget: &mut ValueBudget) -> Result<c::ValueExpr> {
+    expression_at(value, budget, 0)
+}
+fn expression_at(
+    value: &d::ValueExpr,
+    budget: &mut ValueBudget,
+    depth: usize,
+) -> Result<c::ValueExpr> {
+    budget.node(depth)?;
+    Ok(match value {
+        d::ValueExpr::Literal { value } => c::ValueExpr::Literal {
+            value: public_at(value, budget, depth + 1)?,
+        },
+        d::ValueExpr::Null {} => c::ValueExpr::Null,
+        d::ValueExpr::Input {
+            name: value,
+            pointer: path,
+        } => {
+            budget.text(&value.0)?;
+            if let Some(path) = path {
+                budget.text(&path.0)?;
+            }
+            c::ValueExpr::Input {
+                name: name(value)?,
+                pointer: path.as_ref().map(pointer).transpose()?,
+            }
+        }
+        d::ValueExpr::Resource { name: value } => {
+            budget.text(&value.0)?;
+            c::ValueExpr::Resource { name: name(value)? }
+        }
+        d::ValueExpr::Secret { name: value } => {
+            budget.text(&value.0)?;
+            c::ValueExpr::Secret { name: name(value)? }
+        }
+        d::ValueExpr::StepOutput {
+            step,
+            pointer: path,
+        } => {
+            let mut names = Vec::new();
+            for segment in &step.0 {
+                budget.node(depth + 1)?;
+                budget.text(&segment.0)?;
+                names.push(name(segment)?);
+            }
+            budget.text(&path.0)?;
+            c::ValueExpr::StepOutput {
+                step: StandardScalars.step_path(names).map_err(invalid)?,
+                pointer: pointer(path)?,
+            }
+        }
+    })
+}
+pub fn payload(
+    value: &d::SchemaBoundPayload,
+    budget: &mut ValueBudget,
+) -> Result<c::SchemaBoundPayload> {
+    budget.node(0)?;
+    let mut bindings = BTreeMap::new();
+    for (path, value) in &value.bindings {
+        budget.node(1)?;
+        budget.text(&path.0)?;
+        bindings.insert(pointer(path)?, expression_at(value, budget, 2)?);
+    }
+    Ok(c::SchemaBoundPayload {
+        schema: schema(&value.schema)?,
+        template: artifact(&value.template)?,
+        bindings,
+    })
+}
+pub fn compile_input(value: &d::CompileInput, budget: &mut ValueBudget) -> Result<c::CompileInput> {
+    budget.node(0)?;
+    budget.text(&value.name.0)?;
+    Ok(c::CompileInput {
+        name: name(&value.name)?,
+        r#type: type_ref(&value.r#type)?,
+        value: expression_at(&value.value, budget, 1)?,
     })
 }
