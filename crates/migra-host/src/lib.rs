@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod authorization;
 #[cfg(target_os = "linux")]
 pub mod identities;
 
