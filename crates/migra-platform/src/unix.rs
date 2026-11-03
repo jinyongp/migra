@@ -26,6 +26,10 @@ use std::{
 pub mod catalog;
 mod directory_stage;
 #[cfg(target_os = "linux")]
+pub mod executable;
+#[cfg(target_os = "linux")]
+pub mod process;
+#[cfg(target_os = "linux")]
 pub mod source;
 pub use directory_stage::StagedDirectory;
 
