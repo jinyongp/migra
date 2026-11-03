@@ -286,98 +286,16 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
         let subject = ResourceSubject::Blob {
             blob: content.clone(),
         };
-        let resource = match self.blobs.current(&subject, call) {
-            Ok(Some(resource))
-                if matches!(resource.state, ResourceState::Available {})
-                    && !resource.materialization_evidence.is_empty() =>
-            {
-                resource
-            }
-            _ => return unknown(),
-        };
-        let pin_id = wire::OpaqueId(bridge::child(operation, "input").as_str().into());
-        let input = self.blobs.coordinator.run(
-            bridge::child(operation, "input"),
-            CatalogChanges {
-                checks: vec![CatalogReadCondition {
-                    key: CatalogKey::Resource {
-                        subject: subject.clone(),
-                    },
-                    expected: ExpectedRevision::Exact {
-                        revision: resource.revision.clone(),
-                    },
-                }],
-                pins: vec![PinCommand::Acquire {
-                    request: PinAcquireRequestBody {
-                        operation_id: pin_id.clone(),
-                        pin_id: pin_id.clone(),
-                        subject,
-                        owner: PinOwner::Publication {
-                            operation_id: wire::OpaqueId(operation.as_str().into()),
-                        },
-                        expected: ExpectedRevision::Absent {},
-                        evidence_refs: resource.materialization_evidence.clone(),
-                    },
-                }],
-                store_result: Some(CatalogResultTemplate::PinChanged { id: pin_id.clone() }),
-                ..Default::default()
-            },
+        let input = match crate::borrows::ActiveBorrow::acquire(
+            &self.blobs.coordinator,
+            operation,
+            "input",
+            subject,
             call,
-            |result| match result {
-                StoreOperationResult::PinChanged { pin } => Some(pin),
-                _ => None,
-            },
-        );
-        let pin = match input {
-            MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. } => {
-                value
-            }
-            _ => return unknown(),
-        };
-        let pin = match self.blobs.coordinator.run(
-            bridge::child(operation, "input-active"),
-            CatalogChanges {
-                checks: vec![CatalogReadCondition {
-                    key: CatalogKey::Resource {
-                        subject: ResourceSubject::Blob {
-                            blob: content.clone(),
-                        },
-                    },
-                    expected: ExpectedRevision::Exact {
-                        revision: resource.revision.clone(),
-                    },
-                }],
-                pins: vec![PinCommand::Transition {
-                    request: PinTransitionRequestBody {
-                        operation_id: wire::OpaqueId(
-                            bridge::child(operation, "input-active").as_str().into(),
-                        ),
-                        pin_id: pin.id.clone(),
-                        expected: pin.revision,
-                        next: PinState::Active {
-                            binding_evidence: resource.materialization_evidence.clone(),
-                        },
-                        evidence_refs: resource.materialization_evidence.clone(),
-                    },
-                }],
-                store_result: Some(CatalogResultTemplate::PinChanged { id: pin.id }),
-                ..Default::default()
-            },
-            call,
-            |result| match result {
-                StoreOperationResult::PinChanged { pin } => Some(pin),
-                _ => None,
-            },
         ) {
-            MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. } => {
-                value
-            }
-            _ => return unknown(),
+            Ok(input) => input,
+            Err(_) => return unknown(),
         };
-        if !matches!(self.blobs.coordinator.read(CatalogKey::Pin { id: pin.id.clone() }, call), Ok(Some(CatalogRecord { body: CatalogBody::Pin { value }, .. })) if value == pin && matches!(value.state, PinState::Active { .. }))
-        {
-            return unknown();
-        }
         let prepared = match self.document(operation, "prepared", call) {
             Ok(value) => value,
             Err(_) => return unknown(),
@@ -565,17 +483,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
         let result = self.blobs.coordinator.run(
             operation.clone(),
             CatalogChanges {
-                pins: vec![PinCommand::Transition {
-                    request: PinTransitionRequestBody {
-                        operation_id: wire::OpaqueId(operation.as_str().into()),
-                        pin_id,
-                        expected: pin.revision,
-                        next: PinState::Released {
-                            release_evidence: resource.materialization_evidence.clone(),
-                        },
-                        evidence_refs: resource.materialization_evidence,
-                    },
-                }],
+                pins: vec![input.release(operation)],
                 request_digest: Some(meaning.clone()),
                 store_result: Some(CatalogResultTemplate::Fixed {
                     result: Box::new(StoreOperationResult::ExplicitOutputWritten {

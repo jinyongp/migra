@@ -7,6 +7,7 @@ pub mod admission;
 pub mod artifacts;
 #[cfg(target_os = "linux")]
 pub mod blobs;
+mod borrows;
 mod bridge;
 pub mod catalog;
 pub mod closure;
