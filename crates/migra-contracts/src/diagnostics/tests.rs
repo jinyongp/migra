@@ -99,3 +99,66 @@ fn input_error_cannot_erase_existing_effects_or_change_phase() {
         DiagnosticPublicationError::InvalidFacts
     );
 }
+
+#[test]
+fn known_original_revision_cannot_be_replaced_in_context_slots() {
+    let catalog = DiagnosticCatalog::builtin().unwrap();
+    let mut original = facts(&catalog);
+    let request_id = OpaqueId("request-original".into());
+    original.request = Some(RequestLink {
+        request_id: request_id.clone(),
+        operation_id: None,
+        run_id: None,
+        effect_ids: vec![],
+        attempt_id: None,
+        session_generation: None,
+        expected_revision: Some(Revision("revision-original".into())),
+        observed_revision: None,
+    });
+    original.context_slots.insert(
+        ContextSlot::Request,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Identity {
+                namespace: ContextSlot::Request,
+                value: request_id,
+            }),
+        },
+    );
+    original.context_slots.insert(
+        ContextSlot::ExpectedRevision,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Revision {
+                value: Revision("different-revision".into()),
+            }),
+        },
+    );
+    assert_eq!(
+        catalog
+            .codec_error(
+                CodecErrorCode::DuplicateKey.into(),
+                CodecDiagnosticSubject::UserRequest,
+                Phase::BeforeDispatch,
+                original.clone()
+            )
+            .unwrap_err(),
+        DiagnosticPublicationError::InvalidFacts
+    );
+    original.context_slots.insert(
+        ContextSlot::ExpectedRevision,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Revision {
+                value: Revision("revision-original".into()),
+            }),
+        },
+    );
+    assert!(
+        catalog
+            .codec_error(
+                CodecErrorCode::DuplicateKey.into(),
+                CodecDiagnosticSubject::UserRequest,
+                Phase::BeforeDispatch,
+                original
+            )
+            .is_ok()
+    );
+}
