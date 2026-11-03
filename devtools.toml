@@ -1,0 +1,41 @@
+profile = 'migra'
+
+# Project commands use action:target names.
+[commands."check:contracts"]
+exec = ["sh", "scripts/check-contracts.sh"]
+
+[commands."check:types"]
+exec = ["cargo", "check", "--workspace", "--lib", "--no-default-features", "--locked"]
+
+[commands."check:format"]
+exec = ["cargo", "fmt", "--all", "--", "--check"]
+
+[commands."check:lint"]
+exec = ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--locked", "--", "-D", "warnings"]
+
+[commands."check:contract-schemas"]
+exec = ["cargo", "run", "-p", "migra-contracts", "--features", "schema", "--example", "export_schemas", "--locked", "--", "--check"]
+
+[commands."check:platform-schemas"]
+exec = ["cargo", "run", "-p", "migra-platform", "--features", "schema", "--example", "export_schemas", "--locked", "--", "--check"]
+
+[commands."test:contracts"]
+exec = ["cargo", "test", "--workspace", "--all-targets", "--features", "schema", "--locked"]
+
+[commands."test:docs"]
+exec = ["cargo", "test", "--workspace", "--doc", "--features", "schema", "--locked"]
+
+[commands."test:scenarios"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--test", "failure_scenarios_contract", "--test", "raw_json_contract", "--features", "schema", "--locked"]
+
+[commands."test:dependencies"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--test", "workspace_boundary", "--test", "dependency_boundary", "--test", "command_binding_contract", "--features", "schema", "--locked"]
+
+[commands."format:rust"]
+exec = ["cargo", "fmt", "--all"]
+
+[commands."generate:contract-schemas"]
+exec = ["cargo", "run", "-p", "migra-contracts", "--features", "schema", "--example", "export_schemas", "--locked"]
+
+[commands."generate:platform-schemas"]
+exec = ["cargo", "run", "-p", "migra-platform", "--features", "schema", "--example", "export_schemas", "--locked"]
