@@ -2936,6 +2936,36 @@
       "source": "cli"
     },
     {
+      "definition": "SourceClosureProjection",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:c156d52f821fa3c751ceca6a5704f7de0ea3113df7dbed03b273c4316ba3385f",
+        "id": "migra.source_closure",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "SourceSnapshot",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:1b2a4bbc6275d9746714d35ba85f6cfb834d65933ee94664dbddacaaa52838fe",
+        "id": "migra.source",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "CompilationProjection",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:bd33d10a6db3e638155e814cd3fa3cd03f62c40589a53e68c9e141ab9f3f769f",
+        "id": "migra.compilation",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "JsonSchemaValue",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

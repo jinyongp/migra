@@ -454,6 +454,9 @@ pub enum ArtifactDocument {
     TargetRecord(Box<crate::cli::TargetRecord>),
     BindingRecord(Box<crate::cli::BindingRecord>),
     ContextRecord(Box<crate::cli::ContextRecord>),
+    SourceClosure(Box<crate::domain::SourceClosureProjection>),
+    CompiledSource(Box<crate::domain::SourceSnapshot>),
+    Compilation(Box<crate::domain::CompilationProjection>),
     /// Explicitly selected JSON data, with no inferred reference positions.
     /// The bound operation/type schema performs semantic validation separately.
     Data(Box<crate::domain::PublicValue>),

@@ -400,6 +400,15 @@
           "$ref": "#/$defs/ContextRecord"
         },
         {
+          "$ref": "#/$defs/SourceClosureProjection"
+        },
+        {
+          "$ref": "#/$defs/SourceSnapshot"
+        },
+        {
+          "$ref": "#/$defs/CompilationProjection"
+        },
+        {
           "$ref": "#/$defs/PublicValue",
           "description": "Explicitly selected JSON data, with no inferred reference positions.\nThe bound operation/type schema performs semantic validation separately."
         },
@@ -7080,6 +7089,37 @@
           "type": "object"
         }
       ]
+    },
+    "CompilationProjection": {
+      "additionalProperties": false,
+      "properties": {
+        "build_inputs": {
+          "items": {
+            "$ref": "#/$defs/CompileInput"
+          },
+          "type": "array"
+        },
+        "graph_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "lock": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceSnapshot"
+        }
+      },
+      "required": [
+        "source",
+        "lock",
+        "project_id",
+        "graph_id",
+        "build_inputs"
+      ],
+      "type": "object"
     },
     "CompileInput": {
       "additionalProperties": false,
@@ -15458,6 +15498,25 @@
       },
       "required": [
         "source"
+      ],
+      "type": "object"
+    },
+    "SourceClosureProjection": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SourceFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files",
+        "entry"
       ],
       "type": "object"
     },

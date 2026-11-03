@@ -37,6 +37,42 @@ pub fn source(
 ) -> Result<crate::domain::SourceSnapshot, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn source_closure(
+    value: &c::SourceSnapshot,
+) -> Result<crate::domain::SourceClosureProjection, SemanticBridgeError> {
+    let mut source = source(value)?;
+    source
+        .files
+        .sort_by(|left, right| left.path.0.cmp(&right.path.0));
+    Ok(crate::domain::SourceClosureProjection {
+        files: source.files,
+        entry: source.entry,
+    })
+}
+pub fn compilation(
+    value: &c::CompilationSnapshot,
+) -> Result<crate::domain::CompilationProjection, SemanticBridgeError> {
+    let mut source = source(&value.source)?;
+    source
+        .files
+        .sort_by(|left, right| left.path.0.cmp(&right.path.0));
+    let mut inputs = value
+        .build_inputs
+        .iter()
+        .map(|input| {
+            serde_json::from_value::<crate::domain::CompileInput>(input.json())
+                .map_err(|_| SemanticBridgeError::Unrepresentable)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    inputs.sort_by(|left, right| left.name.0.cmp(&right.name.0));
+    Ok(crate::domain::CompilationProjection {
+        source,
+        lock: artifact_ref(&value.lock.artifact)?,
+        project_id: crate::OpaqueId(value.project_id.as_str().into()),
+        graph_id: crate::OpaqueId(value.graph_id.as_str().into()),
+        build_inputs: inputs,
+    })
+}
 pub fn metadata_input(
     value: &c::MetadataCandidateInput,
 ) -> Result<crate::domain::MetadataCandidateInput, SemanticBridgeError> {
@@ -434,6 +470,106 @@ mod tests {
         assert_eq!(
             value["files"][0]["digest"],
             format!("sha256:{}", "01".repeat(32))
+        );
+        let closure = serde_json::to_value(source_closure(&snapshot).unwrap()).unwrap();
+        let mut changed = snapshot.clone();
+        changed.source_revision = scalar.revision("different-capture".into()).unwrap();
+        changed.source_digest = scalar
+            .digest(
+                name("different-domain"),
+                c::DigestAlgorithm::Sha256,
+                [9; 32],
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(source_closure(&changed).unwrap()).unwrap(),
+            closure
+        );
+        assert!(closure.get("source_digest").is_none());
+        assert!(closure.get("source_revision").is_none());
+        let mut other = changed.files[0].clone();
+        other.path = scalar.virtual_path("a/native.bin".into()).unwrap();
+        changed.files.push(other);
+        let ordered = serde_json::to_value(source_closure(&changed).unwrap()).unwrap();
+        changed.files.reverse();
+        assert_eq!(
+            serde_json::to_value(source_closure(&changed).unwrap()).unwrap(),
+            ordered
+        );
+        assert_eq!(ordered["files"][0]["path"], "a/native.bin");
+    }
+    #[test]
+    fn compilation_projection_excludes_its_digest_and_host_lock_revision() {
+        let scalar = c::StandardScalars;
+        let hash = scalar
+            .digest(name("fixture.domain"), c::DigestAlgorithm::Sha256, [1; 32])
+            .unwrap();
+        let reference = c::ArtifactRef {
+            kind: name("migra.lock"),
+            format_revision: scalar.positive_int(1).unwrap(),
+            digest: hash.clone(),
+            byte_length: 0,
+        };
+        let component = c::PinnedComponent {
+            id: name("fixture.component"),
+            version: "1.0.0".into(),
+            manifest: reference.clone(),
+            assets: vec![],
+        };
+        let schema = c::SchemaRef {
+            id: name("fixture.schema"),
+            revision: scalar.positive_int(1).unwrap(),
+            digest: hash.clone(),
+        };
+        let mut snapshot = c::CompilationSnapshot {
+            source: c::SourceSnapshot {
+                files: vec![],
+                entry: scalar.virtual_path("change.toml".into()).unwrap(),
+                source_digest: hash.clone(),
+                source_revision: scalar.revision("source-original".into()).unwrap(),
+            },
+            lock: c::LockSnapshot {
+                artifact: reference.clone(),
+                bytes: vec![],
+                revision: scalar.revision("host-local-revision".into()).unwrap(),
+                project_id: id("project"),
+                project_config: c::ProjectConfigProfile {
+                    schema,
+                    normalizer: component.clone(),
+                    defaults: reference,
+                },
+                document_profiles: vec![],
+                compiler: component,
+                writers: vec![],
+                profiles: vec![],
+                schemas: c::SchemaClosure {
+                    roots: vec![],
+                    documents: vec![],
+                    supported_vocabularies: BTreeSet::new(),
+                },
+                operations: vec![],
+            },
+            project_id: id("project"),
+            graph_id: id("main"),
+            build_inputs: vec![],
+            snapshot_digest: hash,
+        };
+        // This checks the projection only; no valid lock/source proof is asserted.
+        let before = serde_json::to_value(compilation(&snapshot).unwrap()).unwrap();
+        snapshot.lock.revision = scalar.revision("other-host-revision".into()).unwrap();
+        snapshot.snapshot_digest = scalar
+            .digest(name("other.frame"), c::DigestAlgorithm::Sha256, [9; 32])
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(compilation(&snapshot).unwrap()).unwrap(),
+            before
+        );
+        assert!(before.get("snapshot_digest").is_none());
+        assert_eq!(before["lock"]["kind"], "migra.lock");
+        snapshot.graph_id = id("different");
+        assert_ne!(
+            serde_json::to_value(compilation(&snapshot).unwrap()).unwrap(),
+            before
         );
     }
 }

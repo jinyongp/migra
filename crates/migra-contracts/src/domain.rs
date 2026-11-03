@@ -600,6 +600,24 @@ record!(
         pub source_revision: Revision,
     }
 );
+// These content projections exclude their own digest. The source closure also
+// excludes mutable capture revisions; compilation binds the lock by its exact
+// immutable artifact reference rather than a host-local lock observation token.
+record!(
+    pub struct SourceClosureProjection {
+        pub files: Vec<SourceFile>,
+        pub entry: VirtualPath,
+    }
+);
+record!(
+    pub struct CompilationProjection {
+        pub source: SourceSnapshot,
+        pub lock: ArtifactRef,
+        pub project_id: OpaqueId,
+        pub graph_id: OpaqueId,
+        pub build_inputs: Vec<CompileInput>,
+    }
+);
 record!(
     pub struct PinnedComponent {
         pub id: Name,

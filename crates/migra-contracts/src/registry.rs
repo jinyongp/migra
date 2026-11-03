@@ -324,6 +324,42 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adding_artifact_kinds_does_not_rename_existing_schema_definitions() {
+        let registry = super::BuiltinRegistry::load(|failure| crate::commands::CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        // Assigned exact schema identities are independent of enum traversal
+        // order in a generator. New alternatives cannot churn existing pins.
+        for (kind, digest) in [
+            (
+                "migra.source_snapshot",
+                "e7c8d24c732a628e5041c71388c29ba6d88d4e2f0e245f4430659882bb190a54",
+            ),
+            (
+                "migra.project_request",
+                "862cdac1f5d5c66edb7110002275eced98e082cbce846c116e402bfdab84386b",
+            ),
+            (
+                "migra.ir",
+                "3de7fa7113358730c568512db3fae0d5570bc5a557e7992c7ba189a46b1d0c43",
+            ),
+            (
+                "migra.candidate",
+                "78550990da1ca37f142d474007ee30adec34e1ce28ca5ef193251c72bbc12f6c",
+            ),
+        ] {
+            let reference = registry
+                .contract(&crate::commands::ContractId {
+                    kind: kind.into(),
+                    revision: 1,
+                })
+                .unwrap();
+            assert_eq!(reference.digest.0, format!("sha256:{digest}"), "{kind}");
+        }
+    }
     use super::*;
     #[test]
     fn generated_registry_covers_all_typed_commands_without_schema_compilation() {
