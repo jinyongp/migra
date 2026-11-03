@@ -14,7 +14,7 @@ use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-const SCHEMA_DOMAIN: &str = "migra/schema/1/jcs-rfc8785-v1";
+pub(crate) const SCHEMA_DOMAIN: &str = "migra/schema/1/jcs-rfc8785-v1";
 const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 pub const VOCABULARIES: [&str; 8] = [
     "https://json-schema.org/draft/2020-12/vocab/core",
@@ -34,14 +34,16 @@ pub struct SchemaFailure {
     pub pointer: Option<String>,
     pub observed_digest: Option<c::Digest>,
     pub observed_length: Option<u64>,
+    pub expected_type: Option<c::TypeRef>,
 }
-fn fail(kind: Failure) -> SchemaFailure {
+pub(crate) fn fail(kind: Failure) -> SchemaFailure {
     SchemaFailure {
         kind,
         reference: None,
         pointer: None,
         observed_digest: None,
         observed_length: None,
+        expected_type: None,
     }
 }
 pub(crate) fn name(value: &str) -> c::Name {
@@ -73,17 +75,17 @@ pub(crate) fn artifact(kind: &str, document: &w::commands::CanonicalDocument) ->
         byte_length: document.bytes.len() as u64,
     }
 }
-fn limit(budget: &c::ResourceBudget, key: &str) -> u64 {
+pub(crate) fn limit(budget: &c::ResourceBudget, key: &str) -> u64 {
     budget.limits.get(&name(key)).copied().unwrap_or(0)
 }
-fn count(value: &Value) -> u64 {
+pub(crate) fn count(value: &Value) -> u64 {
     1 + match value {
         Value::Array(v) => v.iter().map(count).sum::<u64>(),
         Value::Object(v) => v.values().map(count).sum::<u64>(),
         _ => 0,
     }
 }
-fn exact(
+pub(crate) fn exact(
     reference: &c::ArtifactRef,
     bytes: &[u8],
     limits: CodecLimits,
@@ -98,6 +100,7 @@ fn exact(
             pointer: None,
             observed_digest: Some(observed),
             observed_length: Some(bytes.len() as u64),
+            expected_type: None,
         });
     }
     let value = codec::parse_json(bytes, &limits).map_err(|error| {
@@ -236,96 +239,23 @@ impl<D> BuiltinSchemaValidator<D> {
         remaining = remaining
             .checked_sub(count(&subject))
             .ok_or_else(|| fail(Failure::BudgetExceeded))?;
-        let mut documents = vec![];
-        for document in &request.schema_documents {
-            if document.reference.kind.as_str() != "migra.schema"
-                || document.reference.format_revision.get() != 1
-                || document.reference.digest.domain().as_str() != SCHEMA_DOMAIN
-            {
-                return Err(fail(Failure::UnsupportedReader));
-            }
-            let value = exact(&document.reference, &document.bytes, limits(remaining))?;
-            remaining = remaining
-                .checked_sub(count(&value))
-                .ok_or_else(|| fail(Failure::BudgetExceeded))?;
-            if !jsonschema::draft202012::meta::is_valid(&value) {
-                return Err(fail(Failure::TypeMismatch));
-            }
-            documents.push((document.reference.clone(), value));
+        let prepared = crate::schema_set::PreparedSchemas::new(
+            &request.schemas,
+            &request.schema_documents,
+            &request.budget,
+            &mut remaining,
+        )?;
+        if !prepared.closure().roots.contains(&request.schema) {
+            return Err(fail(Failure::SchemaClosureEscape));
         }
-        for root in &request.schemas.roots {
-            if root.digest.domain().as_str() != SCHEMA_DOMAIN
-                || !documents
-                    .iter()
-                    .any(|(reference, _)| reference.digest == root.digest)
-            {
-                return Err(fail(Failure::MissingPinnedBytes));
-            }
-        }
-        let root_index = documents
-            .iter()
-            .position(|(reference, _)| reference.digest == request.schema.digest)
-            .ok_or_else(|| fail(Failure::MissingPinnedBytes))?;
-        let bases = documents
-            .iter()
-            .map(|(reference, _)| {
-                format!(
-                    "https://migra.invalid/fixed-schema/{}",
-                    reference
-                        .digest
-                        .bytes()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut ids = bases
-            .iter()
-            .enumerate()
-            .map(|(index, base)| (base.clone(), (index, String::new())))
-            .collect::<BTreeMap<_, _>>();
-        let mut registry = jsonschema::Registry::new().draft(jsonschema::Draft::Draft202012);
-        for (index, (_, value)) in documents.iter().enumerate() {
-            schema_nodes(
-                value,
-                &bases[index],
-                index,
-                "",
-                &mut ids,
-                &request.schemas.supported_vocabularies,
-            )?;
-            registry = registry
-                .add(&bases[index], value.clone())
-                .map_err(|_| fail(Failure::SchemaClosureEscape))?;
-        }
-        // Registry's default retriever rejects every fetch. Validator additionally
-        // selects offline mode, including file:// and unknown HTTP resources.
-        let registry = registry
-            .prepare()
-            .map_err(|_| fail(Failure::SchemaClosureEscape))?;
-        let validator = jsonschema::draft202012::options()
-            .offline()
-            .with_registry(&registry)
-            .with_base_uri(&bases[root_index])
-            .should_validate_formats(true)
-            .should_ignore_unknown_formats(false)
-            .with_pattern_options(
-                jsonschema::PatternOptions::fancy_regex()
-                    .backtrack_limit(regex_limit as usize)
-                    .size_limit(1024 * 1024)
-                    .dfa_size_limit(1024 * 1024),
-            )
-            .build(&documents[root_index].1)
-            .map_err(|_| fail(Failure::UnsupportedVocabulary))?;
-        if let Err(error) = validator.validate(&subject) {
-            use jsonschema::error::ValidationErrorKind;
-            return Err(fail(match error.kind() {
-                ValidationErrorKind::BacktrackLimitExceeded { .. } => Failure::BudgetExceeded,
-                ValidationErrorKind::RegexEngineFailure { .. } => Failure::UnsupportedVocabulary,
-                _ => Failure::TypeMismatch,
-            }));
-        }
+        prepared.validate_value(
+            &c::TypeRef {
+                schema: request.schema.clone(),
+                pointer: StandardScalars.pointer(String::new()).unwrap(),
+            },
+            &subject,
+            regex_limit,
+        )?;
         let report = SchemaValidationReport {
             kind: SchemaValidationReportKind::SchemaValidation,
             format_version: 1,
@@ -335,7 +265,8 @@ impl<D> BuiltinSchemaValidator<D> {
                 .map_err(|_| fail(Failure::TypeMismatch))?,
             validator: semantic_json::component(&self.component)
                 .map_err(|_| fail(Failure::TypeMismatch))?,
-            schema_documents: supplied
+            schema_documents: prepared
+                .references()
                 .iter()
                 .map(semantic_json::artifact_ref)
                 .collect::<Result<_, _>>()
@@ -381,7 +312,7 @@ impl<D: Fn(SchemaFailure) -> PortError + Send + Sync> SchemaValidationProvider
 }
 
 // Traverse schema positions only. Literal/default/example objects are data.
-fn schema_nodes(
+pub(crate) fn schema_nodes(
     value: &Value,
     base: &str,
     owner: usize,
@@ -724,5 +655,52 @@ mod tests {
                 Failure::BudgetExceeded
             );
         }
+    }
+    #[test]
+    fn fragment_checks_follow_local_refs_without_claiming_full_document_validation() {
+        let (validator, request) = request(
+            serde_json::json!({
+                "$id":"https://schemas.migra.test/root",
+                "type":"object", "$defs":{"count":{"type":"integer","minimum":0}},
+                "properties":{"한 글/ ~":{"$ref":"#/$defs/count"}}
+            }),
+            serde_json::json!(1),
+        );
+        let mut nodes = 4096;
+        let prepared = crate::schema_set::PreparedSchemas::new(
+            &request.schemas,
+            &request.schema_documents,
+            &request.budget,
+            &mut nodes,
+        )
+        .unwrap();
+        let expected = c::TypeRef {
+            schema: request.schema.clone(),
+            pointer: StandardScalars
+                .pointer("/properties/한 글~1 ~0".into())
+                .unwrap(),
+        };
+        prepared
+            .validate_value(&expected, &serde_json::json!(1), 1000)
+            .unwrap();
+        assert_eq!(
+            prepared
+                .validate_value(&expected, &serde_json::json!("wrong"), 1000)
+                .unwrap_err()
+                .kind,
+            Failure::TypeMismatch
+        );
+        assert_eq!(
+            prepared
+                .validate_value(&expected, &serde_json::json!(-1), 1000)
+                .unwrap_err()
+                .kind,
+            Failure::TypeMismatch
+        );
+        assert_eq!(
+            validator.check(request).err().unwrap().kind,
+            Failure::TypeMismatch,
+            "a fragment check cannot issue a proof for the whole object schema"
+        );
     }
 }

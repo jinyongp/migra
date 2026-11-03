@@ -23,6 +23,28 @@ pub fn schema_ref(value: &c::SchemaRef) -> Result<crate::SchemaRef, SemanticBrid
 pub fn artifact_ref(value: &c::ArtifactRef) -> Result<crate::ArtifactRef, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn public_value(value: &c::PublicValue) -> Value {
+    value.json()
+}
+pub fn resolved_value(
+    value: &c::ResolvedValue,
+) -> Result<crate::domain::ResolvedValue, SemanticBridgeError> {
+    let value = match value {
+        c::ResolvedValue::Public { r#type, value } => tagged(
+            "public",
+            record([("type", r#type.json()), ("value", value.json())]),
+        ),
+        c::ResolvedValue::Null { r#type } => tagged("null", record([("type", r#type.json())])),
+        c::ResolvedValue::Protected { r#type, reference } => tagged(
+            "protected",
+            record([("type", r#type.json()), ("reference", reference.json())]),
+        ),
+        c::ResolvedValue::Resource { reference } => {
+            tagged("resource", record([("reference", reference.json())]))
+        }
+    };
+    serde_json::from_value(value).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 /// Preserve the actual locked CLI pin while checking every represented core
 /// field. Defaults bound inside normalizer manifests are checked by the fixed
 /// backend; this carrier conversion cannot select an implementation.
