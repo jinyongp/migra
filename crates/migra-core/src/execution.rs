@@ -78,6 +78,7 @@ pub struct ExecutionBinding {
     pub request_id: RequestId,
     pub meaning_digest: Digest,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttemptRef {
     pub run_id: RunId,
     pub activation_id: ActivationId,

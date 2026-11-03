@@ -77,6 +77,9 @@ exec = ["cargo", "test", "-p", "migra-app", "--lib", "handles_tests", "--locked"
 [commands."test:core-authorization"]
 exec = ["cargo", "test", "-p", "migra-core", "--lib", "authorization::tests", "--locked"]
 
+[commands."test:core-reports"]
+exec = ["cargo", "test", "-p", "migra-core", "--lib", "execution_reports::tests", "--locked"]
+
 [commands."test:host-identity"]
 exec = ["cargo", "test", "-p", "migra-host", "--lib", "identities::tests", "--locked"]
 

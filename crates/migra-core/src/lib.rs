@@ -5,6 +5,7 @@
 pub mod authorization;
 mod domain;
 pub mod execution;
+pub mod execution_reports;
 mod foundation;
 mod laws;
 mod recipe;
