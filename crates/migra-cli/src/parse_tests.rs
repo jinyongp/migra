@@ -15,11 +15,11 @@ struct Inputs {
     bytes: Vec<u8>,
 }
 impl InvocationInputs for Inputs {
-    fn request(&self, _: &str, _: &CodecLimits) -> Result<Vec<u8>, CodecFailure> {
+    fn request(&self, _: &str, _: &CodecLimits) -> Result<Vec<u8>, ParseFailure> {
         self.reads.set(self.reads.get() + 1);
         Ok(self.bytes.clone())
     }
-    fn targets(&self, _: &str, _: &CodecLimits) -> Result<Value, CodecFailure> {
+    fn targets(&self, _: &str, _: &CodecLimits) -> Result<Value, ParseFailure> {
         panic!("unexpected targets input")
     }
 }
@@ -164,4 +164,35 @@ fn help_looking_option_value_and_terminated_operand_remain_literal() {
     )
     .unwrap();
     assert_eq!(parsed.options.output, migra_contracts::OutputMode::Json);
+}
+
+#[test]
+fn preflight_conflicts_reject_before_consuming_unneeded_inputs() {
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    let inputs = Inputs {
+        reads: Cell::new(0),
+        bytes: br#"{"body":{"selection":{"type":"targets","targets":[]}}}"#.to_vec(),
+    };
+    let result = parse(
+        &registry,
+        &codec,
+        &inputs,
+        &args(&["env", "create", "--input=-", "--interactive"]),
+        limits(),
+    );
+    assert!(result.is_err());
+    assert_eq!(inputs.reads.get(), 0);
+    let error = match parse(
+        &registry,
+        &codec,
+        &inputs,
+        &args(&["plan", "create", "--input=-", "--targets-file=missing.toml"]),
+        limits(),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("expected conflict"),
+    };
+    assert_eq!(error.cause.code, CodecErrorCode::DuplicateKey);
+    assert_eq!(inputs.reads.get(), 1);
 }

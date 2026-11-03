@@ -546,7 +546,9 @@ dependencies = [
 name = "migra-cli"
 version = "0.0.0"
 dependencies = [
+ "migra-authoring",
  "migra-contracts",
+ "migra-platform",
  "serde_json",
 ]
 

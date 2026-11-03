@@ -4,6 +4,7 @@
 
 pub mod argv;
 pub mod discovery;
+pub mod inputs;
 pub mod parse;
 
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};

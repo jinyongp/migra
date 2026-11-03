@@ -8,6 +8,8 @@ description = "Registry-driven CLI parsing, dispatch composition and presentatio
 
 [dependencies]
 migra-contracts = { path = "../migra-contracts" }
+migra-platform = { path = "../migra-platform" }
+migra-authoring = { path = "../migra-authoring" }
 serde_json.workspace = true
 
 [lints]

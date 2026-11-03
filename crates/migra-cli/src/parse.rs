@@ -52,10 +52,10 @@ fn published(value: CodecError) -> ParseFailure {
 /// Reads are limited to explicit invocation inputs. A host resolves relative
 /// paths against the supplied invocation cwd, never discovered project state.
 pub trait InvocationInputs {
-    fn request(&self, path: &str, limits: &CodecLimits) -> Result<Vec<u8>, CodecFailure>;
+    fn request(&self, path: &str, limits: &CodecLimits) -> Result<Vec<u8>, ParseFailure>;
     /// Admit UTF-8 migra.targets TOML through the selected document frontend and
     /// return only its normalized, typed CLI TargetEntry array. No remote fetch.
-    fn targets(&self, path: &str, limits: &CodecLimits) -> Result<Value, CodecFailure>;
+    fn targets(&self, path: &str, limits: &CodecLimits) -> Result<Value, ParseFailure>;
 }
 
 pub struct Selection<'a> {
@@ -218,8 +218,17 @@ pub fn parse(
             .then(|| value.as_str())
             .flatten()
     });
+    let enabled = |path: &str| {
+        supplied.iter().any(|(index, value)| {
+            spec.parameters[*index].field_path == path && value == &Value::Bool(true)
+        })
+    };
+    if enabled("/options/interactive") && (input_path == Some("-") || enabled("/options/no_input"))
+    {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
     let structured = input_path
-        .map(|path| {
+        .map(|path| -> Result<Value, ParseFailure> {
             let bytes = inputs.request(path, &limits)?;
             let value = parse_json(&bytes, &limits).map_err(CodecFailure::from)?;
             // Transport/presentation options belong to argv. Removing unknown
@@ -231,7 +240,7 @@ pub fn parse(
                     })
                 })
             {
-                return Err(CodecFailure::from(CodecErrorCode::UnknownField));
+                return Err(invalid(CodecErrorCode::UnknownField));
             }
             Ok(value)
         })
@@ -242,6 +251,21 @@ pub fn parse(
             spec.parameters[*index].binding,
             Some(ParameterBinding::TargetsFile { .. })
         ) {
+            let parameter = &spec.parameters[*index];
+            if structured
+                .as_ref()
+                .and_then(|value| {
+                    value.pointer(
+                        parameter
+                            .semantic_path
+                            .as_deref()
+                            .unwrap_or(&parameter.field_path),
+                    )
+                })
+                .is_some()
+            {
+                return Err(invalid(CodecErrorCode::DuplicateKey));
+            }
             let path = value
                 .as_str()
                 .ok_or_else(|| invalid(CodecErrorCode::InvalidType))?;
