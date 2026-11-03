@@ -13,6 +13,7 @@ pub mod cli;
 pub mod codec;
 pub mod commands;
 pub mod diagnostic;
+pub mod diagnostics;
 pub mod documents;
 pub mod domain;
 pub mod error_mapping;

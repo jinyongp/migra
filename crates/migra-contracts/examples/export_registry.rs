@@ -174,5 +174,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         fs::write(path, bytes)?;
     }
+    let text = fs::read_to_string(root.join("catalog/diagnostics.toml"))?;
+    let parsed = taplo::parser::parse(&text);
+    if !parsed.errors.is_empty() {
+        return Err("Invalid diagnostic TOML".into());
+    }
+    let dom = parsed.into_dom();
+    dom.validate()
+        .map_err(|_| "Invalid diagnostic declarations")?;
+    let catalog: migra_contracts::catalog::CatalogSource =
+        serde_json::from_value(serde_json::to_value(dom)?)?;
+    let mut bytes = serde_json::to_vec_pretty(&catalog)?;
+    bytes.push(b'\n');
+    let path = root.join("catalog/diagnostics.json");
+    if check {
+        if fs::read(&path)? != bytes {
+            return Err("Diagnostic bundle differs; run devtools run generate:registry".into());
+        }
+    } else {
+        fs::write(path, bytes)?;
+    }
     Ok(())
 }

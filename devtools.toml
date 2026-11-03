@@ -49,6 +49,9 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "registry::tests", "-
 [commands."test:classifier"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "classifier::tests", "--locked"]
 
+[commands."test:diagnostics"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "diagnostics::tests", "--locked"]
+
 [commands."check:codec"]
 exec = ["cargo", "check", "-p", "migra-contracts", "--lib", "--locked"]
 

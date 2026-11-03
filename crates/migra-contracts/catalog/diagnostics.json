@@ -1,0 +1,1902 @@
+{
+  "kind": "migra.diagnostic_catalog",
+  "api_version": 1,
+  "status": "specified",
+  "default_locale": "en",
+  "facts_requirement": "required",
+  "code_pattern": "^migra\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+  "unknown_provider_code": "migra.protocol.invalid_diagnostic",
+  "unknown_consumer_code_policy": "preserve_observed_facts_disable_automatic_action",
+  "categories": [
+    "input",
+    "unsupported",
+    "authority",
+    "conflict",
+    "execution",
+    "unknown",
+    "incomplete",
+    "dependency",
+    "internal"
+  ],
+  "phases": [
+    "before_dispatch",
+    "observation",
+    "materialization",
+    "reporting"
+  ],
+  "template_contract": {
+    "grammar": "UTF-8 literal text plus {parameter_name}; no nesting, format specifier, executable expression, or implicit conversion",
+    "parameter_rule": "placeholder set equals parameters key set; every parameter is required and validated before formatting",
+    "escaping": "renderer escapes terminal controls and markup for its sink; JSON uses its codec",
+    "localization": "English catalog is required; optional shipped translations use the same keys/types and never affect classification",
+    "forbidden_values": [
+      "credential",
+      "secret_value",
+      "connection_url",
+      "sql_text",
+      "raw_exception",
+      "raw_stderr",
+      "source_excerpt",
+      "arbitrary_provider_text",
+      "absolute_path"
+    ],
+    "machine_branching": "code plus structured facts only; never summary/template/rendered message"
+  },
+  "parameter_types": {
+    "count": {
+      "wire_kind": "uint_bounded",
+      "validation": "unsigned64",
+      "allow_unavailable": false,
+      "description": "canonical UInt64 decimal string; unit is fixed by the template"
+    },
+    "diagnostic_code": {
+      "wire_kind": "text_safe",
+      "validation": "registered_diagnostic_code",
+      "allow_unavailable": false,
+      "description": "code_pattern and catalog membership; not a raw provider code"
+    },
+    "field": {
+      "wire_kind": "text_safe",
+      "validation": "schema_field",
+      "allow_unavailable": false,
+      "description": "schema-declared JSON pointer or static CLI flag spelling; no arbitrary object key, source contents, or filesystem path"
+    },
+    "label": {
+      "wire_kind": "text_safe",
+      "validation": "trusted_label",
+      "allow_unavailable": false,
+      "description": "trusted producer label from a declared contract/descriptor/enum; ASCII [A-Za-z0-9_.:-]+; never arbitrary user/provider text"
+    },
+    "version": {
+      "wire_kind": "text_safe",
+      "validation": "exact_version",
+      "allow_unavailable": false,
+      "description": "validated exact product/protocol/profile version from a pinned contract; no version range or executable expression"
+    }
+  },
+  "context_slots": {
+    "states": [
+      "observed",
+      "not_created",
+      "not_observed",
+      "withheld",
+      "unavailable",
+      "not_applicable"
+    ],
+    "observed_values": "existing typed IDs/revisions/schema refs from foundation; raw secrets and host paths forbidden",
+    "minimum": [
+      "invocation",
+      "command",
+      "phase",
+      "responsibility_scope"
+    ]
+  },
+  "contexts": {
+    "artifact": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "operation",
+        "artifact",
+        "closure",
+        "authority"
+      ]
+    },
+    "execution": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "run",
+        "effect",
+        "attempt",
+        "session_generation",
+        "authority",
+        "profile"
+      ]
+    },
+    "invocation": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request"
+      ]
+    },
+    "operation": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "operation",
+        "authority",
+        "expected_revision",
+        "observed_revision"
+      ]
+    },
+    "query": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "query",
+        "subject",
+        "coverage",
+        "observed_at"
+      ]
+    },
+    "runtime": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "operation",
+        "runtime_requirement",
+        "runtime_catalog",
+        "expected_revision",
+        "observed_revision"
+      ]
+    },
+    "selection": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "project",
+        "selection",
+        "binding_revision",
+        "physical_identity"
+      ]
+    },
+    "source": {
+      "slots": [
+        "invocation",
+        "command",
+        "phase",
+        "responsibility_scope",
+        "request",
+        "project",
+        "source_snapshot",
+        "source_location"
+      ]
+    }
+  },
+  "evidence_contract": {
+    "states": [
+      "available",
+      "not_observed",
+      "unavailable",
+      "withheld",
+      "not_applicable"
+    ],
+    "available": "fixed redacted typed observation or protected EvidenceRef; no arbitrary text; nonempty typed fact/ref required",
+    "unknown_rule": "missing/withheld/unavailable evidence cannot establish rejection, no-effect, rollback, completion, authority absence, or replay safety",
+    "scope": "one original request/operation/run/effect/attempt/session/authority and observation time; no unrelated substitute evidence"
+  },
+  "evidence": {
+    "artifact": {
+      "slots": [
+        "original_mapping",
+        "expected_digest",
+        "observed_digest",
+        "publication_boundary",
+        "catalog_observation"
+      ]
+    },
+    "execution": {
+      "slots": [
+        "original_mapping",
+        "dispatch_boundary",
+        "effect_observation",
+        "receipt_observation",
+        "guard_observation",
+        "output_observation"
+      ]
+    },
+    "internal": {
+      "slots": [
+        "original_mapping",
+        "last_confirmed_boundary",
+        "invariant_id",
+        "protected_incident_ref"
+      ]
+    },
+    "observation": {
+      "slots": [
+        "query_scope",
+        "observed_at",
+        "authority_revision",
+        "coverage",
+        "original_subject_observation"
+      ]
+    },
+    "permission": {
+      "slots": [
+        "required_permission",
+        "policy_revision",
+        "authorization_decision",
+        "dispatch_boundary"
+      ]
+    },
+    "reporting": {
+      "slots": [
+        "original_result",
+        "original_mapping",
+        "output_boundary",
+        "redaction_decision"
+      ]
+    },
+    "revision": {
+      "slots": [
+        "expected_revision",
+        "observed_revision",
+        "original_request_mapping",
+        "mutation_boundary"
+      ]
+    },
+    "runtime": {
+      "slots": [
+        "original_mapping",
+        "release_or_runtime_requirement",
+        "trust_observation",
+        "materialization_boundary",
+        "selection_revision",
+        "pin_observation"
+      ]
+    },
+    "selection": {
+      "slots": [
+        "requested_selection",
+        "resolved_binding",
+        "identity_observation",
+        "dispatch_boundary"
+      ]
+    },
+    "source": {
+      "slots": [
+        "source_snapshot",
+        "validation_result",
+        "dispatch_boundary"
+      ]
+    },
+    "validation": {
+      "slots": [
+        "validated_contract",
+        "violation_location",
+        "dispatch_boundary"
+      ]
+    }
+  },
+  "retry_policies": {
+    "continue_original": {
+      "eligible": [
+        "same_request",
+        "reconcile_first",
+        "after_dependency",
+        "never"
+      ],
+      "rule": "same original run/request only, current authority and conditions rechecked; unresolved effects reconcile first; wait restart is not a new execution"
+    },
+    "correct_input": {
+      "eligible": [
+        "after_input",
+        "never"
+      ],
+      "rule": "corrected meaning requires a new request; retain the original request and any prior effect/unknown obligations"
+    },
+    "reauthorize": {
+      "eligible": [
+        "after_dependency",
+        "reconcile_first",
+        "never"
+      ],
+      "rule": "restore current authority for the same subject; never widen scope; reconcile existing mutation uncertainty before dispatch"
+    },
+    "reconcile_original": {
+      "eligible": [
+        "reconcile_first",
+        "after_dependency",
+        "never"
+      ],
+      "rule": "observe original request/run/effect/attempt/session/receipt/output; replay only after independently proven profile-specific safety and same-ID admission"
+    },
+    "recover_output": {
+      "eligible": [
+        "same_request",
+        "after_dependency",
+        "never"
+      ],
+      "rule": "retrieve/re-render retained original result/output under current authority; producer dispatch is forbidden"
+    },
+    "refresh_explicitly": {
+      "eligible": [
+        "after_input",
+        "reconcile_first",
+        "never"
+      ],
+      "rule": "read current facts; explicit CAS/replan/recovery with a new meaning where needed; no implicit overwrite or identity substitution"
+    },
+    "restore_dependency": {
+      "eligible": [
+        "after_dependency",
+        "reconcile_first",
+        "never"
+      ],
+      "rule": "restore exact original bytes/provider/profile/scope; if a mutation boundary may have crossed reconcile the original first"
+    },
+    "same_original_read": {
+      "eligible": [
+        "same_request",
+        "after_dependency",
+        "never"
+      ],
+      "rule": "only an idempotent observation of the same subject/query under current authority; never producer/effect replay"
+    },
+    "stop_and_inspect": {
+      "eligible": [
+        "never",
+        "reconcile_first"
+      ],
+      "rule": "no automatic action; preserve evidence and original mapping; inspect internal/protocol/trust violation before an explicit recovery"
+    }
+  },
+  "recovery_recipes": {
+    "correct_input": {
+      "steps": [
+        "read the declared input schema and safe locations",
+        "change invalid meaning explicitly",
+        "use a new request ID for changed meaning and preserve the old mapping"
+      ]
+    },
+    "inspect_trust": {
+      "steps": [
+        "retain the denied verification checks without untrusted payload text",
+        "restore exact signer/source/bytes/trust policy only by explicit authorized change",
+        "never bypass signature or use another release as fallback"
+      ]
+    },
+    "observe_again": {
+      "steps": [
+        "repeat only the same authorized query",
+        "preserve scope/time/coverage and original effect state",
+        "do not convert missing records to historical no-effect"
+      ]
+    },
+    "preserve_and_report": {
+      "steps": [
+        "preserve original mapping, typed boundary facts and protected incident reference",
+        "stop automatic recovery",
+        "investigate using redacted evidence and reconcile any possible mutation"
+      ]
+    },
+    "reconcile_original": {
+      "steps": [
+        "locate original request/operation/run/effect/attempt/session",
+        "read authoritative receipt/job/effect/output under current authority",
+        "retain unknown until evidence is sufficient",
+        "resume only remaining obligations using the original fixed closure"
+      ]
+    },
+    "recover_output": {
+      "steps": [
+        "retrieve the retained original receipt/result/output",
+        "choose an explicit available output destination",
+        "render without rerunning the producer"
+      ]
+    },
+    "refresh_and_replan": {
+      "steps": [
+        "read current identity/revisions and original obligations",
+        "reconcile affected active or unknown operations",
+        "create an explicit new plan/CAS only when the user intended changed meaning"
+      ]
+    },
+    "restore_authority": {
+      "steps": [
+        "identify required action and original subject without disclosing hidden existence",
+        "obtain a current grant for that same scope",
+        "revalidate before the next protected boundary"
+      ]
+    },
+    "restore_exact_dependency": {
+      "steps": [
+        "identify the original pinned closure/profile/provider",
+        "restore that dependency within current authority",
+        "observe the original request before deciding whether any execution is eligible"
+      ]
+    },
+    "wait_original": {
+      "steps": [
+        "observe the original accepted job/run",
+        "wait or explicitly pause/cancel under current authority",
+        "do not create another activation"
+      ]
+    }
+  },
+  "groups": {
+    "authoring": {
+      "owner": "migra-authoring",
+      "category": "input",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "source",
+      "evidence": "source",
+      "retry_policy": "correct_input",
+      "recovery_recipes": [
+        "correct_input"
+      ],
+      "phases": [
+        "before_dispatch"
+      ]
+    },
+    "authority": {
+      "owner": "migra-app",
+      "category": "authority",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "operation",
+      "evidence": "permission",
+      "retry_policy": "reauthorize",
+      "recovery_recipes": [
+        "restore_authority",
+        "reconcile_original"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation",
+        "reporting"
+      ]
+    },
+    "conflict": {
+      "owner": "migra-app",
+      "category": "conflict",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "operation",
+      "evidence": "revision",
+      "retry_policy": "refresh_explicitly",
+      "recovery_recipes": [
+        "refresh_and_replan",
+        "reconcile_original"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation",
+        "reporting"
+      ]
+    },
+    "dependency": {
+      "owner": "migra-app",
+      "category": "dependency",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "artifact",
+      "evidence": "artifact",
+      "retry_policy": "restore_dependency",
+      "recovery_recipes": [
+        "restore_exact_dependency",
+        "reconcile_original"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation",
+        "reporting"
+      ]
+    },
+    "execution": {
+      "owner": "migra-app",
+      "category": "execution",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "severity_policy": "subject_observation_only",
+      "context": "execution",
+      "evidence": "execution",
+      "retry_policy": "continue_original",
+      "recovery_recipes": [
+        "reconcile_original",
+        "refresh_and_replan"
+      ],
+      "phases": [
+        "observation"
+      ]
+    },
+    "incomplete": {
+      "owner": "migra-app",
+      "category": "incomplete",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "severity_policy": "subject_observation_only",
+      "context": "execution",
+      "evidence": "execution",
+      "retry_policy": "continue_original",
+      "recovery_recipes": [
+        "wait_original",
+        "reconcile_original"
+      ],
+      "phases": [
+        "observation"
+      ]
+    },
+    "input": {
+      "owner": "migra-contracts",
+      "category": "input",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "invocation",
+      "evidence": "validation",
+      "retry_policy": "correct_input",
+      "recovery_recipes": [
+        "correct_input"
+      ],
+      "phases": [
+        "before_dispatch"
+      ]
+    },
+    "internal": {
+      "owner": "migra-app",
+      "category": "internal",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "internal_failure",
+      "context": "operation",
+      "evidence": "internal",
+      "retry_policy": "stop_and_inspect",
+      "recovery_recipes": [
+        "preserve_and_report",
+        "reconcile_original"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation",
+        "reporting"
+      ]
+    },
+    "observation": {
+      "owner": "migra-app",
+      "category": "dependency",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "severity_policy": "partial_query_only",
+      "context": "query",
+      "evidence": "observation",
+      "retry_policy": "same_original_read",
+      "recovery_recipes": [
+        "observe_again",
+        "restore_exact_dependency"
+      ],
+      "phases": [
+        "observation"
+      ]
+    },
+    "reporting": {
+      "owner": "migra-cli",
+      "category": "internal",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "reporting_failure",
+      "context": "operation",
+      "evidence": "reporting",
+      "retry_policy": "recover_output",
+      "recovery_recipes": [
+        "recover_output",
+        "reconcile_original"
+      ],
+      "phases": [
+        "reporting"
+      ]
+    },
+    "runtime": {
+      "owner": "migra-release",
+      "category": "dependency",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "runtime",
+      "evidence": "runtime",
+      "retry_policy": "restore_dependency",
+      "recovery_recipes": [
+        "restore_exact_dependency",
+        "reconcile_original"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation"
+      ]
+    },
+    "storage": {
+      "owner": "migra-store",
+      "category": "dependency",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "artifact",
+      "evidence": "artifact",
+      "retry_policy": "restore_dependency",
+      "recovery_recipes": [
+        "restore_exact_dependency",
+        "reconcile_original"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation",
+        "reporting"
+      ]
+    },
+    "trust": {
+      "owner": "migra-release",
+      "category": "authority",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "runtime",
+      "evidence": "runtime",
+      "retry_policy": "stop_and_inspect",
+      "recovery_recipes": [
+        "inspect_trust",
+        "preserve_and_report"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation"
+      ]
+    },
+    "unknown": {
+      "owner": "migra-app",
+      "category": "unknown",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "severity_policy": "subject_observation_only",
+      "context": "execution",
+      "evidence": "execution",
+      "retry_policy": "reconcile_original",
+      "recovery_recipes": [
+        "reconcile_original"
+      ],
+      "phases": [
+        "observation",
+        "materialization",
+        "reporting"
+      ]
+    },
+    "unsupported": {
+      "owner": "migra-contracts",
+      "category": "unsupported",
+      "default_severity": "error",
+      "allowed_severities": [
+        "error"
+      ],
+      "severity_policy": "error_only",
+      "context": "invocation",
+      "evidence": "validation",
+      "retry_policy": "correct_input",
+      "recovery_recipes": [
+        "correct_input",
+        "restore_exact_dependency"
+      ],
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation"
+      ]
+    }
+  },
+  "diagnostics": {
+    "migra.adapter.descriptor_mismatch": {
+      "group": "conflict",
+      "summary": "Materialized descriptor differs from its locked identity",
+      "template": "The adapter descriptor differs from the locked descriptor.",
+      "parameters": {},
+      "owner": "migra-app",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.adapter.forbidden_ambient_config": {
+      "group": "input",
+      "summary": "Connection would use an undeclared ambient configuration source",
+      "template": "The connection requires forbidden ambient configuration.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "selection"
+    },
+    "migra.adapter.profile_evidence_missing": {
+      "group": "dependency",
+      "summary": "Required conformance or live profile evidence is unavailable",
+      "template": "Required evidence for profile {profile} is unavailable.",
+      "parameters": {
+        "profile": "label"
+      },
+      "owner": "migra-adapter-postgres",
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.adapter.protocol_violation": {
+      "group": "internal",
+      "summary": "Provider transport violates its locked framing or role contract",
+      "template": "The provider violated protocol contract {contract}.",
+      "parameters": {
+        "contract": "label"
+      },
+      "owner": "migra-host",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.adapter.unsupported_operation": {
+      "group": "unsupported",
+      "summary": "Selected descriptor does not support the fixed operation",
+      "template": "Operation {operation} is not supported by the selected descriptor.",
+      "parameters": {
+        "operation": "label"
+      },
+      "owner": "migra-app"
+    },
+    "migra.adapter.unsupported_profile": {
+      "group": "unsupported",
+      "summary": "Locked execution profile is unsupported",
+      "template": "Execution profile {profile} is not supported.",
+      "parameters": {
+        "profile": "label"
+      },
+      "owner": "migra-adapter-postgres",
+      "context": "selection"
+    },
+    "migra.authoring.compilation_limit": {
+      "group": "authoring",
+      "summary": "Pure compilation stopped at its declared resource limit",
+      "template": "Compilation reached the declared {budget} limit.",
+      "parameters": {
+        "budget": "label"
+      }
+    },
+    "migra.authoring.dependency_cycle": {
+      "group": "authoring",
+      "summary": "Dependency graph contains a forbidden cycle",
+      "template": "The source dependency graph contains a forbidden cycle.",
+      "parameters": {}
+    },
+    "migra.authoring.format_equivalence_failed": {
+      "group": "authoring",
+      "summary": "Formatting cannot prove required meaning and comment preservation",
+      "template": "Formatting cannot preserve the declared source contract.",
+      "parameters": {}
+    },
+    "migra.authoring.nondeterministic_input": {
+      "group": "authoring",
+      "summary": "Compilation input depends on undeclared ambient state",
+      "template": "Compilation requires an undeclared ambient input.",
+      "parameters": {}
+    },
+    "migra.authoring.secret_literal_forbidden": {
+      "group": "authoring",
+      "summary": "A secret value is supplied where only a reference is allowed",
+      "template": "Field {field} permits a secret reference only.",
+      "parameters": {
+        "field": "field"
+      }
+    },
+    "migra.authoring.source_changed": {
+      "group": "conflict",
+      "summary": "Source snapshot differs from the expected revision",
+      "template": "The source no longer matches the expected snapshot.",
+      "parameters": {},
+      "owner": "migra-authoring",
+      "context": "source",
+      "evidence": "source"
+    },
+    "migra.authoring.type_mismatch": {
+      "group": "authoring",
+      "summary": "Typed expression or binding violates its contract",
+      "template": "The expression at {field} has an incompatible type.",
+      "parameters": {
+        "field": "field"
+      }
+    },
+    "migra.authoring.unresolved_dependency": {
+      "group": "authoring",
+      "summary": "Source references an undeclared dependency",
+      "template": "A declared source dependency cannot be resolved.",
+      "parameters": {}
+    },
+    "migra.authoring.unsupported_profile": {
+      "group": "unsupported",
+      "summary": "Source requires an unsupported locked language profile",
+      "template": "Language profile {profile} is not supported.",
+      "parameters": {
+        "profile": "label"
+      },
+      "owner": "migra-authoring",
+      "context": "source",
+      "evidence": "source"
+    },
+    "migra.authoring.upgrade_loss": {
+      "group": "authoring",
+      "summary": "Requested source upgrade would lose declared meaning",
+      "template": "The proposed source upgrade has an unresolved semantic loss.",
+      "parameters": {}
+    },
+    "migra.authoring.writer_output_invalid": {
+      "group": "internal",
+      "summary": "Writer output violates its locked output contract",
+      "template": "Writer output does not satisfy contract {contract}.",
+      "parameters": {
+        "contract": "label"
+      },
+      "owner": "migra-authoring",
+      "context": "source",
+      "evidence": "source"
+    },
+    "migra.authority.bootstrap_conflict": {
+      "group": "conflict",
+      "summary": "Explicit bootstrap conflicts with namespace ownership or original history",
+      "template": "Authority initialization conflicts with existing ownership or history.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.authority.credential_expired": {
+      "group": "authority",
+      "summary": "Credential lease expired or was revoked before protected use",
+      "template": "The credential lease is no longer valid for the protected action.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.authority.credential_unavailable": {
+      "group": "dependency",
+      "summary": "Required same-scope credential cannot be obtained",
+      "template": "A required credential is unavailable.",
+      "parameters": {},
+      "owner": "migra-host",
+      "context": "operation",
+      "evidence": "permission"
+    },
+    "migra.authority.denied": {
+      "group": "authority",
+      "summary": "Current authority does not permit the protected action",
+      "template": "Current authority does not permit action {action}.",
+      "parameters": {
+        "action": "label"
+      }
+    },
+    "migra.authority.lost": {
+      "group": "unknown",
+      "summary": "Previously managed authority or lineage can no longer be established",
+      "template": "The original managed authority or lineage cannot be established.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.authority.missing": {
+      "group": "dependency",
+      "summary": "Required target authority is absent and initialization is not this request",
+      "template": "The required target authority is absent.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.authority.review_required": {
+      "group": "authority",
+      "summary": "Required review or valid waiver is absent",
+      "template": "The required review for policy {policy} is absent.",
+      "parameters": {
+        "policy": "label"
+      }
+    },
+    "migra.compatibility.unknown_diagnostic": {
+      "group": "internal",
+      "summary": "Consumer cannot interpret a structurally valid diagnostic meaning",
+      "template": "The diagnostic meaning is not understood by this consumer.",
+      "parameters": {},
+      "owner": "migra-contracts"
+    },
+    "migra.condition.unknown": {
+      "group": "unknown",
+      "summary": "A required evaluated condition cannot be decided from its coverage",
+      "template": "Required condition {condition} is unknown.",
+      "parameters": {
+        "condition": "label"
+      },
+      "owner": "migra-core",
+      "context": "query",
+      "evidence": "observation",
+      "retry_policy": "same_original_read",
+      "recovery_recipes": [
+        "observe_again",
+        "restore_exact_dependency"
+      ]
+    },
+    "migra.condition.unsatisfied": {
+      "group": "execution",
+      "summary": "A required evaluated condition is confirmed unsatisfied",
+      "template": "Required condition {condition} is not satisfied.",
+      "parameters": {
+        "condition": "label"
+      },
+      "owner": "migra-core",
+      "context": "query",
+      "evidence": "observation"
+    },
+    "migra.conflict.cli_pin_mismatch": {
+      "group": "conflict",
+      "summary": "Current CLI identity differs from the applicable fixed pin",
+      "template": "The current CLI differs from the applicable fixed pin.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "runtime",
+      "evidence": "runtime"
+    },
+    "migra.conflict.closure_mismatch": {
+      "group": "conflict",
+      "summary": "Requested artifact or runtime closure differs from the original fixed closure",
+      "template": "The requested closure differs from the original fixed closure.",
+      "parameters": {},
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.conflict.ownership_conflict": {
+      "group": "conflict",
+      "summary": "Current resource ownership does not permit the requested transition",
+      "template": "The requested transition conflicts with current ownership.",
+      "parameters": {}
+    },
+    "migra.conflict.request_meaning_conflict": {
+      "group": "conflict",
+      "summary": "The same request identity is bound to different semantic input",
+      "template": "The request identity is already bound to different meaning.",
+      "parameters": {}
+    },
+    "migra.conflict.resource_removed": {
+      "group": "conflict",
+      "summary": "An active-resource request resolves to a retained removal tombstone",
+      "template": "The requested active resource has a retained removal record.",
+      "parameters": {}
+    },
+    "migra.conflict.revision_conflict": {
+      "group": "conflict",
+      "summary": "Expected revision does not match the current authoritative revision",
+      "template": "The expected revision does not match the current revision.",
+      "parameters": {}
+    },
+    "migra.dependency.unavailable": {
+      "group": "dependency",
+      "summary": "An exact required dependency is unavailable",
+      "template": "Required dependency {dependency} is unavailable.",
+      "parameters": {
+        "dependency": "label"
+      }
+    },
+    "migra.diagnostics.catalog_corrupt": {
+      "group": "internal",
+      "summary": "Diagnostic catalog does not satisfy its verified structure or references",
+      "template": "The diagnostic catalog violates its declared contract.",
+      "parameters": {},
+      "owner": "migra-contracts"
+    },
+    "migra.diagnostics.catalog_missing": {
+      "group": "dependency",
+      "summary": "The required fixed diagnostic catalog is absent",
+      "template": "The required fixed diagnostic catalog is missing.",
+      "parameters": {},
+      "owner": "migra-contracts"
+    },
+    "migra.diagnostics.unsupported_catalog": {
+      "group": "unsupported",
+      "summary": "The diagnostic catalog contract revision is unsupported",
+      "template": "The diagnostic catalog revision is not supported.",
+      "parameters": {},
+      "owner": "migra-contracts"
+    },
+    "migra.execution.cancellation_unconfirmed": {
+      "group": "unknown",
+      "summary": "Cancel request does not establish effect termination or rollback",
+      "template": "The cancellation effect is not confirmed.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.execution.commit_unknown": {
+      "group": "unknown",
+      "summary": "Commit may have occurred and sufficient confirmation is unavailable",
+      "template": "The original commit outcome is unknown.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.execution.constraint_violated": {
+      "group": "execution",
+      "summary": "Original execution has a confirmed declared data constraint failure",
+      "template": "The operation violated a declared data constraint.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.execution.operation_failed": {
+      "group": "execution",
+      "summary": "Execution failure is confirmed for the original operation",
+      "template": "The original operation has a confirmed execution failure.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.execution.outcome_unknown": {
+      "group": "unknown",
+      "summary": "Original effect outcome cannot be established from available evidence",
+      "template": "The original effect outcome is unknown.",
+      "parameters": {}
+    },
+    "migra.execution.output_unavailable": {
+      "group": "dependency",
+      "summary": "An original effect is known but required retained output is unavailable",
+      "template": "The original effect output is unavailable.",
+      "parameters": {},
+      "context": "execution",
+      "evidence": "execution",
+      "retry_policy": "recover_output",
+      "recovery_recipes": [
+        "recover_output"
+      ]
+    },
+    "migra.execution.receipt_unavailable": {
+      "group": "unknown",
+      "summary": "Required original receipt cannot be established after a possible effect",
+      "template": "The original receipt cannot be established.",
+      "parameters": {}
+    },
+    "migra.execution.rollback_unconfirmed": {
+      "group": "unknown",
+      "summary": "Rollback has no sufficient acknowledgement for the original effect",
+      "template": "The original rollback is not confirmed.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.execution.unsupported_atomic_group": {
+      "group": "unsupported",
+      "summary": "The requested group cannot provide its declared atomic transaction guarantee",
+      "template": "The requested group cannot provide the declared atomic guarantee.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.guard.session_lost": {
+      "group": "unknown",
+      "summary": "The original guarded session can no longer establish its obligations",
+      "template": "The original guarded session was lost.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres"
+    },
+    "migra.guard.stale_control": {
+      "group": "conflict",
+      "summary": "Control request is bound to another attempt or session generation",
+      "template": "The control request does not match the original attempt and session.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.guard.unavailable": {
+      "group": "dependency",
+      "summary": "Required guard cannot be acquired within the declared bound",
+      "template": "The required execution guard is unavailable.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.input.ambiguous_output": {
+      "group": "input",
+      "summary": "Requested output mode cannot be determined unambiguously",
+      "template": "The output mode is ambiguous.",
+      "parameters": {},
+      "owner": "migra-cli"
+    },
+    "migra.input.budget_exceeded": {
+      "group": "input",
+      "summary": "Input exceeds a declared admission budget",
+      "template": "The input exceeds the declared {budget} budget.",
+      "parameters": {
+        "budget": "label"
+      }
+    },
+    "migra.input.duplicate_key": {
+      "group": "input",
+      "summary": "Input repeats a key",
+      "template": "The input contains a duplicate key.",
+      "parameters": {}
+    },
+    "migra.input.forbidden_config_version": {
+      "group": "authoring",
+      "summary": "Project config declares a forbidden root version field",
+      "template": "The project configuration must not declare root field {field}.",
+      "parameters": {
+        "field": "field"
+      }
+    },
+    "migra.input.incompatible_options": {
+      "group": "input",
+      "summary": "Declared options cannot be combined",
+      "template": "Options {first} and {second} cannot be combined.",
+      "parameters": {
+        "first": "field",
+        "second": "field"
+      },
+      "owner": "migra-cli"
+    },
+    "migra.input.invalid": {
+      "group": "input",
+      "summary": "Input violates the declared command contract",
+      "template": "Input does not satisfy contract {contract}.",
+      "parameters": {
+        "contract": "label"
+      }
+    },
+    "migra.input.invalid_argument": {
+      "group": "input",
+      "summary": "Argument is invalid",
+      "template": "Argument {field} is invalid.",
+      "parameters": {
+        "field": "field"
+      },
+      "owner": "migra-cli"
+    },
+    "migra.input.invalid_command": {
+      "group": "input",
+      "summary": "Command path is not declared",
+      "template": "The command path is not supported.",
+      "parameters": {},
+      "owner": "migra-cli"
+    },
+    "migra.input.invalid_json": {
+      "group": "input",
+      "summary": "Input is not one valid JSON document",
+      "template": "The input is not a valid JSON document.",
+      "parameters": {}
+    },
+    "migra.input.invalid_toml": {
+      "group": "authoring",
+      "summary": "Authored document is not valid admitted TOML",
+      "template": "The source document is not valid admitted TOML.",
+      "parameters": {}
+    },
+    "migra.input.invalid_utf8": {
+      "group": "input",
+      "summary": "Input is not valid UTF-8",
+      "template": "The input document is not valid UTF-8.",
+      "parameters": {}
+    },
+    "migra.input.invalid_value": {
+      "group": "input",
+      "summary": "Declared field has an invalid type or value",
+      "template": "Field {field} has an invalid value.",
+      "parameters": {
+        "field": "field"
+      }
+    },
+    "migra.input.missing_field": {
+      "group": "input",
+      "summary": "Input omits a required declared field",
+      "template": "Required field {field} is missing.",
+      "parameters": {
+        "field": "field"
+      }
+    },
+    "migra.input.request_id_invalid": {
+      "group": "input",
+      "summary": "Request identity is malformed",
+      "template": "The request identity is invalid.",
+      "parameters": {}
+    },
+    "migra.input.schema_mismatch": {
+      "group": "input",
+      "summary": "Document does not satisfy its exact schema",
+      "template": "The document does not satisfy schema {schema}.",
+      "parameters": {
+        "schema": "label"
+      }
+    },
+    "migra.input.trailing_document": {
+      "group": "input",
+      "summary": "Input contains data after its single document",
+      "template": "The input contains data after the document.",
+      "parameters": {}
+    },
+    "migra.input.unknown_diagnostic_code": {
+      "group": "input",
+      "summary": "Diagnostic discovery requested an unregistered code",
+      "template": "The requested diagnostic code is not registered.",
+      "parameters": {}
+    },
+    "migra.input.unknown_field": {
+      "group": "input",
+      "summary": "Input declares an unknown semantic field",
+      "template": "The input contains an undeclared field.",
+      "parameters": {}
+    },
+    "migra.input.unsupported_api": {
+      "group": "unsupported",
+      "summary": "Requested CLI API version is unsupported",
+      "template": "CLI API version {version} is not supported.",
+      "parameters": {
+        "version": "version"
+      }
+    },
+    "migra.input.unsupported_contract": {
+      "group": "unsupported",
+      "summary": "Document kind or contract revision is unsupported",
+      "template": "Contract {contract} is not supported.",
+      "parameters": {
+        "contract": "label"
+      }
+    },
+    "migra.internal.invalid_result": {
+      "group": "internal",
+      "summary": "Proposed output states contradict the typed result invariants",
+      "template": "The proposed command result violates its state invariants.",
+      "parameters": {},
+      "owner": "migra-contracts"
+    },
+    "migra.internal.unexpected": {
+      "group": "internal",
+      "summary": "An unexpected internal failure interrupted the requested contract",
+      "template": "An unexpected internal failure interrupted the command.",
+      "parameters": {}
+    },
+    "migra.observation.coverage_incomplete": {
+      "group": "observation",
+      "summary": "Observation does not cover every requested subject or predicate",
+      "template": "The observation does not cover the full requested scope.",
+      "parameters": {}
+    },
+    "migra.observation.cursor_expired": {
+      "group": "conflict",
+      "summary": "Cursor snapshot is no longer retained",
+      "template": "The cursor snapshot is no longer retained.",
+      "parameters": {},
+      "context": "query",
+      "evidence": "observation",
+      "retry_policy": "same_original_read",
+      "recovery_recipes": [
+        "observe_again"
+      ]
+    },
+    "migra.observation.cursor_invalid": {
+      "group": "input",
+      "summary": "Cursor does not match its declared query, actor, or snapshot binding",
+      "template": "The cursor does not match the declared query binding.",
+      "parameters": {},
+      "context": "query",
+      "evidence": "observation",
+      "phases": [
+        "before_dispatch",
+        "observation"
+      ]
+    },
+    "migra.observation.retention_unavailable": {
+      "group": "observation",
+      "summary": "Required original historical evidence is outside available retention",
+      "template": "The required original evidence is outside available retention.",
+      "parameters": {}
+    },
+    "migra.observation.unavailable": {
+      "group": "observation",
+      "summary": "Requested original subject observation cannot currently be obtained",
+      "template": "The requested observation is unavailable.",
+      "parameters": {}
+    },
+    "migra.platform.object_identity_changed": {
+      "group": "conflict",
+      "summary": "Opened native object differs from the expected owned object identity",
+      "template": "The native object identity changed before the protected operation.",
+      "parameters": {},
+      "owner": "migra-platform",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.platform.spawn_unknown": {
+      "group": "unknown",
+      "summary": "Process creation may have occurred without confirmed original child identity",
+      "template": "The original process creation outcome is unknown.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.platform.unsafe_path": {
+      "group": "authority",
+      "summary": "Requested native path escapes or violates the authorized managed root",
+      "template": "The native path does not satisfy the managed-root policy.",
+      "parameters": {},
+      "owner": "migra-platform"
+    },
+    "migra.platform.unsupported_guarantee": {
+      "group": "unsupported",
+      "summary": "Native platform cannot provide a required file or launch guarantee",
+      "template": "The platform cannot provide guarantee {guarantee}.",
+      "parameters": {
+        "guarantee": "label"
+      },
+      "owner": "migra-platform",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.protocol.invalid_diagnostic": {
+      "group": "internal",
+      "summary": "Diagnostic supplier violated catalog namespace or typed parameter rules",
+      "template": "The provider supplied an invalid diagnostic contract.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.protocol.invalid_evidence": {
+      "group": "internal",
+      "summary": "Supplied evidence contradicts its scope, availability, or known facts",
+      "template": "The supplied evidence violates its registered contract.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.protocol.invalid_parameters": {
+      "group": "internal",
+      "summary": "Diagnostic parameters violate their registered names or tagged types",
+      "template": "The supplied diagnostic parameters violate their registered contract.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.protocol.unknown_native_reason": {
+      "group": "internal",
+      "summary": "Native supplier reason has no registered scoped interpretation",
+      "template": "The native failure reason has no registered interpretation.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.release.activation_conflict": {
+      "group": "conflict",
+      "summary": "Activation selection revision or managed executable ownership conflicts",
+      "template": "Activation conflicts with the current selection or executable ownership.",
+      "parameters": {},
+      "owner": "migra-release",
+      "context": "runtime",
+      "evidence": "runtime"
+    },
+    "migra.release.archive_invalid": {
+      "group": "trust",
+      "summary": "Archive violates declared members, extraction roots, or byte integrity",
+      "template": "The release archive violates its authorized extraction contract.",
+      "parameters": {}
+    },
+    "migra.release.install_publish_unknown": {
+      "group": "unknown",
+      "summary": "Original installation publication or catalog registration is uncertain",
+      "template": "The original installation publication outcome is unknown.",
+      "parameters": {},
+      "owner": "migra-release",
+      "context": "runtime",
+      "evidence": "runtime"
+    },
+    "migra.release.manifest_invalid": {
+      "group": "input",
+      "summary": "Release manifest is structurally invalid for its declared contract",
+      "template": "The release manifest does not satisfy its declared contract.",
+      "parameters": {},
+      "owner": "migra-release",
+      "context": "runtime",
+      "evidence": "runtime"
+    },
+    "migra.release.provenance_mismatch": {
+      "group": "trust",
+      "summary": "Release provenance does not match the authorized source or bytes",
+      "template": "The release provenance does not match the authorized source.",
+      "parameters": {}
+    },
+    "migra.release.revocation_unknown": {
+      "group": "runtime",
+      "summary": "Required revocation freshness cannot be established",
+      "template": "Required release revocation freshness cannot be established.",
+      "parameters": {}
+    },
+    "migra.release.signature_invalid": {
+      "group": "trust",
+      "summary": "Release signature or required signer identity is invalid",
+      "template": "The release signature or signer identity is invalid.",
+      "parameters": {}
+    },
+    "migra.release.trust_denied": {
+      "group": "trust",
+      "summary": "Current trust policy does not authorize the selected release",
+      "template": "Current trust policy does not authorize the selected release.",
+      "parameters": {}
+    },
+    "migra.release.version_missing": {
+      "group": "runtime",
+      "summary": "Exact requested release is unavailable from its permitted source",
+      "template": "Exact release {version} is unavailable.",
+      "parameters": {
+        "version": "version"
+      }
+    },
+    "migra.reporting.diagnostic_budget_exceeded": {
+      "group": "reporting",
+      "summary": "Diagnostic output exceeded its declared budget",
+      "template": "The diagnostic output reached the declared {budget} limit.",
+      "parameters": {
+        "budget": "label"
+      }
+    },
+    "migra.reporting.failed": {
+      "group": "reporting",
+      "summary": "Required result rendering or delivery contract was not met",
+      "template": "The required result output could not be delivered.",
+      "parameters": {}
+    },
+    "migra.reporting.serialization_failed": {
+      "group": "reporting",
+      "summary": "Typed result cannot be encoded under its declared output schema",
+      "template": "The result cannot be encoded under contract {contract}.",
+      "parameters": {
+        "contract": "label"
+      },
+      "owner": "migra-contracts"
+    },
+    "migra.reporting.stdout_unavailable": {
+      "group": "reporting",
+      "summary": "Final stdout sink cannot accept the result",
+      "template": "The final standard-output result could not be delivered.",
+      "parameters": {}
+    },
+    "migra.runner.job_unavailable": {
+      "group": "dependency",
+      "summary": "Original job cannot currently be observed",
+      "template": "The original runner job is unavailable.",
+      "parameters": {},
+      "owner": "migra-host",
+      "context": "execution",
+      "evidence": "execution"
+    },
+    "migra.runner.submit_unknown": {
+      "group": "unknown",
+      "summary": "Submission may have created the original persistent job",
+      "template": "The original runner submission outcome is unknown.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.runner.unsupported_detach": {
+      "group": "unsupported",
+      "summary": "Runner does not provide the required durable acceptance lifetime",
+      "template": "The selected runner cannot provide durable detached acceptance.",
+      "parameters": {},
+      "owner": "migra-host",
+      "context": "execution"
+    },
+    "migra.runner.worker_lost": {
+      "group": "unknown",
+      "summary": "Original worker is unavailable while its effect obligations remain unresolved",
+      "template": "The original worker is unavailable with unresolved obligations.",
+      "parameters": {},
+      "owner": "migra-host"
+    },
+    "migra.selection.ambiguous": {
+      "group": "input",
+      "summary": "Selection has more than one eligible declared meaning",
+      "template": "The requested selection is ambiguous.",
+      "parameters": {},
+      "owner": "migra-app",
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.selection.duplicate_history_tuple": {
+      "group": "conflict",
+      "summary": "Distinct target entries resolve to the same canonical history identity",
+      "template": "Target entries resolve to the same history identity.",
+      "parameters": {},
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.selection.inconsistent_binding": {
+      "group": "conflict",
+      "summary": "Explicit selection conflicts with its declared binding",
+      "template": "The requested selection conflicts with its binding.",
+      "parameters": {},
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.selection.scope_overlap": {
+      "group": "conflict",
+      "summary": "Managed extent overlaps an incompatible ownership claim",
+      "template": "The requested scope overlaps an incompatible ownership claim.",
+      "parameters": {},
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.selection.stale_scope": {
+      "group": "conflict",
+      "summary": "Scope or graph revision no longer matches the fixed plan",
+      "template": "The scope or graph no longer matches the fixed plan.",
+      "parameters": {},
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.selection.target_identity_mismatch": {
+      "group": "conflict",
+      "summary": "Observed physical target or incarnation differs from the fixed binding",
+      "template": "The observed target identity differs from the fixed binding.",
+      "parameters": {},
+      "owner": "migra-adapter-postgres",
+      "context": "selection",
+      "evidence": "selection"
+    },
+    "migra.storage.archive_incomplete": {
+      "group": "storage",
+      "summary": "Archive or restore lacks required verified closure members",
+      "template": "The archive lacks required verified closure members.",
+      "parameters": {}
+    },
+    "migra.storage.bytes_missing": {
+      "group": "storage",
+      "summary": "Required pinned artifact or blob bytes are absent",
+      "template": "Required pinned bytes are missing.",
+      "parameters": {}
+    },
+    "migra.storage.catalog_busy": {
+      "group": "storage",
+      "summary": "Catalog cannot grant the requested bounded access",
+      "template": "The catalog is busy for the requested bounded access.",
+      "parameters": {},
+      "owner": "migra-catalog"
+    },
+    "migra.storage.catalog_corrupt": {
+      "group": "storage",
+      "summary": "Catalog violates its verified storage or record invariants",
+      "template": "The catalog does not satisfy its integrity profile.",
+      "parameters": {},
+      "owner": "migra-catalog",
+      "retry_policy": "stop_and_inspect",
+      "recovery_recipes": [
+        "preserve_and_report",
+        "restore_exact_dependency"
+      ]
+    },
+    "migra.storage.catalog_unavailable": {
+      "group": "storage",
+      "summary": "Required existing catalog cannot be opened in the requested mode",
+      "template": "The required existing catalog is unavailable.",
+      "parameters": {},
+      "owner": "migra-catalog"
+    },
+    "migra.storage.catalog_unsupported": {
+      "group": "unsupported",
+      "summary": "Existing catalog profile is unsupported by this runtime",
+      "template": "Catalog profile {profile} is not supported.",
+      "parameters": {
+        "profile": "label"
+      },
+      "owner": "migra-catalog",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.storage.durability_unknown": {
+      "group": "unknown",
+      "summary": "Required publication or catalog durability is not confirmed",
+      "template": "The required storage durability is not confirmed.",
+      "parameters": {},
+      "owner": "migra-store",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.storage.integrity_mismatch": {
+      "group": "storage",
+      "summary": "Retrieved bytes differ from the expected fixed digest",
+      "template": "Retrieved bytes do not match the expected digest.",
+      "parameters": {},
+      "retry_policy": "stop_and_inspect",
+      "recovery_recipes": [
+        "preserve_and_report",
+        "restore_exact_dependency"
+      ]
+    },
+    "migra.storage.pin_active": {
+      "group": "conflict",
+      "summary": "Deletion would violate a live runtime or recovery pin",
+      "template": "An active preservation pin blocks the requested deletion.",
+      "parameters": {},
+      "owner": "migra-catalog",
+      "context": "runtime",
+      "evidence": "runtime"
+    },
+    "migra.storage.protected_closure_unavailable": {
+      "group": "storage",
+      "summary": "Protected closure dependencies cannot be restored under current authority",
+      "template": "Required protected closure dependencies are unavailable.",
+      "parameters": {},
+      "evidence": "permission"
+    },
+    "migra.storage.publish_unknown": {
+      "group": "unknown",
+      "summary": "Original artifact or source publication may have crossed its durable boundary",
+      "template": "The original publication outcome is unknown.",
+      "parameters": {},
+      "owner": "migra-store",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.storage.tombstone_conflict": {
+      "group": "conflict",
+      "summary": "GC intent does not match the current resource generation or revision",
+      "template": "The deletion intent does not match the current resource generation.",
+      "parameters": {},
+      "owner": "migra-catalog",
+      "context": "artifact",
+      "evidence": "artifact"
+    },
+    "migra.wait.cancelled_before_start": {
+      "group": "incomplete",
+      "summary": "This execution attempt was cancelled before verified dispatch",
+      "template": "This attempt was cancelled before dispatch.",
+      "parameters": {},
+      "phases": [
+        "before_dispatch",
+        "observation"
+      ]
+    },
+    "migra.wait.deadline_exceeded": {
+      "group": "incomplete",
+      "summary": "Waiting ended before the requested completion contract was met",
+      "template": "The wait deadline elapsed before the requested completion.",
+      "parameters": {}
+    },
+    "migra.wait.paused": {
+      "group": "incomplete",
+      "summary": "Original run is durably paused with remaining obligations",
+      "template": "The original run is paused with remaining obligations.",
+      "parameters": {}
+    }
+  },
+  "legacy_mappings": [
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "invalid_input",
+      "predicate": "declared_input_violation",
+      "target": "migra.input.invalid",
+      "parameter_sources": {
+        "contract": "declared_contract"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "schema_mismatch",
+      "predicate": "exact_schema_violation",
+      "target": "migra.input.schema_mismatch",
+      "parameter_sources": {
+        "schema": "declared_schema"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "unsupported_operation",
+      "predicate": "unsupported_adapter_operation",
+      "target": "migra.adapter.unsupported_operation",
+      "parameter_sources": {
+        "operation": "declared_operation"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "unsupported_profile",
+      "predicate": "unsupported_adapter_profile",
+      "target": "migra.adapter.unsupported_profile",
+      "parameter_sources": {
+        "profile": "locked_profile"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "authorization_denied",
+      "predicate": "current_authority_denied",
+      "target": "migra.authority.denied",
+      "parameter_sources": {
+        "action": "declared_action"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "credential_unavailable",
+      "predicate": "required_credential_unavailable",
+      "target": "migra.authority.credential_unavailable",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "target_identity_mismatch",
+      "predicate": "fixed_target_identity_mismatch",
+      "target": "migra.selection.target_identity_mismatch",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "revision_conflict",
+      "predicate": "expected_revision_mismatch",
+      "target": "migra.conflict.revision_conflict",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "guard_unavailable",
+      "predicate": "guard_not_acquired",
+      "target": "migra.guard.unavailable",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "dependency_unavailable",
+      "predicate": "exact_dependency_unavailable",
+      "target": "migra.dependency.unavailable",
+      "parameter_sources": {
+        "dependency": "declared_dependency"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "retention_unavailable",
+      "predicate": "original_evidence_outside_retention",
+      "target": "migra.observation.retention_unavailable",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "protocol_violation",
+      "predicate": "locked_provider_protocol_violation",
+      "target": "migra.adapter.protocol_violation",
+      "parameter_sources": {
+        "contract": "locked_protocol"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "resource_exhausted",
+      "predicate": "input_budget_before_dispatch",
+      "target": "migra.input.budget_exceeded",
+      "parameter_sources": {
+        "budget": "declared_budget"
+      }
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "resource_exhausted",
+      "predicate": "possible_effect_after_dispatch",
+      "target": "migra.execution.outcome_unknown",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "observation_unavailable",
+      "predicate": "original_observation_unavailable",
+      "target": "migra.observation.unavailable",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "internal_error",
+      "predicate": "unexpected_internal_failure",
+      "target": "migra.internal.unexpected",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "resource_removed",
+      "predicate": "retained_removal_tombstone",
+      "target": "migra.conflict.resource_removed",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "cli_pin_mismatch",
+      "predicate": "applicable_cli_pin_mismatch",
+      "target": "migra.conflict.cli_pin_mismatch",
+      "parameter_sources": {}
+    },
+    {
+      "source_namespace": "planning_diagnostic",
+      "source_code": "cursor_expired",
+      "predicate": "cursor_snapshot_not_retained",
+      "target": "migra.observation.cursor_expired",
+      "parameter_sources": {}
+    }
+  ],
+  "generation": {
+    "planned_outputs": [
+      "Rust typed codes/builders",
+      "diagnostic catalog JSON",
+      "parameter JSON Schemas",
+      "offline CLI discovery",
+      "help/reference tables",
+      "classifier/conformance fixture inputs"
+    ],
+    "validation": [
+      "TOML strict parse",
+      "closed registry schema",
+      "unique ASCII qualified codes",
+      "group expansion",
+      "parameter type/template equality",
+      "profile/ref closure",
+      "allowed owner dependency direction",
+      "legacy alias closure",
+      "severity context constraints",
+      "no code-only exit/retry table",
+      "unknown preserves original evidence",
+      "generated outputs reproducible and current"
+    ],
+    "implemented": false
+  }
+}
