@@ -1,0 +1,17 @@
+[package]
+name = "migra-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Application port and use-case declarations without execution"
+
+[dependencies]
+migra-core = { path = "../migra-core" }
+migra-contracts = { path = "../migra-contracts" }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
