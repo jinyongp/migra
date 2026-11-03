@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod transitions;
+
 use migra_core::OperationId;
 use std::collections::BTreeMap;
 use std::time::Instant;
