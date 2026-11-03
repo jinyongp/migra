@@ -7,7 +7,7 @@
           "$ref": "#/$defs/TextSection"
         },
         "text": {
-          "description": "Plain LF-terminated sample; one blank line separates nonempty blocks.",
+          "description": "Plain LF-terminated sample. Headline/context/explanation form a compact\nparagraph. Only the action section starts a new paragraph. Sources/help\nretain their own layout. stdout/stderr never have a joint ordering.",
           "type": "string"
         }
       },
@@ -114,7 +114,8 @@
           "type": "array"
         },
         "status": {
-          "$ref": "#/$defs/TextStatus"
+          "$ref": "#/$defs/TextStatus",
+          "description": "Meaning used for emphasis and conformance; never dumped as an enum word."
         },
         "stderr": {
           "items": {
@@ -161,6 +162,7 @@
       "type": "string"
     },
     "TextStatus": {
+      "description": "Semantic styling/evidence classification, never a label to print.",
       "enum": [
         "ok",
         "accepted",

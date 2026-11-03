@@ -1,18 +1,17 @@
 kind = "migra.text_policy"
 api_version = 1
 section_order = ["headline", "scope", "result", "diagnostics", "next"]
-preferred_columns = 80
-stack_below_columns = 60
-label_columns = 12
+preferred_columns = 72
+stack_below_columns = 48
 indent_columns = 2
-summary_line_budget = 24
-preview_rows = 8
-diagnostic_limit = 3
+summary_line_budget = 12
+preview_rows = 5
+diagnostic_limit = 1
 next_action_limit = 1
 width = "sink_columns_minus_one_capped_at_preferred"
 wrap = "words_then_graphemes_ambiguous_width_one"
-overflow = "exact_recovery_token_status_word_or_single_grapheme_only"
-style = "ascii_status_words_aligned_labels_no_borders"
+overflow = "exact_recovery_token_or_single_grapheme_only"
+style = "outcome_sentence_compact_context_and_action"
 color = "status_and_heading_only_never_meaning_alone"
 budget = "compact_summary_preserve_safety_allow_narrow_wrap"
 omissions = "returned_page_counts_and_read_only_continuation_never_invent_total"
@@ -20,7 +19,7 @@ safety = "preserve_partial_unknown_acceptance_and_observed_subject_state"
 details = "task_facts_and_recovery_only_no_dto_debug_secrets_or_implicit_fetch"
 channels = "standalone_stdout_result_stderr_diagnostics_no_cross_stream_order"
 progress = "append_only_stage_changes_on_stderr_quiet_suppresses_progress_only"
-actions = "one_advisory_action_exact_argv_only_when_shell_known_never_rerun_for_output"
+actions = "one_advisory_action_portable_tokens_otherwise_describe_never_rerun_for_output"
 
 # Policy applies to the CLI and installer; this map covers CLI registry IDs.
 # Formatting and schema commands summarize explicit content; they must not dump

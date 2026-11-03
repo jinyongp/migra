@@ -2,517 +2,429 @@ kind = "migra.text_screens"
 api_version = 1
 provider_verified = false
 
-# Curated presentation expectations, never captured renderer output.
-# Blocks retain their own order; stdout and stderr have no joint ordering.
+# Independently authored expectations, not captured renderer output. Routine
+# metadata is deliberately absent. Recovery uses only supplied original IDs.
 
 [[samples]]
 id = "apply_success"
-justification = "A completed single-plan application exposes changes and checks without DTO fields."
+justification = "The user needs to know that application and verification both finished, not read the transport fields."
 command = "apply"
 status = "ok"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "OK  Migration completed\n" },
-  { section = "scope", text = "Plan         plan_01\n" },
-  { section = "result", text = "Changes      complete\nChecks       satisfied\nRun          run_01\n" },
-]
+stdout = [{ section = "headline", text = "✓ Migration applied and verified.\n" }]
 stderr = []
 progress = []
-required_facts = [
-  { stream = "stdout", text = "Changes      complete" },
-  { stream = "stdout", text = "satisfied" },
-  { stream = "stdout", text = "run_01" },
-]
-forbidden_text = ["effect_status", "ResultEnvelope", "postgres://", "Next"]
+required_facts = [{ stream = "stdout", text = "applied and verified" }]
+forbidden_text = ["plan_01", "run_01", "request_01", "Changes", "Checks", "Next"]
 width_exceptions = []
 
 [[samples]]
 id = "completion_source"
-justification = "A small illustrative shell-source specimen preserves syntax; it does not certify completion provider coverage."
+justification = "Explicit shell source preserves its syntax; this specimen makes no provider coverage claim."
 command = "completion"
 status = "ok"
 context = { stdout_is_terminal = false, stderr_is_terminal = false, no_color = true }
 quiet = false
-stdout = [
-  { section = "result", text = "# Illustrative completion source\ncomplete -W 'version --help' migra\n" },
-]
+stdout = [{ section = "result", text = "# Illustrative completion source\ncomplete -W 'version --help' migra\n" }]
 stderr = []
 progress = []
-required_facts = [
-  { stream = "stdout", text = "complete -W 'version --help' migra\n" },
-]
-forbidden_text = ["OK  ", "Next  ", "ResultEnvelope"]
+required_facts = [{ stream = "stdout", text = "complete -W 'version --help' migra\n" }]
+forbidden_text = ["✓", "Next", "ResultEnvelope"]
 width_exceptions = []
 
 [[samples]]
 id = "apply_accepted"
-justification = "Durable acceptance is distinct from execution or verification completion."
+justification = "Acceptance remains visibly distinct from completion, with one concrete original-run observation action."
 command = "apply"
 status = "accepted"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "ACCEPTED  Migration queued\n" },
-  { section = "scope", text = "Plan         plan_02\n" },
-  { section = "result", text = "Changes      not started\nChecks       not checked\nRun          run_02\nRequest      request_02\n" },
-  { section = "next", text = "Next  Wait for the original run to complete.\n" },
+  { section = "headline", text = "→ Migration queued.\n" },
+  { section = "result", text = "  Execution hasn't started; checks haven't run.\n" },
+  { section = "next", text = "  Follow the original run:\n    migra run events run_02 --follow\n" },
 ]
 stderr = []
 progress = []
 required_facts = [
-  { stream = "stdout", text = "not started" },
-  { stream = "stdout", text = "not checked" },
-  { stream = "stdout", text = "run_02" },
-  { stream = "stdout", text = "request_02" },
+  { stream = "stdout", text = "queued" },
+  { stream = "stdout", text = "Execution hasn't started; checks haven't run." },
+  { stream = "stdout", text = "migra run events run_02 --follow" },
 ]
-forbidden_text = ["Migration completed", "Checks       satisfied", "Reapply", "Retry apply"]
+forbidden_text = ["applied and verified", "request_02", "plan_02", "Retry apply"]
 width_exceptions = []
 
 [[samples]]
 id = "conflict"
-justification = "A confirmed pre-dispatch revision conflict reports no target change and one safe next action."
+justification = "Explain why the plan cannot proceed and confirm the known absence of dispatch without exposing revision tokens."
 command = "apply"
 status = "blocked"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "BLOCKED  Plan revision changed\n" },
-  { section = "scope", text = "Plan         plan_03\n" },
-  { section = "result", text = "Changes      not started\nExpected     revision_12\nObserved     revision_13\nRequest      request_03\n" },
-  { section = "next", text = "Next  Inspect the current plan before creating a new request.\n" },
+  { section = "headline", text = "! This plan is out of date.\n" },
+  { section = "result", text = "  No changes were started.\n" },
+  { section = "next", text = "  Review the current plan before creating a new request.\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The expected revision does not match the current revision.\n  Code: migra.conflict.revision_conflict\n" },
-]
+stderr = [{ section = "diagnostics", text = "The expected plan revision no longer matches.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "not started" },
-  { stream = "stdout", text = "revision_12" },
-  { stream = "stdout", text = "revision_13" },
-  { stream = "stdout", text = "request_03" },
-  { stream = "stderr", text = "migra.conflict.revision_conflict" },
+  { stream = "stdout", text = "plan is out of date" },
+  { stream = "stdout", text = "No changes were started." },
+  { stream = "stderr", text = "expected plan revision no longer matches" },
 ]
-forbidden_text = ["Migration completed", "rolled back", "Automatically retrying", "--force"]
+forbidden_text = ["revision_12", "revision_13", "request_03", "--force", "Automatically retrying"]
 width_exceptions = []
 
 [[samples]]
 id = "partial_failure"
-justification = "Confirmed execution failure retains completed changes rather than implying rollback."
+justification = "The consequence is partial application, not merely a failed enum; offer an inspection command instead of a retry."
 command = "apply"
 status = "failed"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "FAILED  Migration stopped after partial changes\n" },
-  { section = "scope", text = "Plan         plan_04\n" },
-  { section = "result", text = "Changes      partially completed\nChecks       not checked\nRun          run_04\nRequest      request_04\n" },
-  { section = "next", text = "Next  Inspect the original run before choosing recovery.\n" },
+  { section = "headline", text = "× Migration stopped after some changes were applied.\n" },
+  { section = "result", text = "  Checks haven't run.\n" },
+  { section = "next", text = "  Inspect the original run before choosing recovery:\n    migra run show run_04\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The original operation has a confirmed execution failure.\n  Code: migra.execution.operation_failed\n" },
-]
+stderr = [{ section = "diagnostics", text = "An operation in the original run failed.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "partially completed" },
-  { stream = "stdout", text = "not checked" },
-  { stream = "stdout", text = "run_04" },
-  { stream = "stdout", text = "request_04" },
-  { stream = "stderr", text = "migra.execution.operation_failed" },
+  { stream = "stdout", text = "some changes were applied" },
+  { stream = "stdout", text = "Checks haven't run." },
+  { stream = "stdout", text = "migra run show run_04" },
 ]
-forbidden_text = ["No changes", "rolled back", "Migration completed", "Retry apply"]
+forbidden_text = ["No changes", "rolled back", "request_04", "plan_04", "Retry apply"]
 width_exceptions = []
 
 [[samples]]
 id = "effect_unknown"
-justification = "Insufficient evidence after dispatch preserves effect and completion uncertainty."
+justification = "Uncertainty becomes a consequence and a concrete original-run recovery action, not two unknown field values."
 command = "apply"
 status = "unknown"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "UNKNOWN  Migration outcome could not be confirmed\n" },
-  { section = "scope", text = "Plan         plan_05\n" },
-  { section = "result", text = "Changes      unknown\nCompletion   unknown\nRun          run_05\nRequest      request_05\n" },
-  { section = "next", text = "Next  Reconcile the original run before any further execution.\n" },
+  { section = "headline", text = "? Couldn't confirm the migration outcome.\n" },
+  { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "next", text = "  Check the original run before trying again:\n    migra run reconcile run_05\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The original effect outcome is unknown.\n  Code: migra.execution.outcome_unknown\n" },
-]
+stderr = [{ section = "diagnostics", text = "The available evidence doesn't establish whether the operation finished.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Changes      unknown" },
-  { stream = "stdout", text = "Completion   unknown" },
-  { stream = "stdout", text = "run_05" },
-  { stream = "stdout", text = "request_05" },
-  { stream = "stderr", text = "migra.execution.outcome_unknown" },
+  { stream = "stdout", text = "Couldn't confirm the migration outcome" },
+  { stream = "stdout", text = "Changes may already be in place." },
+  { stream = "stdout", text = "migra run reconcile run_05" },
 ]
-forbidden_text = ["No changes", "rolled back", "not started", "Retry apply"]
+forbidden_text = ["No changes", "rolled back", "not started", "Retry apply", "request_05", "plan_05"]
 width_exceptions = []
 
 [[samples]]
 id = "wait_incomplete"
-justification = "A wait deadline ends observation without cancelling or resubmitting the original run."
+justification = "A finished wait is not a finished or cancelled run."
 command = "run_wait"
 status = "incomplete"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "INCOMPLETE  Wait deadline reached\n" },
-  { section = "scope", text = "Plan         plan_06\n" },
-  { section = "result", text = "State        running\nChanges      partially completed\nRun          run_06\n" },
-  { section = "next", text = "Next  Continue waiting for the original run.\n" },
+  { section = "headline", text = "… Still running when the wait ended.\n" },
+  { section = "result", text = "  Some changes are already in place.\n" },
+  { section = "next", text = "  Continue waiting for the same run:\n    migra run wait run_06 --until completed\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The wait deadline elapsed before the requested completion.\n  Code: migra.wait.deadline_exceeded\n" },
-]
+stderr = [{ section = "diagnostics", text = "The wait deadline was reached before the run completed.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "running" },
-  { stream = "stdout", text = "partially completed" },
-  { stream = "stdout", text = "run_06" },
-  { stream = "stderr", text = "migra.wait.deadline_exceeded" },
+  { stream = "stdout", text = "Still running when the wait ended." },
+  { stream = "stdout", text = "Some changes are already in place." },
+  { stream = "stdout", text = "migra run wait run_06 --until completed" },
 ]
 forbidden_text = ["cancelled", "Migration completed", "rolled back", "Retry apply"]
 width_exceptions = []
 
 [[samples]]
 id = "run_subject_unknown"
-justification = "A successful read must still foreground the queried run's unknown state."
+justification = "The lookup succeeded but the user is asking about the run, whose uncertainty leads the screen."
 command = "run_show"
 status = "unknown"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "UNKNOWN  Run outcome needs reconciliation\n" },
-  { section = "scope", text = "Plan         plan_05\n" },
-  { section = "result", text = "Lookup       succeeded\nChanges      unknown\nCompletion   unknown\nRun          run_05\n" },
-  { section = "next", text = "Next  Reconcile the original run before any further execution.\n" },
+  { section = "headline", text = "? We still don't know how the run finished.\n" },
+  { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "next", text = "  Reconcile the original run:\n    migra run reconcile run_05\n" },
 ]
 stderr = []
 progress = []
 required_facts = [
-  { stream = "stdout", text = "UNKNOWN  Run outcome" },
-  { stream = "stdout", text = "Lookup       succeeded" },
-  { stream = "stdout", text = "Changes      unknown" },
-  { stream = "stdout", text = "run_05" },
+  { stream = "stdout", text = "still don't know how the run finished" },
+  { stream = "stdout", text = "Changes may already be in place." },
+  { stream = "stdout", text = "migra run reconcile run_05" },
 ]
-forbidden_text = ["OK  Run completed", "No changes", "not started", "Retry apply"]
+forbidden_text = ["Lookup", "succeeded", "No changes", "not started", "Retry apply"]
 width_exceptions = []
 
 [[samples]]
 id = "empty_list"
-justification = "An empty authorized complete result is an ordinary result, not an error or implicit setup prompt."
+justification = "One sentence expresses the complete authorized empty scope without adding zero/null rows or a setup prompt."
 command = "env_list"
 status = "ok"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "OK  No environments found\n" },
-  { section = "scope", text = "Project      inventory\n" },
-  { section = "result", text = "Environments 0\nCoverage     complete for this project\n" },
-]
+stdout = [{ section = "headline", text = "✓ No environments found in this project.\n" }]
 stderr = []
 progress = []
-required_facts = [
-  { stream = "stdout", text = "No environments found" },
-  { stream = "stdout", text = "complete for this project" },
-]
-forbidden_text = ["ERROR", "Create production", "Create staging", "null", "[]"]
+required_facts = [{ stream = "stdout", text = "No environments found in this project" }]
+forbidden_text = ["ERROR", "Create production", "Create staging", "null", "[]", "Coverage"]
 width_exceptions = []
 
 [[samples]]
 id = "paged_list"
-justification = "Preview truncation and server pagination are distinct; neither establishes an overall total."
+justification = "A compact list explains its own preview; returned-page counts never masquerade as the population total."
 command = "env_list"
 status = "ok"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "OK  Environments loaded\n" },
-  { section = "scope", text = "Project      inventory\n" },
-  { section = "result", text = '''Shown        8 of 12 returned
-Total        unknown; more pages available
-
-NAME                 BINDINGS
-preview-team-a        2
-regional-eu           1
-regional-apac         3
-acceptance-42         1
-customer-demo         2
-feature-orders        1
-audit-sandbox         1
-recovery-rehearsal    2
-
-Not shown    4 from this page
-Next cursor  cursor_env_12
-''' },
-  { section = "next", text = "Next  Read the current page as JSON to inspect the omitted records.\n" },
+  { section = "headline", text = "✓ Environments in inventory\n" },
+  { section = "scope", text = "  5 of 12 returned; 7 not shown. More pages are available.\n" },
+  { section = "result", text = "  preview-team-a  2 bindings\n  regional-eu     1 binding\n  regional-apac   3 bindings\n  acceptance-42   1 binding\n  customer-demo   2 bindings\n" },
+  { section = "next", text = "  List environments with full details:\n    migra env list --limit 12 --output json\n" },
 ]
 stderr = []
 progress = []
 required_facts = [
-  { stream = "stdout", text = "8 of 12 returned" },
-  { stream = "stdout", text = "unknown; more pages available" },
-  { stream = "stdout", text = "4 from this page" },
-  { stream = "stdout", text = "cursor_env_12" },
+  { stream = "stdout", text = "5 of 12 returned; 7 not shown" },
+  { stream = "stdout", text = "More pages are available" },
+  { stream = "stdout", text = "migra env list --limit 12 --output json" },
 ]
-forbidden_text = ["12 total", "Showing all", "--all", "--more", "--verbose"]
+forbidden_text = ["12 total", "Showing all", "cursor_env_12", "--all", "--more", "--verbose"]
 width_exceptions = []
 
 [[samples]]
 id = "plan_set_mixed"
-justification = "Plan creation preserves input order and all readiness counts without implying batch execution."
+justification = "Child readiness and uncertainty remain visible in input order without a digest dump or implicit batch application."
 command = "plan_create"
 status = "unknown"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "UNKNOWN  Some target plans need attention\n" },
-  { section = "scope", text = "Environment  release-candidate\nTargets      3 in requested order\n" },
-  { section = "result", text = '''Plans        1 ready; 1 blocked; 1 unknown
-Changes      none; planning only
-Plan set
-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-
-TARGET     STATE
-orders     READY
-billing    BLOCKED
-analytics  UNKNOWN
-''' },
-  { section = "next", text = "Next  Inspect the blocked and unknown child plans before applying any plan.\n" },
+  { section = "headline", text = "? Only 1 of 3 target plans is ready.\n" },
+  { section = "scope", text = "  release-candidate · planning only\n" },
+  { section = "result", text = "  orders     ready\n  billing    blocked\n  analytics  couldn't verify\n  No changes were applied.\n" },
+  { section = "next", text = "  Inspect the original planning request before applying a child plan:\n    migra request show request_plan_01\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  billing: the expected revision does not match the current revision.\n  Code: migra.conflict.revision_conflict\n\nERROR  analytics: the required planning condition is unknown.\n  Code: migra.condition.unknown\n" },
-]
+stderr = [{ section = "diagnostics", text = "analytics: the required planning condition couldn't be established.\n1 more planning problem is recorded in the original request.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "1 ready; 1 blocked; 1 unknown" },
-  { stream = "stdout", text = "none; planning only" },
-  { stream = "stdout", text = "orders     READY\nbilling    BLOCKED\nanalytics  UNKNOWN" },
-  { stream = "stdout", text = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
-  { stream = "stderr", text = "migra.conflict.revision_conflict" },
-  { stream = "stderr", text = "migra.condition.unknown" },
+  { stream = "stdout", text = "Only 1 of 3 target plans is ready" },
+  { stream = "stdout", text = "orders     ready\n  billing    blocked\n  analytics  couldn't verify" },
+  { stream = "stdout", text = "No changes were applied." },
+  { stream = "stdout", text = "migra request show request_plan_01" },
+  { stream = "stderr", text = "1 more planning problem" },
 ]
-forbidden_text = ["All plans ready", "Migration completed", "Applied 3 targets", "migra apply plan_set_01"]
+forbidden_text = ["All plans ready", "Migration completed", "Applied 3 targets", "sha256:", "migra apply"]
 width_exceptions = []
 
 [[samples]]
 id = "progress"
-justification = "Append-only stderr stage notices are distinct from authoritative final acceptance."
+justification = "A few plain stderr stages are distinct from the supplied final acceptance result."
 command = "apply"
 status = "accepted"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "ACCEPTED  Migration queued\n" },
-  { section = "scope", text = "Plan         plan_07\n" },
-  { section = "result", text = "Changes      not started\nChecks       not checked\nRun          run_07\nRequest      request_07\n" },
-  { section = "next", text = "Next  Wait for the original run to complete.\n" },
+  { section = "headline", text = "→ Migration queued.\n" },
+  { section = "result", text = "  Execution hasn't started; checks haven't run.\n" },
+  { section = "next", text = "  Follow the original run:\n    migra run events run_07 --follow\n" },
 ]
 stderr = []
-progress = ["Checking plan\n", "Submitting original request\n"]
+progress = ["Checking the plan…\n", "Submitting the request…\n"]
 required_facts = [
-  { stream = "stdout", text = "ACCEPTED" },
-  { stream = "stdout", text = "not started" },
-  { stream = "stdout", text = "run_07" },
-  { stream = "stdout", text = "request_07" },
+  { stream = "stdout", text = "Migration queued" },
+  { stream = "stdout", text = "Execution hasn't started; checks haven't run." },
+  { stream = "stdout", text = "migra run events run_07 --follow" },
 ]
-forbidden_text = ["100%", "Migration completed", "Automatically retrying"]
+forbidden_text = ["100%", "applied and verified", "Automatically retrying", "request_07"]
 width_exceptions = []
 
 [[samples]]
 id = "quiet"
-justification = "Quiet suppresses progress only, preserving the final result and required error diagnostics."
+justification = "Quiet suppresses stages while keeping the human result, primary cause and useful next step."
 command = "apply"
 status = "blocked"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = true
 stdout = [
-  { section = "headline", text = "BLOCKED  Plan revision changed\n" },
-  { section = "scope", text = "Plan         plan_08\n" },
-  { section = "result", text = "Changes      not started\nRequest      request_08\n" },
-  { section = "next", text = "Next  Inspect the current plan before creating a new request.\n" },
+  { section = "headline", text = "! This plan is out of date.\n" },
+  { section = "result", text = "  No changes were started.\n" },
+  { section = "next", text = "  Review the current plan before creating a new request.\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The expected revision does not match the current revision.\n  Code: migra.conflict.revision_conflict\n" },
-]
+stderr = [{ section = "diagnostics", text = "The expected plan revision no longer matches.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "BLOCKED" },
-  { stream = "stdout", text = "not started" },
-  { stream = "stdout", text = "request_08" },
-  { stream = "stderr", text = "migra.conflict.revision_conflict" },
+  { stream = "stdout", text = "plan is out of date" },
+  { stream = "stdout", text = "No changes were started." },
+  { stream = "stderr", text = "expected plan revision no longer matches" },
 ]
-forbidden_text = ["Checking plan", "Submitting original request", "Migration completed"]
+forbidden_text = ["Checking the plan", "Submitting the request", "request_08", "plan_08"]
 width_exceptions = []
 
 [[samples]]
 id = "narrow"
-justification = "At 40 usable columns labels stack and unknown effects remain visible."
+justification = "A narrow screen keeps the same short message and next action rather than expanding every field into two rows."
 command = "apply"
 status = "unknown"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 41, stderr_columns = 41, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "UNKNOWN  Migration outcome unknown\n" },
-  { section = "scope", text = "Plan\n  plan_09\n" },
-  { section = "result", text = "Changes\n  unknown\nCompletion\n  unknown\nRun\n  run_09\nRequest\n  request_09\n" },
-  { section = "next", text = "Next  Reconcile the original run before\n  any further execution.\n" },
+  { section = "headline", text = "? Couldn't confirm the outcome.\n" },
+  { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "next", text = "  Check the original run:\n    migra run reconcile run_09\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  Original effect outcome unknown.\n  Code: migra.execution.outcome_unknown\n" },
-]
+stderr = [{ section = "diagnostics", text = "The operation's outcome is uncertain.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Changes\n  unknown" },
-  { stream = "stdout", text = "Completion\n  unknown" },
-  { stream = "stdout", text = "run_09" },
-  { stream = "stdout", text = "request_09" },
-  { stream = "stderr", text = "migra.execution.outcome_unknown" },
+  { stream = "stdout", text = "Couldn't confirm the outcome" },
+  { stream = "stdout", text = "Changes may already be in place." },
+  { stream = "stdout", text = "migra run reconcile run_09" },
 ]
-forbidden_text = ["No changes", "rolled back", "Retry apply"]
+forbidden_text = ["No changes", "rolled back", "Retry apply", "request_09", "plan_09"]
 width_exceptions = []
 
 [[samples]]
-id = "narrow60"
-justification = "At the 60-column boundary aligned labels remain readable and prose wraps."
+id = "narrow48"
+justification = "At the 48-column boundary the consequence wraps as prose, not label/value records."
 command = "apply"
 status = "failed"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 61, stderr_columns = 61, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 49, stderr_columns = 49, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "FAILED  Migration stopped after partial changes\n" },
-  { section = "scope", text = "Plan         plan_10\n" },
-  { section = "result", text = "Changes      partially completed\nChecks       not checked\nRun          run_10\nRequest      request_10\n" },
-  { section = "next", text = "Next  Inspect the original run before choosing recovery.\n" },
+  { section = "headline", text = "× Migration stopped after partial changes.\n" },
+  { section = "result", text = "  Some changes were applied; checks haven't run.\n" },
+  { section = "next", text = "  Inspect before choosing recovery:\n    migra run show run_10\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The original operation has a confirmed\n  execution failure.\n  Code: migra.execution.operation_failed\n" },
-]
+stderr = [{ section = "diagnostics", text = "An operation in the original run failed.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "partially completed" },
-  { stream = "stdout", text = "run_10" },
-  { stream = "stderr", text = "migra.execution.operation_failed" },
+  { stream = "stdout", text = "Some changes were applied; checks haven't run." },
+  { stream = "stdout", text = "migra run show run_10" },
 ]
 forbidden_text = ["No changes", "rolled back", "Migration completed"]
 width_exceptions = []
 
 [[samples]]
 id = "unicode"
-justification = "CJK, a combining accent and an emoji sequence belong to the user value, not decoration."
+justification = "User Unicode belongs in a context caption; binding count becomes a short human sentence."
 command = "env_show"
 status = "ok"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 41, stderr_columns = 41, no_color = true }
 quiet = false
 stdout = [
-  { section = "headline", text = "OK  Environment loaded\n" },
-  { section = "scope", text = "Environment\n  검증-café-👩‍💻\n" },
-  { section = "result", text = "Bindings\n  2\nTargets\n  no live connection requested\n" },
+  { section = "headline", text = "✓ Environment found.\n" },
+  { section = "scope", text = "  검증-café-👩‍💻\n" },
+  { section = "result", text = "  2 bindings.\n" },
 ]
 stderr = []
 progress = []
 required_facts = [
   { stream = "stdout", text = "검증-café-👩‍💻" },
-  { stream = "stdout", text = "no live connection requested" },
+  { stream = "stdout", text = "2 bindings." },
 ]
 forbidden_text = ["\\uac80", "[object Object]", "EnvironmentView", "postgres://"]
 width_exceptions = []
 
 [[samples]]
 id = "hostile_value"
-justification = "Escaped terminal controls, a forged newline and bidi controls remain visible user data."
+justification = "Escaped control and bidi bytes stay user data inside the context caption."
 command = "env_show"
 status = "ok"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "OK  Environment loaded\n" },
-  { section = "scope", text = '''Environment  preview\u001b[31m\nforged\u202e
+  { section = "headline", text = "✓ Environment found.\n" },
+  { section = "scope", text = '''  preview\u001b[31m\nforged\u202e
 ''' },
-  { section = "result", text = "Bindings     0\nTargets      no live connection requested\n" },
+  { section = "result", text = "  No bindings yet.\n" },
 ]
 stderr = []
 progress = []
-required_facts = [
-  { stream = "stdout", text = 'preview\u001b[31m\nforged\u202e' },
-  { stream = "stdout", text = "no live connection requested" },
-]
+required_facts = [{ stream = "stdout", text = 'preview\u001b[31m\nforged\u202e' }]
 forbidden_text = ["\u001b[31m", "\u202e", "\nforged\n", "password=", "postgres://"]
 width_exceptions = []
 
 [[samples]]
 id = "invocation_failure"
-justification = "An unknown command has no fabricated command, environment, target or request identity."
+justification = "A command failure needs a correction path without fabricated environment or tracking identity."
 status = "blocked"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "BLOCKED  Command not recognized\n" },
-  { section = "result", text = "Changes      none; no command dispatched\n" },
-  { section = "next", text = "Next  Read migra --help for available commands.\n" },
+  { section = "headline", text = "! Command not recognized.\n" },
+  { section = "next", text = "  See available commands:\n    migra --help\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The command path is not supported.\n  Code: migra.input.invalid_command\n" },
-]
+stderr = [{ section = "diagnostics", text = "This command path isn't supported; nothing was dispatched.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "no command dispatched" },
-  { stream = "stderr", text = "migra.input.invalid_command" },
+  { stream = "stdout", text = "migra --help" },
+  { stream = "stderr", text = "nothing was dispatched" },
 ]
 forbidden_text = ["Environment", "Target", "Request", "Did you mean", "Automatically"]
 width_exceptions = []
 
 [[samples]]
 id = "long_recovery_token"
-justification = "An exact indivisible original request token may exceed preferred width; prose and argv never do."
+justification = "An unusually long original request identity is shown only because it is required to recover, never as a routine footer."
 command = "apply"
 status = "unknown"
-context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 81, stderr_columns = 81, no_color = false }
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "UNKNOWN  Original request outcome needs reconciliation\n" },
-  { section = "scope", text = "Plan         plan_11\n" },
-  { section = "result", text = '''Changes      unknown
-Completion   unknown
-Request
-request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact
-''' },
-  { section = "next", text = "Next  Recover the original request receipt with this exact request ID.\n" },
+  { section = "headline", text = "? Couldn't confirm the original request's outcome.\n" },
+  { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "next", text = "  Use migra request show with this exact original request ID:\n    request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact\n" },
 ]
-stderr = [
-  { section = "diagnostics", text = "ERROR  The original effect outcome is unknown.\n  Code: migra.execution.outcome_unknown\n" },
-]
+stderr = []
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Changes      unknown" },
-  { stream = "stdout", text = "Completion   unknown" },
+  { stream = "stdout", text = "Couldn't confirm the original request's outcome" },
+  { stream = "stdout", text = "Changes may already be in place." },
   { stream = "stdout", text = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" },
 ]
 forbidden_text = ["request_original_...", "Retry apply", "No changes", "migra apply"]
-width_exceptions = [
-  { stream = "stdout", token = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" },
-]
+width_exceptions = [{ stream = "stdout", token = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" }]
 
 [[samples]]
 id = "pipe_text"
-justification = "Piping stdout keeps text mode; unavailable column observations use the 80-column fallback."
+justification = "A pipe keeps human text; run success is supplied by RunSummary, without claiming queried-run verification."
 command = "run_show"
 status = "ok"
 context = { stdout_is_terminal = false, stderr_is_terminal = false, no_color = true }
 quiet = false
 stdout = [
-  { section = "headline", text = "OK  Run completed\n" },
-  { section = "scope", text = "Plan         plan_01\n" },
-  { section = "result", text = "State        succeeded\nChanges      complete\nRun          run_01\n" },
+  { section = "headline", text = "✓ The run completed.\n" },
+  { section = "result", text = "  All changes are in place.\n" },
 ]
 stderr = []
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Changes      complete" },
-  { stream = "stdout", text = "State        succeeded" },
-  { stream = "stdout", text = "run_01" },
+  { stream = "stdout", text = "The run completed" },
+  { stream = "stdout", text = "All changes are in place." },
 ]
-forbidden_text = ["api_version", "effect_status", "\u001b[", "\r"]
+forbidden_text = ["api_version", "effect_status", "verified", "run_01", "plan_01", "\u001b[", "\r"]
+width_exceptions = []
+
+[[samples]]
+id = "no_changes"
+justification = "A ready plan with no changes is an ordinary one-line result, not a list of false/zero flags."
+command = "plan_create"
+status = "ok"
+context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
+quiet = false
+stdout = [{ section = "headline", text = "✓ Already up to date.\n" }]
+stderr = []
+progress = []
+required_facts = [{ stream = "stdout", text = "Already up to date" }]
+forbidden_text = ["false", "0 changes", "Next", "plan_"]
 width_exceptions = []

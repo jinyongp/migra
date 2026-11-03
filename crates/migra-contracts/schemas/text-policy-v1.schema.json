@@ -1,16 +1,19 @@
 {
   "$defs": {
     "TextActionRule": {
-      "enum": [
-        "one_advisory_action_exact_argv_only_when_shell_known_never_rerun_for_output"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "one_advisory_action_portable_tokens_otherwise_describe_never_rerun_for_output",
+          "description": "Render only an offered, authorized-to-disclose next action. Command\nsnippets use exact portable argv tokens [A-Za-z0-9_./:-]+. Otherwise\ndescribe the action and retain the original recovery token separately;\nnever guess shell quoting, split a token, or rerun to get another format.",
+          "type": "string"
+        }
+      ]
     },
     "TextBudgetRule": {
       "oneOf": [
         {
           "const": "compact_summary_preserve_safety_allow_narrow_wrap",
-          "description": "Ordinary summaries aim for 6-12 lines; the default compact budget is 24\nfinal lines across both sinks. Omit optional detail before essential\nfacts. Mandatory safety information or narrow reflow may exceed it.",
+          "description": "Ordinary summaries aim for 1-6 lines; the default compact budget is 12\nfinal lines across both sinks. Omit optional detail before essential\nfacts. Mandatory safety information or narrow reflow may exceed it.",
           "type": "string"
         }
       ]
@@ -25,7 +28,7 @@
       "oneOf": [
         {
           "const": "status_and_heading_only_never_meaning_alone",
-          "description": "Optional bold headline/status only: OK green, ACCEPTED cyan,\nINCOMPLETE/BLOCKED/UNKNOWN yellow, FAILED red. Body and labels retain the\nterminal foreground, never faint text. Disabling SGR changes no words.",
+          "description": "Optional bold outcome sentence/glyph only: success green, accepted cyan,\nincomplete/blocked/unknown yellow, failed red. Context and explanation\nuse the terminal foreground, never faint text. Disabling SGR changes no\nwords. Do not print an internal status word to add redundant emphasis.",
           "type": "string"
         }
       ]
@@ -53,7 +56,7 @@
       "oneOf": [
         {
           "const": "task_facts_and_recovery_only_no_dto_debug_secrets_or_implicit_fetch",
-          "description": "Show scope only when supplied by the result. For example, RunData has\na plan ID, but no inline environment/target or per-step counts; rendering\nit must not invent those facts or perform a plan/target lookup for them.\nEscape C0/C1, ESC, forged line breaks, bidi overrides and bidi isolates\nin user values before measuring/wrapping; redact secrets first.\nDiagnostic prose comes first, with the stable code on a secondary line.",
+          "description": "Show scope only when supplied by the result. For example, RunData has\na plan ID, but no inline environment/target or per-step counts; rendering\nit must not invent those facts or perform a plan/target lookup for them.\nEscape C0/C1, ESC, forged line breaks, bidi overrides and bidi isolates\nin user values before measuring/wrapping; redact secrets first.\nRaw statuses/revisions, diagnostic codes, plan/run/request IDs and\ndigests are absent from routine summaries. Retain exact values only\nwhen a comparison or recovery needs them; do not add a tracking footer.\nOne plain-language primary cause goes to stderr, with a count/summary of\nfurther issues. Do not repeat the result headline as the diagnostic.",
           "type": "string"
         }
       ]
@@ -62,19 +65,16 @@
       "oneOf": [
         {
           "const": "returned_page_counts_and_read_only_continuation_never_invent_total",
-          "description": "Preview up to eight records in provider/input order. Include omitted\ncounts and all relevant failure/unknown counts from the returned page.\nNext-page availability is separate from local preview omission. Never\ninfer a global total or hide an unavailable scope as an empty result.",
+          "description": "Preview up to five records in provider/input order. Include omitted\ncounts and all relevant failure/unknown counts from the returned page.\nNext-page availability is separate from local preview omission. Never\ninfer a global total or hide an unavailable scope as an empty result.",
           "type": "string"
         }
       ]
     },
     "TextOverflowRule": {
-      "oneOf": [
-        {
-          "const": "exact_recovery_token_status_word_or_single_grapheme_only",
-          "description": "At extremely small widths the complete status word may occupy its own\nline, even when the terminal is narrower than that word. This bounded\nexception preserves meaning without pretending the viewport is wider.",
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "exact_recovery_token_or_single_grapheme_only"
+      ],
+      "type": "string"
     },
     "TextProfile": {
       "oneOf": [
@@ -119,8 +119,8 @@
     "TextStyleRule": {
       "oneOf": [
         {
-          "const": "ascii_status_words_aligned_labels_no_borders",
-          "description": "Headline is STATUS + two spaces + a short sentence. Nonempty sections\nhave one blank line between them. Labels occupy twelve display cells\nplus one separator; continuation/stacked values indent up to two cells,\nreserving at least one cell for content. A headline status may occupy\nits own line when status plus two spaces will not fit.\nBelow the threshold, labels stack above values. Lists have at most three\nshort columns and become stacked records when those columns do not fit.\nNo boxes, vertical borders, decorative emoji, automatic pager or tabs.",
+          "const": "outcome_sentence_compact_context_and_action",
+          "description": "Lead with a short outcome sentence, prefixed by a single status glyph:\nsuccess ✓, accepted →, incomplete …, blocked !, failed ×, unknown ?.\nA glyph is supplementary; the sentence itself must convey the outcome.\nOptional real user names form one compact context caption, not fields.\nExplain only consequences relevant to the user's next decision. Indent\ncontext/explanation two cells, then separate an action paragraph with\none blank line; executable advice indents four cells. At tiny widths,\nreduce indentation rather than inventing a minimum terminal width.\nLists use at most three short columns and become prose records below\nthe threshold. No label/value dump, boxes, boilerplate success footer,\nautomatic pager, decorative emoji or tabs. User values retain Unicode.",
           "type": "string"
         }
       ]
@@ -183,12 +183,6 @@
     },
     "kind": {
       "type": "string"
-    },
-    "label_columns": {
-      "format": "uint16",
-      "maximum": 65535,
-      "minimum": 0,
-      "type": "integer"
     },
     "next_action_limit": {
       "format": "uint16",
@@ -254,7 +248,6 @@
     "section_order",
     "preferred_columns",
     "stack_below_columns",
-    "label_columns",
     "indent_columns",
     "summary_line_budget",
     "preview_rows",

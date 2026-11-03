@@ -698,7 +698,7 @@ fields = ["stdout_is_terminal", "stderr_is_terminal", "stdout_columns", "stderr_
 [[shape]]
 source = "crates/migra-contracts/src/text.rs"
 item = "TextPolicy"
-fields = ["kind", "api_version", "section_order", "preferred_columns", "stack_below_columns", "label_columns", "indent_columns", "summary_line_budget", "preview_rows", "diagnostic_limit", "next_action_limit", "width", "wrap", "overflow", "style", "color", "budget", "omissions", "safety", "details", "channels", "progress", "actions", "command_profiles"]
+fields = ["kind", "api_version", "section_order", "preferred_columns", "stack_below_columns", "indent_columns", "summary_line_budget", "preview_rows", "diagnostic_limit", "next_action_limit", "width", "wrap", "overflow", "style", "color", "budget", "omissions", "safety", "details", "channels", "progress", "actions", "command_profiles"]
 
 [[shape]]
 source = "crates/migra-contracts/src/text.rs"

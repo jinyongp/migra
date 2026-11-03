@@ -23,17 +23,10 @@ fn corpus() -> TextScreenCorpus {
     serde_json::from_value(toml_value(SCREENS).unwrap()).unwrap()
 }
 
-fn command_ids() -> BTreeSet<String> {
-    toml_value(COMMANDS).unwrap()["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|command| command["id"].as_str().unwrap().to_owned())
-        .collect()
+fn registry() -> Value {
+    toml_value(COMMANDS).unwrap()
 }
 
-// Verification-only consumer rules. No layout, wrapping, presentation selection,
-// coloring, terminal probing, or bytes-to-sink implementation exists here.
 fn check_policy(policy: &TextPolicy) -> Result<(), String> {
     if policy.kind != "migra.text_policy"
         || policy.api_version != 1
@@ -45,30 +38,35 @@ fn check_policy(policy: &TextPolicy) -> Result<(), String> {
                 TextSection::Diagnostics,
                 TextSection::Next,
             ]
-        || policy.preferred_columns != 80
-        || policy.stack_below_columns != 60
-        || policy.label_columns != 12
+        || policy.preferred_columns != 72
+        || policy.stack_below_columns != 48
         || policy.indent_columns != 2
-        || policy.summary_line_budget != 24
-        || policy.preview_rows != 8
-        || policy.diagnostic_limit != 3
+        || policy.summary_line_budget != 12
+        || policy.preview_rows != 5
+        || policy.diagnostic_limit != 1
         || policy.next_action_limit != 1
     {
-        return Err("compact presentation profile changed without new expectations".into());
+        return Err("the human summary profile requires new independent expectations".into());
     }
-    let mut covered = BTreeSet::new();
+    let expected: BTreeSet<_> = registry()["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command["id"].as_str().unwrap().to_owned())
+        .collect();
+    let mut actual = BTreeSet::new();
     for family in &policy.command_profiles {
         if family.commands.is_empty() {
-            return Err("empty command family".into());
+            return Err("empty presentation family".into());
         }
         for command in &family.commands {
-            if !covered.insert(command.clone()) {
-                return Err(format!("duplicate text profile for {command}"));
+            if !actual.insert(command.clone()) {
+                return Err("duplicate command profile".into());
             }
         }
     }
-    if covered != command_ids() {
-        return Err("text profiles must cover the actual command registry exactly".into());
+    if actual != expected {
+        return Err("presentation profiles must cover the registry exactly".into());
     }
     Ok(())
 }
@@ -81,9 +79,9 @@ fn columns(policy: &TextPolicy, context: &TextPresentationContext, stream: TextS
     let preferred = usize::from(policy.preferred_columns);
     if terminal {
         observed
-            .filter(|value| *value > 0)
-            .map_or(preferred, |value| {
-                usize::from(value.saturating_sub(1)).max(1)
+            .filter(|columns| *columns > 0)
+            .map_or(preferred, |columns| {
+                usize::from(columns.saturating_sub(1)).max(1)
             })
             .min(preferred)
     } else {
@@ -91,26 +89,31 @@ fn columns(policy: &TextPolicy, context: &TextPresentationContext, stream: TextS
     }
 }
 
-fn status_word(status: TextStatus) -> &'static str {
+fn marker(status: TextStatus) -> char {
     match status {
-        TextStatus::Ok => "OK",
-        TextStatus::Accepted => "ACCEPTED",
-        TextStatus::Incomplete => "INCOMPLETE",
-        TextStatus::Blocked => "BLOCKED",
-        TextStatus::Failed => "FAILED",
-        TextStatus::Unknown => "UNKNOWN",
+        TextStatus::Ok => '✓',
+        TextStatus::Accepted => '→',
+        TextStatus::Incomplete => '…',
+        TextStatus::Blocked => '!',
+        TextStatus::Failed => '×',
+        TextStatus::Unknown => '?',
     }
 }
 
+// Verification-only concatenation of already-authored pieces. No product data
+// projection, layout/wrapping engine, terminal I/O or renderer is implemented.
 fn transcript(blocks: &[TextBlock]) -> String {
-    blocks
-        .iter()
-        .map(|block| block.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut text = String::new();
+    for block in blocks {
+        if block.section == TextSection::Next && !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&block.text);
+    }
+    text
 }
 
-fn public_sample(text: &str) -> bool {
+fn safe_text(text: &str) -> bool {
     text.ends_with('\n')
         && !text.contains("\n\n\n")
         && !text.chars().any(|ch| {
@@ -120,148 +123,175 @@ fn public_sample(text: &str) -> bool {
         && text.lines().all(|line| line.trim_end() == line)
 }
 
+fn field_dump(line: &str) -> bool {
+    [
+        "Plan",
+        "Changes",
+        "Checks",
+        "Run",
+        "Request",
+        "State",
+        "Lookup",
+        "Expected",
+        "Observed",
+        "Completion",
+        "Coverage",
+        "Total",
+        "Code",
+        "Environment",
+        "Target",
+    ]
+    .iter()
+    .any(|label| {
+        line.trim_start()
+            .strip_prefix(label)
+            .is_some_and(|rest| rest.starts_with("  ") || rest.starts_with(':'))
+    })
+}
+
+fn portable_advice(line: &str) -> bool {
+    let tokens: Vec<_> = line.split_ascii_whitespace().collect();
+    if tokens.first() != Some(&"migra")
+        || !tokens.iter().all(|token| {
+            token
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "_./:-".contains(ch))
+        })
+    {
+        return false;
+    }
+    registry()["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|command| {
+            let path = command["path"].as_array().unwrap();
+            tokens.len() > path.len()
+                && path
+                    .iter()
+                    .enumerate()
+                    .all(|(i, part)| tokens[i + 1] == part.as_str().unwrap())
+        })
+}
+
 fn check_screen(policy: &TextPolicy, sample: &TextScreenSample) -> Result<(), String> {
     if sample.id.is_empty() || sample.justification.is_empty() {
-        return Err("sample must explain its consumer requirement".into());
+        return Err("unexplained specimen".into());
     }
-    if sample
-        .command
-        .as_ref()
-        .is_some_and(|command| !command_ids().contains(command))
-    {
-        return Err("sample refers to an unregistered command".into());
-    }
+    let profile = match &sample.command {
+        Some(command) => policy
+            .command_profiles
+            .iter()
+            .find(|family| family.commands.contains(command))
+            .map(|family| family.profile)
+            .ok_or("unregistered specimen command")?,
+        None => TextProfile::Summary,
+    };
+    let content = profile == TextProfile::Content;
+    let framed = matches!(profile, TextProfile::Summary | TextProfile::List);
     let stdout = transcript(&sample.stdout);
     let stderr = transcript(&sample.stderr);
-    let content = sample.command.as_ref().is_some_and(|command| {
-        policy.command_profiles.iter().any(|family| {
-            family.profile == TextProfile::Content && family.commands.contains(command)
-        })
-    });
     let leading = sample
         .stdout
         .first()
         .or_else(|| sample.stderr.first())
-        .ok_or("empty sample")?;
-    let word = status_word(sample.status);
-    let status_only = columns(policy, &sample.context, TextStream::Stdout) < word.len() + 2
-        && leading.text.starts_with(&format!("{word}\n"));
-    if !content
+        .ok_or("empty specimen")?;
+    let glyph = marker(sample.status);
+    if framed
         && (leading.section != TextSection::Headline
-            || !(leading.text.starts_with(&format!("{word}  ")) || status_only))
+            || !(leading.text.starts_with(&format!("{glyph} "))
+                || leading.text.starts_with(&format!("{glyph}\n"))))
     {
-        return Err("status word and meaningful headline must lead".into());
+        return Err("lead with a human outcome sentence, not a status enum".into());
     }
     if content && (sample.stdout.len() != 1 || leading.section != TextSection::Result) {
-        return Err("explicit generated source must preserve its own syntax".into());
+        return Err("explicit source must retain its own syntax".into());
     }
     for (stream, blocks) in [
         (TextStream::Stdout, &sample.stdout),
         (TextStream::Stderr, &sample.stderr),
     ] {
         let mut previous = None;
-        let mut seen = BTreeSet::new();
         for block in blocks {
             let position = policy
                 .section_order
                 .iter()
                 .position(|section| *section == block.section)
                 .unwrap();
-            if previous.is_some_and(|previous| position <= previous) || !seen.insert(position) {
-                return Err("sections must occur once in the fixed per-stream order".into());
+            if previous.is_some_and(|previous| position <= previous) {
+                return Err("inconsistent section order".into());
             }
             previous = Some(position);
             if stream == TextStream::Stdout && block.section == TextSection::Diagnostics {
-                return Err("full diagnostic blocks belong to stderr".into());
+                return Err("diagnostics belong to stderr".into());
             }
-            if !public_sample(&block.text)
+            if !safe_text(&block.text)
                 || block.text.starts_with('\n')
                 || block.text.ends_with("\n\n")
             {
-                return Err("public text must be plain, LF-terminated and safely escaped".into());
+                return Err("unsafe or padded human text".into());
             }
-            let budget = columns(policy, &sample.context, stream);
-            if !content
-                && budget >= usize::from(policy.label_columns) + 3
-                && budget < usize::from(policy.stack_below_columns)
-                && matches!(block.section, TextSection::Scope | TextSection::Result)
-            {
-                // Curated narrow record specimens use label/value pairs. This
-                // checks those examples, not a public parser for human text.
-                let lines: Vec<_> = block.text.lines().collect();
-                if lines.len() % 2 != 0
-                    || lines
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .any(|pair| pair[0].starts_with(' ') || !pair[1].starts_with("  "))
-                {
-                    return Err("narrow record labels must stack above their values".into());
-                }
-            }
-            let lines: Vec<_> = block.text.lines().collect();
-            for (position, line) in lines.iter().enumerate() {
-                // These two independently authored tables are the compact list
-                // and child-plan examples, not a universal text table format.
-                if line.starts_with("NAME ") || line.starts_with("TARGET ") {
-                    if line.split_whitespace().count() > 3 {
-                        return Err("compact tables permit at most three columns".into());
-                    }
-                    let records = lines[position + 1..]
-                        .iter()
-                        .take_while(|line| !line.is_empty())
-                        .count();
-                    if records > usize::from(policy.preview_rows) {
-                        return Err("compact table exceeds its record preview budget".into());
-                    }
-                }
+            if block.section == TextSection::Diagnostics && block.text.contains("\n\n") {
+                return Err("show one primary cause, then summarize additional issues".into());
             }
             for line in block.text.lines() {
+                if !content && field_dump(line) {
+                    return Err("a field/value dump is not a human summary".into());
+                }
                 let budget = columns(policy, &sample.context, stream);
                 if !(content && stream == TextStream::Stdout) && line.width() > budget {
-                    let token_exception = sample.width_exceptions.iter().any(|exception| {
+                    let exact = sample.width_exceptions.iter().any(|exception| {
                         exception.stream == stream
                             && line.trim() == exception.token
                             && !exception.token.chars().any(char::is_whitespace)
                             && exception.token.width() > budget
                     });
-                    let indivisible_grapheme = line.trim().graphemes(true).count() == 1;
-                    let status_exception = block.section == TextSection::Headline && line == word;
-                    if !token_exception && !indivisible_grapheme && !status_exception {
+                    if !exact && line.trim().graphemes(true).count() != 1 {
                         return Err(format!("line exceeds {budget} display cells: {line:?}"));
                     }
+                }
+                if !content
+                    && line.trim_start().starts_with("migra ")
+                    && (block.section != TextSection::Next
+                        || !line.starts_with("    ")
+                        || !portable_advice(line))
+                {
+                    return Err(
+                        "runnable advice must use registered commands and exact portable tokens"
+                            .into(),
+                    );
+                }
+            }
+            // This describes the independently authored env-list specimens,
+            // not a stable parser for all future human list output.
+            if sample.command.as_deref() == Some("env_list") && block.section == TextSection::Result
+            {
+                let rows = block
+                    .text
+                    .lines()
+                    .filter(|line| line.ends_with(" binding") || line.ends_with(" bindings"))
+                    .count();
+                if rows > usize::from(policy.preview_rows) {
+                    return Err("list preview is too long".into());
                 }
             }
         }
     }
-    let diagnostic_count = sample
+    if sample
         .stderr
         .iter()
         .filter(|block| block.section == TextSection::Diagnostics)
-        .flat_map(|block| block.text.lines())
-        .filter(|line| {
-            ["ERROR  ", "WARN  ", "INFO  "]
-                .iter()
-                .any(|prefix| line.starts_with(prefix))
-        })
-        .count();
-    if diagnostic_count > usize::from(policy.diagnostic_limit) {
-        return Err("diagnostic preview exceeds its limit; summarize the remainder".into());
+        .count()
+        > usize::from(policy.diagnostic_limit)
+    {
+        return Err("too many primary causes".into());
     }
-    // The compact budget is deliberately soft below 60 columns. Explicit help,
-    // content and event streams have their own task-sized extent.
-    let compact = sample.command.as_ref().is_none_or(|command| {
-        policy.command_profiles.iter().any(|family| {
-            matches!(family.profile, TextProfile::Summary | TextProfile::List)
-                && family.commands.contains(command)
-        })
-    });
-    if compact
+    if framed
         && columns(policy, &sample.context, TextStream::Stdout)
             >= usize::from(policy.stack_below_columns)
         && stdout.lines().count() + stderr.lines().count() > usize::from(policy.summary_line_budget)
     {
-        return Err("compact specimen exceeds the agreed final-screen budget".into());
+        return Err("compact summary exceeds its line budget".into());
     }
     for required in &sample.required_facts {
         let text = match required.stream {
@@ -269,7 +299,7 @@ fn check_screen(policy: &TextPolicy, sample: &TextScreenSample) -> Result<(), St
             TextStream::Stderr => &stderr,
         };
         if required.text.is_empty() || !text.contains(&required.text) {
-            return Err(format!("required public fact lost: {:?}", required.text));
+            return Err(format!("lost required meaning: {:?}", required.text));
         }
     }
     for exception in &sample.width_exceptions {
@@ -278,7 +308,7 @@ fn check_screen(policy: &TextPolicy, sample: &TextScreenSample) -> Result<(), St
             .iter()
             .any(|fact| fact.stream == exception.stream && fact.text.contains(&exception.token))
         {
-            return Err("overflow must preserve an independently required exact token".into());
+            return Err("only an independently required recovery token may overflow".into());
         }
     }
     for forbidden in sample.forbidden_text.iter().map(String::as_str).chain([
@@ -290,27 +320,28 @@ fn check_screen(policy: &TextPolicy, sample: &TextScreenSample) -> Result<(), St
         "postgres://",
         "postgresql://",
         "password=",
+        "Code: migra.",
     ]) {
         if stdout.contains(forbidden) || stderr.contains(forbidden) {
             return Err(format!("raw or misleading detail leaked: {forbidden}"));
         }
     }
     if sample.quiet && !sample.progress.is_empty() {
-        return Err("quiet suppresses progress, not results or diagnostics".into());
+        return Err("quiet must suppress stages".into());
     }
-    for progress in &sample.progress {
-        if !public_sample(progress) || progress.lines().count() != 1 {
-            return Err("progress must be a plain append-only stage notice".into());
-        }
-        if progress.trim_end().width() > columns(policy, &sample.context, TextStream::Stderr) {
-            return Err("stage notice exceeds its own stderr width".into());
+    for stage in &sample.progress {
+        if !safe_text(stage)
+            || stage.lines().count() != 1
+            || stage.trim_end().width() > columns(policy, &sample.context, TextStream::Stderr)
+        {
+            return Err("progress is a short plain stderr stage notice".into());
         }
     }
     Ok(())
 }
 
 #[test]
-fn independently_authored_text_screens_obey_the_shared_presentation_policy() {
+fn independent_human_screens_obey_the_outcome_first_contract() {
     let policy = policy();
     check_policy(&policy).unwrap();
     let corpus = corpus();
@@ -318,7 +349,7 @@ fn independently_authored_text_screens_obey_the_shared_presentation_policy() {
     assert_eq!(corpus.api_version, 1);
     assert!(
         !corpus.provider_verified,
-        "no text provider has emitted these screens"
+        "there is no implemented renderer"
     );
     let mut ids = BTreeSet::new();
     for sample in &corpus.samples {
@@ -344,17 +375,15 @@ fn independently_authored_text_screens_obey_the_shared_presentation_policy() {
         "invocation_failure",
         "long_recovery_token",
         "completion_source",
+        "no_changes",
     ] {
-        assert!(
-            ids.contains(required),
-            "missing meaningful presentation scenario {required}"
-        );
+        assert!(ids.contains(required), "missing scenario {required}");
     }
 }
 
 #[test]
-fn schemas_close_the_policy_context_and_screen_corpus_without_claiming_provider_conformance() {
-    for (schema, document) in [
+fn schemas_close_policy_context_and_screens_without_claiming_provider_conformance() {
+    for (schema, instance) in [
         (
             serde_json::to_value(schema_for!(TextPolicy)).unwrap(),
             toml_value(POLICY).unwrap(),
@@ -365,18 +394,17 @@ fn schemas_close_the_policy_context_and_screen_corpus_without_claiming_provider_
         ),
     ] {
         let validator = jsonschema::draft202012::options().build(&schema).unwrap();
-        assert!(validator.is_valid(&document));
-        let mut invalid = document.clone();
+        assert!(validator.is_valid(&instance));
+        let mut invalid = instance.clone();
         invalid["api_version"] = json!(2);
         assert!(!validator.is_valid(&invalid));
-        invalid = document;
+        invalid = instance;
         invalid["renderer_implemented"] = json!(true);
         assert!(!validator.is_valid(&invalid));
     }
     let schema = serde_json::to_value(schema_for!(TextPresentationContext)).unwrap();
     let validator = jsonschema::draft202012::options().build(&schema).unwrap();
     let mut context = serde_json::to_value(corpus().samples[0].context).unwrap();
-    assert!(validator.is_valid(&context));
     context["stdout_columns"] = json!(-1);
     assert!(!validator.is_valid(&context));
     context["stdout_columns"] = Value::Null;
@@ -384,7 +412,7 @@ fn schemas_close_the_policy_context_and_screen_corpus_without_claiming_provider_
 }
 
 #[test]
-fn profile_coverage_rejects_missing_duplicate_and_invented_commands() {
+fn presentation_profiles_reject_missing_duplicate_and_invented_commands() {
     let original = policy();
     let mut changed = original.clone();
     changed.command_profiles[0].commands.pop();
@@ -408,36 +436,79 @@ fn profile_coverage_rejects_missing_duplicate_and_invented_commands() {
 }
 
 #[test]
-fn unsafe_or_misleading_screen_mutations_are_rejected() {
+fn successful_routine_output_contains_no_tracking_footer_or_field_inventory() {
+    let corpus = corpus();
+    for id in ["apply_success", "no_changes", "empty_list"] {
+        let sample = corpus
+            .samples
+            .iter()
+            .find(|sample| sample.id == id)
+            .unwrap();
+        let text = transcript(&sample.stdout);
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "routine outcome should finish in one sentence"
+        );
+        for raw in ["plan_", "run_", "request_", "revision_", "sha256:"] {
+            assert!(!text.contains(raw));
+        }
+    }
+}
+
+#[test]
+fn mutations_reject_field_dumps_hidden_uncertainty_and_unsafe_or_unhelpful_advice() {
     let policy = policy();
     let corpus = corpus();
-    let sample = corpus
+    let original = corpus
         .samples
         .iter()
         .find(|sample| sample.id == "effect_unknown")
         .unwrap();
-    let mut changed = sample.clone();
-    changed.stdout[0].text = "OK  Migration completed\n".into();
+    let mut changed = original.clone();
+    changed.stdout[0].text = "✓ Migration completed.\n".into();
     assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
+    for text in [
+        "  Changes      unknown\n",
+        "  effect_status: none\n",
+        "\x1b[2J\n",
+        "\u{202e}completed\n",
+    ] {
+        changed = original.clone();
+        changed.stdout[1].text.push_str(text);
+        assert!(check_screen(&policy, &changed).is_err());
+    }
+    changed = original.clone();
     changed.stdout.reverse();
     assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
-    changed.stdout[0].text.push_str("\x1b[2J");
-    assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
-    changed.stdout[0].text.push_str("\u{202e}completed\n");
-    assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
-    changed.stdout[0].text.push_str("effect_status: none\n");
-    assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
+    changed = original.clone();
     changed.stdout[0]
         .text
-        .push_str(&format!("{}\n", "very wide output ".repeat(10)));
+        .push_str(&format!("{}\n", "wide output ".repeat(10)));
     assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
+    changed = original.clone();
     changed.stdout.clear();
+    assert!(check_screen(&policy, &changed).is_err());
+    changed = original.clone();
+    changed.stderr[0]
+        .text
+        .push_str("\nA second unrelated failure.\n");
+    assert!(check_screen(&policy, &changed).is_err());
+    changed = original.clone();
+    changed
+        .stdout
+        .last_mut()
+        .unwrap()
+        .text
+        .push_str("    migra run show $(whoami)\n");
+    assert!(check_screen(&policy, &changed).is_err());
+    changed = original.clone();
+    changed
+        .stdout
+        .last_mut()
+        .unwrap()
+        .text
+        .push_str("    migra batch apply\n");
     assert!(check_screen(&policy, &changed).is_err());
     let quiet = corpus
         .samples
@@ -445,61 +516,77 @@ fn unsafe_or_misleading_screen_mutations_are_rejected() {
         .find(|sample| sample.id == "quiet")
         .unwrap();
     changed = quiet.clone();
-    changed.progress.push("Applying changes\n".into());
-    assert!(check_screen(&policy, &changed).is_err());
-    changed = sample.clone();
-    changed.stderr[0]
-        .text
-        .push_str("ERROR  Extra A\nERROR  Extra B\nERROR  Extra C\n");
+    changed.progress.push("Checking the plan\n".into());
     assert!(check_screen(&policy, &changed).is_err());
 }
 
 #[test]
-fn narrow_records_and_list_previews_reject_density_regressions() {
+fn list_preview_omission_counts_and_child_order_cannot_be_hidden() {
     let policy = policy();
     let corpus = corpus();
-    let narrow = corpus
-        .samples
-        .iter()
-        .find(|sample| sample.id == "narrow")
-        .unwrap();
-    let mut changed = narrow.clone();
-    changed.stdout[1].text = "Environment  preview-team-a\nTarget       orders / app\n".into();
-    assert!(check_screen(&policy, &changed).is_err());
-    let list = corpus
+    let original = corpus
         .samples
         .iter()
         .find(|sample| sample.id == "paged_list")
         .unwrap();
-    changed = list.clone();
-    changed.stdout[2].text = changed.stdout[2].text.replace(
-        "NAME                 BINDINGS",
-        "NAME  BINDINGS  EXTRA  DETAIL",
-    );
+    let mut changed = original.clone();
+    changed.stdout[2]
+        .text
+        .push_str("  extra-record  1 binding\n");
     assert!(check_screen(&policy, &changed).is_err());
-    changed = list.clone();
-    changed.stdout[2].text = changed.stdout[2].text.replace(
-        "recovery-rehearsal    2",
-        "recovery-rehearsal    2\nextra-record         1",
-    );
+    changed = original.clone();
+    changed.stdout[1].text = "  5 environments.\n".into();
+    assert!(check_screen(&policy, &changed).is_err());
+    let children = corpus
+        .samples
+        .iter()
+        .find(|sample| sample.id == "plan_set_mixed")
+        .unwrap();
+    changed = children.clone();
+    changed.stdout[2].text = "  All 3 target plans are ready.\n".into();
     assert!(check_screen(&policy, &changed).is_err());
 }
 
 #[test]
-fn very_small_viewports_preserve_the_status_word_and_original_recovery_token() {
+fn widths_use_each_sink_display_cells_and_graphemes_without_a_false_minimum() {
     let policy = policy();
-    // Independent, deliberately tiny human screen samples, not an algorithm
-    // that wraps production output. Status/token exceptions are bounded and
-    // explicit; all other text still obeys the real viewport.
-    for (usable, headline) in [
-        (1, "UNKNOWN\nR\nu\nn\n"),
-        (2, "UNKNOWN\nRu\nn\n"),
-        (8, "UNKNOWN\nRun\n"),
+    let mut context = TextPresentationContext {
+        stdout_is_terminal: true,
+        stderr_is_terminal: true,
+        stdout_columns: Some(41),
+        stderr_columns: Some(121),
+        no_color: false,
+    };
+    assert_eq!(columns(&policy, &context, TextStream::Stdout), 40);
+    assert_eq!(columns(&policy, &context, TextStream::Stderr), 72);
+    context.stdout_columns = Some(1);
+    assert_eq!(columns(&policy, &context, TextStream::Stdout), 1);
+    context.stdout_columns = Some(0);
+    assert_eq!(columns(&policy, &context, TextStream::Stdout), 72);
+    context.stdout_columns = Some(41);
+    context.stdout_is_terminal = false;
+    assert_eq!(columns(&policy, &context, TextStream::Stdout), 72);
+    for (text, cells, graphemes) in [
+        ("주문", 4, 2),
+        ("e\u{301}", 1, 1),
+        ("👩‍💻", 2, 1),
+        ("✓", 1, 1),
     ] {
+        assert_eq!(text.width(), cells);
+        assert_eq!(text.graphemes(true).count(), graphemes);
+    }
+    // Measured assumptions are not a claim about all terminal/font pairs.
+}
+
+#[test]
+fn tiny_viewports_need_no_atomic_enum_word_and_recovery_tokens_remain_exact() {
+    let policy = policy();
+    for (usable, headline) in [(1, "?\nR\nu\nn\n"), (2, "?\nRu\nn\n"), (8, "? Run\n")] {
         let sample = TextScreenSample {
             id: format!("tiny_{usable}"),
             justification:
-                "Status meaning and original identity survive a pathological narrow viewport".into(),
+                "Independent tiny samples preserve the outcome cue and original recovery identity"
+                    .into(),
             command: Some("run_show".into()),
             status: TextStatus::Unknown,
             context: TextPresentationContext {
@@ -516,7 +603,7 @@ fn very_small_viewports_preserve_the_status_word_and_original_recovery_token() {
                     text: headline.into(),
                 },
                 TextBlock {
-                    section: TextSection::Result,
+                    section: TextSection::Next,
                     text: "run_1\n".into(),
                 },
             ],
@@ -538,50 +625,11 @@ fn very_small_viewports_preserve_the_status_word_and_original_recovery_token() {
         };
         check_screen(&policy, &sample).unwrap();
     }
-}
-
-#[test]
-fn width_is_per_sink_not_bytes_and_never_clamped_to_a_fictitious_minimum() {
-    let policy = policy();
-    let mut context = TextPresentationContext {
-        stdout_is_terminal: true,
-        stderr_is_terminal: true,
-        stdout_columns: Some(41),
-        stderr_columns: Some(121),
-        no_color: false,
-    };
-    assert_eq!(columns(&policy, &context, TextStream::Stdout), 40);
-    assert_eq!(columns(&policy, &context, TextStream::Stderr), 80);
-    context.stdout_columns = Some(1);
-    assert_eq!(columns(&policy, &context, TextStream::Stdout), 1);
-    context.stdout_columns = Some(0);
-    assert_eq!(columns(&policy, &context, TextStream::Stdout), 80);
-    context.stdout_columns = Some(41);
-    context.stdout_is_terminal = false;
-    assert_eq!(columns(&policy, &context, TextStream::Stdout), 80);
-    for (text, expected_cells, expected_graphemes) in [
-        ("주문", 4, 2),
-        ("e\u{301}", 1, 1),
-        ("👩‍💻", 2, 1),
-        ("·", 1, 1),
-    ] {
-        assert_eq!(text.width(), expected_cells);
-        assert_eq!(text.graphemes(true).count(), expected_graphemes);
-    }
-    // These establish the profile's measuring assumptions, not all fonts or
-    // terminals. Neither test helper performs a production wrap operation.
-}
-
-#[test]
-fn exact_recovery_tokens_cannot_be_shortened_or_used_as_a_general_overflow_escape() {
-    let policy = policy();
     let sample = corpus()
         .samples
         .into_iter()
         .find(|sample| sample.id == "long_recovery_token")
         .unwrap();
-    check_screen(&policy, &sample).unwrap();
-    assert!(!sample.width_exceptions.is_empty());
     let mut changed = sample.clone();
     changed.width_exceptions.clear();
     assert!(check_screen(&policy, &changed).is_err());
@@ -592,6 +640,6 @@ fn exact_recovery_tokens_cannot_be_shortened_or_used_as_a_general_overflow_escap
     }
     assert!(check_screen(&policy, &changed).is_err());
     changed = sample;
-    changed.width_exceptions[0].token = "some overlong prose sentence with several words".into();
+    changed.width_exceptions[0].token = "an overlong prose sentence".into();
     assert!(check_screen(&policy, &changed).is_err());
 }
