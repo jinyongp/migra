@@ -23,6 +23,7 @@ pub enum StoreDiagnosticScope {
     SnapshotCapture,
     SnapshotRead,
     ExplicitOutput,
+    SourceWrite,
 }
 pub struct StoreDiagnosticRequest {
     pub source: StoreFailureSource,
@@ -34,4 +35,12 @@ pub struct StoreDiagnosticRequest {
 }
 pub trait StoreDiagnostics: Send + Sync {
     fn issue(&self, request: StoreDiagnosticRequest) -> PortError;
+    /// Return the complete already-published wire diagnostic for this exact
+    /// invocation/error. Generic core diagnostics cannot reconstruct omitted
+    /// public context or grant permission to invent it during persistence.
+    fn export(
+        &self,
+        error: &PortError,
+        call: &CallContext,
+    ) -> Result<migra_contracts::foundation::PortErrorDto, PortError>;
 }

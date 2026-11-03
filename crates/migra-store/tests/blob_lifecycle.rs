@@ -395,6 +395,48 @@ fn frozen_sources_replay_and_read_without_the_worktree_and_reuse_with_independen
 }
 
 impl StoreDiagnostics for Diagnostics {
+    fn export(
+        &self,
+        error: &PortError,
+        _: &CallContext,
+    ) -> Result<wire::foundation::PortErrorDto, PortError> {
+        // This fixture spy issues no public diagnostics and cannot attest the
+        // production publisher. It must never erase a real diagnostic.
+        if !error.diagnostics.is_empty() {
+            return Err(error.clone());
+        }
+        use core::ErrorCode as C;
+        use wire::foundation::ProviderErrorCode as W;
+        Ok(wire::foundation::PortErrorDto {
+            code: match error.code {
+                C::InvalidInput => W::InvalidInput,
+                C::Unsupported => W::Unsupported,
+                C::Denied => W::Denied,
+                C::Conflict => W::Conflict,
+                C::NotFound => W::NotFound,
+                C::Unavailable => W::Unavailable,
+                C::CursorExpired => W::CursorExpired,
+                C::BudgetExceeded => W::BudgetExceeded,
+                C::CancelledBeforeStart => W::CancelledBeforeStart,
+                C::IntegrityFailed => W::IntegrityFailed,
+                C::Internal => W::Internal,
+            },
+            diagnostics: vec![],
+            retry: match error.retry {
+                core::Retry::Never => wire::Retry::Never,
+                core::Retry::SameRequest => wire::Retry::SameRequest,
+                core::Retry::ReconcileFirst => wire::Retry::ReconcileFirst,
+                core::Retry::AfterInput => wire::Retry::AfterInput,
+                core::Retry::AfterDependency => wire::Retry::AfterDependency,
+            },
+            phase: match error.phase {
+                core::Phase::BeforeDispatch => wire::Phase::BeforeDispatch,
+                core::Phase::Observation => wire::Phase::Observation,
+                core::Phase::Materialization => wire::Phase::Materialization,
+                core::Phase::Reporting => wire::Phase::Reporting,
+            },
+        })
+    }
     fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
         let code = match request.source {
             StoreFailureSource::Catalog(error) => match error.code {

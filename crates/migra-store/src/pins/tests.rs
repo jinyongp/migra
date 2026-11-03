@@ -63,6 +63,13 @@ impl CatalogTransaction for NeverTransaction {
 }
 struct Diagnostics;
 impl StoreDiagnostics for Diagnostics {
+    fn export(
+        &self,
+        _: &PortError,
+        _: &CallContext,
+    ) -> Result<wire::foundation::PortErrorDto, PortError> {
+        panic!("replay issues no diagnostics")
+    }
     fn issue(&self, _: StoreDiagnosticRequest) -> PortError {
         panic!("these replay scenarios do not issue diagnostics")
     }

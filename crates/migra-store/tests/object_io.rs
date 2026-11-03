@@ -27,6 +27,13 @@ struct Diagnostics {
     validation: Mutex<Vec<ObjectValidationError>>,
 }
 impl StoreDiagnostics for Diagnostics {
+    fn export(
+        &self,
+        _: &PortError,
+        _: &CallContext,
+    ) -> Result<wire::foundation::PortErrorDto, PortError> {
+        panic!("physical-byte fixtures do not persist diagnostics")
+    }
     fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
         let code = match request.source {
             StoreFailureSource::Validation(violation) => {
