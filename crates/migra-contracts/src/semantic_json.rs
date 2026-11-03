@@ -1,0 +1,428 @@
+//! Explicit conversion into raw protocol carriers. These conversions confer no
+//! schema proof or execution authority; the normal validation boundary follows.
+use migra_core as c;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+trait SemanticJson {
+    fn json(&self) -> Value;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SemanticBridgeError {
+    Unrepresentable,
+}
+
+pub fn recipe(value: &c::RecipeIr) -> Result<crate::domain::RecipeIr, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn candidate_manifest(
+    value: &c::CandidateManifest,
+) -> Result<crate::domain::CandidateManifest, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn source(
+    value: &c::SourceSnapshot,
+) -> Result<crate::domain::SourceSnapshot, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn metadata_input(
+    value: &c::MetadataCandidateInput,
+) -> Result<crate::domain::MetadataCandidateInput, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+trait Key {
+    fn key(&self) -> String;
+}
+impl Key for String {
+    fn key(&self) -> String {
+        self.clone()
+    }
+}
+impl Key for c::Name {
+    fn key(&self) -> String {
+        self.as_str().into()
+    }
+}
+impl Key for c::JsonPointer {
+    fn key(&self) -> String {
+        self.as_str().into()
+    }
+}
+impl SemanticJson for String {
+    fn json(&self) -> Value {
+        Value::String(self.clone())
+    }
+}
+impl SemanticJson for bool {
+    fn json(&self) -> Value {
+        Value::Bool(*self)
+    }
+}
+impl SemanticJson for u64 {
+    fn json(&self) -> Value {
+        Value::String(self.to_string())
+    }
+}
+impl<T: SemanticJson> SemanticJson for Vec<T> {
+    fn json(&self) -> Value {
+        Value::Array(self.iter().map(SemanticJson::json).collect())
+    }
+}
+impl<T: SemanticJson + Ord> SemanticJson for BTreeSet<T> {
+    fn json(&self) -> Value {
+        Value::Array(self.iter().map(SemanticJson::json).collect())
+    }
+}
+impl<K: Key + Ord, V: SemanticJson> SemanticJson for BTreeMap<K, V> {
+    fn json(&self) -> Value {
+        Value::Object(
+            self.iter()
+                .map(|(key, value)| (key.key(), value.json()))
+                .collect(),
+        )
+    }
+}
+impl<T: SemanticJson> SemanticJson for Box<T> {
+    fn json(&self) -> Value {
+        self.as_ref().json()
+    }
+}
+impl<T: SemanticJson> SemanticJson for Option<T> {
+    fn json(&self) -> Value {
+        self.as_ref().map_or(Value::Null, SemanticJson::json)
+    }
+}
+impl<Tag> SemanticJson for c::Id<Tag> {
+    fn json(&self) -> Value {
+        Value::String(self.as_str().into())
+    }
+}
+macro_rules! strings { ($($ty:ty),+)=> { $(impl SemanticJson for $ty { fn json(&self)->Value { Value::String(self.as_str().into()) } })+ }; }
+strings!(
+    c::Name,
+    c::Revision,
+    c::Timestamp,
+    c::VirtualPath,
+    c::JsonPointer
+);
+impl SemanticJson for c::PositiveInt {
+    fn json(&self) -> Value {
+        Value::Number(self.get().into())
+    }
+}
+impl SemanticJson for c::SafeInt {
+    fn json(&self) -> Value {
+        Value::Number(self.get().into())
+    }
+}
+impl SemanticJson for c::StepPath {
+    fn json(&self) -> Value {
+        Value::Array(self.segments().iter().map(SemanticJson::json).collect())
+    }
+}
+impl SemanticJson for c::DurationMs {
+    fn json(&self) -> Value {
+        self.0.json()
+    }
+}
+impl SemanticJson for c::Digest {
+    fn json(&self) -> Value {
+        use std::fmt::Write;
+        let mut text = String::from("sha256:");
+        for byte in self.bytes() {
+            write!(&mut text, "{byte:02x}").unwrap();
+        }
+        Value::String(text)
+    }
+}
+
+fn record(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(key, value)| (key.trim_start_matches("r#").into(), value))
+            .collect(),
+    )
+}
+fn tagged(kind: &str, value: Value) -> Value {
+    let Value::Object(mut fields) = value else {
+        unreachable!("record projection")
+    };
+    fields.insert("kind".into(), Value::String(kind.into()));
+    Value::Object(fields)
+}
+macro_rules! records { ($($ty:ident { $($field:ident),* $(,)? })+) => {
+    $(impl SemanticJson for c::$ty { fn json(&self)->Value { record([$( (stringify!($field),self.$field.json()) ),*]) } })+
+}; }
+macro_rules! labels { ($ty:ident { $($variant:ident=>$label:literal),+ $(,)? }) => {
+    impl SemanticJson for c::$ty { fn json(&self)->Value { Value::String(match self { $(Self::$variant=>$label),+ }.into()) } }
+}; }
+macro_rules! tagged_records { ($($ty:ident=>$label:literal { $($field:ident),* $(,)? })+) => {
+    $(impl SemanticJson for c::$ty { fn json(&self)->Value { tagged($label,record([$( (stringify!($field),self.$field.json()) ),*])) } })+
+}; }
+macro_rules! tagged_enum { ($ty:ident { $($variant:ident=>$label:literal { $($field:ident),* $(,)? }),+ $(,)? }) => {
+    impl SemanticJson for c::$ty { fn json(&self)->Value { match self { $(Self::$variant { $($field),* }=>tagged($label,record([$( (stringify!($field),$field.json()) ),*]))),+ } } }
+}; }
+macro_rules! wrapped { ($ty:ident { $($variant:ident),+ }) => {
+    impl SemanticJson for c::$ty { fn json(&self)->Value { match self { $(Self::$variant(value)=>value.json()),+ } } }
+}; }
+
+records! {
+    ArtifactRef { kind,format_revision,digest,byte_length }
+    BlobRef { digest,byte_length }
+    SchemaRef { id,revision,digest }
+    TypeRef { schema,pointer }
+    ArtifactEntry { name,artifact }
+    ResourceBudget { limits }
+    SchemaBoundPayload { schema,template,bindings }
+    RuntimeProfileRef { adapter_id,descriptor,profile_id,runtime_manifest }
+    InputDecl { name,r#type,phase,required,default }
+    ResourceDecl { name,kind,adapter }
+    SecretDecl { name,r#type,purpose }
+    OutputContract { r#type,sensitivity,required_for_completion }
+    ObjectSelector { r#type,version,schema,value }
+    EffectScope { resource,access,selection }
+    ObjectCoverage { selection,mode,required_facets }
+    Evidence { artifact,observed_at,coverage,profile }
+    Operation { r#type,version,schema,resource,payload,effects,transaction,completion,recovery,output,required_capabilities }
+    StepHeader { id,needs }
+    AtomicOutput { source,contract }
+    BatchIdentity { stable_key,key_type,source_version,source_set_policy }
+    BatchCheckpoint { codec,effect_atomicity,recovery }
+    BatchTermination { predicate,required_coverage }
+    BatchBudget { batch_size,concurrency,execution }
+    Obligation { id,revision,completion,step,coverage,required_evidence_schema }
+    ReverseRecipe { kind,recipe,prerequisites,retained_assets }
+    RecipeIr { kind,ir_version,context,change_id,resources,inputs,secrets,steps,obligations,reverse }
+    SourceSnapshot { files,entry,source_digest,source_revision }
+    PinnedComponent { id,version,manifest,assets }
+    ProjectConfigProfile { schema,normalizer,defaults }
+    DocumentProfile { kind,dsl_version,schema,normalizer,defaults }
+    SchemaClosure { roots,documents,supported_vocabularies }
+    OperationRegistration { r#type,version,schema,payload_schema,profiles,required_capabilities }
+    WriterBinding { id,kind,component,input_schema,output_schema,allowed_effects }
+    WriterAttemptRef { attempt_id,request_id,snapshot,writer,output,evidence }
+    CompileInput { name,r#type,value }
+    AssetEntry { path,media_type,blob,sensitivity }
+    CandidateManifest { kind,candidate_version,context,ir,source,source_digest,lock,compiler,writer_attempt,schemas,assets,provenance }
+    HistoryKey { physical_target_id,target_incarnation,project_id,scope_id,graph_id }
+    GraphRevision { graph_id,graph_revision }
+    PlanBinding { resource,identity,binding_ref,binding_revision,selector,profile }
+    SemanticSecretBinding { name,provider,version,protected_ref,r#type }
+    RecoveryLink { run_id,expected_revision }
+    ResourceRevision { resource,revision }
+    MetadataCandidateInput { project_id,intent,selection,expected_revisions,builtin_recipe,profiles,fixed_records }
+    ScalarTargetSelection { registered_target_id,scope_id,graph_id,environment,binding_id }
+    ResourcePlanSelection { resource,binding_ref,binding_revision,profile,environment }
+}
+tagged_records! {
+    InvokeStep=>"invoke" { header,operation }
+    AssertStep=>"assert" { header,probe,expect,coverage,on_unknown }
+    AtomicStep=>"atomic" { header,resource,bindings,steps,outputs }
+    BatchStep=>"batch" { header,bindings,item_input,iterator,identity,body,checkpoint,termination,budget,output }
+}
+wrapped!(Step {
+    Invoke,
+    Assert,
+    Atomic,
+    Batch
+});
+wrapped!(AtomicChild { Invoke, Assert });
+wrapped!(BatchChild {
+    Invoke,
+    Assert,
+    Atomic
+});
+labels!(InputPhase { Build=>"build",Plan=>"plan" });
+labels!(SecretPurpose { SemanticPayload=>"semantic_payload",Credential=>"credential" });
+labels!(Sensitivity { Public=>"public",Protected=>"protected" });
+labels!(ResourceAccess { Read=>"read",Write=>"write" });
+labels!(CoverageMode { WholeObject=>"whole_object",DeclaredSubset=>"declared_subset" });
+labels!(TransactionRequirement { Required=>"required",Forbidden=>"forbidden",ExecutorDefined=>"executor_defined" });
+labels!(CompletionRequirement { EffectReceipt=>"effect_receipt",StateSatisfaction=>"state_satisfaction" });
+labels!(UnknownConditionPolicy { Block=>"block" });
+labels!(CheckpointAtomicity { SameCommit=>"same_commit",RecoverableSeparate=>"recoverable_separate" });
+labels!(ReverseKind { StructuralReverse=>"structural_reverse",Compensation=>"compensation",Restore=>"restore" });
+labels!(RecipeKind { MigraIr=>"migra.ir" });
+labels!(CandidateKind { MigraCandidate=>"migra.candidate" });
+labels!(SourceRole { Document=>"document",Native=>"native",Dataset=>"dataset" });
+labels!(DocumentKind { Project=>"project",Fragment=>"fragment",Change=>"change",TestSuite=>"test_suite",Values=>"values",Targets=>"targets" });
+labels!(WriterKind { BuiltinStatic=>"builtin_static",External=>"external" });
+tagged_enum!(EffectSelection { Precise=>"precise" { selector },Opaque=>"opaque" { reason,upper_bound } });
+tagged_enum!(Expectation { Boolean=>"boolean" { value },Typed=>"typed" { r#type,predicate } });
+tagged_enum!(CandidateContext { Graph=>"graph" { project_id,graph_id },Metadata=>"metadata" { project_id,selection,intent } });
+tagged_enum!(BindingIdentity {
+    DatabaseGraph=>"database_graph" { history,scope_revision,graph_revision },
+    DatabaseScope=>"database_scope" { physical_target_id,incarnation,project_id,scope_id,scope_revision,graphs },
+    Storage=>"storage" { authority,namespace,revision },Resource=>"resource" { identity_schema,identity,authority,revision }
+});
+tagged_enum!(ArtifactSelector { Exact=>"exact" { artifact },Registered=>"registered" { id,expected_revision } });
+tagged_enum!(GoalSelection { Artifact=>"artifact" { selector },BindingGoal=>"binding_goal" { binding_id } });
+tagged_enum!(PlanSelection { Single=>"single" { target },Resources=>"resources" { bindings },ExplicitSet=>"explicit_set" { targets_document },Storage=>"storage" { store,expected_catalog_revision },ScopeTransition=>"scope_transition" { registered_target_id,project_id,scope_id,environment } });
+tagged_enum!(PlanIntent {
+    Forward=>"forward" { goal },Down=>"down" { goal },Revert=>"revert" { change_id },Recover=>"recover" { from_run },
+    Adopt=>"adopt" { squash },Baseline=>"baseline" { state,management_scope,initialize_authority },Repair=>"repair" { from_run,correction_evidence },
+    Scope=>"scope" { to_scope_revision },Restore=>"restore" { source,concurrent_write_policy },Prune=>"prune" { objects,retention_scope }
+});
+
+impl SemanticJson for c::PublicValue {
+    fn json(&self) -> Value {
+        match self {
+            Self::Boolean(v) => v.json(),
+            Self::Integer(v) => v.json(),
+            Self::String(v) => v.json(),
+            Self::List(v) => v.json(),
+            Self::Object(v) => v.json(),
+        }
+    }
+}
+impl SemanticJson for c::ValueExpr {
+    fn json(&self) -> Value {
+        match self {
+            Self::Null => tagged("null", Value::Object(Map::new())),
+            Self::Literal { value } => tagged("literal", record([("value", value.json())])),
+            Self::Input { name, pointer } => tagged(
+                "input",
+                record([("name", name.json()), ("pointer", pointer.json())]),
+            ),
+            Self::Resource { name } => tagged("resource", record([("name", name.json())])),
+            Self::Secret { name } => tagged("secret", record([("name", name.json())])),
+            Self::StepOutput { step, pointer } => tagged(
+                "step_output",
+                record([("step", step.json()), ("pointer", pointer.json())]),
+            ),
+        }
+    }
+}
+impl SemanticJson for c::RecoveryContract {
+    fn json(&self) -> Value {
+        match self {
+            Self::None => tagged("none", Value::Object(Map::new())),
+            Self::TransactionReceipt { receipt_schema } => tagged(
+                "transaction_receipt",
+                record([("receipt_schema", receipt_schema.json())]),
+            ),
+            Self::ProviderIdempotency {
+                key_input,
+                validity,
+                lookup,
+            } => tagged(
+                "provider_idempotency",
+                record([
+                    ("key_input", key_input.json()),
+                    ("validity", validity.json()),
+                    ("lookup", lookup.json()),
+                ]),
+            ),
+            Self::EffectProbe { probe, coverage } => tagged(
+                "effect_probe",
+                record([("probe", probe.json()), ("coverage", coverage.json())]),
+            ),
+            Self::ResumableExecutor {
+                checkpoint_schema,
+                protocol,
+            } => tagged(
+                "resumable_executor",
+                record([
+                    ("checkpoint_schema", checkpoint_schema.json()),
+                    ("protocol", protocol.json()),
+                ]),
+            ),
+        }
+    }
+}
+impl SemanticJson for c::SourceFile {
+    fn json(&self) -> Value {
+        record([
+            ("path", self.path.json()),
+            ("role", self.role.json()),
+            ("bytes", Value::String(crate::registry::base64(&self.bytes))),
+            ("digest", self.digest.json()),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c::ScalarSemantics;
+    fn name(value: &str) -> c::Name {
+        c::StandardScalars.name(value.into()).unwrap()
+    }
+    fn id<T>(value: &str) -> c::Id<T> {
+        c::StandardScalars.identity(value.into()).unwrap()
+    }
+
+    #[test]
+    fn recipe_projection_preserves_graph_and_optional_field_semantics() {
+        let scalar = c::StandardScalars;
+        let recipe_value = c::RecipeIr {
+            kind: c::RecipeKind::MigraIr,
+            ir_version: scalar.positive_int(1).unwrap(),
+            context: c::CandidateContext::Graph {
+                project_id: id("project"),
+                graph_id: id("graph"),
+            },
+            change_id: id("change"),
+            resources: vec![c::ResourceDecl {
+                name: name("db"),
+                kind: name("database"),
+                adapter: None,
+            }],
+            inputs: vec![],
+            secrets: vec![],
+            steps: vec![],
+            obligations: vec![],
+            reverse: vec![],
+        };
+        let wire = serde_json::to_value(recipe(&recipe_value).unwrap()).unwrap();
+        assert_eq!(wire["kind"], "migra.ir");
+        assert_eq!(
+            wire["context"],
+            serde_json::json!({"kind":"graph","project_id":"project","graph_id":"graph"})
+        );
+        assert_eq!(
+            wire["resources"][0],
+            serde_json::json!({"name":"db","kind":"database"})
+        );
+        let mut oversized = recipe_value.clone();
+        oversized.ir_version = scalar.positive_int(256).unwrap();
+        assert_eq!(
+            recipe(&oversized),
+            Err(SemanticBridgeError::Unrepresentable)
+        );
+    }
+
+    #[test]
+    fn source_projection_preserves_raw_bytes_and_arbitrary_virtual_names() {
+        let scalar = c::StandardScalars;
+        let path = scalar.virtual_path("changes/지역.sql".into()).unwrap();
+        let digest = scalar
+            .digest(
+                name("migra/blob/1/raw-sha256"),
+                c::DigestAlgorithm::Sha256,
+                [1; 32],
+            )
+            .unwrap();
+        let snapshot = c::SourceSnapshot {
+            files: vec![c::SourceFile {
+                path: path.clone(),
+                role: c::SourceRole::Native,
+                bytes: vec![0, 255, 10],
+                digest: digest.clone(),
+            }],
+            entry: path,
+            source_digest: digest,
+            source_revision: scalar.revision("revision".into()).unwrap(),
+        };
+        let value = serde_json::to_value(source(&snapshot).unwrap()).unwrap();
+        assert_eq!(value["files"][0]["bytes"], "AP8K");
+        assert_eq!(value["files"][0]["path"], "changes/지역.sql");
+        assert_eq!(
+            value["files"][0]["digest"],
+            format!("sha256:{}", "01".repeat(32))
+        );
+    }
+}

@@ -92,6 +92,7 @@ impl Parse for Record {
 
 fn tracked(name: &str) -> bool {
     name.ends_with("ErrorCode")
+        || name.ends_with("Error")
         || name == "DomainViolationCode"
         || name == "AuthoringBoundaryFailure"
 }
@@ -431,10 +432,10 @@ fn all_actual_error_enums_and_every_variant_have_closed_mapping_policies() {
     validate(&registry(), &enums, &structs).unwrap();
     assert_eq!(
         enums.len(),
-        11,
+        14,
         "current independently reviewed layer families"
     );
-    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 144);
+    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 155);
 }
 
 #[test]

@@ -52,6 +52,12 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "classifier::tests", 
 [commands."test:diagnostics"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "diagnostics::tests", "--locked"]
 
+[commands."test:semantic-codec"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "semantic_json::tests", "--locked"]
+
+[commands."test:error-inventory"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contract", "all_actual_error_enums_and_every_variant_have_closed_mapping_policies", "--locked"]
+
 [commands."check:codec"]
 exec = ["cargo", "check", "-p", "migra-contracts", "--lib", "--locked"]
 

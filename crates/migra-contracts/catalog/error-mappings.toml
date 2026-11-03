@@ -225,6 +225,44 @@ LossyUpgrade = { candidates = ["migra.authoring.upgrade_loss"], required_facts =
 StaleSourceRevision = { candidates = ["migra.authoring.source_changed"], required_facts = ["expected_and_observed_revision"] }
 PublicationUnknown = { candidates = ["migra.storage.publish_unknown"], required_facts = ["publication_boundary"] }
 
+[[families]]
+id = "assessment_runtime"
+source = "crates/migra-contracts/src/classifier.rs"
+item = "AssessmentError"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence", "required_obligations"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidPolicy = { candidates = ["migra.internal.invalid_result"], required_facts = ["dependency_identity", "validation_evidence"] }
+InvalidFacts = { candidates = ["migra.internal.invalid_result", "migra.protocol.invalid_evidence"], required_facts = ["validation_evidence"] }
+
+[[families]]
+id = "diagnostic_publication"
+source = "crates/migra-contracts/src/diagnostics.rs"
+item = "DiagnosticPublicationError"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence", "validation_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidCatalog = { candidates = ["migra.diagnostics.catalog_corrupt"], required_facts = ["dependency_identity"] }
+UnknownCode = { candidates = ["migra.input.unknown_diagnostic_code", "migra.protocol.invalid_diagnostic", "migra.internal.invalid_result"], required_facts = [] }
+InvalidParameters = { candidates = ["migra.protocol.invalid_parameters", "migra.internal.invalid_result"], required_facts = [] }
+InvalidFacts = { candidates = ["migra.protocol.invalid_evidence", "migra.internal.invalid_result"], required_facts = ["required_obligations"] }
+InvalidLocation = { candidates = ["migra.protocol.invalid_parameters", "migra.internal.invalid_result"], required_facts = [] }
+InvalidSeverity = { candidates = ["migra.protocol.invalid_diagnostic", "migra.internal.invalid_result"], required_facts = [] }
+InvalidRetry = { candidates = ["migra.protocol.invalid_diagnostic", "migra.internal.invalid_result"], required_facts = ["required_obligations"] }
+InvalidMessage = { candidates = ["migra.protocol.invalid_diagnostic", "migra.internal.invalid_result"], required_facts = [] }
+
+[[families]]
+id = "semantic_bridge"
+source = "crates/migra-contracts/src/semantic_json.rs"
+item = "SemanticBridgeError"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence", "validation_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Unrepresentable = { candidates = ["migra.internal.invalid_result", "migra.authoring.writer_output_invalid", "migra.reporting.serialization_failed"], required_facts = [] }
+
 [[contextual_candidates]]
 family = "codec"
 subject = "user_input"

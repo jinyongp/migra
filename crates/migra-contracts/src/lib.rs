@@ -27,6 +27,7 @@ pub mod recovery;
 pub mod registry;
 pub mod release;
 pub mod result;
+pub mod semantic_json;
 pub mod storage;
 pub mod text;
 
