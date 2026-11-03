@@ -1,5 +1,6 @@
 //! Project records commit in one catalog transaction while their runtime
 //! retention rows remain fenced in a separate, already opened runtime catalog.
+mod queries;
 use crate::{
     bridge,
     catalog::{self, CatalogChanges},

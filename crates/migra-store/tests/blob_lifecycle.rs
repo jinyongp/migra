@@ -710,7 +710,7 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
     let project_session = fixture.project_catalog();
     let project = ProjectRecords::new(
         Arc::new(StoreCoordinator::new(
-            project_session,
+            project_session.clone(),
             Arc::new(Diagnostics),
             artifact.clone(),
         )),
@@ -801,6 +801,130 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
         MutationOutcome::Committed { value, .. } => value,
         outcome => panic!("project commit: {outcome:?}"),
     };
+    let scanned = project
+        .scan(migra_app::storage::ProjectRecordScan {
+            project_id: StandardScalars.identity("project".into()).unwrap(),
+            filter: ProjectRecordFilter {
+                namespace: ProjectRecordNamespace::Environment,
+                ids: vec!["environment".into()],
+                kind: Some("migra.environment_record".into()),
+            },
+            page_size: 1,
+            cursor: None,
+            ctx: call(),
+        })
+        .unwrap();
+    assert_eq!(scanned.items, vec![original_record.clone()]);
+    let read = project
+        .read(migra_app::storage::ProjectRecordRead {
+            project_id: StandardScalars.identity("project".into()).unwrap(),
+            key: original_record.key.clone(),
+            ctx: call(),
+        })
+        .unwrap();
+    assert_eq!(read, Some(original_record.clone()));
+    let alias = "검증/이름을 고정하지 않는 환경 🌍";
+    let index_bytes = codec::canonical_json(
+        "migra/environment_name/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "kind":"migra.environment_name", "format_version":1, "name":alias,
+            "environment_id":"environment", "state":{"kind":"bound"},
+        }),
+    )
+    .unwrap();
+    let mut upload = fixture.begin("environment-index-bytes", &index_bytes.bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: index_bytes.bytes.clone(),
+    }))
+    .unwrap();
+    let (backing, _) = finish(upload);
+    let raw: [u8; 32] = std::array::from_fn(|i| {
+        u8::from_str_radix(&index_bytes.digest.0[7 + i * 2..9 + i * 2], 16).unwrap()
+    });
+    let index_reference = core::ArtifactRef {
+        kind: StandardScalars
+            .name("migra.environment_name".into())
+            .unwrap(),
+        format_revision: StandardScalars.positive_int(1).unwrap(),
+        digest: StandardScalars
+            .digest(
+                StandardScalars
+                    .name("migra/environment_name/1/jcs-rfc8785-v1".into())
+                    .unwrap(),
+                core::DigestAlgorithm::Sha256,
+                raw,
+            )
+            .unwrap(),
+        byte_length: index_bytes.bytes.len() as u64,
+    };
+    let index_wire = wire::ArtifactRef {
+        kind: "migra.environment_name".into(),
+        format_revision: 1,
+        digest: index_bytes.digest.clone(),
+        byte_length: wire::UInt64Decimal(index_bytes.bytes.len().to_string()),
+    };
+    let index_closure = closure::seal(StoredClosure {
+        root: index_wire.clone(),
+        artifacts: vec![],
+        blobs: vec![backing.blob],
+        runtimes: vec![],
+        protected_dependencies: vec![],
+        digest: codec::sha256(b""),
+    })
+    .unwrap();
+    assert!(matches!(
+        ready(artifacts.publish(ArtifactPublishRequest {
+            operation_id: operation("publish-environment-index"),
+            artifact: index_reference,
+            content: blob(&index_bytes.bytes),
+            closure: index_closure,
+            expected: core::ExpectedRevision::Absent,
+            ctx: call(),
+        })),
+        MutationOutcome::Committed { .. }
+    ));
+    let index_key = ProjectRecordKey::EnvironmentName { name: alias.into() };
+    assert!(matches!(
+        project_session.execute(
+            operation("bind-index-fixture"),
+            migra_store::catalog::CatalogChanges {
+                puts: vec![CatalogPut {
+                    key: CatalogKey::Project {
+                        key: index_key.clone()
+                    },
+                    body: CatalogBody::Content {
+                        schema: wire::SchemaRef {
+                            id: "migra.environment_name".into(),
+                            revision: 1,
+                            digest: codec::sha256(b"schema")
+                        },
+                        payload: index_wire.clone(),
+                        references: vec![ResourceSubject::Artifact {
+                            artifact: index_wire
+                        }],
+                    },
+                    expected: ExpectedRevision::Absent {}
+                }],
+                store_result: Some(CatalogResultTemplate::ProjectWritten { key: index_key }),
+                ..Default::default()
+            },
+            &call()
+        ),
+        CatalogCommitOutcome::Committed { .. }
+    ));
+    let resolved = ready(Box::pin(project.read_by_name(
+        migra_app::storage::ProjectNameRead {
+            project_id: StandardScalars.identity("project".into()).unwrap(),
+            selector: ProjectUniqueSelector::EnvironmentName { name: alias.into() },
+            ctx: call(),
+        },
+        &artifacts,
+    )))
+    .unwrap();
+    assert!(
+        matches!(resolved, ProjectNameLookup::Bound { record, .. } if *record == original_record)
+    );
     let released = fixture.session.execute(
         operation("release-project-pin"),
         migra_store::catalog::CatalogChanges {

@@ -2936,6 +2936,56 @@
       "source": "cli"
     },
     {
+      "definition": "NamedArtifactRefRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:3e7f1bbc7418877e24b5755cf3c5a06d15edadc29d9574b88b3554ffbd289e30",
+        "id": "migra.artifact_ref",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "EnvironmentNameIndexRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:dc8bcad88510721c54eeaa791038450f4c53d5a7a38a5b0d209a7fdf4ff70897",
+        "id": "migra.environment_name",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "TargetNameIndexRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:21c73d4330fe5a05b60a53a44399ff9ccf38d6ff8a34f2ab88606925b25d7d8c",
+        "id": "migra.target_name",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "BindingNameIndexRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:1801c855ab7d1747b3a3c96a1727591e960a32a9f3841607b1daa7bb11cef3d7",
+        "id": "migra.binding_name",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "ContextForWorktreeIndexRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:88e139d205f979d4feb689a549cc2fcc96a4038e60779d33c3242010b5de4cb5",
+        "id": "migra.worktree_context",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "SourceSnapshotManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

@@ -432,6 +432,11 @@ pub struct ProjectConfigPins {
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ArtifactDocument {
+    NamedArtifactRef(Box<crate::storage::NamedArtifactRefRecord>),
+    EnvironmentName(Box<crate::storage::EnvironmentNameIndexRecord>),
+    TargetName(Box<crate::storage::TargetNameIndexRecord>),
+    BindingName(Box<crate::storage::BindingNameIndexRecord>),
+    WorktreeContext(Box<crate::storage::ContextForWorktreeIndexRecord>),
     SourceSnapshot(Box<crate::storage::SourceSnapshotManifest>),
     ProjectRequest(Box<crate::domain::ProjectRequestRecord>),
     Ir(Box<crate::domain::RecipeIr>),

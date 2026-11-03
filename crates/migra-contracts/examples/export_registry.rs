@@ -64,6 +64,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         serde_json::from_slice(&fs::read(root.join("schemas/documents-v1.schema.json"))?)?;
     for (kind, definition, source, document) in [
         (
+            "migra.artifact_ref",
+            "NamedArtifactRefRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.environment_name",
+            "EnvironmentNameIndexRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.target_name",
+            "TargetNameIndexRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.binding_name",
+            "BindingNameIndexRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.worktree_context",
+            "ContextForWorktreeIndexRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.source_snapshot",
             "SourceSnapshotManifest",
             "artifact",

@@ -100,6 +100,11 @@ macro_rules! artifacts {
     };
 }
 artifacts! {
+    NamedArtifactRef,"migra.artifact_ref",crate::storage::NamedArtifactRefRecord;
+    EnvironmentName,"migra.environment_name",crate::storage::EnvironmentNameIndexRecord;
+    TargetName,"migra.target_name",crate::storage::TargetNameIndexRecord;
+    BindingName,"migra.binding_name",crate::storage::BindingNameIndexRecord;
+    WorktreeContext,"migra.worktree_context",crate::storage::ContextForWorktreeIndexRecord;
     SourceSnapshot,"migra.source_snapshot",crate::storage::SourceSnapshotManifest;
     ProjectRequest,"migra.project_request",crate::domain::ProjectRequestRecord;
     Ir,"migra.ir",crate::domain::RecipeIr;
@@ -447,6 +452,51 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_indexes_are_registered_artifacts_with_closed_arbitrary_names() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let bodies = [
+            serde_json::json!({"kind":"migra.environment_name","format_version":1,"name":"検証/임의 환경 🌍","environment_id":"env-47","state":{"kind":"bound"}}),
+            serde_json::json!({"kind":"migra.target_name","format_version":1,"name":"database:blue","target_id":"target-81","state":{"kind":"bound"}}),
+            serde_json::json!({"kind":"migra.binding_name","format_version":1,"environment_id":"env-47","resource":"orders.eu","binding_id":"binding-5","state":{"kind":"bound"}}),
+            serde_json::json!({"kind":"migra.worktree_context","format_version":1,"worktree_id":"worktree-3","context_id":"context-5","state":{"kind":"released","operation_id":"release"}}),
+        ];
+        for body in bodies {
+            let kind = body["kind"].as_str().unwrap();
+            let domain = format!(
+                "migra/{}/1/jcs-rfc8785-v1",
+                kind.strip_prefix("migra.").unwrap()
+            );
+            let canonical = canonical_json(&domain, &body).unwrap();
+            let reference = ArtifactRef {
+                kind: kind.into(),
+                format_revision: 1,
+                digest: canonical.digest,
+                byte_length: UInt64Decimal(canonical.bytes.len().to_string()),
+            };
+            assert!(
+                codec
+                    .verify_artifact(
+                        &reference,
+                        &canonical.bytes,
+                        CodecLimits {
+                            max_bytes: UInt64Decimal("4096".into()),
+                            max_depth: 32,
+                            max_items: UInt64Decimal("128".into())
+                        }
+                    )
+                    .is_ok()
+            );
+            let mut extra = body;
+            extra["environment_class"] = serde_json::json!("production");
+            assert!(crate::storage_codec::validate_name_index(&extra, &reference.kind).is_err());
+        }
+    }
     #[test]
     fn artifact_closure_cannot_omit_a_typed_required_reference() {
         let registry = BuiltinRegistry::load(|failure| CodecError {

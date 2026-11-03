@@ -2,6 +2,38 @@
 use crate::codec::{self, JsonBoundaryError};
 use std::sync::OnceLock;
 
+/// Stable IDs for ProjectRecordFilter. Compound keys use their canonical JSON
+/// object, including the discriminator; artifact indexes use the artifact digest.
+pub fn project_record_filter_identity(key: &crate::storage::ProjectRecordKey) -> String {
+    use crate::storage::ProjectRecordKey::*;
+    match key {
+        Draft { id }
+        | Context { id }
+        | CompileAttempt { id }
+        | RequestReceipt { id }
+        | Environment { id }
+        | Target { id }
+        | Binding { id }
+        | Scope { id }
+        | Graph { id }
+        | SupportEntry { id }
+        | Waiver { id }
+        | Squash { id } => id.0.clone(),
+        ArtifactNamedRef { name } | EnvironmentName { name } | TargetName { name } => name.clone(),
+        ContextForWorktree { worktree_id } => worktree_id.0.clone(),
+        ArtifactIndex { artifact } => artifact.digest.0.clone(),
+        Projection { .. } | BindingName { .. } => {
+            let value = serde_json::to_value(key).expect("typed project key");
+            String::from_utf8(
+                codec::canonical_json("migra/project-key/1/jcs-rfc8785-v1", &value)
+                    .expect("typed key encoding")
+                    .bytes,
+            )
+            .expect("canonical UTF-8")
+        }
+    }
+}
+
 pub fn resource_identity(
     subject: &crate::storage::ResourceSubject,
 ) -> Result<crate::commands::CanonicalDocument, JsonBoundaryError> {
@@ -33,6 +65,25 @@ pub fn validate_source_manifest(value: &serde_json::Value) -> Result<(), JsonBou
 pub fn validate_source_entry_request(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "SourceEntryRequest", &VALIDATOR)
+}
+
+pub fn validate_name_index(value: &serde_json::Value, kind: &str) -> Result<(), JsonBoundaryError> {
+    static ENVIRONMENT: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> =
+        OnceLock::new();
+    static TARGET: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    static BINDING: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    static WORKTREE: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    match kind {
+        "migra.environment_name" => validate(value, "EnvironmentNameIndexRecord", &ENVIRONMENT),
+        "migra.target_name" => validate(value, "TargetNameIndexRecord", &TARGET),
+        "migra.binding_name" => validate(value, "BindingNameIndexRecord", &BINDING),
+        "migra.worktree_context" => validate(value, "ContextForWorktreeIndexRecord", &WORKTREE),
+        _ => Err(JsonBoundaryError {
+            code: crate::commands::CodecErrorCode::UnsupportedContract,
+            line: 0,
+            column: 0,
+        }),
+    }
 }
 
 fn validate(

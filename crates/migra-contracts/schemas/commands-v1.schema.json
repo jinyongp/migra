@@ -334,6 +334,21 @@
     "ArtifactDocument": {
       "anyOf": [
         {
+          "$ref": "#/$defs/NamedArtifactRefRecord"
+        },
+        {
+          "$ref": "#/$defs/EnvironmentNameIndexRecord"
+        },
+        {
+          "$ref": "#/$defs/TargetNameIndexRecord"
+        },
+        {
+          "$ref": "#/$defs/BindingNameIndexRecord"
+        },
+        {
+          "$ref": "#/$defs/ContextForWorktreeIndexRecord"
+        },
+        {
           "$ref": "#/$defs/SourceSnapshotManifest"
         },
         {
@@ -1166,6 +1181,47 @@
           "type": "object"
         }
       ]
+    },
+    "BindingNameIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "binding_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "environment_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/BindingNameKind"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "environment_id",
+        "resource",
+        "binding_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "BindingNameKind": {
+      "enum": [
+        "migra.binding_name"
+      ],
+      "type": "string"
     },
     "BindingRecord": {
       "additionalProperties": false,
@@ -7308,6 +7364,37 @@
       ],
       "type": "object"
     },
+    "ContextForWorktreeIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "context_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/WorktreeContextKind"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        },
+        "worktree_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "worktree_id",
+        "context_id",
+        "state"
+      ],
+      "type": "object"
+    },
     "ContextObservedValue": {
       "description": "The catalog associates each slot with its exact allowed value variant.",
       "oneOf": [
@@ -9208,6 +9295,43 @@
       ],
       "type": "object"
     },
+    "EnvironmentNameIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "environment_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/EnvironmentNameKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "name",
+        "environment_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "EnvironmentNameKind": {
+      "enum": [
+        "migra.environment_name"
+      ],
+      "type": "string"
+    },
     "EnvironmentNamePolicy": {
       "enum": [
         "opaque_case_sensitive_unicode"
@@ -10722,6 +10846,39 @@
     "Name": {
       "pattern": "^[^\\x00]+$",
       "type": "string"
+    },
+    "NamedArtifactRefKind": {
+      "enum": [
+        "migra.artifact_ref"
+      ],
+      "type": "string"
+    },
+    "NamedArtifactRefRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/NamedArtifactRefKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "name",
+        "artifact"
+      ],
+      "type": "object"
     },
     "NamedCondition": {
       "additionalProperties": false,
@@ -16569,6 +16726,43 @@
       ],
       "type": "object"
     },
+    "TargetNameIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/TargetNameKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/UniqueIndexState"
+        },
+        "target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "name",
+        "target_id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "TargetNameKind": {
+      "enum": [
+        "migra.target_name"
+      ],
+      "type": "string"
+    },
     "TargetRecord": {
       "additionalProperties": false,
       "properties": {
@@ -16900,6 +17094,40 @@
       ],
       "type": "string"
     },
+    "UniqueIndexState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "released",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "UnknownFlagPolicy": {
       "enum": [
         "reject"
@@ -17215,6 +17443,12 @@
         "worker_id"
       ],
       "type": "object"
+    },
+    "WorktreeContextKind": {
+      "enum": [
+        "migra.worktree_context"
+      ],
+      "type": "string"
     },
     "WriterAttemptRef": {
       "additionalProperties": false,
