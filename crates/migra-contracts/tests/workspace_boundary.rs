@@ -177,7 +177,15 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
         };
     }
     match owner {
-        "migra-contracts" | "migra-platform" => &["serde", "schemars"],
+        "migra-contracts" => &[
+            "serde",
+            "schemars",
+            "serde_json",
+            "jsonschema",
+            "sha2",
+            "serde_json_canonicalizer",
+        ],
+        "migra-platform" => &["serde", "schemars"],
         "migra-test-support" => &["serde"],
         _ => &[],
     }
@@ -328,8 +336,10 @@ fn resolved_errors(metadata: &Value) -> Vec<String> {
                 if child == "migra-test-support" && name != "migra-test-support" {
                     errors.push(format!("dev harness leaked into {name} production closure"));
                 }
+                if child == "jsonschema" && ["migra-core", "migra-platform"].contains(&name) {
+                    errors.push(format!("offline schema runtime leaked into {name}"));
+                }
                 if [
-                    "jsonschema",
                     "taplo",
                     "tokio",
                     "clap",
@@ -443,7 +453,6 @@ fn isolated_library_feature_trees_do_not_inherit_workspace_dev_features() {
             assert!(
                 ![
                     "schemars",
-                    "jsonschema",
                     "taplo",
                     "clap",
                     "tokio",
@@ -453,6 +462,10 @@ fn isolated_library_feature_trees_do_not_inherit_workspace_dev_features() {
                 ]
                 .contains(&name),
                 "{package} selected library closure leaked tooling: {line}"
+            );
+            assert!(
+                name != "jsonschema" || !["migra-core", "migra-platform"].contains(package),
+                "{package} selected library closure leaked offline schema runtime: {line}"
             );
             assert!(
                 !features.split(',').any(|feature| feature == "schema"),
@@ -478,7 +491,10 @@ fn isolated_library_feature_trees_do_not_inherit_workspace_dev_features() {
             "{p}|{f}",
         ]);
         assert!(tree.lines().any(|line| line.starts_with("schemars ")));
-        assert!(!tree.lines().any(|line| line.starts_with("jsonschema ")));
+        assert_eq!(
+            tree.lines().any(|line| line.starts_with("jsonschema ")),
+            package == "migra-contracts"
+        );
     }
 }
 

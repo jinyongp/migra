@@ -1,4 +1,4 @@
-//! Keep schema tooling and external retrieval outside the default wire library.
+//! Runtime codecs stay offline; schema generation remains optional.
 
 #[path = "support/catalog.rs"]
 mod catalog_support;
@@ -7,7 +7,7 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 #[test]
-fn runtime_dependencies_remain_data_only_and_schema_tooling_is_opt_in() {
+fn runtime_dependencies_preserve_codec_ownership_and_offline_resolution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let workspace =
         catalog_support::toml_value(&fs::read_to_string(root.join("Cargo.toml")).unwrap()).unwrap();
@@ -20,14 +20,22 @@ fn runtime_dependencies_remain_data_only_and_schema_tooling_is_opt_in() {
         .unwrap();
         let dependencies = package["dependencies"].as_object().unwrap();
         let expected = if name == "migra-contracts" {
-            vec!["migra-core", "schemars", "serde"]
+            vec![
+                "jsonschema",
+                "migra-core",
+                "schemars",
+                "serde",
+                "serde_json",
+                "serde_json_canonicalizer",
+                "sha2",
+            ]
         } else {
             vec!["schemars", "serde"]
         };
         assert_eq!(
             dependencies.keys().map(String::as_str).collect::<Vec<_>>(),
             expected,
-            "{name} data-only dependencies"
+            "{name} reviewed runtime dependencies"
         );
         assert_eq!(
             package["features"],
@@ -47,8 +55,12 @@ fn runtime_dependencies_remain_data_only_and_schema_tooling_is_opt_in() {
             json!(["schema"])
         );
         for dependency in ["jsonschema", "serde_json"] {
-            assert!(package["dev-dependencies"].get(dependency).is_some());
-            assert!(!dependencies.contains_key(dependency));
+            if name == "migra-contracts" {
+                assert_eq!(dependencies[dependency]["workspace"], true);
+            } else {
+                assert!(package["dev-dependencies"].get(dependency).is_some());
+                assert!(!dependencies.contains_key(dependency));
+            }
         }
     }
     assert_eq!(

@@ -1,15 +1,15 @@
 //! Source definitions for migra wire contracts.
 //!
-//! This crate contains data definitions, not a migration executor, classifier,
-//! renderer, command dispatcher, or authorization implementation. Schema checks
-//! precede decoding at a protocol boundary; Serde derives alone are not semantic
-//! validation. The optional `schema` feature is for contract generation/checking.
+//! Wire definitions and offline protocol codecs. This crate does not execute
+//! migrations or initialize providers. Schema checks precede typed decoding;
+//! Serde derives alone are not semantic validation. Schema generation is optional.
 
 #![forbid(unsafe_code)]
 
 pub mod assessment;
 pub mod catalog;
 pub mod cli;
+pub mod codec;
 pub mod commands;
 pub mod diagnostic;
 pub mod documents;

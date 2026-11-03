@@ -14,10 +14,12 @@ schema = ["dep:schemars"]
 migra-core = { path = "../migra-core" }
 serde.workspace = true
 schemars = { workspace = true, optional = true }
-
-[dev-dependencies]
 serde_json.workspace = true
 jsonschema.workspace = true
+sha2.workspace = true
+serde_json_canonicalizer.workspace = true
+
+[dev-dependencies]
 taplo.workspace = true
 syn.workspace = true
 unicode-width.workspace = true
