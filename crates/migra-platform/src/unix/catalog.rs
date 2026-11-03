@@ -7,10 +7,12 @@ use std::{
     sync::Arc,
 };
 
-pub struct CatalogDirectory {
+pub struct ManagedDirectory {
     root: Arc<Directory>,
     profile: &'static str,
 }
+
+pub type CatalogDirectory = ManagedDirectory;
 
 pub struct CatalogFile {
     root: Arc<Directory>,
@@ -202,7 +204,7 @@ fn name(raw: &str, ctx: &PlatformContext) -> Result<OsString, PlatformError> {
     Ok(OsString::from(raw))
 }
 
-fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<(), PlatformError> {
+pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<(), PlatformError> {
     let reopened = Directory::open(RootOpen {
         path: NativePath::Unix {
             bytes: root.path.as_os_str().as_bytes().to_vec(),
@@ -232,7 +234,27 @@ fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<(), PlatformE
     Ok(())
 }
 
-impl CatalogDirectory {
+impl ManagedDirectory {
+    pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
+        StagedDirectory::create(&self.root, ctx, Some(self.profile))
+    }
+
+    pub fn publish_directory(
+        &self,
+        stage: StagedDirectory,
+        relative: RelativePath,
+    ) -> FsMutation<PublishedEntry<Identity>> {
+        stage.publish(&self.root, relative)
+    }
+
+    pub fn open_directory(
+        &self,
+        relative: RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Directory, PlatformError> {
+        root_current(&self.root, ctx)?;
+        self.root.open_directory(relative, ctx)
+    }
     pub fn admit(root: Directory, ctx: &PlatformContext) -> Result<Self, PlatformError> {
         live(ctx, PlatformPhase::Opened)?;
         let directory: File = rustix::io::dup(&root.fd)

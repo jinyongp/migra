@@ -22,6 +22,8 @@ use std::{
 
 #[cfg(target_os = "linux")]
 pub mod catalog;
+mod directory_stage;
+pub use directory_stage::StagedDirectory;
 
 pub struct Directory {
     fd: OwnedFd,
@@ -165,6 +167,7 @@ fn parent_at(
     relative: &RelativePath,
     ctx: &PlatformContext,
 ) -> Result<(OwnedFd, OsString), PlatformError> {
+    live(ctx, PlatformPhase::BeforeOpen)?;
     paths::validate_relative(relative, paths::Encoding::Unix).map_err(|_| {
         error(
             ctx,
@@ -197,6 +200,27 @@ fn parent_at(
 }
 
 impl Directory {
+    pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
+        StagedDirectory::create(self, ctx, None)
+    }
+
+    pub fn open_directory(
+        &self,
+        relative: RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Self, PlatformError> {
+        let (parent, name) = parent_at(&self.fd, &relative, ctx)?;
+        let fd = directory_at(&parent, &name, ctx)?;
+        let mut path = self.path.clone();
+        for segment in &relative.segments {
+            path.push(component(segment, ctx)?);
+        }
+        Ok(Self {
+            fd,
+            path,
+            writable: self.writable,
+        })
+    }
     pub fn open(request: RootOpen) -> Result<Self, PlatformError> {
         let RootOpen { path, mode, ctx } = request;
         live(&ctx, PlatformPhase::BeforeOpen)?;

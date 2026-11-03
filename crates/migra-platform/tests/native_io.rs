@@ -195,3 +195,123 @@ fn append_offsets_and_no_replace_publication_preserve_existing_bytes() {
     ));
     assert_eq!(fs::read(fixture.0.join("asset")).unwrap(), b"first");
 }
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
+#[test]
+fn registered_payload_and_marker_publish_as_one_tree() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let mut stage = root
+        .stage_directory(context(100))
+        .unwrap_or_else(|_| panic!("tree stage"));
+    stage
+        .create_entry(StageEntry {
+            relative: relative(b"data"),
+            kind: StageKind::RegularFile,
+            private_executable: false,
+        })
+        .unwrap_or_else(|_| panic!("payload entry"));
+    stage
+        .create_entry(StageEntry {
+            relative: relative(b"marker"),
+            kind: StageKind::RegularFile,
+            private_executable: false,
+        })
+        .unwrap_or_else(|_| panic!("marker entry"));
+    stage
+        .append(&relative(b"data"), 0, b"payload")
+        .unwrap_or_else(|_| panic!("payload"));
+    stage
+        .append(&relative(b"marker"), 0, b"generation-1")
+        .unwrap_or_else(|_| panic!("marker"));
+    assert!(
+        stage
+            .read_registered(
+                &relative(b"data"),
+                NativeReadRange {
+                    offset: 0,
+                    max_bytes: 7
+                }
+            )
+            .is_ok_and(|chunk| chunk.bytes == b"payload")
+    );
+    assert!(matches!(
+        stage.sync().unwrap_or_else(|_| panic!("tree sync")),
+        NativeDurability::Unknown { .. }
+    ));
+    assert!(matches!(
+        stage.publish(&root, relative(b"object")),
+        FsMutation::Applied { .. }
+    ));
+    let object = root
+        .open_directory(relative(b"object"), &context(100))
+        .unwrap_or_else(|_| panic!("published directory"));
+    let data = object
+        .read(ReadOpen {
+            relative: relative(b"data"),
+            expected_identity: None,
+            max_bytes: 100,
+            ctx: context(100),
+        })
+        .unwrap_or_else(|_| panic!("published payload"));
+    assert!(
+        data.read_chunk(NativeReadRange {
+            offset: 0,
+            max_bytes: 100
+        })
+        .is_ok_and(|chunk| chunk.bytes == b"payload")
+    );
+    assert_eq!(
+        fs::read(fixture.0.join("object/marker")).unwrap(),
+        b"generation-1"
+    );
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
+#[test]
+fn unregistered_tree_children_block_publication() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let mut stage = root
+        .stage_directory(context(100))
+        .unwrap_or_else(|_| panic!("tree stage"));
+    assert!(matches!(
+        stage.sync().unwrap_or_else(|_| panic!("empty tree sync")),
+        NativeDurability::Unknown { .. }
+    ));
+    let staging = fs::read_dir(&fixture.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .as_bytes()
+                .starts_with(b".migra-tree-stage-")
+        })
+        .unwrap();
+    fs::write(staging.join("unexpected"), b"preserve me").unwrap();
+    assert!(matches!(
+        stage.publish(&root, relative(b"object")),
+        FsMutation::Rejected {
+            error: PlatformError {
+                code: PlatformErrorCode::IdentityChanged,
+                ..
+            }
+        }
+    ));
+    assert!(!fixture.0.join("object").exists());
+    assert_eq!(
+        fs::read(staging.join("unexpected")).unwrap(),
+        b"preserve me"
+    );
+}
