@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod paths;
+#[cfg(unix)]
+pub mod unix;
+
 use serde::{Deserialize, Serialize};
 
 pub struct NativeOperationId(pub Vec<u8>);

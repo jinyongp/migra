@@ -30,7 +30,7 @@ fn runtime_dependencies_preserve_codec_ownership_and_offline_resolution() {
                 "sha2",
             ]
         } else {
-            vec!["schemars", "serde"]
+            vec!["schemars", "serde", "sha2"]
         };
         assert_eq!(
             dependencies.keys().map(String::as_str).collect::<Vec<_>>(),

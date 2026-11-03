@@ -40,6 +40,15 @@ exec = ["cargo", "check", "-p", "migra-core", "--lib", "--locked"]
 [commands."check:catalog"]
 exec = ["cargo", "check", "-p", "migra-catalog", "--lib", "--no-default-features", "--locked"]
 
+[commands."check:platform"]
+exec = ["cargo", "check", "-p", "migra-platform", "--lib", "--no-default-features", "--locked"]
+
+[commands."test:platform-policy"]
+exec = ["cargo", "test", "-p", "migra-platform", "--lib", "--no-default-features", "--locked"]
+
+[commands."check:platform-fixtures"]
+exec = ["cargo", "check", "-p", "migra-platform", "--test", "native_io", "--no-default-features", "--locked"]
+
 [commands."test:catalog-policy"]
 exec = ["cargo", "test", "-p", "migra-catalog", "--lib", "--no-default-features", "--locked"]
 

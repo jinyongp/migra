@@ -1,0 +1,763 @@
+//! Opened-directory native primitives. No ambient path is reopened after root
+//! acquisition. Higher layers retain publication journals and managed markers.
+//! The process/IPC providers compose these primitives separately.
+
+use crate::{paths, *};
+use rustix::{
+    fd::OwnedFd,
+    fs::{self, Mode, OFlags},
+};
+use sha2::{Digest as _, Sha256};
+use std::{
+    cell::Cell,
+    ffi::{OsStr, OsString},
+    fs::File,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileExt, MetadataExt},
+    },
+    sync::atomic::{AtomicU64, Ordering},
+    time::UNIX_EPOCH,
+};
+
+pub struct Directory {
+    fd: OwnedFd,
+    writable: bool,
+}
+impl RootHandle for Directory {}
+
+/// A process-local observation, not authority recovered from a serialized key.
+pub struct Identity {
+    key: NativeObjectKey,
+}
+impl FileIdentity for Identity {}
+
+#[derive(PartialEq, Eq)]
+pub struct Change {
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    links: u64,
+}
+impl ChangeToken for Change {}
+
+pub struct Observation {
+    pub identity: Identity,
+    pub change: Change,
+    pub byte_length: u64,
+}
+
+pub struct OpenFile {
+    file: File,
+    initial: Change,
+    ctx: PlatformContext,
+    limit: u64,
+    consumed: Cell<u64>,
+}
+
+pub struct StagedFile {
+    parent: OwnedFd,
+    name: OsString,
+    file: File,
+    ctx: PlatformContext,
+    length: u64,
+    synced: Option<Change>,
+}
+
+fn error(
+    ctx: &PlatformContext,
+    code: PlatformErrorCode,
+    phase: PlatformPhase,
+    mutated: bool,
+) -> PlatformError {
+    PlatformError {
+        code,
+        phase,
+        os_code: None,
+        operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+        may_have_mutated: mutated,
+    }
+}
+
+fn io_error(
+    ctx: &PlatformContext,
+    source: std::io::Error,
+    phase: PlatformPhase,
+    mutated: bool,
+) -> PlatformError {
+    let code = match source.kind() {
+        std::io::ErrorKind::NotFound => PlatformErrorCode::Missing,
+        std::io::ErrorKind::PermissionDenied => PlatformErrorCode::PermissionDenied,
+        std::io::ErrorKind::AlreadyExists => PlatformErrorCode::AlreadyExists,
+        std::io::ErrorKind::WouldBlock => PlatformErrorCode::Busy,
+        std::io::ErrorKind::Unsupported => PlatformErrorCode::Unsupported,
+        _ => PlatformErrorCode::Io,
+    };
+    let mut out = error(ctx, code, phase, mutated);
+    out.os_code = source.raw_os_error();
+    out
+}
+
+fn native_error(
+    ctx: &PlatformContext,
+    source: rustix::io::Errno,
+    phase: PlatformPhase,
+    mutated: bool,
+) -> PlatformError {
+    io_error(ctx, source.into(), phase, mutated)
+}
+
+/// Uses the OS monotonic clock, matching PlatformContext's nanosecond domain.
+pub fn monotonic_ns() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    u64::try_from(now.tv_sec)
+        .unwrap_or(0)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(now.tv_nsec as u64)
+}
+
+fn live(ctx: &PlatformContext, phase: PlatformPhase) -> Result<(), PlatformError> {
+    if ctx.operation_id.0.is_empty() {
+        return Err(error(ctx, PlatformErrorCode::Internal, phase, false));
+    }
+    if ctx
+        .deadline_monotonic_ns
+        .is_some_and(|deadline| monotonic_ns() >= deadline)
+    {
+        return Err(error(ctx, PlatformErrorCode::Deadline, phase, false));
+    }
+    Ok(())
+}
+
+fn component<'a>(path: &'a NativePath, ctx: &PlatformContext) -> Result<&'a OsStr, PlatformError> {
+    match path {
+        NativePath::Unix { bytes } => Ok(OsStr::from_bytes(bytes)),
+        _ => Err(error(
+            ctx,
+            PlatformErrorCode::InvalidPath,
+            PlatformPhase::BeforeOpen,
+            false,
+        )),
+    }
+}
+
+fn directory_at(
+    parent: &OwnedFd,
+    name: &OsStr,
+    ctx: &PlatformContext,
+) -> Result<OwnedFd, PlatformError> {
+    live(ctx, PlatformPhase::BeforeOpen)?;
+    fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))
+}
+
+fn parent_at(
+    root: &OwnedFd,
+    relative: &RelativePath,
+    ctx: &PlatformContext,
+) -> Result<(OwnedFd, OsString), PlatformError> {
+    paths::validate_relative(relative, paths::Encoding::Unix).map_err(|_| {
+        error(
+            ctx,
+            PlatformErrorCode::InvalidPath,
+            PlatformPhase::BeforeOpen,
+            false,
+        )
+    })?;
+    if relative.segments.len() as u64 > ctx.max_entries {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::BudgetExceeded,
+            PlatformPhase::BeforeOpen,
+            false,
+        ));
+    }
+    let mut parent = rustix::io::dup(root)
+        .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))?;
+    for segment in &relative.segments[..relative.segments.len() - 1] {
+        parent = directory_at(&parent, component(segment, ctx)?, ctx)?;
+    }
+    Ok((
+        parent,
+        component(
+            relative.segments.last().expect("validated nonempty path"),
+            ctx,
+        )?
+        .to_owned(),
+    ))
+}
+
+impl Directory {
+    pub fn open(request: RootOpen) -> Result<Self, PlatformError> {
+        let RootOpen { path, mode, ctx } = request;
+        live(&ctx, PlatformPhase::BeforeOpen)?;
+        if ctx.max_entries == 0 {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let bytes = match path {
+            NativePath::Unix { bytes } if bytes.first() == Some(&b'/') && !bytes.contains(&0) => {
+                bytes
+            }
+            _ => {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::InvalidPath,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                ));
+            }
+        };
+        let mut fd = fs::open(
+            "/",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
+        let writable = mode != RootMode::ExistingReadOnly;
+        if bytes == b"/" {
+            if mode == RootMode::CreatePrivateIfAbsent {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::PermissionDenied,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+            return Ok(Self { fd, writable });
+        }
+        let segments: Vec<&[u8]> = bytes[1..].split(|b| *b == b'/').collect();
+        if segments.len() as u64 > ctx.max_entries {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        for (index, segment) in segments.iter().enumerate() {
+            let relative = RelativePath {
+                segments: vec![NativePath::Unix {
+                    bytes: segment.to_vec(),
+                }],
+            };
+            paths::validate_relative(&relative, paths::Encoding::Unix).map_err(|_| {
+                error(
+                    &ctx,
+                    PlatformErrorCode::InvalidPath,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                )
+            })?;
+            let name = OsStr::from_bytes(segment);
+            let mut created = false;
+            if index + 1 == segments.len() && mode == RootMode::CreatePrivateIfAbsent {
+                if ctx.max_write_bytes == 0 {
+                    return Err(error(
+                        &ctx,
+                        PlatformErrorCode::BudgetExceeded,
+                        PlatformPhase::BeforeOpen,
+                        false,
+                    ));
+                }
+                match fs::mkdirat(&fd, name, Mode::RWXU) {
+                    Ok(()) => {
+                        created = true;
+                    }
+                    Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(native_error(&ctx, e, PlatformPhase::BeforeOpen, false)),
+                }
+            }
+            let next = directory_at(&fd, name, &ctx).map_err(|mut e| {
+                e.may_have_mutated = created;
+                e
+            })?;
+            if index + 1 == segments.len() && mode == RootMode::CreatePrivateIfAbsent {
+                let stat = fs::fstat(&next)
+                    .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, created))?;
+                if stat.st_mode & 0o077 != 0 || stat.st_uid != rustix::process::geteuid().as_raw() {
+                    return Err(error(
+                        &ctx,
+                        PlatformErrorCode::PermissionDenied,
+                        PlatformPhase::Opened,
+                        created,
+                    ));
+                }
+                if created {
+                    fs::fsync(&next)
+                        .and_then(|_| fs::fsync(&fd))
+                        .map_err(|e| native_error(&ctx, e, PlatformPhase::NameChanged, true))?;
+                }
+            }
+            fd = next;
+        }
+        Ok(Self { fd, writable })
+    }
+
+    pub fn read(&self, request: ReadOpen<Identity>) -> Result<OpenFile, PlatformError> {
+        let ReadOpen {
+            relative,
+            expected_identity,
+            max_bytes,
+            ctx,
+        } = request;
+        live(&ctx, PlatformPhase::BeforeOpen)?;
+        if max_bytes == 0 || ctx.max_read_bytes == 0 {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let (parent, name) = parent_at(&self.fd, &relative, &ctx)?;
+        // NONBLOCK prevents a substituted FIFO/device from hanging before the
+        // regular-file check. Every path component has already been no-follow.
+        let fd = fs::openat(
+            &parent,
+            &name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
+        let native_file: File = fd.into();
+        let observed = observation(&native_file, &ctx)?;
+        let file = OpenFile {
+            file: native_file,
+            initial: observed.change,
+            ctx,
+            limit: max_bytes,
+            consumed: Cell::new(0),
+        };
+        if observed.byte_length > max_bytes {
+            return Err(error(
+                &file.ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        if expected_identity.is_some_and(|expected| expected.key != observed.identity.key) {
+            return Err(error(
+                &file.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(file)
+    }
+
+    /// The staging name is exclusive and retained after failures/drop for the
+    /// original operation's reconciliation. Dropping is never an abort proof.
+    pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        live(&ctx, PlatformPhase::BeforeOpen)?;
+        if !self.writable {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        if ctx.max_entries == 0 || ctx.max_write_bytes == 0 {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let digest = Sha256::digest(&ctx.operation_id.0);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let name: OsString = format!(
+            ".migra-stage-{hex}-{:x}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+        .into();
+        let fd = fs::openat(
+            &self.fd,
+            &name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|e| native_error(&ctx, e, PlatformPhase::BeforeOpen, false))?;
+        let parent = rustix::io::dup(&self.fd)
+            .map_err(|e| native_error(&ctx, e, PlatformPhase::Staged, true))?;
+        Ok(StagedFile {
+            parent,
+            name,
+            file: fd.into(),
+            ctx,
+            length: 0,
+            synced: None,
+        })
+    }
+}
+
+fn observation(file: &File, ctx: &PlatformContext) -> Result<Observation, PlatformError> {
+    live(ctx, PlatformPhase::Opened)?;
+    let meta = file
+        .metadata()
+        .map_err(|e| io_error(ctx, e, PlatformPhase::Opened, false))?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::Unsupported,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    let birthtime_ns = meta
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_nanos()).ok());
+    Ok(Observation {
+        identity: Identity {
+            key: NativeObjectKey::Posix {
+                device: meta.dev(),
+                inode: meta.ino(),
+                birthtime_ns,
+            },
+        },
+        change: Change {
+            length: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            links: meta.nlink(),
+        },
+        byte_length: meta.len(),
+    })
+}
+
+impl OpenFile {
+    pub fn observe(&self) -> Result<Observation, PlatformError> {
+        observation(&self.file, &self.ctx)
+    }
+
+    pub fn read_chunk(&self, range: NativeReadRange) -> Result<NativeChunk, PlatformError> {
+        live(&self.ctx, PlatformPhase::Opened)?;
+        let remaining = self.ctx.max_read_bytes.saturating_sub(self.consumed.get());
+        if range.max_bytes == 0 || remaining == 0 || range.offset > self.limit {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let before = self.observe()?;
+        if before.change != self.initial {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        if before.byte_length > self.limit {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let count = range
+            .max_bytes
+            .min(remaining)
+            .min(self.limit.saturating_sub(range.offset))
+            .min(1024 * 1024);
+        let mut bytes = vec![0; count as usize];
+        let read = self
+            .file
+            .read_at(&mut bytes, range.offset)
+            .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Opened, false))?;
+        bytes.truncate(read);
+        self.consumed.set(self.consumed.get() + read as u64);
+        if before.change != self.observe()?.change {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(NativeChunk {
+            offset: range.offset,
+            end: range.offset.saturating_add(read as u64) >= before.byte_length,
+            bytes,
+        })
+    }
+
+    pub fn digest(&self) -> Result<Sha256Bytes, PlatformError> {
+        let before = self.observe()?;
+        let mut hash = Sha256::new();
+        let mut offset = 0;
+        loop {
+            let chunk = self.read_chunk(NativeReadRange {
+                offset,
+                max_bytes: 65536,
+            })?;
+            offset += chunk.bytes.len() as u64;
+            hash.update(&chunk.bytes);
+            if chunk.end {
+                break;
+            }
+            if chunk.bytes.is_empty() {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::Corrupt,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+        }
+        if before.change != self.observe()?.change {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(hash.finalize().into())
+    }
+
+    pub fn capture_evidence(
+        &self,
+        generation: Vec<u8>,
+        marker: &Self,
+        marker_relative: RelativePath,
+        expected_sha256: Sha256Bytes,
+    ) -> Result<NativeFileEvidence, PlatformError> {
+        paths::validate_relative(&marker_relative, paths::Encoding::Unix).map_err(|_| {
+            error(
+                &self.ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::Opened,
+                false,
+            )
+        })?;
+        let before = self.observe()?;
+        if generation.is_empty()
+            || !matches!(
+                &before.identity.key,
+                NativeObjectKey::Posix {
+                    birthtime_ns: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let marker_before = marker.observe()?;
+        let marker_sha256 = marker.digest()?;
+        let content_sha256 = self.digest()?;
+        if content_sha256 != expected_sha256 || marker_before.byte_length == 0 {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::Corrupt,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        if before.change != self.observe()?.change
+            || marker_before.change != marker.observe()?.change
+        {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(NativeFileEvidence {
+            profile_id: b"unix-openat-unverified".to_vec(),
+            object_key: before.identity.key,
+            managed_generation: generation,
+            marker_relative,
+            marker_sha256,
+            content_sha256,
+            byte_length: before.byte_length,
+        })
+    }
+}
+
+impl StagedFile {
+    pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<u64, PlatformError> {
+        live(&self.ctx, PlatformPhase::Staged)?;
+        if offset != self.length {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        let next = offset
+            .checked_add(bytes.len() as u64)
+            .filter(|length| *length <= self.ctx.max_write_bytes)
+            .ok_or_else(|| {
+                error(
+                    &self.ctx,
+                    PlatformErrorCode::BudgetExceeded,
+                    PlatformPhase::Staged,
+                    false,
+                )
+            })?;
+        self.synced = None;
+        let mut written = 0;
+        while written < bytes.len() {
+            live(&self.ctx, PlatformPhase::Staged).map_err(|mut e| {
+                e.may_have_mutated = written > 0;
+                e
+            })?;
+            let n = self
+                .file
+                .write_at(&bytes[written..], offset + written as u64)
+                .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, true))?;
+            if n == 0 {
+                return Err(error(
+                    &self.ctx,
+                    PlatformErrorCode::Io,
+                    PlatformPhase::Staged,
+                    true,
+                ));
+            }
+            written += n;
+            // Retain the actual append position even after a later short-write error.
+            self.length = offset + written as u64;
+        }
+        self.length = next;
+        Ok(written as u64)
+    }
+
+    pub fn sync(&mut self) -> Result<(), PlatformError> {
+        live(&self.ctx, PlatformPhase::Staged)?;
+        self.file
+            .sync_all()
+            .and_then(|_| fs::fsync(&self.parent).map_err(Into::into))
+            .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, true))?;
+        self.synced = Some(observation(&self.file, &self.ctx)?.change);
+        Ok(())
+    }
+
+    /// A successful rename establishes the name only. Directory durability is
+    /// reported independently; it is never inferred from rename success.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
+    pub fn publish(
+        self,
+        root: &Directory,
+        relative: RelativePath,
+    ) -> FsMutation<PublishedEntry<Identity>> {
+        let rejected = |error| FsMutation::Rejected { error };
+        if !root.writable {
+            return rejected(error(
+                &self.ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let current = match observation(&self.file, &self.ctx) {
+            Ok(v) => v,
+            Err(e) => return rejected(e),
+        };
+        if self.synced.as_ref() != Some(&current.change) {
+            return rejected(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        let (parent, name) = match parent_at(&root.fd, &relative, &self.ctx) {
+            Ok(v) => v,
+            Err(e) => return rejected(e),
+        };
+        let identity = current.identity;
+        // Stage must remain the exact opened inode, even if a cooperating caller
+        // has moved names. No mutable source path is silently trusted.
+        let source = match fs::statat(&self.parent, &self.name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(v) => v,
+            Err(e) => return rejected(native_error(&self.ctx, e, PlatformPhase::Staged, false)),
+        };
+        let same = match &identity.key {
+            NativeObjectKey::Posix { device, inode, .. } => {
+                source.st_dev == *device && source.st_ino == *inode
+            }
+            _ => false,
+        };
+        if !same {
+            return rejected(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        if let Err(e) = fs::renameat_with(
+            &self.parent,
+            &self.name,
+            &parent,
+            &name,
+            fs::RenameFlags::NOREPLACE,
+        ) {
+            // EINTR/EIO are conservatively ambiguous; do not retry under a new operation.
+            if e == rustix::io::Errno::INTR || e == rustix::io::Errno::IO {
+                return FsMutation::Unknown {
+                    operation_id: NativeOperationId(self.ctx.operation_id.0),
+                    phase: PlatformPhase::NameChanged,
+                };
+            }
+            return rejected(native_error(&self.ctx, e, PlatformPhase::Staged, false));
+        }
+        let published = fs::statat(&parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW);
+        if !published.is_ok_and(|stat| {
+            stat.st_dev == source.st_dev
+                && stat.st_ino == source.st_ino
+                && stat.st_mode == source.st_mode
+        }) {
+            return FsMutation::Unknown {
+                operation_id: NativeOperationId(self.ctx.operation_id.0),
+                phase: PlatformPhase::NameChanged,
+            };
+        }
+        // These primitives cannot certify a filesystem's power-loss profile.
+        // The conformance-tested profile is supplied only by the provider probe.
+        let _sync_result = fs::fsync(&parent).and_then(|_| fs::fsync(&self.parent));
+        FsMutation::Applied {
+            value: PublishedEntry {
+                relative,
+                identity,
+                kind: StageKind::RegularFile,
+            },
+            durability: NativeDurability::Unknown {
+                profile_id: b"unix-openat-unverified".to_vec(),
+                phase: PlatformPhase::NameChanged,
+            },
+        }
+    }
+}
