@@ -395,6 +395,10 @@
         },
         {
           "$ref": "#/$defs/ContextRecord"
+        },
+        {
+          "$ref": "#/$defs/PublicValue",
+          "description": "Explicitly selected JSON data, with no inferred reference positions.\nThe bound operation/type schema performs semantic validation separately."
         }
       ],
       "description": "A schema-selected artifact body. Contract ID and revision are checked before\ndecoding; the untagged carrier adds no new discriminator to stored bytes."

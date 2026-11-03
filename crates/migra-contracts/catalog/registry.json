@@ -2936,6 +2936,16 @@
       "source": "cli"
     },
     {
+      "definition": "PublicValue",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:4acd61bc6adc42467497e01c0f07b1bc9f811731cd8b2b1542e071b19b8be126",
+        "id": "migra.data",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "NamedArtifactRefRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

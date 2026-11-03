@@ -100,6 +100,7 @@ macro_rules! artifacts {
     };
 }
 artifacts! {
+    Data,"migra.data",crate::domain::PublicValue;
     NamedArtifactRef,"migra.artifact_ref",crate::storage::NamedArtifactRefRecord;
     EnvironmentName,"migra.environment_name",crate::storage::EnvironmentNameIndexRecord;
     TargetName,"migra.target_name",crate::storage::TargetNameIndexRecord;
@@ -452,6 +453,53 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicitly_selected_data_is_canonical_bounded_and_not_an_inferred_manifest() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        // These are ordinary user fields, not typed retention references.
+        let value = serde_json::json!({"kind":"migra.plan","format_revision":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byte_length":"1","literal":"${never_eval}"});
+        let canonical = canonical_json("migra/data/1/jcs-rfc8785-v1", &value).unwrap();
+        let reference = ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: canonical.digest,
+            byte_length: UInt64Decimal(canonical.bytes.len().to_string()),
+        };
+        let decoded = codec
+            .verify_artifact(&reference, &canonical.bytes, limits())
+            .unwrap();
+        assert!(matches!(decoded.value, ArtifactDocument::Data(_)));
+        let closure = crate::storage::StoredClosure {
+            root: reference.clone(),
+            artifacts: vec![],
+            blobs: vec![],
+            runtimes: vec![],
+            protected_dependencies: vec![],
+            digest: sha256(b"closure"),
+        };
+        codec
+            .verify_artifact_closure(&reference, &canonical.bytes, &closure, limits())
+            .unwrap();
+        for rejected in [serde_json::json!(null), serde_json::json!(1.5)] {
+            let canonical = canonical_json("migra/data/1/jcs-rfc8785-v1", &rejected).unwrap();
+            let reference = ArtifactRef {
+                kind: "migra.data".into(),
+                format_revision: 1,
+                digest: canonical.digest,
+                byte_length: UInt64Decimal(canonical.bytes.len().to_string()),
+            };
+            assert!(
+                codec
+                    .verify_artifact(&reference, &canonical.bytes, limits())
+                    .is_err()
+            );
+        }
+    }
     #[test]
     fn project_indexes_are_registered_artifacts_with_closed_arbitrary_names() {
         let registry = BuiltinRegistry::load(|failure| CodecError {

@@ -63,6 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let documents: Value =
         serde_json::from_slice(&fs::read(root.join("schemas/documents-v1.schema.json"))?)?;
     for (kind, definition, source, document) in [
+        ("migra.data", "PublicValue", "artifact", &artifacts),
         (
             "migra.artifact_ref",
             "NamedArtifactRefRecord",
