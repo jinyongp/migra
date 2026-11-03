@@ -1,0 +1,20 @@
+[package]
+name = "migra-test-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Dev-only provider conformance interfaces and independent contract fixtures"
+
+[dependencies]
+migra-core = { path = "../migra-core" }
+migra-contracts = { path = "../migra-contracts" }
+migra-app = { path = "../migra-app" }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+taplo.workspace = true
+
+[lints]
+workspace = true

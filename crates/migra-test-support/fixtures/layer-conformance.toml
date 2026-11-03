@@ -1,0 +1,213 @@
+# Synthetic oracle inputs. These rows are not observations of any provider.
+suite = "layer-boundaries"
+revision = 1
+
+[[cases]]
+id = "LI-01"
+scenario = "Scope and graph identity confusion is rejected before any I/O"
+gate_refs = ["DC", "AR-02"]
+provider_status = "not_run"
+observed = { disposition = "rejected", effect = "not_started", condition = "not_checked", exit_code = 2, durable_admission = false, output_available = false }
+trace = []
+probes = [{ selector = { kind = "dispatch" }, complete = true }, { selector = { kind = "factory_init" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "dispatch" } }, { kind = "no_call", selector = { kind = "factory_init" } }, { kind = "outcome_matches", expected = { disposition = "rejected", effect = "not_started", condition = "not_checked", exit_code = 2, durable_admission = false, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-02"
+scenario = "Duplicate semantic input is rejected without dispatch or guessed state"
+gate_refs = ["CT-06", "CT-17", "AR-10"]
+provider_status = "not_run"
+observed = { disposition = "rejected", effect = "not_started", condition = "not_checked", exit_code = 2, durable_admission = false, output_available = false }
+trace = []
+probes = [{ selector = { kind = "dispatch" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "dispatch" } }, { kind = "outcome_matches", expected = { disposition = "rejected", effect = "not_started", condition = "not_checked", exit_code = 2, durable_admission = false, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-03"
+scenario = "Source changes after snapshot and lost build ACK recover the original candidate"
+gate_refs = ["CT-23", "DC", "AR-04"]
+provider_status = "not_run"
+observed = { disposition = "original_result", effect = "complete", condition = "not_checked", exit_code = 0, durable_admission = true, output_available = true }
+trace = [{ sequence = 1, kind = "compile", subject = "authoring.build", identity = { request = "req-build", effect = "eff-build", attempt = "attempt-1", session = "session-1" }, evidence = ["snapshot-original"] }, { sequence = 2, kind = "observation", subject = "authoring.lookup", identity = { request = "req-build", effect = "eff-build", attempt = "attempt-1", session = "session-1" }, evidence = ["candidate-original"] }]
+probes = [{ selector = { kind = "compile" }, complete = true }]
+expectations = [{ kind = "exactly_calls", selector = { kind = "compile" }, count = 1 }, { kind = "fixed_artifact", field = "snapshot", expected = "snapshot-original" }, { kind = "fixed_artifact", field = "candidate", expected = "candidate-original" }, { kind = "evidence_preserved", reference = "snapshot-original" }]
+artifacts = [{ field = "snapshot", reference = "snapshot-original" }, { field = "candidate", reference = "candidate-original" }]
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-04"
+scenario = "Apply reads the fixed plan and rechecks authority without authoring or writer calls"
+gate_refs = ["CT-08", "AR-05"]
+provider_status = "not_run"
+observed = { disposition = "confirmed", effect = "complete", condition = "satisfied", exit_code = 0, durable_admission = true, output_available = true }
+trace = [{ sequence = 1, kind = "observation", subject = "authorization.check_current", evidence = ["current-authority"] }, { sequence = 2, kind = "dispatch", subject = "target.dispatch", evidence = ["fixed-plan"] }]
+probes = [{ selector = { kind = "compile" }, complete = true }, { selector = { kind = "writer" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "compile" } }, { kind = "no_call", selector = { kind = "writer" } }, { kind = "ordered", first = { kind = "observation", subject = "authorization.check_current" }, second = { kind = "dispatch" } }, { kind = "fixed_artifact", field = "plan", expected = "fixed-plan" }]
+artifacts = [{ field = "plan", reference = "fixed-plan" }]
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-05"
+scenario = "Admission commit ACK loss uses original request and creates no second activation"
+gate_refs = ["AI-04", "EXP"]
+provider_status = "not_run"
+observed = { disposition = "original_result", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false }
+trace = [{ sequence = 1, kind = "admission", subject = "authority.admit", identity = { request = "req-admit", effect = "eff-1", attempt = "attempt-1", session = "session-1" }, evidence = ["admission-committed"] }, { sequence = 2, kind = "observation", subject = "authority.lookup_request", identity = { request = "req-admit", effect = "eff-1", attempt = "attempt-1", session = "session-1" }, evidence = ["admission-committed"] }]
+probes = [{ selector = { kind = "admission" }, complete = true }]
+expectations = [{ kind = "exactly_calls", selector = { kind = "admission" }, count = 1 }, { kind = "same_identity", selector = { kind = "observation" }, expected = { request = "req-admit", effect = "eff-1", attempt = "attempt-1", session = "session-1" } }, { kind = "outcome_matches", expected = { disposition = "original_result", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-06"
+scenario = "Atomic commit ACK loss preserves unknown until original receipt is observed"
+gate_refs = ["AI-06", "AI-07", "AR-06"]
+provider_status = "not_run"
+observed = { disposition = "unknown", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false }
+trace = [{ sequence = 1, kind = "dispatch", subject = "atomic.dispatch", identity = { request = "req-atomic", effect = "eff-atomic", attempt = "attempt-1", session = "session-atomic" }, evidence = ["commit-ack-lost"] }, { sequence = 2, kind = "close", subject = "atomic.close", identity = { request = "req-atomic", effect = "eff-atomic", attempt = "attempt-1", session = "session-atomic" }, evidence = ["commit-ack-lost"] }]
+probes = [{ selector = { kind = "receipt" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "receipt" } }, { kind = "same_identity", selector = { kind = "dispatch" }, expected = { request = "req-atomic", effect = "eff-atomic", attempt = "attempt-1", session = "session-atomic" } }, { kind = "evidence_preserved", reference = "commit-ack-lost" }, { kind = "outcome_matches", expected = { disposition = "unknown", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-07"
+scenario = "Late cancellation for A cannot dispatch B on the unsettled session"
+gate_refs = ["AI-07", "CT-13"]
+provider_status = "not_run"
+observed = { disposition = "blocked", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false }
+trace = [{ sequence = 1, kind = "dispatch", subject = "attempt.A", identity = { request = "req-A", effect = "eff-A", attempt = "attempt-A", session = "session-A" }, evidence = [] }, { sequence = 2, kind = "cancellation", subject = "control.cancel", identity = { request = "req-A", effect = "eff-A", attempt = "attempt-A", session = "session-A" }, evidence = [] }]
+probes = [{ selector = { kind = "dispatch", subject = "attempt.B" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "dispatch", subject = "attempt.B" } }, { kind = "same_identity", selector = { kind = "cancellation" }, expected = { request = "req-A", effect = "eff-A", attempt = "attempt-A", session = "session-A" } }, { kind = "ordered", first = { kind = "dispatch" }, second = { kind = "cancellation" } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-08"
+scenario = "Confirmed producer effect plus missing output blocks dependent dispatch without producer rerun"
+gate_refs = ["AI-08", "DC", "AR-11"]
+provider_status = "not_run"
+observed = { disposition = "unavailable", effect = "complete", condition = "unknown", exit_code = 8, durable_admission = true, output_available = false }
+trace = [{ sequence = 1, kind = "dispatch", subject = "producer", evidence = [] }, { sequence = 2, kind = "receipt", subject = "producer", evidence = ["effect-confirmed"] }]
+probes = [{ selector = { kind = "dispatch", subject = "producer" }, complete = true }, { selector = { kind = "dispatch", subject = "dependent" }, complete = true }]
+expectations = [{ kind = "exactly_calls", selector = { kind = "dispatch", subject = "producer" }, count = 1 }, { kind = "no_call", selector = { kind = "dispatch", subject = "dependent" } }, { kind = "evidence_preserved", reference = "effect-confirmed" }, { kind = "outcome_matches", expected = { disposition = "unavailable", effect = "complete", condition = "unknown", exit_code = 8, durable_admission = true, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-09"
+scenario = "Missing or unsupported read-only catalog fails instead of create, migration or immutable bypass"
+gate_refs = ["AR-07", "AR-08", "AR-09", "VP"]
+provider_status = "not_run"
+observed = { disposition = "unavailable", effect = "not_started", condition = "not_checked", exit_code = 8, durable_admission = false, output_available = false }
+trace = []
+probes = [{ selector = { kind = "catalog_commit" }, complete = true }, { selector = { kind = "factory_init", subject = "catalog.create" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "catalog_commit" } }, { kind = "no_call", selector = { kind = "factory_init", subject = "catalog.create" } }, { kind = "outcome_matches", expected = { disposition = "unavailable", effect = "not_started", condition = "not_checked", exit_code = 8, durable_admission = false, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-10"
+scenario = "Crash after pending runtime pin preserves its catalog generation during GC"
+gate_refs = ["AR-08", "VP-08"]
+provider_status = "not_run"
+observed = { disposition = "preserved", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false }
+trace = [{ sequence = 1, kind = "runtime_pin", subject = "runtime.pending_pin", evidence = ["pin-pending-generation-7"] }, { sequence = 2, kind = "catalog_commit", subject = "runtime.catalog", evidence = ["pin-pending-generation-7"] }]
+probes = [{ selector = { kind = "publication", subject = "runtime.gc_remove" }, complete = true }]
+expectations = [{ kind = "evidence_preserved", reference = "pin-pending-generation-7" }, { kind = "no_call", selector = { kind = "publication", subject = "runtime.gc_remove" } }, { kind = "fixed_artifact", field = "runtime_generation", expected = "generation-7" }]
+artifacts = [{ field = "runtime_generation", reference = "generation-7" }]
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-11"
+scenario = "Selection changed before launch rejects exact selection conflict without fallback"
+gate_refs = ["IN", "AR-09"]
+provider_status = "not_run"
+observed = { disposition = "conflict", effect = "not_started", condition = "unsatisfied", exit_code = 4, durable_admission = false, output_available = false }
+trace = [{ sequence = 1, kind = "selection", subject = "selector.read", evidence = ["selection-original"] }]
+probes = [{ selector = { kind = "launch" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "launch" } }, { kind = "revision_conflict_preserves_original", original = "selection-r1" }, { kind = "fixed_artifact", field = "selected_bytes", expected = "binary-exact-original" }]
+artifacts = [{ field = "selected_bytes", reference = "binary-exact-original" }]
+canaries = []
+output = []
+original_revision = "selection-r1"
+current_revision = "selection-r1"
+
+[[cases]]
+id = "LI-12"
+scenario = "Text and JSON rendering preserve canonical digest while raw byte change uses a distinct digest"
+gate_refs = ["DC-02", "DC-03", "AR-10"]
+provider_status = "not_run"
+observed = { disposition = "preserved", effect = "none", condition = "not_checked", exit_code = 0, durable_admission = false, output_available = true }
+trace = [{ sequence = 1, kind = "render", subject = "text", evidence = ["canonical-original"] }, { sequence = 2, kind = "render", subject = "json", evidence = ["canonical-original"] }]
+probes = [{ selector = { kind = "compile" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "compile" } }, { kind = "fixed_artifact", field = "text_digest", expected = "canonical-original" }, { kind = "fixed_artifact", field = "json_digest", expected = "canonical-original" }, { kind = "fixed_artifact", field = "raw_changed_digest", expected = "raw-changed" }]
+artifacts = [{ field = "text_digest", reference = "canonical-original" }, { field = "json_digest", reference = "canonical-original" }, { field = "raw_changed_digest", reference = "raw-changed" }]
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-13"
+scenario = "Transport ACK plus worker EOF does not fabricate durable acceptance or completion"
+gate_refs = ["CT-27", "AR-11"]
+provider_status = "not_run"
+observed = { disposition = "unknown", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = false, output_available = false }
+trace = [{ sequence = 1, kind = "observation", subject = "transport.ack", evidence = ["transport-only"] }]
+probes = [{ selector = { kind = "admission" }, complete = true }, { selector = { kind = "receipt" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "admission" } }, { kind = "no_call", selector = { kind = "receipt" } }, { kind = "outcome_matches", expected = { disposition = "unknown", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = false, output_available = false } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-14"
+scenario = "Plan set direct apply is rejected and child blocked or unknown evidence is retained"
+gate_refs = ["CT-21", "MS"]
+provider_status = "not_run"
+observed = { disposition = "rejected", effect = "not_started", condition = "not_checked", exit_code = 2, durable_admission = false, output_available = true }
+trace = [{ sequence = 1, kind = "observation", subject = "plan_set.children", evidence = ["child-A-blocked-exit4", "child-B-unknown-exit6"] }]
+probes = [{ selector = { kind = "dispatch" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "dispatch" } }, { kind = "evidence_preserved", reference = "child-A-blocked-exit4" }, { kind = "evidence_preserved", reference = "child-B-unknown-exit6" }, { kind = "outcome_matches", expected = { disposition = "rejected", effect = "not_started", condition = "not_checked", exit_code = 2, durable_admission = false, output_available = true } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-15"
+scenario = "Installer entry initializes no app, store, PostgreSQL or authoring factory"
+gate_refs = ["IN", "AR-01", "AR-09"]
+provider_status = "not_run"
+observed = { disposition = "confirmed", effect = "none", condition = "not_checked", exit_code = 0, durable_admission = false, output_available = true }
+trace = []
+probes = [{ selector = { kind = "factory_init", subject = "app" }, complete = true }, { selector = { kind = "factory_init", subject = "store" }, complete = true }, { selector = { kind = "factory_init", subject = "postgresql" }, complete = true }, { selector = { kind = "factory_init", subject = "authoring" }, complete = true }]
+expectations = [{ kind = "no_call", selector = { kind = "factory_init", subject = "app" } }, { kind = "no_call", selector = { kind = "factory_init", subject = "store" } }, { kind = "no_call", selector = { kind = "factory_init", subject = "postgresql" } }, { kind = "no_call", selector = { kind = "factory_init", subject = "authoring" } }]
+artifacts = []
+canaries = []
+output = []
+
+[[cases]]
+id = "LI-16"
+scenario = "All public channels redact a synthetic canary and preserve unknown effect"
+gate_refs = ["ST", "CT-16", "AR-10"]
+provider_status = "not_run"
+observed = { disposition = "unknown", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false }
+trace = [{ sequence = 1, kind = "observation", subject = "target.unknown", evidence = ["unknown-preserved"] }]
+probes = []
+expectations = [{ kind = "no_secret", canary_id = "synthetic-secret", required_channels = ["dto", "event", "error", "stdout", "stderr", "report", "log"] }, { kind = "outcome_matches", expected = { disposition = "unknown", effect = "unknown", condition = "unknown", exit_code = 6, durable_admission = true, output_available = false } }, { kind = "evidence_preserved", reference = "unknown-preserved" }]
+artifacts = []
+canaries = [{ id = "synthetic-secret", synthetic_bytes = "CANARY_MIGRA_NOT_A_REAL_CREDENTIAL_7ad8" }]
+output = [{ channel = "dto", text = "redacted" }, { channel = "event", text = "unknown" }, { channel = "error", text = "redacted" }, { channel = "stdout", text = "unknown" }, { channel = "stderr", text = "redacted" }, { channel = "report", text = "unknown" }, { channel = "log", text = "redacted" }]

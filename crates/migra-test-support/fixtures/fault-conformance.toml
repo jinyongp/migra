@@ -1,0 +1,13 @@
+# Model checks only. No fault injector or provider is implemented.
+cases = [
+  { id = "nth-occurrence", at = "before_dispatch", occurrence = 3, fault = "block_until_released", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "armed" },
+  { id = "zero-occurrence", at = "before_dispatch", occurrence = 0, fault = "disconnect", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "invalid_occurrence" },
+  { id = "passed-boundary", at = "after_admission_commit", occurrence = 1, fault = "lose_response", already_passed = true, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "boundary_passed" },
+  { id = "reused-fault-meaning", at = "before_dispatch", occurrence = 1, fault = "corrupt_read", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = true, expected = "conflict" },
+  { id = "atomic-no-fake-gap", at = "after_effect_before_receipt", occurrence = 1, fault = "process_exit", already_passed = false, atomic_effect_receipt = true, same_id_different_meaning = false, expected = "unsupported" },
+  { id = "atomic-post-commit-ack-loss", at = "after_effect_receipt_commit", occurrence = 1, fault = "lose_response", already_passed = false, atomic_effect_receipt = true, same_id_different_meaning = false, expected = "armed" },
+  { id = "nonatomic-observable-gap", at = "after_effect_before_receipt", occurrence = 1, fault = "disconnect", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "armed" },
+  { id = "publication-loss", at = "before_output_publication", occurrence = 1, fault = "withhold_output", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "armed" },
+  { id = "catalog-cas-conflict", at = "after_catalog_commit", occurrence = 1, fault = "competing_revision", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "armed" },
+  { id = "late-cancel", at = "after_cancel_send", occurrence = 1, fault = "block_until_released", already_passed = false, atomic_effect_receipt = false, same_id_different_meaning = false, expected = "armed" }
+]
