@@ -28,6 +28,114 @@ pub enum StaticDispatch {
         invocation_id: OpaqueId,
     },
 }
+
+/// A selected command's failed admission is still its own invocation, never a
+/// successful substitute query or a receipt for a prior application attempt.
+pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    spec: &commands::CommandSpec,
+    invocation_id: OpaqueId,
+    failure: &ParseFailure,
+    boundary: crate::diagnostics::AdmissionBoundary,
+    options: &cli::InvocationOptions,
+    context: &TextPresentationContext,
+) -> Result<StaticResult, ParseFailure> {
+    if registry.lookup(&spec.key, 1)? != spec || !spec.output_modes.contains(&options.output) {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
+    let assessment = crate::admission::assess(
+        &classifier::AssessmentEngine::builtin()?,
+        &failure.cause,
+        boundary,
+    )?;
+    let publisher = crate::diagnostics::InvocationDiagnostics::new(
+        std::sync::Arc::new(
+            diagnostics::DiagnosticCatalog::builtin()
+                .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?,
+        ),
+        invocation_id.clone(),
+        Some(spec),
+    )
+    .map_err(|_| classifier::AssessmentError::InvalidFacts("Invalid admission identity."))?;
+    let diagnostics = publisher
+        .failure(failure, boundary)
+        .map_err(|_| classifier::AssessmentError::InvalidFacts("Invalid admission diagnostic."))?;
+    let directive = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?
+        .assess(&OutputFacts {
+            selection: match options.output {
+                OutputMode::Text => FormatSelection::Text,
+                OutputMode::Json => FormatSelection::Json,
+                OutputMode::Jsonl => FormatSelection::Jsonl,
+            },
+            command: if spec.key.path == ["run", "events"] {
+                OutputCommandSupport::RunEvents
+            } else {
+                OutputCommandSupport::Ordinary
+            },
+            input: if assessment.assessment.code == 2 {
+                OutputInputState::Rejected
+            } else {
+                OutputInputState::Unavailable
+            },
+            termination: OutputTermination::Normal,
+            stdout: StdoutState::Available,
+            stderr_available: true,
+            quiet: options.quiet,
+            stdout_is_terminal: context.stdout_is_terminal,
+            assessed_exit: assessment.assessment.code,
+            effect_status: assessment.effect_status,
+            last_complete_event_cursor: None,
+            incomplete_event_cursor: None,
+        })?;
+    let result = ResultEnvelope {
+        api_version: 1,
+        command: spec.key.path.clone(),
+        invocation_id,
+        // A rejected document has not admitted a transport request identity.
+        request_id: Nullable::Null,
+        outcome: assessment.outcome,
+        effect_status: assessment.effect_status,
+        condition_status: assessment.condition_status,
+        data: Nullable::Null,
+        diagnostics,
+        next_actions: vec![],
+    };
+    let messages: Vec<_> = result
+        .diagnostics
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    let transcript = crate::text::summary(
+        &crate::text::Summary {
+            status: text::TextStatus::Failed,
+            headline: "Request could not be accepted.",
+            context: None,
+            consequences: &[],
+            diagnostics: &messages,
+            action: None,
+        },
+        options,
+        context,
+    );
+    let output = if options.output == OutputMode::Jsonl {
+        // The failed invocation owns no run event/cursor and cannot manufacture
+        // a synthetic event or put an ordinary final envelope in a JSONL stream.
+        output::PreparedOutput {
+            stdout: vec![],
+            stderr: transcript.stderr.into_bytes(),
+            result_receipt: None,
+        }
+    } else {
+        output::result(codec, spec, &result, options, Some(transcript), None)?
+    };
+    Ok(StaticResult {
+        result,
+        output,
+        exit: assessment.assessment,
+        directive,
+    })
+}
 fn invalid(code: CodecErrorCode) -> ParseFailure {
     CodecFailure::from(code).into()
 }

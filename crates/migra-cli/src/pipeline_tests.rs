@@ -52,6 +52,77 @@ fn parsed(
 fn no_version() -> Result<VersionData, CodecError> {
     panic!("an unrelated command initialized version/runtime services")
 }
+
+#[test]
+fn rejected_selected_requests_preserve_typed_exits_and_never_invent_requests_or_run_events() {
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    for (words, native, expected) in [
+        (
+            vec!["schema", "--document=project", "--output=json"],
+            migra_platform::PlatformErrorCode::PermissionDenied,
+            3,
+        ),
+        (
+            vec!["run", "events", "--run=original-run", "--output=jsonl"],
+            migra_platform::PlatformErrorCode::Missing,
+            8,
+        ),
+    ] {
+        let selected = parse::select(
+            &registry,
+            &words.iter().map(OsString::from).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let options = cli::InvocationOptions {
+            output: if expected == 8 {
+                OutputMode::Jsonl
+            } else {
+                OutputMode::Json
+            },
+            color: cli::ColorMode::Never,
+            no_input: true,
+            interactive: false,
+            quiet: true,
+            wait_timeout: None,
+            project: None,
+            config: None,
+        };
+        let failure = ParseFailure {
+            cause: parse::AdmissionCause::Input(crate::inputs::InputIssue::Native(
+                migra_platform::input::InputFailure {
+                    code: native,
+                    os_code: None,
+                },
+            )),
+            diagnostics: vec![],
+        };
+        let rejected = reject_selected(
+            &registry,
+            &codec,
+            selected.spec,
+            OpaqueId("invocation-original".into()),
+            &failure,
+            crate::diagnostics::AdmissionBoundary::RequestDocument,
+            &options,
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(rejected.exit.code, expected);
+        assert_eq!(rejected.result.effect_status, EffectStatus::None);
+        assert!(matches!(rejected.result.request_id, Nullable::Null));
+        assert!(matches!(rejected.result.data, Nullable::Null));
+        if options.output == OutputMode::Jsonl {
+            assert!(rejected.output.stdout.is_empty());
+            assert!(!rejected.output.stderr.is_empty());
+        } else {
+            let value: serde_json::Value = serde_json::from_slice(&rejected.output.stdout).unwrap();
+            assert_eq!(value["invocation_id"], "invocation-original");
+            assert!(value["request_id"].is_null());
+            assert!(rejected.output.stderr.is_empty());
+        }
+    }
+}
 fn with_request_identity(
     mut invocation: ParsedInvocation,
     registry: &impl CommandRegistry,
