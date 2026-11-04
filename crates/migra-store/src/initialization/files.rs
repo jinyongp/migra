@@ -434,10 +434,9 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
                 });
                 break;
             }
-            let output_operation = bridge::child(
-                &mapping.operation_id,
-                &format!("initial-source:{}", path.digest.0),
-            );
+            let output_operation =
+                super::sources::source_operation(&mapping.operation_id, &file.path)
+                    .expect("admitted source path");
             if let Err(original) = authorize(context, authorization, self.journal.scope()).await {
                 report.stop = Some(InitialFilesStop::Authorization {
                     operation_id: output_operation,

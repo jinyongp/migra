@@ -20,6 +20,7 @@ pub mod files;
 #[cfg(target_os = "linux")]
 pub mod project_catalog;
 pub mod reservation;
+pub mod sources;
 
 pub enum InitializationReservationObservation {
     NotRecorded,

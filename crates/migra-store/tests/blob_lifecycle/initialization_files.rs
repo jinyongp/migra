@@ -277,6 +277,16 @@ fn initial_sources_replay_original_publication_without_overwriting_later_edits()
     assert_eq!(recipe.reservation, original);
     assert_eq!(recipe.reservation_revision.0, mapping.revision.as_str());
     assert_eq!(recipe.files.len(), 3);
+    let migra_store::initialization::sources::InitialSourcesObservation::Observed(sources) =
+        journal.observe_sources(&call()).unwrap()
+    else {
+        panic!("restore original source receipts")
+    };
+    let original_files = sources
+        .completed_files()
+        .expect("all original files committed");
+    assert_eq!(original_files.len(), 3);
+    assert_eq!(sources.recipe(), &recipe);
     assert_eq!(
         recipe.bound_meaning_digest,
         wire::semantic_json::digest(&bound, wire::initialization_journal::FILES_DOMAIN).unwrap()
@@ -288,6 +298,12 @@ fn initial_sources_replay_original_publication_without_overwriting_later_edits()
         );
     }
     std::fs::write(fixture.path.join("first.toml"), b"# user edit\n").unwrap();
+    let migra_store::initialization::sources::InitialSourcesObservation::Observed(after_edit) =
+        journal.observe_sources(&call()).unwrap()
+    else {
+        panic!("restore after source edit")
+    };
+    assert_eq!(after_edit.completed_files(), Some(original_files));
     assert!(
         matches!(journal.observe_files(&call()).unwrap(),migra_store::initialization::InitializationFileRecipeObservation::Bound{original,..} if original==recipe)
     );
