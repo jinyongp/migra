@@ -18,6 +18,7 @@ pub mod diagnostics;
 pub mod document_codec;
 pub mod documents;
 pub mod domain;
+pub mod environment_records;
 pub mod error_mapping;
 pub mod execution;
 pub mod execution_record_codec;
