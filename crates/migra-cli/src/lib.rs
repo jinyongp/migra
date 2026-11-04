@@ -26,6 +26,8 @@ mod local_errors;
 pub mod local_initialization;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod local_project;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod local_project_session;
 pub mod output;
 pub mod parse;
 pub mod pipeline;

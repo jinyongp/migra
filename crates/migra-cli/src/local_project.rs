@@ -346,6 +346,36 @@ where
     pub fn policy_source(&self) -> &LocalAuthorizationSource<S> {
         &self.source
     }
+    /// Scoped native ancestry over the same runtime session; never global
+    /// absence proof or permission to submit another initialization.
+    pub async fn initialization_request<E, D>(
+        &self,
+        request_id: &migra_core::RequestId,
+        diagnostics: D,
+    ) -> Result<
+        migra_store::initialization::supersession::InitializationRequestObservation,
+        LocalProjectReadFailure,
+    >
+    where
+        E: StoreDiagnostics,
+        D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
+    {
+        let context = self
+            .bootstrap
+            .authorize()
+            .await
+            .map_err(LocalProjectReadFailure::Host)?;
+        let errors = diagnostics(&context.actor.policy, &context.call)
+            .map_err(LocalProjectReadFailure::Port)?;
+        let journal = self
+            .bootstrap
+            .history(errors)
+            .await
+            .map_err(LocalProjectReadFailure::Host)?;
+        journal
+            .find_request(request_id, &context.call)
+            .map_err(LocalProjectReadFailure::Port)
+    }
     pub async fn authorize(&self) -> Result<UseCaseContext, LocalProjectReadFailure> {
         use LocalProjectReadFailure as F;
         match self

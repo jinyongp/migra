@@ -1,5 +1,5 @@
-//! Read-only request observation over the registered source's native init
-//! ancestry. Other request families are not inferred from repository files.
+//! Read-only request observation over native initialization ancestry and
+//! original project management journals. Observation resumes no work.
 use crate::{
     ParsedInvocation,
     initialization_command::{Publications, StoreReporting, absolute, call, native},
@@ -149,7 +149,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if diagnostics.publication_failed() {publications.failed.store(true,Ordering::Release);}
         let original=match observed? {
             InitializationRequestObservation::Recorded {original,..}=>original,
-            InitializationRequestObservation::NotRecorded=>return Err(publications.error(c::ErrorCode::NotFound,"request.initialization-ancestry")),
+            InitializationRequestObservation::NotRecorded=>return Ok(None),
             InitializationRequestObservation::Unresolved {..}=>return Err(publications.error(c::ErrorCode::Unavailable,"request.initialization-history")),
         };
         let mut resources=vec![format!("project:{}",original.project_id.0),format!("source:{}",original.source_root.0),format!("operation:{}",original.operation_id.0)];
@@ -179,9 +179,17 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         };
         if diagnostics.publication_failed() {publications.failed.store(true,Ordering::Release);}
         let observed_at=migra_host::clock::observe().map_err(|_|publications.error(c::ErrorCode::Unavailable,"local.observation-clock"))?;
-        Ok::<_,PortError>(RequestData {request_id:original.request_id,semantic_digest:original.intent_digest,resource_refs:resources,
-            run_id:Nullable::Null,receipt_ref:receipt,disposition,observed_at:w::foundation::Timestamp(observed_at.utc.as_str().into()),replayed:false})
+        Ok::<_,PortError>(Some(RequestData {request_id:original.request_id,semantic_digest:original.intent_digest,resource_refs:resources,
+            run_id:Nullable::Null,receipt_ref:receipt,disposition,observed_at:w::foundation::Timestamp(observed_at.utc.as_str().into()),replayed:false}))
     }.await;
+    // All initialization SQLite owners leave the preceding future before a
+    // project owner reopens these files. Never open a duplicate connection
+    // while a process-local native owner is still live (POSIX lock semantics).
+    let result = match result {
+        Ok(Some(data)) => Ok(data),
+        Ok(None) => project_request(registry, &source, &state, &target, &call, &publications).await,
+        Err(error) => Err(error),
+    };
     let failure = result.as_ref().err().map(|error| error.code);
     let (data, diagnostics) = match result {
         Ok(data) => (Some(data), vec![]),
@@ -251,8 +259,18 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         Nullable::Value(receipt) => Some(receipt.clone()),
         Nullable::Null => None,
     });
-    let consequences =
-        vec!["Observed initialization history for this source; no work was resumed.".into()];
+    let mut consequences = vec!["Observed original request history; no work was resumed.".into()];
+    if let Some(data) = &data {
+        consequences.push(
+            match data.disposition {
+                RequestDisposition::Committed => "This request completed.",
+                RequestDisposition::Accepted => "This request was accepted and has not completed.",
+                RequestDisposition::Rejected => "The original request was rejected.",
+                RequestDisposition::Unknown => "The original outcome is unresolved.",
+            }
+            .into(),
+        );
+    }
     let transcript = text::summary(
         &text::Summary {
             status: if data.is_some() {
@@ -293,6 +311,229 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+async fn project_request<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    source: &Path,
+    state: &Path,
+    target: &c::RequestId,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<RequestData, PortError> {
+    use crate::local_project_session::{Access, Session};
+    use migra_app::{
+        planning::{ProjectRequestState, ProjectRequestWorkflow},
+        storage::StoreOperationObservation,
+    };
+    use migra_contracts::{
+        management_result::ManagementResultCodec, storage::StoreOperationResult,
+    };
+    use migra_core::{ScalarSemantics, StandardScalars};
+    use migra_store::management::preparation::PreparationRecovery;
+    const DOMAIN: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+    let Session {
+        owner,
+        context,
+        stores,
+    } = crate::local_project_session::open(
+        native(source),
+        native(state),
+        call.clone(),
+        publications,
+        Access::Read,
+    )
+    .await?;
+    let codec = ManagementResultCodec::new(
+        registry,
+        StandardScalars.name(DOMAIN.into()).expect("fixed domain"),
+    )
+    .map_err(|_| publications.error(c::ErrorCode::Internal, "fixed.management-reader"))?;
+    let diagnostics = publications.store(&context.actor.policy, &context.call)?;
+    let journal = owner
+        .preparation_history(diagnostics)
+        .await
+        .map_err(|cause| crate::local_project_session::failure(publications, cause))?;
+    let limits = CodecLimits {
+        max_bytes: UInt64Decimal("1048576".into()),
+        max_depth: 64,
+        max_items: UInt64Decimal("10000".into()),
+    };
+    let observation =
+        journal
+            .recover(target, &codec, limits, call)
+            .map_err(|cause| match cause {
+                migra_store::management::preparation::PreparationFailure::Port(error) => error,
+                _ => publications.error(
+                    c::ErrorCode::IntegrityFailed,
+                    "request.original-preparation",
+                ),
+            })?;
+    let (meaning, mut resources, disposition, receipt) = match observation {
+        PreparationRecovery::Prepared { original, .. } => {
+            let expected = original.expected();
+            let result = original.prepared().result();
+            let commit =
+                w::raw_core::identity(&result.record().commit_operation_id).map_err(|_| {
+                    publications.error(c::ErrorCode::IntegrityFailed, "request.original-commit")
+                })?;
+            let resources = vec![
+                format!("project:{}", owner.project_id().as_str()),
+                format!("operation:{}", expected.operation_id.as_str()),
+            ];
+            let (disposition, receipt) = match stores
+                .projects
+                .resolve_operation(commit, call.clone())
+                .await?
+            {
+                StoreOperationObservation::Committed {
+                    result: StoreOperationResult::ProjectBatchWritten { batch },
+                    revision,
+                } => {
+                    if batch.revision.0 != revision.as_str() {
+                        return Err(publications
+                            .error(c::ErrorCode::IntegrityFailed, "request.original-commit"));
+                    }
+                    codec
+                        .bind(
+                            result,
+                            expected,
+                            original.prepared().completion().record(),
+                            &batch,
+                            true,
+                        )
+                        .map_err(|_| {
+                            publications
+                                .error(c::ErrorCode::IntegrityFailed, "request.original-result")
+                        })?;
+                    (
+                        RequestDisposition::Committed,
+                        Nullable::Value(result.artifact().clone()),
+                    )
+                }
+                StoreOperationObservation::Committed { .. } => {
+                    return Err(publications
+                        .error(c::ErrorCode::IntegrityFailed, "request.original-commit"));
+                }
+                StoreOperationObservation::Rejected { .. } => {
+                    (RequestDisposition::Rejected, Nullable::Null)
+                }
+                StoreOperationObservation::Unknown { .. } => {
+                    (RequestDisposition::Unknown, Nullable::Null)
+                }
+                StoreOperationObservation::NotRecorded => {
+                    let current = stores
+                        .projects
+                        .lookup_request(owner.project_id().clone(), target.clone(), call.clone())
+                        .await?;
+                    let disposition = match current {
+                        Some(entry)
+                            if entry.record.request_id == *target
+                                && entry.record.meaning_digest
+                                    == *original.expected().meaning_digest
+                                && matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == original.expected().command.id()) =>
+                        {
+                            match entry.record.state {
+                                ProjectRequestState::Prepared {
+                                    operation_id,
+                                    closure,
+                                    compile_attempt: None,
+                                }
+                                | ProjectRequestState::Running {
+                                    operation_id,
+                                    closure,
+                                    compile_attempt: None,
+                                } if operation_id == *original.expected().operation_id
+                                    && closure == *original.expected().input_closure =>
+                                {
+                                    RequestDisposition::Accepted
+                                }
+                                ProjectRequestState::Rejected { .. } => {
+                                    RequestDisposition::Rejected
+                                }
+                                _ => RequestDisposition::Unknown,
+                            }
+                        }
+                        _ => RequestDisposition::Unknown,
+                    };
+                    (disposition, Nullable::Null)
+                }
+            };
+            (
+                result.record().meaning_digest.clone(),
+                resources,
+                disposition,
+                receipt,
+            )
+        }
+        PreparationRecovery::NotRecorded { .. } => {
+            let Some(entry) = stores
+                .projects
+                .lookup_request(owner.project_id().clone(), target.clone(), call.clone())
+                .await?
+            else {
+                return Err(publications.error(c::ErrorCode::NotFound, "request.project-history"));
+            };
+            if !matches!(
+                &entry.record.workflow,
+                ProjectRequestWorkflow::Management { command_id } if matches!(command_id.as_str(), "env_create" | "env_update" | "env_remove")
+            ) {
+                return Err(
+                    publications.error(c::ErrorCode::Unsupported, "request.workflow-reader")
+                );
+            }
+            let mut resources = vec![format!("project:{}", owner.project_id().as_str())];
+            let disposition = match &entry.record.state {
+                ProjectRequestState::Prepared {
+                    operation_id,
+                    compile_attempt: None,
+                    ..
+                }
+                | ProjectRequestState::Running {
+                    operation_id,
+                    compile_attempt: None,
+                    ..
+                } => {
+                    resources.push(format!("operation:{}", operation_id.as_str()));
+                    RequestDisposition::Accepted
+                }
+                ProjectRequestState::Rejected { .. } => RequestDisposition::Rejected,
+                _ => RequestDisposition::Unknown,
+            };
+            let meaning =
+                w::semantic_json::digest(&entry.record.meaning_digest, DOMAIN).map_err(|_| {
+                    publications.error(c::ErrorCode::IntegrityFailed, "request.original-meaning")
+                })?;
+            (meaning, resources, disposition, Nullable::Null)
+        }
+        PreparationRecovery::Rejected { error } => return Err(error),
+        PreparationRecovery::Unknown { operation_id } => {
+            let mut observed = publications.clone();
+            let slot = w::catalog::ContextSlot::Operation;
+            observed.facts.context_slots.insert(
+                slot,
+                ContextSlotValue::Observed {
+                    value: Box::new(ContextObservedValue::Identity {
+                        namespace: slot,
+                        value: OpaqueId(operation_id.as_str().into()),
+                    }),
+                },
+            );
+            return Err(observed.error(c::ErrorCode::Unavailable, "request.original-preparation"));
+        }
+    };
+    resources.push("workflow:environment-management".into());
+    let observed = migra_host::clock::observe()
+        .map_err(|_| publications.error(c::ErrorCode::Unavailable, "local.observation-clock"))?;
+    Ok(RequestData {
+        request_id: OpaqueId(target.as_str().into()),
+        semantic_digest: meaning,
+        resource_refs: resources,
+        run_id: Nullable::Null,
+        receipt_ref: receipt,
+        disposition,
+        observed_at: w::foundation::Timestamp(observed.utc.as_str().into()),
+        replayed: false,
+    })
 }
 fn admission<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,

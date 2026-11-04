@@ -474,6 +474,24 @@ fn environment_crud_preserves_arbitrary_names_cas_history_and_original_results()
         created["data"]["resource"]["bindings"],
         serde_json::json!([])
     );
+    let (output, original_history) = invoke(&["request", "show", &original_request]);
+    assert_eq!(output.status.code(), Some(0), "{original_history}");
+    assert_eq!(original_history["effect_status"], "none");
+    assert_eq!(original_history["data"]["request_id"], original_request);
+    assert_eq!(original_history["data"]["disposition"], "committed");
+    let (output, reused_initialization_id) = invoke(&[
+        "env",
+        "create",
+        "must-not-reserve",
+        "--request-id",
+        "environment-crud-init",
+    ]);
+    assert_eq!(output.status.code(), Some(4), "{reused_initialization_id}");
+    assert_eq!(reused_initialization_id["effect_status"], "none");
+    assert_eq!(
+        original_history["data"]["receipt_ref"],
+        created["data"]["receipt_ref"]
+    );
     let (output, duplicate) = invoke(&["env", "create", name, "--request-id", "duplicate-name"]);
     assert_eq!(output.status.code(), Some(4), "{duplicate}");
     assert_eq!(duplicate["effect_status"], "none");
@@ -555,6 +573,17 @@ fn environment_crud_preserves_arbitrary_names_cas_history_and_original_results()
     assert_eq!(replayed["data"]["revision"], first_revision);
     assert_eq!(replayed["data"]["replayed"], true);
     assert_eq!(replayed["effect_status"], "none");
+    let (output, retained_history) = invoke(&["request", "show", &original_request]);
+    assert_eq!(output.status.code(), Some(0), "{retained_history}");
+    assert_eq!(retained_history["effect_status"], "none");
+    assert_eq!(
+        retained_history["data"]["semantic_digest"],
+        original_history["data"]["semantic_digest"]
+    );
+    assert_eq!(
+        retained_history["data"]["receipt_ref"],
+        original_history["data"]["receipt_ref"]
+    );
     let (output, current) = invoke(&["env", "show", name]);
     assert_eq!(output.status.code(), Some(0), "{current}");
     assert_eq!(current["data"]["id"], recreated["data"]["resource"]["id"]);

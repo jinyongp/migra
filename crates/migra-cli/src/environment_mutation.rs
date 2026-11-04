@@ -230,6 +230,18 @@ where
         w::raw_core::identity(request_slot.as_ref().expect("selected request"))
             .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.request"))?;
     link(publications, &request_id, None, None);
+    let history_errors = publications.clone();
+    let initialization = host
+        .initialization_request(&request_id, move |authority, call| {
+            history_errors.store(authority, call)
+        })
+        .await
+        .map_err(|cause| crate::local_project_session::failure(publications, cause))?;
+    match initialization {
+        migra_store::initialization::supersession::InitializationRequestObservation::Recorded { .. } => return Err(publications.error(c::ErrorCode::Conflict, "request.initialization-identity-in-use")),
+        migra_store::initialization::supersession::InitializationRequestObservation::Unresolved { .. } => return Err(publications.error(c::ErrorCode::Unavailable, "request.initialization-history")),
+        migra_store::initialization::supersession::InitializationRequestObservation::NotRecorded => {}
+    }
     let (command, body) = match &invocation.request {
         CommandInput::EnvCreate(request) => (
             ManagementResultCommand::EnvCreate,

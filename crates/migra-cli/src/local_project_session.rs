@@ -1,0 +1,162 @@
+//! Invocation composition shared by project metadata commands. No roots,
+//! catalogs or object directories are initialized by this existing-owner path.
+use crate::{
+    initialization_command::Publications,
+    local_project::{LocalProjectOwner, LocalProjectReadFailure},
+};
+use migra_app::{
+    foundation::{CallContext, PortError, UseCaseContext},
+    project_requests::ProjectRequestCodec,
+};
+use migra_contracts::{codec::CodecFailure, commands::CodecError, registry::BuiltinRegistry};
+use migra_core::{self as c, ScalarSemantics, StandardScalars};
+use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
+use migra_platform::NativePath;
+use migra_store::{admission::ContextualArtifactAdmission, management::LocalManagementStore};
+use std::sync::Arc;
+
+pub(crate) enum Access {
+    Read,
+    ManageEnvironment,
+}
+pub(crate) struct Session<S, P> {
+    pub owner: LocalProjectOwner<S, P>,
+    pub context: UseCaseContext,
+    pub stores: LocalManagementStore,
+}
+pub(crate) fn failure(publications: &Publications, failure: LocalProjectReadFailure) -> PortError {
+    match failure {
+        LocalProjectReadFailure::Port(error)
+        | LocalProjectReadFailure::Store(migra_store::management::ManagementStoreFailure::Port(
+            error,
+        )) => error,
+        LocalProjectReadFailure::Completion(
+            migra_store::initialization::completion::InitialCompletionFailure::Port(error),
+        ) => error,
+        LocalProjectReadFailure::Host(crate::local_initialization::InitializationHostFailure {
+            original: crate::local_initialization::InitializationHostCause::Port(error),
+            ..
+        }) => error,
+        failure => publications.error(code(&failure), "local.existing-project"),
+    }
+}
+pub(crate) fn code(failure: &LocalProjectReadFailure) -> c::ErrorCode {
+    use LocalProjectReadFailure as F;
+    match failure {
+        F::Host(failure) => crate::local_errors::host(failure),
+        F::Source(failure) => crate::local_errors::policy(failure),
+        F::Port(error) | F::Store(migra_store::management::ManagementStoreFailure::Port(error)) => {
+            error.code
+        }
+        F::Store(migra_store::management::ManagementStoreFailure::Catalog(error)) => {
+            crate::local_errors::catalog(&error.code)
+        }
+        F::Catalog(outcome) => match outcome.as_ref() {
+            migra_store::native_catalog::NativeCatalogOutcome::Rejected { error } => {
+                crate::local_errors::catalog(&error.code)
+            }
+            migra_store::native_catalog::NativeCatalogOutcome::Unknown { .. } => {
+                c::ErrorCode::Unavailable
+            }
+            migra_store::native_catalog::NativeCatalogOutcome::Opened(_) => c::ErrorCode::Internal,
+        },
+        F::Denied { .. } => c::ErrorCode::Denied,
+        F::Incomplete(_) => c::ErrorCode::Unavailable,
+        F::Objects(error) => crate::local_errors::native(&error.code),
+        _ => c::ErrorCode::IntegrityFailed,
+    }
+}
+pub(crate) async fn open(
+    source: NativePath,
+    state: NativePath,
+    call: CallContext,
+    publications: &Publications,
+    access: Access,
+) -> Result<
+    Session<
+        impl Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + use<>,
+        impl Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + use<>,
+    >,
+    PortError,
+> {
+    let source_errors = publications.clone();
+    let policy_errors = publications.clone();
+    let store_errors = publications.clone();
+    let source_callback = move |fault: LocalAuthorizationFault, _: &CallContext| {
+        source_errors.error(crate::local_errors::policy(&fault), "local.project-owner")
+    };
+    let policy_callback = move |fault: AuthorizationFault, _: &CallContext| {
+        policy_errors.error(fault.code, "local.project-policy")
+    };
+    let diagnostic_callback =
+        move |authority: &c::ArtifactRef, call: &CallContext| store_errors.store(authority, call);
+    let owner = match access {
+        Access::Read => {
+            LocalProjectOwner::open(
+                source,
+                state,
+                call,
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+            )
+            .await
+        }
+        Access::ManageEnvironment => {
+            LocalProjectOwner::open_management(
+                source,
+                state,
+                call,
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+            )
+            .await
+        }
+    }
+    .map_err(|cause| failure(publications, cause))?;
+    let context = owner
+        .authorize()
+        .await
+        .map_err(|cause| failure(publications, cause))?;
+    let diagnostics = publications.store(&context.actor.policy, &context.call)?;
+    let registry_errors = publications.clone();
+    let artifact_errors = publications.clone();
+    let admission = Arc::new(ContextualArtifactAdmission {
+        registry: BuiltinRegistry::load(move |cause: CodecFailure| {
+            let error =
+                registry_errors.error(c::ErrorCode::IntegrityFailed, "fixed.project-schema");
+            CodecError {
+                code: cause.code,
+                diagnostics: registry_errors.wire(&error),
+            }
+        })
+        .map_err(|_| publications.error(c::ErrorCode::Internal, "fixed.project-registry"))?,
+        cache: Default::default(),
+        errors: move |_: CodecFailure, _: &c::ArtifactRef, _: &CallContext| {
+            artifact_errors.error(c::ErrorCode::IntegrityFailed, "fixed.project-artifact")
+        },
+    });
+    let request_codec = ProjectRequestCodec::new(
+        StandardScalars
+            .name("migra/project_request_meaning/1/jcs-rfc8785-v1".into())
+            .expect("fixed domain"),
+        StandardScalars
+            .name("migra/coverage/1/jcs-rfc8785-v1".into())
+            .expect("fixed domain"),
+    );
+    let stores = owner
+        .stores(
+            diagnostics,
+            admission,
+            request_codec,
+            publications.archive.clone(),
+        )
+        .await
+        .map_err(|cause| failure(publications, cause))?;
+    Ok(Session {
+        owner,
+        context,
+        stores,
+    })
+}

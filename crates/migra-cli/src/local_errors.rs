@@ -47,18 +47,7 @@ pub(crate) fn host(failure: &crate::local_initialization::InitializationHostFail
         C::Objects(error) => native(&error.code),
         C::Catalog(original) => match original.as_ref() {
             migra_store::native_catalog::NativeCatalogOutcome::Rejected { error } => {
-                use migra_contracts::storage::CatalogErrorCode as K;
-                match error.code {
-                    K::Invalid => ErrorCode::InvalidInput,
-                    K::Missing => ErrorCode::NotFound,
-                    K::UnsupportedProfile => ErrorCode::Unsupported,
-                    K::Inaccessible => ErrorCode::Denied,
-                    K::Conflict | K::IdentityChanged => ErrorCode::Conflict,
-                    K::BudgetExceeded => ErrorCode::BudgetExceeded,
-                    K::Corrupt => ErrorCode::IntegrityFailed,
-                    K::Internal => ErrorCode::Internal,
-                    K::Busy | K::StorageUnavailable => ErrorCode::Unavailable,
-                }
+                catalog(&error.code)
             }
             migra_store::native_catalog::NativeCatalogOutcome::Unknown { .. } => {
                 ErrorCode::Unavailable
@@ -68,9 +57,44 @@ pub(crate) fn host(failure: &crate::local_initialization::InitializationHostFail
     }
 }
 
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "native-local")),
+    allow(dead_code)
+)]
+pub(crate) fn catalog(code: &migra_contracts::storage::CatalogErrorCode) -> ErrorCode {
+    use migra_contracts::storage::CatalogErrorCode as K;
+    match code {
+        K::Invalid => ErrorCode::InvalidInput,
+        K::Missing => ErrorCode::NotFound,
+        K::UnsupportedProfile => ErrorCode::Unsupported,
+        K::Inaccessible => ErrorCode::Denied,
+        K::Conflict | K::IdentityChanged => ErrorCode::Conflict,
+        K::BudgetExceeded => ErrorCode::BudgetExceeded,
+        K::Corrupt => ErrorCode::IntegrityFailed,
+        K::Internal => ErrorCode::Internal,
+        K::Busy | K::StorageUnavailable => ErrorCode::Unavailable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_denial_conflict_missing_and_corruption_preserve_distinct_codes() {
+        use migra_contracts::storage::CatalogErrorCode as K;
+        for (actual, expected) in [
+            (K::Inaccessible, ErrorCode::Denied),
+            (K::Conflict, ErrorCode::Conflict),
+            (K::IdentityChanged, ErrorCode::Conflict),
+            (K::Missing, ErrorCode::NotFound),
+            (K::UnsupportedProfile, ErrorCode::Unsupported),
+            (K::Corrupt, ErrorCode::IntegrityFailed),
+            (K::BudgetExceeded, ErrorCode::BudgetExceeded),
+            (K::StorageUnavailable, ErrorCode::Unavailable),
+        ] {
+            assert_eq!(catalog(&actual), expected);
+        }
+    }
     #[test]
     fn native_permission_conflict_and_unavailability_have_distinct_codes() {
         for (actual, expected) in [

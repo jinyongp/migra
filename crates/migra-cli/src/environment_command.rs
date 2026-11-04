@@ -2,13 +2,13 @@
 use crate::{
     ParsedInvocation,
     initialization_command::{Publications, absolute, call, native},
-    local_project::{LocalProjectReadFailure, LocalProjectReader},
+    local_project::LocalProjectReadFailure,
     pipeline,
     session::RuntimeFailure,
     text,
 };
 use migra_app::{
-    foundation::{CallContext, PortError},
+    foundation::PortError,
     management::environment_read::{
         EnvironmentReadFailure, EnvironmentReader, EnvironmentViewLookup,
     },
@@ -24,8 +24,7 @@ use migra_contracts::{
     text::TextPresentationContext,
     *,
 };
-use migra_core::{self as c, ScalarSemantics, StandardScalars};
-use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
+use migra_core as c;
 use migra_platform::input::ExplicitInputs;
 use std::{
     io::Read,
@@ -135,88 +134,24 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     publications.error_phase = Phase::Observation;
     let mutation = crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
-    let source_errors = publications.clone();
-    let policy_errors = publications.clone();
-    let diagnostic_factory = publications.clone();
     let result = async {
-        let source_callback = move |fault: LocalAuthorizationFault, _: &CallContext| {
-            source_errors.error(
-                crate::local_errors::policy(&fault),
-                "local.environment-owner",
-            )
-        };
-        let policy_callback = move |fault: AuthorizationFault, _: &CallContext| {
-            policy_errors.error(fault.code, "local.environment-policy")
-        };
-        let diagnostic_callback = move |authority: &c::ArtifactRef, call: &CallContext| {
-            diagnostic_factory.store(authority, call)
-        };
-        let host = if mutation {
-            LocalProjectReader::open_management(
-                native(&source),
-                native(&state),
-                call.clone(),
-                source_callback,
-                policy_callback,
-                diagnostic_callback,
-            )
-            .await
-        } else {
-            LocalProjectReader::open(
-                native(&source),
-                native(&state),
-                call.clone(),
-                source_callback,
-                policy_callback,
-                diagnostic_callback,
-            )
-            .await
-        }
-        .map_err(|failure| {
-            publications.error(project_failure(&failure), "local.project-read-owner")
-        })?;
-        let context = host.authorize().await.map_err(|failure| {
-            publications.error(project_failure(&failure), "local.project-read")
-        })?;
-        let diagnostics = publications.store(&context.actor.policy, &context.call)?;
-        let registry_errors = publications.clone();
-        let artifact_errors = publications.clone();
-        let admission = Arc::new(migra_store::admission::ContextualArtifactAdmission {
-            registry: BuiltinRegistry::load(move |cause: CodecFailure| {
-                let error =
-                    registry_errors.error(c::ErrorCode::IntegrityFailed, "fixed.project-schema");
-                CodecError {
-                    code: cause.code,
-                    diagnostics: registry_errors.wire(&error),
-                }
-            })
-            .map_err(|_| publications.error(c::ErrorCode::Internal, "fixed.project-registry"))?,
-            cache: Default::default(),
-            errors: move |_: CodecFailure, _: &c::ArtifactRef, _: &CallContext| {
-                artifact_errors.error(c::ErrorCode::IntegrityFailed, "fixed.project-artifact")
+        use crate::local_project_session::{Access, Session};
+        let Session {
+            owner: host,
+            context,
+            stores,
+        } = crate::local_project_session::open(
+            native(&source),
+            native(&state),
+            call.clone(),
+            &publications,
+            if mutation {
+                Access::ManageEnvironment
+            } else {
+                Access::Read
             },
-        });
-        // The trusted host selects the current v1 request/evidence reader
-        // domains. Repository content cannot select or retag these domains.
-        let request_codec = migra_app::project_requests::ProjectRequestCodec::new(
-            StandardScalars
-                .name("migra/project_request_meaning/1/jcs-rfc8785-v1".into())
-                .expect("fixed domain"),
-            StandardScalars
-                .name("migra/coverage/1/jcs-rfc8785-v1".into())
-                .expect("fixed domain"),
-        );
-        let stores = host
-            .stores(
-                diagnostics,
-                admission,
-                request_codec,
-                publications.archive.clone(),
-            )
-            .await
-            .map_err(|failure| {
-                publications.error(project_failure(&failure), "local.project-read-store")
-            })?;
+        )
+        .await?;
         if mutation {
             publications.error_phase = Phase::Materialization;
             return crate::environment_mutation::run(
@@ -441,15 +376,7 @@ pub(crate) fn read_failure(
     }
 }
 pub(crate) fn project_failure(failure: &LocalProjectReadFailure) -> c::ErrorCode {
-    match failure {
-        LocalProjectReadFailure::Host(failure) => crate::local_errors::host(failure),
-        LocalProjectReadFailure::Source(failure) => crate::local_errors::policy(failure),
-        LocalProjectReadFailure::Port(error) => error.code,
-        LocalProjectReadFailure::Denied { .. } => c::ErrorCode::Denied,
-        LocalProjectReadFailure::Incomplete(_) => c::ErrorCode::Unavailable,
-        LocalProjectReadFailure::Objects(error) => crate::local_errors::native(&error.code),
-        _ => c::ErrorCode::IntegrityFailed,
-    }
+    crate::local_project_session::code(failure)
 }
 fn admission<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
