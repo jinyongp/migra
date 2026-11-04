@@ -81,6 +81,9 @@ fn write_bytes(
     stream: TextStream,
     receipt: &Option<ArtifactRef>,
 ) -> Result<(), SinkFailure> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
     let mut accepted = 0;
     let failed = |error: io::Error, accepted| SinkFailure {
         code: if error.kind() == io::ErrorKind::BrokenPipe {
