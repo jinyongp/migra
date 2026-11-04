@@ -135,6 +135,101 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn complete_workflow_restores_original_without_rewriting_edited_sources() {
+    let fixture = Fixture::new();
+    let host = ready(LocalInitializationHost::open(
+        native(&fixture.0.join("tree-a")),
+        native(&fixture.0.join("state")),
+        call("workflow-invocation"),
+        None,
+        source_error,
+        policy_error,
+    ))
+    .unwrap_or_else(|_| panic!("native workflow host"));
+    let intent = || LocalProjectIntent {
+        request_id: StandardScalars.identity("workflow-request".into()).unwrap(),
+        requested_project_id: None,
+        name: None,
+    };
+    let admission = || migra_store::admission::ContextualArtifactAdmission {
+        registry: migra_contracts::registry::BuiltinRegistry::load(
+            |_: migra_contracts::codec::CodecFailure| -> migra_contracts::commands::CodecError {
+                panic!("unexpected registry failure")
+            },
+        )
+        .unwrap(),
+        cache: Default::default(),
+        errors: |_: migra_contracts::codec::CodecFailure,
+                 _: &ArtifactRef,
+                 _: &CallContext|
+         -> PortError { panic!("unexpected artifact admission failure") },
+    };
+    let identities = migra_host::identities::RandomIdentities {
+        diagnostics: |_: migra_platform::PlatformError, _: &CallContext| -> PortError {
+            panic!("unexpected identity failure")
+        },
+    };
+    let completed = ready(host.initialize(
+        intent(),
+        "local",
+        Arc::new(UnexpectedDiagnostics),
+        &identities,
+        admission(),
+    ))
+    .unwrap_or_else(|_| panic!("completed native workflow"));
+    assert!(
+        completed
+            .progress
+            .completion
+            .as_ref()
+            .unwrap()
+            .is_confirmed()
+    );
+    let original = completed.project.creation_receipt.clone();
+    // Drop the actual project SQLite owner before a subsequent invocation.
+    drop(completed);
+    fs::write(fixture.0.join("tree-a/migra.toml"), "# later user edit\n").unwrap();
+    let replay = ready(host.initialize(
+        intent(),
+        "local",
+        Arc::new(UnexpectedDiagnostics),
+        &NoAllocation,
+        admission(),
+    ))
+    .unwrap_or_else(|_| panic!("cold workflow result"));
+    assert_eq!(replay.project.creation_receipt, original);
+    assert!(replay.progress.prepared.is_none());
+    assert!(replay.progress.publication.is_none());
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("tree-a/migra.toml")).unwrap(),
+        "# later user edit\n"
+    );
+    drop(replay);
+    let different = LocalProjectIntent {
+        request_id: StandardScalars
+            .identity("conflicting-workflow-request".into())
+            .unwrap(),
+        requested_project_id: None,
+        name: None,
+    };
+    let stopped = match ready(host.initialize(
+        different,
+        "local",
+        Arc::new(UnexpectedDiagnostics),
+        &NoAllocation,
+        admission(),
+    )) {
+        Ok(_) => panic!("different intent must not restore the original result"),
+        Err(stopped) => stopped,
+    };
+    assert!(matches!(
+        stopped.cause,
+        workflow::InitializationStop::ReservationUnconfirmed
+    ));
+    assert!(stopped.progress.prepared.is_none());
+}
+
+#[test]
 fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owner_authority() {
     let fixture = Fixture::new();
     let host = ready(LocalInitializationHost::open(

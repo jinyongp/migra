@@ -36,6 +36,7 @@ pub mod protection;
 pub mod receipt;
 pub mod references;
 pub mod reservation;
+pub mod workflow;
 
 pub enum InitializationHostCause {
     Roots(LocalRootFailure),
