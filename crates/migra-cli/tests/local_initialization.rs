@@ -96,7 +96,7 @@ fn call(invocation: &str) -> CallContext {
                 ("store.read_bytes", 16 * 1024 * 1024),
                 ("store.write_bytes", 16 * 1024 * 1024),
                 ("store.entries", 128),
-                ("store.chunks", 32),
+                ("store.chunks", 128),
                 ("store.artifact_bytes", 1024 * 1024),
                 ("store.document_items", 10000),
                 ("store.document_depth", 64),
@@ -258,6 +258,34 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
     assert!(config.contains(original.project_id.0.as_str()));
     assert!(!config.lines().any(|line| line.starts_with("version")));
     assert!(fixture.0.join("tree-b/migra.lock.json").is_file());
+    let batch = ready(host.prepare_assets(&reservation, &materialized, &template))
+        .unwrap_or_else(|_| panic!("prepare actual fixed metadata"));
+    assert_eq!(batch.files().len(), 2);
+    assert_eq!(batch.catalog().kind, "migra.project_catalog");
+    assert_eq!(batch.lock().kind, "migra.lock");
+    let admission = migra_store::admission::ContextualArtifactAdmission {
+        registry: migra_contracts::registry::BuiltinRegistry::load(|failure: migra_contracts::codec::CodecFailure| -> migra_contracts::commands::CodecError {
+            panic!("unexpected construction publication: {failure:?}")
+        }).unwrap(), cache: Default::default(),
+        errors: |failure: migra_contracts::codec::CodecFailure, _: &ArtifactRef, _: &CallContext| -> PortError {
+            panic!("fixed metadata admission failed: {failure:?}")
+        },
+    };
+    let artifacts = host
+        .artifact_store(&reservation, objects.clone(), admission)
+        .unwrap_or_else(|_| panic!("compose actual fixed-asset storage"));
+    let metadata = ready(host.publish_assets(&batch, artifacts.as_ref()));
+    assert!(metadata.stop.is_none());
+    assert_eq!(metadata.steps.len(), batch.artifacts().count());
+    let replay_metadata = ready(host.publish_assets(&batch, artifacts.as_ref()));
+    assert!(replay_metadata.stop.is_none());
+    assert!(replay_metadata.steps.iter().all(|step| matches!(
+        &step.original,
+        migra_app::management::publication::RecordPublicationOutcome::Original(
+            migra_app::storage::StoreOperationObservation::Committed { .. }
+        )
+    )));
+    drop(artifacts);
     drop(materialized); // Close project SQLite before original creation replay.
     fs::write(
         fixture.0.join("tree-b/migra.toml"),

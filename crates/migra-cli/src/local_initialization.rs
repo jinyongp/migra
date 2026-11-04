@@ -28,6 +28,7 @@ use migra_store::native_catalog::{
 };
 use std::sync::Arc;
 
+pub mod assets;
 pub mod project;
 pub mod reservation;
 
