@@ -3,6 +3,19 @@
 use crate::driver::{DriverFailure, DriverFailureCode, DriverStage};
 use std::collections::BTreeSet;
 
+impl crate::driver::PgTransaction<'_> {
+    /// Executes only a statement produced by this module's closed schema builder.
+    /// The caller still owns permission, target identity, receipt and commit.
+    pub async fn execute_schema(
+        &mut self,
+        statement: &GeneratedStatement,
+        deadline: std::time::Instant,
+    ) -> Result<crate::driver::StatementReply, DriverFailure> {
+        let prepared = self.prepare(statement.sql(), &[], deadline).await?;
+        self.execute(&prepared, &[], deadline).await
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlBuildViolation {
     InvalidIdentifier,

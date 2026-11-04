@@ -27,7 +27,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use zeroize::Zeroizing;
 
 mod framing;
+mod rows;
 mod transaction;
+pub use rows::{QueryLimits, QueryReply, QueryValue};
 pub use transaction::{
     PgTransaction, TransactionEndCommand, TransactionEndFailure, TransactionEndReply,
     TransactionIsolation, TransactionMode,
@@ -269,6 +271,7 @@ impl DriverLimits {
 pub struct ServerSessionFacts {
     pub version_num: u32,
     pub backend_pid: i32,
+    pub max_identifier_bytes: u32,
 }
 struct SessionState {
     poisoned: AtomicBool,
@@ -387,11 +390,12 @@ impl PgSession {
             facts: ServerSessionFacts {
                 version_num: 0,
                 backend_pid: 0,
+                max_identifier_bytes: 0,
             },
         };
         let fence = session.fence(deadline)?;
         let row = timeout_at(deadline.into(), session.client.query_one(
-            "SELECT pg_catalog.current_setting('server_version_num')::integer, pg_catalog.pg_backend_pid()", &[])).await
+            "SELECT pg_catalog.current_setting('server_version_num')::integer, pg_catalog.pg_backend_pid(), pg_catalog.current_setting('max_identifier_length')::integer", &[])).await
             .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Connecting))?
             .map_err(|error| response_error(&session.state, error, DriverStage::Connecting))?;
         let version: i32 = row
@@ -400,7 +404,10 @@ impl PgSession {
         let pid: i32 = row
             .try_get(1)
             .map_err(|_| fail(DriverFailureCode::InvalidReply, DriverStage::Connecting))?;
-        if pid <= 0 || version <= 0 || !requirement.accepts(version as u32) {
+        let max_identifier: i32 = row
+            .try_get(2)
+            .map_err(|_| fail(DriverFailureCode::InvalidReply, DriverStage::Connecting))?;
+        if pid <= 0 || version <= 0 || max_identifier < 63 || !requirement.accepts(version as u32) {
             return Err(fail(
                 DriverFailureCode::UnsupportedServer,
                 DriverStage::Connecting,
@@ -409,6 +416,7 @@ impl PgSession {
         session.facts = ServerSessionFacts {
             version_num: version as u32,
             backend_pid: pid,
+            max_identifier_bytes: max_identifier as u32,
         };
         fence.finish();
         Ok(session)

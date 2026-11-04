@@ -65,7 +65,7 @@ pub struct PgTransaction<'a> {
     // Drop order matters: invalidate the original session BEFORE upstream Drop
     // can queue its best-effort rollback. No queued cleanup is an acknowledgement.
     lifetime: Option<AttemptFence>,
-    transaction: Option<tokio_postgres::Transaction<'a>>,
+    pub(super) transaction: Option<tokio_postgres::Transaction<'a>>,
     limits: DriverLimits,
     first_failure: Option<DriverFailure>,
 }
@@ -109,7 +109,7 @@ impl PgTransaction<'_> {
     pub fn requires_rollback(&self) -> bool {
         self.first_failure.is_some()
     }
-    fn fence(&self, deadline: Instant) -> Result<AttemptFence, DriverFailure> {
+    pub(super) fn fence(&self, deadline: Instant) -> Result<AttemptFence, DriverFailure> {
         tokio::runtime::Handle::try_current()
             .map_err(|_| fail(DriverFailureCode::NoRuntime, DriverStage::BeforeRequest))?;
         let original = self.lifetime.as_ref().ok_or_else(|| {
@@ -136,7 +136,7 @@ impl PgTransaction<'_> {
             finished: false,
         })
     }
-    fn dispatchable(&self) -> Result<(), DriverFailure> {
+    pub(super) fn dispatchable(&self) -> Result<(), DriverFailure> {
         if self.first_failure.is_some() {
             return Err(fail(
                 DriverFailureCode::InvalidConfiguration,
@@ -145,7 +145,7 @@ impl PgTransaction<'_> {
         }
         Ok(())
     }
-    fn rejected(&mut self, failure: &DriverFailure, fence: AttemptFence) {
+    pub(super) fn rejected(&mut self, failure: &DriverFailure, fence: AttemptFence) {
         if failure.code == DriverFailureCode::ServerRejected {
             // A definitive statement error leaves the connection available for
             // explicit ROLLBACK, but never for another business statement/COMMIT.

@@ -10,6 +10,7 @@ description = "PostgreSQL session transport and execution profile composition"
 migra-app = { path = "../migra-app" }
 tokio.workspace = true
 tokio-postgres.workspace = true
+futures-core.workspace = true
 rustls.workspace = true
 tokio-postgres-rustls.workspace = true
 zeroize.workspace = true

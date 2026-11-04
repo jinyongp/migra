@@ -747,6 +747,7 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 name = "migra-adapter-postgres"
 version = "0.0.0"
 dependencies = [
+ "futures-core",
  "log",
  "migra-app",
  "rustls",
