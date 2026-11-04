@@ -3,6 +3,7 @@ use crate::{execution::*, foundation::*, storage::*};
 use migra_contracts::{
     cli::*,
     environment_records::EnvironmentRecordCodec,
+    protocol::ProtocolCodec,
     storage::{
         ArtifactPublication, EnvironmentNameKind, ProjectBatchResult, ProjectRecordPage,
         ResourceSubject,
@@ -293,6 +294,134 @@ impl ProjectStorePort for Store {
         _: ProjectRequestReserve,
     ) -> PortFuture<'_, MutationOutcome<ProjectRequestEntry>> {
         panic!("no reservation")
+    }
+}
+#[test]
+fn target_metadata_requires_exact_name_join_and_preserves_page_boundary() {
+    use crate::management::target_read::{TargetReadFailure, TargetReader};
+    for scenario in ["valid", "changed", "foreign", "denied", "identity"] {
+        let registry = registry();
+        let store = Store::default();
+        let context = context();
+        let auth = Auth {
+            actor: context.actor.clone(),
+            deny: scenario == "denied",
+        };
+        let mut target = TargetRecord {
+            kind: TargetRecordKind::TargetRecord,
+            format_revision: FormatRevisionOne(1),
+            id: w::OpaqueId("target-1".into()),
+            state: TargetState::Active {
+                name: "tenant/고객 α".into(),
+                adapter_id: "postgres".into(),
+                connection_ref: "orders".into(),
+                connection_snapshot: target_fixture_ref(),
+                connection_revision: rev(),
+                scope_snapshots: vec![],
+                identity_observation: None,
+            },
+        };
+        if scenario == "identity" {
+            let TargetState::Active {
+                identity_observation,
+                ..
+            } = &mut target.state
+            else {
+                unreachable!()
+            };
+            *identity_observation = Some(target_fixture_ref());
+        }
+        let row = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::Target {
+                id: target.id.clone(),
+            },
+            &serde_json::to_value(&target).unwrap(),
+            "migra.target_record",
+        );
+        let index = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::TargetName {
+                name: "tenant/고객 α".into(),
+            },
+            &serde_json::to_value(w::storage::TargetNameIndexRecord {
+                kind: w::storage::TargetNameKind::TargetName,
+                format_version: 1,
+                name: "tenant/고객 α".into(),
+                target_id: w::OpaqueId(
+                    if scenario == "foreign" {
+                        "other-target"
+                    } else {
+                        "target-1"
+                    }
+                    .into(),
+                ),
+                state: UniqueIndexState::Bound {},
+            })
+            .unwrap(),
+            "migra.target_name",
+        );
+        *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Bound {
+            index,
+            record: Box::new(row.clone()),
+            generation: if scenario == "changed" {
+                w::Revision("changed-generation".into())
+            } else {
+                rev()
+            },
+        });
+        *store.page.lock().unwrap() = Some(ProjectRecordPage {
+            items: vec![row],
+            generation: rev(),
+            next_cursor: Some(w::OpaqueId("opaque-next".into())),
+            coverage: target_fixture_ref(),
+        });
+        let reader = TargetReader {
+            project: &store,
+            artifacts: &store,
+            authorization: &auth,
+            registry: &registry,
+        };
+        let result = ready(reader.list(&context, &id("project"), 1, None));
+        match scenario {
+            "valid" => {
+                let page = result.unwrap_or_else(|_| panic!("valid target"));
+                assert_eq!(page.items[0].name, "tenant/고객 α");
+                assert!(matches!(page.items[0].observed_identity, w::Nullable::Null));
+                assert_eq!(page.next_cursor.unwrap().0, "opaque-next");
+                assert_eq!(
+                    store.selected.lock().unwrap().as_slice(),
+                    &[ProjectUniqueSelector::TargetName {
+                        name: "tenant/고객 α".into()
+                    }]
+                );
+            }
+            "changed" => assert!(matches!(result, Err(TargetReadFailure::ObservationChanged))),
+            "foreign" => assert!(matches!(result, Err(TargetReadFailure::InvalidObservation))),
+            "denied" => {
+                assert!(matches!(
+                    result,
+                    Err(TargetReadFailure::AuthorizationDenied { .. })
+                ));
+                assert_eq!(store.reads.load(Ordering::Relaxed), 0);
+            }
+            "identity" => assert!(matches!(
+                result,
+                Err(TargetReadFailure::UnsupportedObservation)
+            )),
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn target_fixture_ref() -> w::ArtifactRef {
+    w::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: w::codec::sha256(b"policy"),
+        byte_length: w::UInt64Decimal("6".into()),
     }
 }
 fn registry() -> BuiltinRegistry<impl Fn(CodecFailure) -> CodecError> {

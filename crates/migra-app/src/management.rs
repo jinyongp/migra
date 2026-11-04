@@ -5,6 +5,8 @@ pub mod environment_read;
 pub mod environments;
 pub mod journal;
 pub mod publication;
+pub mod record_read;
+pub mod target_read;
 use crate::execution::{ActorScope, AuthHandle};
 use crate::foundation::*;
 use crate::{authoring, execution, planning, storage};

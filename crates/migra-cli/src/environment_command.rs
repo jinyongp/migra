@@ -43,7 +43,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
 ) -> Result<pipeline::StaticResult, RuntimeFailure> {
     let prepare = || -> Result<_, CodecFailure> {
         let (size, cursor, name) = match &invocation.request {
-            CommandInput::EnvList(request) => (
+            CommandInput::EnvList(request) | CommandInput::TargetList(request) => (
                 request.body.limit.as_ref().map_or(100, |limit| limit.0),
                 request
                     .body
@@ -54,6 +54,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 None,
             ),
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
+            CommandInput::TargetShow(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_) => (0, None, None),
@@ -113,7 +114,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         invocation.request.header().command.to_vec(),
     );
     facts.origin = DiagnosticOrigin::Builtin {
-        component: "migra-cli.environments".into(),
+        component: "migra-cli.project-management".into(),
     };
     let mut publications = match Publications::new(
         catalog.clone(),
@@ -164,6 +165,53 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &mut progress,
             )
             .await;
+        }
+        if matches!(
+            invocation.request,
+            CommandInput::TargetList(_) | CommandInput::TargetShow(_)
+        ) {
+            let reader = migra_app::management::target_read::TargetReader {
+                project: stores.projects.as_ref(),
+                artifacts: stores.artifacts.as_ref(),
+                authorization: host.authorization(),
+                registry,
+            };
+            if let CommandInput::TargetShow(request) = &invocation.request {
+                let target = w::raw_core::identity(&request.body.target).map_err(|_| {
+                    publications.error(c::ErrorCode::InvalidInput, "target.selector")
+                })?;
+                return reader
+                    .lookup_view(&context, host.project_id(), target)
+                    .await
+                    .map_err(|failure| read_failure(&publications, failure))?
+                    .map(|value| CommandData::TargetShow(Box::new(value)))
+                    .ok_or_else(|| publications.error(c::ErrorCode::NotFound, "target.id"));
+            }
+            let page = reader
+                .list(&context, host.project_id(), size, cursor)
+                .await
+                .map_err(|failure| read_failure(&publications, failure))?;
+            let stamp = migra_host::clock::observe().map_err(|_| {
+                publications.error(c::ErrorCode::Unavailable, "local.observation-clock")
+            })?;
+            return Ok(CommandData::TargetList(Box::new(Page {
+                items: page.items,
+                scope: ReadScope {
+                    project_id: Nullable::Value(OpaqueId(host.project_id().as_str().into())),
+                    target_ids: vec![],
+                    complete_for_requested_scope: page.next_cursor.is_none(),
+                    omitted: vec![],
+                },
+                next_cursor: page
+                    .next_cursor
+                    .map(Nullable::Value)
+                    .unwrap_or(Nullable::Null),
+                observed_at: w::domain::Timestamp(stamp.utc.as_str().into()),
+                ordering: "catalog_key_ascending".into(),
+                consistency: ReadConsistency::Snapshot {
+                    revision: page.generation,
+                },
+            })));
         }
         let reader = EnvironmentReader {
             project: stores.projects.as_ref(),
@@ -239,6 +287,38 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::TargetShow(view)) => vec![
+            view.name.clone(),
+            format!("{} · {} scopes", view.adapter_id, view.scope_refs.len()),
+        ],
+        Some(CommandData::TargetList(page)) => {
+            let mut lines = page
+                .items
+                .iter()
+                .take(8)
+                .map(|target| {
+                    format!(
+                        "{} · {} · {} scopes",
+                        target.name,
+                        target.adapter_id,
+                        target.scope_refs.len()
+                    )
+                })
+                .collect::<Vec<_>>();
+            if page.items.len() > 8 {
+                lines.push(format!(
+                    "{} more targets in JSON output.",
+                    page.items.len() - 8
+                ));
+            }
+            if lines.is_empty() {
+                lines.push("No active targets in this page.".into());
+            }
+            if matches!(page.next_cursor, Nullable::Value(_)) {
+                lines.push("More targets are available on the next page.".into());
+            }
+            lines
+        }
         Some(CommandData::EnvCreate(value)) | Some(CommandData::EnvUpdate(value)) => {
             vec![if value.replayed {
                 "Original environment result restored.".into()
@@ -318,14 +398,16 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::EnvUpdate(_) => "Environment saved",
                     CommandData::EnvRemove(_) => "Environment removed",
                     CommandData::EnvShow(_) => "Environment",
+                    CommandData::TargetShow(_) => "Target",
+                    CommandData::TargetList(_) => "Targets",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {
-                "Environment not found"
+                "Requested record not found"
             } else if mutation {
                 "Environment change incomplete"
             } else {
-                "Environment query unavailable"
+                "Project query unavailable"
             },
             context: None,
             consequences: &consequences,
@@ -357,7 +439,10 @@ pub(crate) fn read_failure(
     match failure {
         EnvironmentReadFailure::Port(error) => error,
         EnvironmentReadFailure::InvalidSelector => {
-            publications.error(c::ErrorCode::InvalidInput, "environment.selector")
+            publications.error(c::ErrorCode::InvalidInput, "project.selector")
+        }
+        EnvironmentReadFailure::UnsupportedObservation => {
+            publications.error(c::ErrorCode::Unsupported, "target.identity-observation")
         }
         EnvironmentReadFailure::AuthorizationDenied { .. }
         | EnvironmentReadFailure::InvalidAuthorization { .. } => {

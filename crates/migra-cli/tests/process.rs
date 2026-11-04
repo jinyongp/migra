@@ -423,6 +423,34 @@ fn environment_list_uses_real_project_snapshot_and_never_initializes_missing_sta
         original["data"]["project_id"]
     );
     assert_eq!(result["data"]["consistency"]["type"], "snapshot");
+    let targets = run_with_home(
+        &source,
+        &["target", "list", "--limit", "1", "--output", "json"],
+        Some(&home),
+    );
+    assert_eq!(
+        targets.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&targets.stdout)
+    );
+    let targets: serde_json::Value = serde_json::from_slice(&targets.stdout).unwrap();
+    assert_eq!(targets["effect_status"], "none");
+    assert_eq!(targets["data"]["items"], serde_json::json!([]));
+    assert_eq!(
+        targets["data"]["scope"]["project_id"],
+        original["data"]["project_id"]
+    );
+    assert_eq!(targets["data"]["consistency"]["type"], "snapshot");
+    let target = run_with_home(
+        &source,
+        &["target", "show", "missing-target", "--output", "json"],
+        Some(&home),
+    );
+    assert_ne!(target.status.code(), Some(0));
+    let target: serde_json::Value = serde_json::from_slice(&target.stdout).unwrap();
+    assert_eq!(target["effect_status"], "none");
+    assert!(target["data"].is_null());
     assert!(result["data"]["consistency"]["revision"].as_str().is_some());
     assert!(result["data"]["next_cursor"].is_null());
     let missing = run_with_home(
