@@ -43,6 +43,29 @@ pub struct PreparedLocalProject {
     catalog: InitialCatalogPublication<SqliteView>,
 }
 impl PreparedLocalProject {
+    pub(super) fn into_parts(
+        self,
+    ) -> (
+        InitMapping,
+        PreparedInitialProject,
+        Digest,
+        InitialCatalogPublication<SqliteView>,
+    ) {
+        (self.mapping, self.source, self.bound_meaning, self.catalog)
+    }
+    pub(super) fn from_parts(
+        mapping: InitMapping,
+        source: PreparedInitialProject,
+        bound_meaning: Digest,
+        catalog: InitialCatalogPublication<SqliteView>,
+    ) -> Self {
+        Self {
+            mapping,
+            source,
+            bound_meaning,
+            catalog,
+        }
+    }
     pub fn mapping(&self) -> &InitMapping {
         &self.mapping
     }

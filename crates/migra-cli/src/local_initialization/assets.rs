@@ -57,6 +57,12 @@ pub struct InitialAssetBatch {
     files: Vec<SourceFileWrite>,
 }
 impl InitialAssetBatch {
+    pub(super) fn bytes(&self, reference: &w::ArtifactRef) -> Option<&[u8]> {
+        self.assets
+            .iter()
+            .find(|asset| asset.record.artifact() == reference)
+            .map(|asset| asset.record.bytes())
+    }
     pub(super) fn matches(&self, mapping: &migra_app::management::InitMapping) -> bool {
         self.operation_id == mapping.operation_id && self.source_root == mapping.source_root
     }

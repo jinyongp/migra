@@ -17,6 +17,14 @@ pub struct StoreCoordinator<V, E> {
     pub(crate) authority: core::ArtifactRef,
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
+    /// Reuse exact diagnostics/authority with another explicitly opened owner.
+    /// Construction performs no IO or grant; consumers validate role/scope.
+    pub fn for_catalog<P: CatalogView + Send>(
+        &self,
+        catalog: Arc<CatalogSession<P>>,
+    ) -> StoreCoordinator<P, E> {
+        StoreCoordinator::new(catalog, self.diagnostics.clone(), self.authority.clone())
+    }
     /// Compose the pin owner over these same opened catalog/diagnostic/authority
     /// instances. Construction performs no IO or authorization.
     pub fn pin_port(&self) -> crate::pins::CatalogPins<V, E> {

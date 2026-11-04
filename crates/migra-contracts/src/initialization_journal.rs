@@ -8,6 +8,9 @@ use crate::{
 };
 pub const INTENT_DOMAIN: &str = "migra/project-init-intent/1/jcs-rfc8785-v1";
 pub const FILES_DOMAIN: &str = "migra/project-init-files/1/jcs-rfc8785-v1";
+pub const LOCK_REFERENCE: &str = "migra.lock";
+pub const CATALOG_REFERENCE: &str = "migra.catalog";
+pub const CREATION_REFERENCE: &str = "migra.creation";
 
 /// Identifier derivation only; the host must register the actual native source
 /// incarnation. Possessing either opaque string grants no worktree authority.

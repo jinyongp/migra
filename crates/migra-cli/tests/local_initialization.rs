@@ -96,7 +96,7 @@ fn call(invocation: &str) -> CallContext {
                 ("host.identity_bytes", 32),
                 ("store.read_bytes", 16 * 1024 * 1024),
                 ("store.write_bytes", 16 * 1024 * 1024),
-                ("store.entries", 128),
+                ("store.entries", 4096),
                 ("store.chunks", 128),
                 ("store.artifact_bytes", 1024 * 1024),
                 ("store.document_items", 10000),
@@ -480,8 +480,55 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
             migra_app::storage::StoreOperationObservation::Committed { .. }
         )
     ));
+    let referenced = ready(host.commit_initial_references(
+        &reservation,
+        materialized,
+        &batch,
+        &prepared_receipt,
+        &adopted,
+        protection,
+        receipt_protection,
+    ))
+    .unwrap_or_else(|_| panic!("actual protected initial project references"));
+    assert!(referenced.failure.is_none());
+    assert!(
+        matches!(&referenced.original,Some(MutationOutcome::Committed {value,..}|MutationOutcome::Unchanged {value,..}) if value.records.len()==3)
+    );
+    let records = migra_store::projects::ProjectRecords::new(
+        referenced.project.clone(),
+        reservation.coordinator().clone(),
+        referenced.mapping.project_id.clone(),
+    )
+    .unwrap();
+    for (name, payload) in [
+        (
+            migra_contracts::initialization_journal::LOCK_REFERENCE,
+            batch.lock(),
+        ),
+        (
+            migra_contracts::initialization_journal::CATALOG_REFERENCE,
+            batch.catalog(),
+        ),
+        (
+            migra_contracts::initialization_journal::CREATION_REFERENCE,
+            &original_receipt,
+        ),
+    ] {
+        let row = records
+            .read(migra_app::storage::ProjectRecordRead {
+                project_id: referenced.mapping.project_id.clone(),
+                key: migra_contracts::storage::ProjectRecordKey::ArtifactNamedRef {
+                    name: name.into(),
+                },
+                ctx: context.call.clone(),
+            })
+            .unwrap()
+            .expect("actual initial named reference");
+        assert_eq!(&row.payload, payload);
+    }
+    drop(records);
     drop(artifacts);
-    drop(materialized); // Close project SQLite before original creation replay.
+    drop(referenced); // Close project SQLite before original creation replay.
     fs::write(
         fixture.0.join("tree-b/migra.toml"),
         b"# user's later edit\n",
