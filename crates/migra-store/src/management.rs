@@ -31,6 +31,12 @@ pub enum ManagementStoreFailure {
     Catalog(CatalogError),
     Port(PortError),
 }
+/// This attenuates the project port. Artifact/pin capabilities additionally
+/// depend on the actual opened native owners and use-case authorization.
+pub enum ProjectPortAccess {
+    ReadOnly,
+    Write { owner: PinOwner },
+}
 
 /// Registration contains opened owners, never repository-selected paths. The
 /// supplied authority and lock owner must already have been authenticated by
@@ -45,7 +51,7 @@ pub struct ManagementStoreRegistration<P, R, E: StoreDiagnostics, F, M> {
     pub admission: Arc<ContextualArtifactAdmission<F, M>>,
     pub request_codec: ProjectRequestCodec,
     pub archive: Arc<DiagnosticArchive>,
-    pub owner: PinOwner,
+    pub project_access: ProjectPortAccess,
 }
 
 /// Only the implemented management capabilities are exposed. This does not
@@ -80,7 +86,7 @@ impl LocalManagementStore {
             admission,
             request_codec,
             archive,
-            owner,
+            project_access,
         } = registration;
         let project = Arc::new(StoreCoordinator::new(
             project,
@@ -102,16 +108,27 @@ impl LocalManagementStore {
         let artifacts = Arc::new(LocalArtifacts::new(blobs, Arc::clone(&admission)));
         let pins = Arc::new(CatalogPins::new(runtime, diagnostics, authority));
         let projects = Arc::new(
-            LocalProjects::new(
-                records,
-                Arc::clone(&artifacts),
-                Arc::clone(&pins),
-                admission,
-                request_codec,
-                archive,
-                owner,
-                call,
-            )
+            match project_access {
+                ProjectPortAccess::ReadOnly => LocalProjects::read_only(
+                    records,
+                    Arc::clone(&artifacts),
+                    Arc::clone(&pins),
+                    admission,
+                    request_codec,
+                    archive,
+                    call,
+                ),
+                ProjectPortAccess::Write { owner } => LocalProjects::new(
+                    records,
+                    Arc::clone(&artifacts),
+                    Arc::clone(&pins),
+                    admission,
+                    request_codec,
+                    archive,
+                    owner,
+                    call,
+                ),
+            }
             .map_err(ManagementStoreFailure::Port)?,
         );
         Ok(Self {

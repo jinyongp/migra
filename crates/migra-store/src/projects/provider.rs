@@ -13,7 +13,7 @@ pub struct LocalProjects<P, R, E, S, N, F, M> {
     admission: Arc<ContextualArtifactAdmission<F, M>>,
     codec: ProjectRequestCodec,
     diagnostics: Arc<DiagnosticArchive>,
-    owner: PinOwner,
+    owner: Option<PinOwner>,
     schema: core::SchemaRef,
 }
 fn confirmed<T, U>(outcome: MutationOutcome<T>) -> Result<T, MutationOutcome<U>> {
@@ -61,6 +61,49 @@ where
                 "Project request retention requires this project's lock owner.",
             ));
         }
+        Self::build(
+            records,
+            artifacts,
+            pins,
+            admission,
+            codec,
+            diagnostics,
+            Some(owner),
+            call,
+        )
+    }
+    /// An attenuated project port: every mutation is refused before storage,
+    /// artifact staging or pin acquisition, even over writable native owners.
+    pub fn read_only(
+        records: ProjectRecords<P, R, E>,
+        artifacts: Arc<S>,
+        pins: Arc<N>,
+        admission: Arc<ContextualArtifactAdmission<F, M>>,
+        codec: ProjectRequestCodec,
+        diagnostics: Arc<DiagnosticArchive>,
+        call: &CallContext,
+    ) -> Result<Self, PortError> {
+        Self::build(
+            records,
+            artifacts,
+            pins,
+            admission,
+            codec,
+            diagnostics,
+            None,
+            call,
+        )
+    }
+    fn build(
+        records: ProjectRecords<P, R, E>,
+        artifacts: Arc<S>,
+        pins: Arc<N>,
+        admission: Arc<ContextualArtifactAdmission<F, M>>,
+        codec: ProjectRequestCodec,
+        diagnostics: Arc<DiagnosticArchive>,
+        owner: Option<PinOwner>,
+        call: &CallContext,
+    ) -> Result<Self, PortError> {
         let schema = admission
             .registry
             .contract(&wire::commands::ContractId {
@@ -86,6 +129,18 @@ where
             owner,
             schema,
         })
+    }
+    fn read_only_error(
+        &self,
+        operation: Option<core::OperationId>,
+        call: &CallContext,
+    ) -> PortError {
+        self.records.project.invalid(
+            CatalogErrorCode::Inaccessible,
+            "The registered project reader does not permit mutation.",
+            operation,
+            call,
+        )
     }
     fn decode(
         &self,
@@ -170,6 +225,9 @@ where
                     "Only a prepared request can reserve a new request identity.",
                 ));
             }
+        };
+        let Some(owner) = &self.owner else {
+            return rejected(self.read_only_error(Some(operation), &call));
         };
         let document = match self
             .codec
@@ -390,7 +448,7 @@ where
                     subject: ResourceSubject::Artifact {
                         artifact: reference.clone(),
                     },
-                    owner: self.owner.clone(),
+                    owner: owner.clone(),
                     expected: core::ExpectedRevision::Absent,
                     evidence_refs: vec![],
                     ctx: call.clone(),
@@ -401,7 +459,7 @@ where
             Err(outcome) => return outcome,
         };
         if pin.id.0 != pin_id.as_str()
-            || pin.owner != self.owner
+            || pin.owner != *owner
             || pin.subject
                 != (ResourceSubject::Artifact {
                     artifact: reference.clone(),
@@ -449,7 +507,7 @@ where
                 != (ResourceSubject::Artifact {
                     artifact: reference.clone(),
                 })
-            || pin.owner != self.owner
+            || pin.owner != *owner
             || !matches!(pin.state, PinState::Active { .. } | PinState::Held { .. })
         {
             return rejected(self.records.project.invalid(
@@ -548,13 +606,27 @@ where
         &self,
         request: ProjectRecordWrite,
     ) -> PortFuture<'_, MutationOutcome<ProjectRecord>> {
-        Box::pin(async move { self.records.compare_put(request) })
+        Box::pin(async move {
+            if self.owner.is_none() {
+                return MutationOutcome::Rejected {
+                    error: self.read_only_error(Some(request.operation_id), &request.ctx),
+                };
+            }
+            self.records.compare_put(request)
+        })
     }
     fn compare_batch(
         &self,
         request: ProjectRecordBatch,
     ) -> PortFuture<'_, MutationOutcome<ProjectBatchResult>> {
-        Box::pin(async move { self.records.compare_batch(request) })
+        Box::pin(async move {
+            if self.owner.is_none() {
+                return MutationOutcome::Rejected {
+                    error: self.read_only_error(Some(request.operation_id), &request.ctx),
+                };
+            }
+            self.records.compare_batch(request)
+        })
     }
     fn read_by_name(
         &self,

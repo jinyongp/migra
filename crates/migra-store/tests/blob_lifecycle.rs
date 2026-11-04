@@ -671,15 +671,16 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     ));
     let project_id = StandardScalars.identity("project".into()).unwrap();
     let meaning_domain = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+    let project_catalog = fixture.project_catalog();
     let store = LocalManagementStore::compose(
         ManagementStoreRegistration {
-            project: fixture.project_catalog(),
+            project: project_catalog.clone(),
             runtime: fixture.session.clone(),
             project_id: project_id.clone(),
             objects: fixture.objects.clone(),
             diagnostics: Arc::new(Diagnostics),
             authority: core_data.clone(),
-            admission,
+            admission: admission.clone(),
             request_codec: ProjectRequestCodec::new(
                 StandardScalars.name(meaning_domain.into()).unwrap(),
                 StandardScalars
@@ -690,10 +691,12 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
                 128,
                 1024 * 1024,
             )),
-            owner: PinOwner::ProjectLock {
-                project_id: wire::OpaqueId("project".into()),
-                worktree_id: wire::OpaqueId("worktree-with-independent-name".into()),
-                lock_digest: codec::sha256(b"locked"),
+            project_access: migra_store::management::ProjectPortAccess::Write {
+                owner: PinOwner::ProjectLock {
+                    project_id: wire::OpaqueId("project".into()),
+                    worktree_id: wire::OpaqueId("worktree-with-independent-name".into()),
+                    lock_digest: codec::sha256(b"locked"),
+                },
             },
         },
         &call(),
@@ -760,6 +763,79 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
         ready(port.reserve_request(foreign)),
         MutationOutcome::Rejected { .. }
     ));
+    // Attenuation must hold even when the underlying native owners are writable.
+    // Reuse the same project session instead of reopening its SQLite file.
+    let readonly = LocalManagementStore::compose(
+        ManagementStoreRegistration {
+            project: project_catalog,
+            runtime: fixture.session.clone(),
+            project_id: project_id.clone(),
+            objects: fixture.objects.clone(),
+            diagnostics: Arc::new(Diagnostics),
+            authority: core_data.clone(),
+            admission: admission.clone(),
+            request_codec: ProjectRequestCodec::new(
+                StandardScalars.name(meaning_domain.into()).unwrap(),
+                StandardScalars
+                    .name("migra/coverage/1/jcs-rfc8785-v1".into())
+                    .unwrap(),
+            ),
+            archive: Arc::new(wire::diagnostic_archive::DiagnosticArchive::new(
+                128,
+                1024 * 1024,
+            )),
+            project_access: migra_store::management::ProjectPortAccess::ReadOnly,
+        },
+        &call(),
+    )
+    .unwrap_or_else(|_| panic!("readonly project port"));
+    let readonly = readonly.projects;
+    assert!(
+        matches!(ready(readonly.reserve_request(request("readonly-reservation",b"meaning"))),
+        MutationOutcome::Rejected {error} if error.code==core::ErrorCode::Denied)
+    );
+    let write = migra_app::storage::ProjectRecordWrite {
+        operation_id: operation("readonly-put"),
+        project_id: project_id.clone(),
+        key: ProjectRecordKey::ArtifactNamedRef {
+            name: "must-not-exist".into(),
+        },
+        schema: wire::raw_core::schema(
+            admission
+                .registry
+                .contract(&wire::commands::ContractId {
+                    kind: "migra.data".into(),
+                    revision: 1,
+                })
+                .unwrap(),
+        )
+        .unwrap(),
+        payload: core_data.clone(),
+        references: vec![],
+        expected: core::ExpectedRevision::Absent,
+        runtime_pin_ids: vec![],
+        ctx: call(),
+    };
+    assert!(
+        matches!(ready(readonly.compare_put(write)),MutationOutcome::Rejected {error} if error.code==core::ErrorCode::Denied)
+    );
+    assert!(
+        matches!(ready(readonly.compare_batch(migra_app::storage::ProjectRecordBatch {
+        operation_id:operation("readonly-batch"),project_id:project_id.clone(),writes:vec![],read_conditions:vec![],ctx:call(),
+    })),MutationOutcome::Rejected {error} if error.code==core::ErrorCode::Denied)
+    );
+    let retained = ready(
+        readonly.lookup_request(
+            project_id,
+            StandardScalars
+                .identity("request-full-port".into())
+                .unwrap(),
+            call(),
+        ),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(retained.revision, original_revision);
 }
 
 #[test]
@@ -1337,6 +1413,7 @@ impl StoreDiagnostics for Diagnostics {
             StoreFailureSource::Catalog(error) => match error.code {
                 CatalogErrorCode::Conflict => core::ErrorCode::Conflict,
                 CatalogErrorCode::Missing => core::ErrorCode::NotFound,
+                CatalogErrorCode::Inaccessible => core::ErrorCode::Denied,
                 _ => core::ErrorCode::Unavailable,
             },
             StoreFailureSource::Validation(_) => core::ErrorCode::IntegrityFailed,

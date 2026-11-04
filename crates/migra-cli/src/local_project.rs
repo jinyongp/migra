@@ -45,6 +45,7 @@ pub enum LocalProjectReadFailure {
     },
     Catalog(Box<NativeCatalogOutcome>),
     Objects(PlatformError),
+    Store(migra_store::management::ManagementStoreFailure),
 }
 pub struct LocalProjectReader<S, P> {
     bootstrap: LocalInitializationHost<S, P>,
@@ -292,5 +293,39 @@ where
             )
             .map_err(LocalProjectReadFailure::Objects)?;
         Ok(Arc::new(ObjectBytes::new(root, diagnostics)))
+    }
+    pub async fn stores<E, F, M>(
+        &self,
+        diagnostics: Arc<E>,
+        admission: Arc<migra_store::admission::ContextualArtifactAdmission<F, M>>,
+        request_codec: migra_app::project_requests::ProjectRequestCodec,
+        archive: Arc<w::diagnostic_archive::DiagnosticArchive>,
+    ) -> Result<migra_store::management::LocalManagementStore, LocalProjectReadFailure>
+    where
+        E: StoreDiagnostics + 'static,
+        F: Fn(w::codec::CodecFailure) -> w::commands::CodecError + Send + Sync + 'static,
+        M: Fn(w::codec::CodecFailure, &migra_core::ArtifactRef, &CallContext) -> PortError
+            + Send
+            + Sync
+            + 'static,
+    {
+        let context = self.authorize().await?;
+        let objects = self.objects(diagnostics.clone()).await?;
+        migra_store::management::LocalManagementStore::compose(
+            migra_store::management::ManagementStoreRegistration {
+                project: self.project.session().clone(),
+                runtime: self.runtime().session().clone(),
+                project_id: self.project_id.clone(),
+                objects,
+                diagnostics,
+                authority: context.actor.policy,
+                admission,
+                request_codec,
+                archive,
+                project_access: migra_store::management::ProjectPortAccess::ReadOnly,
+            },
+            &context.call,
+        )
+        .map_err(LocalProjectReadFailure::Store)
     }
 }
