@@ -180,6 +180,9 @@ exec = ["cargo", "test", "-p", "migra-cli", "--lib", "diagnostics::tests", "--lo
 [commands."test:cli-pipeline"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "pipeline::tests", "--locked"]
 
+[commands."test:cli-session"]
+exec = ["cargo", "test", "-p", "migra-cli", "--lib", "session::tests", "--locked"]
+
 [commands."test:cli-admission"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "admission::tests", "--locked"]
 
