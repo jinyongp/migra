@@ -393,14 +393,22 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         _ => panic!("original pending lock pin"),
     };
     let lock_pin = migra_contracts::raw_core::identity(&lock_record.id).unwrap();
+    let receipt_operation = migra_contracts::codec::canonical_json(
+        "migra/init-receipt-protection/1/jcs-rfc8785-v1",
+        &serde_json::json!({"operation_id":original.operation_id,"receipt":original_receipt}),
+    )
+    .unwrap();
     let receipt_pin: PinId = StandardScalars
-        .identity("receipt-pending-pin".into())
+        .identity(format!(
+            "init-receipt-pin:{}",
+            &receipt_operation.digest.0[7..]
+        ))
         .unwrap();
     let receipt_ref = migra_contracts::raw_core::artifact(&original_receipt).unwrap();
     let pins = reservation.coordinator().pin_port();
     let pending = pins.acquire(PinAcquireRequest {
         operation_id: StandardScalars
-            .identity("acquire-receipt-pin".into())
+            .identity(format!("init-receipt:{}", &receipt_operation.digest.0[7..]))
             .unwrap(),
         pin_id: receipt_pin.clone(),
         subject: migra_contracts::storage::ResourceSubject::Artifact {
@@ -434,15 +442,21 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
             .unwrap_or_else(|_| panic!("publish actual original creation receipt"));
     assert!(published_receipt.is_confirmed());
     assert_eq!(published_receipt.artifact, original_receipt);
-    let adopted = ready(reservation.journal().adopt_result(
-        &context,
-        host.authorization(),
-        &receipt_ref,
-        lock_pin.clone(),
-        receipt_pin.clone(),
-        host.roots().worktree_id(),
+    let receipt_protection_report = ready(host.protect_initial_receipt(
+        &reservation,
+        protection,
+        &prepared_receipt,
+        &published_receipt,
+        artifacts.as_ref(),
     ))
-    .unwrap_or_else(|_| panic!("atomic actual pin adoption"));
+    .unwrap_or_else(|_| panic!("actual current receipt-byte protection"));
+    assert!(receipt_protection_report.failure.is_none());
+    let receipt_protection = receipt_protection_report
+        .protection
+        .as_ref()
+        .expect("actual pending receipt owner");
+    let adopted = ready(host.adopt_initial(&reservation, protection, receipt_protection))
+        .unwrap_or_else(|_| panic!("atomic actual pin adoption"));
     assert_eq!(adopted.selected().unwrap().receipt, original_receipt);
     for pin in [lock_pin.clone(), receipt_pin.clone()] {
         assert!(matches!(
@@ -453,15 +467,8 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
             migra_contracts::storage::PinState::Active { .. }
         ));
     }
-    let original_adoption = ready(reservation.journal().adopt_result(
-        &context,
-        host.authorization(),
-        &receipt_ref,
-        lock_pin,
-        receipt_pin,
-        host.roots().worktree_id(),
-    ))
-    .unwrap_or_else(|_| panic!("original adoption replay"));
+    let original_adoption = ready(host.adopt_initial(&reservation, protection, receipt_protection))
+        .unwrap_or_else(|_| panic!("original adoption replay"));
     assert_eq!(original_adoption.selected(), adopted.selected());
     let replayed_receipt =
         ready(host.publish_receipt(&prepared_receipt, &batch, artifacts.as_ref()))

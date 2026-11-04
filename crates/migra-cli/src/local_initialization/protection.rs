@@ -45,7 +45,7 @@ pub struct InitialLockProtectionReport {
     pub protection: Option<InitialLockProtection>,
     pub failure: Option<InitialLockFailure>,
 }
-fn live(record: &PinRecord, protection: &InitialLockProtection) -> bool {
+pub(super) fn live(record: &PinRecord, protection: &InitialLockProtection) -> bool {
     record.id.0 == protection.id.as_str()
         && record.owner == protection.owner
         && record.subject == protection.subject
@@ -55,7 +55,7 @@ fn live(record: &PinRecord, protection: &InitialLockProtection) -> bool {
             PinState::Released { .. } => false,
         }
 }
-async fn verify_body(
+pub(super) async fn verify_body(
     artifacts: &dyn ArtifactStorePort,
     call: &CallContext,
     reference: &w::ArtifactRef,
