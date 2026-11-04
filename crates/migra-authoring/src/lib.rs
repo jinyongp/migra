@@ -149,6 +149,13 @@ pub enum NormalizationOutcome {
 
 /// The caller supplies all bytes and the exact reader/schema closure.
 pub trait TomlFrontend: Send + Sync {
+    /// Bounded classification of supplied bytes only. Normalization still
+    /// verifies the actual digest, exact reader profile and schema closure.
+    fn identify(
+        &self,
+        source: &SourceFile,
+        budget: &ResourceBudget,
+    ) -> Result<DocumentKind, PortError>;
     fn normalize(&self, input: NormalizationInput) -> NormalizationOutcome;
 }
 

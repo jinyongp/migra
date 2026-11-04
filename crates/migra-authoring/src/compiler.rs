@@ -1,4 +1,5 @@
-//! Compile a change entry over an already frozen, explicitly supplied closure.
+//! Authoring over an already frozen, explicitly supplied closure. Compilation
+//! accepts change entries; every supported TOML document can be parsed/checked.
 //! This stage performs no publication, target inspection or writer process I/O.
 use crate::{
     AssemblyInput, AuthoringBoundaryFailure as Failure, CandidateAssembler, NormalizationInput,
@@ -40,6 +41,28 @@ pub fn builtin_descriptor() -> (c::PinnedComponent, SchemaValidationBytes) {
     (
         c::PinnedComponent {
             id: schema::name("migra/builtin-compiler"),
+            version: env!("CARGO_PKG_VERSION").into(),
+            manifest: reference.clone(),
+            assets: vec![],
+        },
+        SchemaValidationBytes {
+            reference,
+            bytes: document.bytes,
+        },
+    )
+}
+/// The v1 transformer preserves current-profile document meaning and bytes.
+/// Other reader versions require a separately implemented, pinned transformer.
+pub fn builtin_upgrade_descriptor() -> (c::PinnedComponent, SchemaValidationBytes) {
+    let document = codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &serde_json::json!({
+        "implementation":"migra/builtin-upgrade", "package_version":env!("CARGO_PKG_VERSION"),
+        "profile":"current-reader-identity-v1", "source_bytes":"preserve", "destination":"explicit-closure-prefix",
+        "reader_change":"unsupported", "lock_change":"none"
+    })).expect("fixed transformer descriptor");
+    let reference = schema::artifact("migra.data", &document);
+    (
+        c::PinnedComponent {
+            id: schema::name("migra/builtin-upgrade"),
             version: env!("CARGO_PKG_VERSION").into(),
             manifest: reference.clone(),
             assets: vec![],
@@ -101,7 +124,154 @@ where
                 .collect(),
         }
     }
-    /// Check a change entry using only its supplied frozen closure. Unlocked
+    pub fn parse(
+        &self,
+        request: migra_app::authoring::ParseRequest,
+    ) -> Result<c::ParsedDocument, PortError> {
+        let path = request.source.path.clone();
+        let mut budget = request.context.budget;
+        for (key, value) in self.source_budget(&budget).limits {
+            budget.limits.insert(key, value);
+        }
+        match self.frontend.normalize(NormalizationInput {
+            source: request.source,
+            kind: request.expected_kind,
+            reader: request.reader,
+            schemas: request.schemas,
+            budget,
+        }) {
+            NormalizationOutcome::Normalized { document } => Ok(*document),
+            NormalizationOutcome::Rejected { error } => Err(error),
+            NormalizationOutcome::Duplicate { diagnostics, .. } => {
+                Err((self.errors)(CompileFailure {
+                    kind: Failure::DuplicateDefinition,
+                    source: path,
+                    domain: Some(c::DomainViolation {
+                        code: c::DomainViolationCode::DuplicateIdentity,
+                        diagnostics,
+                    }),
+                }))
+            }
+            NormalizationOutcome::ProfileRejected { diagnostics, .. } => {
+                Err((self.errors)(CompileFailure {
+                    kind: Failure::UnsupportedTomlValue,
+                    source: path,
+                    domain: Some(c::DomainViolation {
+                        code: c::DomainViolationCode::UnsupportedSemantics,
+                        diagnostics,
+                    }),
+                }))
+            }
+        }
+    }
+    pub fn upgrade(
+        &self,
+        request: migra_app::authoring::UpgradeRequest,
+    ) -> Result<migra_app::authoring::UpgradeReport, PortError> {
+        let path = request.snapshot.entry.clone();
+        let fail = |kind, domain| {
+            (self.errors)(CompileFailure {
+                kind,
+                source: path.clone(),
+                domain,
+            })
+        };
+        let profile = match &request.reader {
+            c::ReaderSelection::Locked { profile, .. }
+            | c::ReaderSelection::BuiltinBaseline { profile, .. } => profile,
+        };
+        if &request.target != profile || request.transformer != builtin_upgrade_descriptor().0 {
+            return Err(fail(Failure::UnsupportedUpgrade, None));
+        }
+        let policy = c::ValidationPolicy {
+            validator: self.policy.validator.clone(),
+            lock_schema: self.policy.lock_schema.clone(),
+            recipe_schema: self.policy.recipe_schema.clone(),
+            candidate_schema: self.policy.candidate_schema.clone(),
+            source_budget: self.policy.source_budget.clone(),
+        };
+        let semantics = c::StandardDomainSemantics::new(self.backend, policy)
+            .map_err(|error| fail(Failure::MissingPinnedBytes, Some(error)))?;
+        let source = semantics
+            .validate_source(
+                request.snapshot,
+                self.source_budget(&request.context.budget),
+            )
+            .map_err(|error| {
+                fail(
+                    match error.code {
+                        c::DomainViolationCode::BudgetExceeded => Failure::BudgetExceeded,
+                        c::DomainViolationCode::DigestMismatch => Failure::GeneratedBlobMismatch,
+                        _ => Failure::InvalidVirtualPath,
+                    },
+                    Some(error),
+                )
+            })?
+            .into_inner();
+        if !source
+            .files
+            .iter()
+            .any(|file| file.path == source.entry && file.role == c::SourceRole::Document)
+        {
+            return Err(fail(Failure::UnknownDocumentKind, None));
+        }
+        let original_snapshot = source.source_digest;
+        let mut sources = Vec::new();
+        let mut differences = Vec::new();
+        for file in source.files {
+            let destination = StandardScalars
+                .virtual_path(format!(
+                    "{}/{}",
+                    request.destination_root.as_str(),
+                    file.path.as_str()
+                ))
+                .map_err(|error| fail(Failure::InvalidVirtualPath, Some(error)))?;
+            let mut replacement = file.clone();
+            replacement.path = destination.clone();
+            if file.role == c::SourceRole::Document {
+                let kind = self.frontend.identify(&file, &request.context.budget)?;
+                let before = self.parse(migra_app::authoring::ParseRequest {
+                    context: request.context.clone(),
+                    source: file.clone(),
+                    expected_kind: kind,
+                    reader: request.reader.clone(),
+                    schemas: request.schemas.clone(),
+                })?;
+                let after = self.parse(migra_app::authoring::ParseRequest {
+                    context: request.context.clone(),
+                    source: replacement.clone(),
+                    expected_kind: kind,
+                    reader: request.reader.clone(),
+                    schemas: request.schemas.clone(),
+                })?;
+                if before.normalized != after.normalized
+                    || before.normalized_digest != after.normalized_digest
+                {
+                    return Err(fail(Failure::LossyUpgrade, None));
+                }
+            }
+            differences.push(migra_app::authoring::DocumentDiff {
+                source: file.path,
+                destination,
+                before: file.digest.clone(),
+                after: replacement.digest.clone(),
+                semantic_change: false,
+                diagnostics: vec![],
+            });
+            sources.push(replacement);
+        }
+        Ok(migra_app::authoring::UpgradeReport {
+            sources,
+            differences,
+            issues: vec![],
+            proposed_lock: None,
+            requires_new_candidate: true,
+            original_snapshot,
+            target: request.target,
+            diagnostics: vec![],
+        })
+    }
+    /// Check a supported document using only its supplied frozen closure. Unlocked
     /// syntax/schema checks do not pretend to prove locked operation semantics;
     /// no writer, native runtime or live target is contacted by this method.
     pub fn check(&self, request: CheckRequest) -> Result<CheckReport, PortError> {
@@ -171,9 +341,15 @@ where
             .iter()
             .find(|file| file.path == path && file.role == c::SourceRole::Document)
             .ok_or_else(|| fail(Failure::MissingPinnedBytes, None))?;
+        let kind = self.frontend.identify(entry, &request.context.budget)?;
+        if kind != c::DocumentKind::Change
+            && (request.graph_id.is_some() || !request.build_inputs.is_empty())
+        {
+            return Err(fail(Failure::UnsupportedOperation, None));
+        }
         let parsed = match self.frontend.normalize(NormalizationInput {
             source: entry.clone(),
-            kind: c::DocumentKind::Change,
+            kind,
             reader: request.reader.clone(),
             schemas: request.schemas,
             budget: request.context.budget.clone(),
@@ -480,5 +656,37 @@ where
             },
             Err(error) => CompileOutcome::Rejected { error },
         }
+    }
+}
+
+impl<F, D, E> migra_app::authoring::AuthoringPort for ChangeCompiler<'_, F, D, E>
+where
+    F: TomlFrontend + crate::FormatProvider,
+    D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError> + Send + Sync,
+    E: Fn(CompileFailure) -> PortError + Send + Sync,
+{
+    fn parse(
+        &self,
+        request: migra_app::authoring::ParseRequest,
+    ) -> Result<c::ParsedDocument, PortError> {
+        ChangeCompiler::parse(self, request)
+    }
+    fn check(&self, request: CheckRequest) -> Result<CheckReport, PortError> {
+        ChangeCompiler::check(self, request)
+    }
+    fn compile(&self, request: CompileRequest) -> CompileOutcome {
+        ChangeCompiler::compile(self, request)
+    }
+    fn format(
+        &self,
+        request: migra_app::authoring::FormatRequest,
+    ) -> Result<migra_app::authoring::FormatReport, PortError> {
+        self.frontend.format(request)
+    }
+    fn upgrade(
+        &self,
+        request: migra_app::authoring::UpgradeRequest,
+    ) -> Result<migra_app::authoring::UpgradeReport, PortError> {
+        ChangeCompiler::upgrade(self, request)
     }
 }

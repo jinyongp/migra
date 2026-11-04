@@ -316,6 +316,40 @@ impl<D> BuiltinTomlFrontend<D> {
     }
 }
 impl<D: Fn(FrontendDiagnostic) -> PortError + Send + Sync> TomlFrontend for BuiltinTomlFrontend<D> {
+    fn identify(
+        &self,
+        source: &c::SourceFile,
+        budget: &c::ResourceBudget,
+    ) -> Result<c::DocumentKind, PortError> {
+        let limits = toml::ReadLimits {
+            max_bytes: limit(budget, "source.bytes")
+                .min(limit(budget, "source.file_bytes"))
+                .min(1024 * 1024) as usize,
+            max_nodes: limit(budget, "authoring.nodes").min(65536) as usize,
+            max_depth: limit(budget, "authoring.depth").min(64) as usize,
+            max_string_bytes: limit(budget, "authoring.string_bytes").min(262144) as usize,
+        };
+        if source.role != c::SourceRole::Document || limit(budget, "source.files") == 0 {
+            return Err((self.errors)(FrontendDiagnostic {
+                kind: Failure::UnknownDocumentKind,
+                source: source.path.clone(),
+                read_failure: None,
+                expected_digest: None,
+                observed_digest: None,
+            }));
+        }
+        toml::read(&source.bytes, limits)
+            .map(|document| kind(&document.document))
+            .map_err(|failure| {
+                (self.errors)(FrontendDiagnostic {
+                    kind: failure.kind,
+                    source: source.path.clone(),
+                    read_failure: Some(failure),
+                    expected_digest: None,
+                    observed_digest: None,
+                })
+            })
+    }
     fn normalize(&self, input: NormalizationInput) -> NormalizationOutcome {
         match self.checked(input) {
             Ok(document) => NormalizationOutcome::Normalized {

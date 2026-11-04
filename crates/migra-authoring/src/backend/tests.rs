@@ -579,6 +579,101 @@ fn actual_toml_entry_compiles_through_lowering_proofs_and_candidate_assembly() {
         );
     }
     let metadata = compiler.check(check_request(None)).unwrap();
+    let port: &dyn migra_app::authoring::AuthoringPort = &compiler;
+    for bytes in [
+        include_bytes!("../../fixtures/project.toml").as_slice(),
+        include_bytes!("../../fixtures/change.toml").as_slice(),
+        include_bytes!("../../fixtures/fragment.toml").as_slice(),
+        include_bytes!("../../fixtures/values.toml").as_slice(),
+        include_bytes!("../../fixtures/rollout.targets.toml").as_slice(),
+        include_bytes!("../../fixtures/labels.migra-test.toml").as_slice(),
+    ] {
+        let mut check = check_request(None);
+        check.snapshot.files[0].bytes = bytes.to_vec();
+        check.snapshot.files[0].digest = backend
+            .digest_bytes(&schema::name("migra/source/document/1"), bytes)
+            .unwrap();
+        check.snapshot.source_digest = backend
+            .project(c::FixedProjection::SourceClosure(&check.snapshot))
+            .unwrap()
+            .0
+            .digest;
+        let source = check.snapshot.clone();
+        let expected = source.files[0].clone();
+        let context = check.context.clone();
+        let reader = check.reader.clone();
+        let schemas = check.schemas.clone();
+        let checked = port.check(check).unwrap();
+        if checked.documents[0].kind != c::DocumentKind::Change {
+            let mut inappropriate = check_request(Some(snapshot.graph_id.clone()));
+            inappropriate.snapshot = source.clone();
+            assert!(port.check(inappropriate).is_err());
+        }
+        assert_eq!(checked.checked_snapshot, source.source_digest);
+        assert!(
+            checked
+                .layers
+                .iter()
+                .filter(|layer| matches!(
+                    layer.layer,
+                    c::CheckLayer::StaticSemantics
+                        | c::CheckLayer::OperationPayload
+                        | c::CheckLayer::LiveTarget
+                ))
+                .all(|layer| layer.status == c::LayerStatus::NotChecked)
+        );
+        let parsed = port
+            .parse(migra_app::authoring::ParseRequest {
+                context: context.clone(),
+                source: expected.clone(),
+                expected_kind: checked.documents[0].kind,
+                reader: reader.clone(),
+                schemas: schemas.clone(),
+            })
+            .unwrap();
+        let formatted = port
+            .format(migra_app::authoring::FormatRequest {
+                context: context.clone(),
+                document: parsed,
+                source_revision: source.source_revision.clone(),
+                formatter: frontend.formatter().clone(),
+                schemas: schemas.clone(),
+            })
+            .unwrap();
+        assert_eq!(formatted.normalized_before, formatted.normalized_after);
+        let profile = match &reader {
+            c::ReaderSelection::Locked { profile, .. }
+            | c::ReaderSelection::BuiltinBaseline { profile, .. } => profile.clone(),
+        };
+        let upgrade = || migra_app::authoring::UpgradeRequest {
+            context: context.clone(),
+            snapshot: source.clone(),
+            reader: reader.clone(),
+            target: profile.clone(),
+            transformer: crate::compiler::builtin_upgrade_descriptor().0,
+            schemas: schemas.clone(),
+            destination_root: StandardScalars.virtual_path("proposed".into()).unwrap(),
+        };
+        let report = port.upgrade(upgrade()).unwrap();
+        assert_eq!(report.original_snapshot, source.source_digest);
+        assert_eq!(report.sources[0].bytes, expected.bytes);
+        assert_eq!(report.sources[0].digest, expected.digest);
+        assert_eq!(report.sources[0].path.as_str(), "proposed/change.toml");
+        assert!(report.requires_new_candidate && report.proposed_lock.is_none());
+        let mut unsupported = upgrade();
+        unsupported.transformer.version = "unimplemented".into();
+        assert!(port.upgrade(unsupported).is_err());
+        let mut unsupported = upgrade();
+        unsupported.target.documents.clear();
+        assert!(port.upgrade(unsupported).is_err());
+        let mut bounded = upgrade();
+        bounded
+            .context
+            .budget
+            .limits
+            .insert(schema::name("source.bytes"), 0);
+        assert!(port.upgrade(bounded).is_err());
+    }
     assert!(
         metadata
             .layers
