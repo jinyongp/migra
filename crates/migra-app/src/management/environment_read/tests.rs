@@ -51,6 +51,7 @@ fn context() -> UseCaseContext {
                 limits: [
                     ("store.artifact_bytes", 1_048_576),
                     ("store.read_bytes", 3_145_728),
+                    ("store.entries", 32),
                     ("store.document_items", 65_536),
                     ("store.document_depth", 64),
                 ]
@@ -138,6 +139,8 @@ struct Store {
     bodies: Mutex<Vec<(w::ArtifactRef, Vec<u8>)>>,
     row: Mutex<Option<ProjectRecord>>,
     lookup: Mutex<Option<ProjectNameLookup>>,
+    page: Mutex<Option<ProjectRecordPage>>,
+    scanned: Mutex<Vec<ProjectRecordScan>>,
     selected: Mutex<Vec<ProjectUniqueSelector>>,
     reads: AtomicUsize,
     closes: Arc<AtomicUsize>,
@@ -254,8 +257,18 @@ impl ProjectStorePort for Store {
     ) -> PortFuture<'_, MutationOutcome<ProjectBatchResult>> {
         panic!("no writes")
     }
-    fn scan(&self, _: ProjectRecordScan) -> PortFuture<'_, Result<ProjectRecordPage, PortError>> {
-        panic!("no scan")
+    fn scan(
+        &self,
+        request: ProjectRecordScan,
+    ) -> PortFuture<'_, Result<ProjectRecordPage, PortError>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.scanned.lock().unwrap().push(request);
+        Box::pin(std::future::ready(Ok(self
+            .page
+            .lock()
+            .unwrap()
+            .take()
+            .expect("controlled page"))))
     }
     fn resolve_operation(
         &self,
@@ -375,6 +388,110 @@ fn literal_unicode_name_reads_exact_documents_without_mutation() {
         [ProjectUniqueSelector::EnvironmentName { name: name.into() }]
     );
     assert_eq!(store.closes.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn active_page_preserves_literal_name_generation_and_opaque_continuation() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let name = "tenant/고객 47 ✨";
+    let (entity, index) = fixtures(&registry, &store, name);
+    // Controlled port metadata, not a native authority/coverage proof.
+    let coverage = entity.payload.clone();
+    *store.page.lock().unwrap() = Some(ProjectRecordPage {
+        items: vec![entity.clone()],
+        generation: rev(),
+        next_cursor: Some(w::OpaqueId("native-next-cursor".into())),
+        coverage: coverage.clone(),
+    });
+    *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Bound {
+        index,
+        record: Box::new(entity),
+        generation: rev(),
+    });
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    let result = ready(reader.list(&context, &id("project"), 1, Some(id("original-cursor"))))
+        .unwrap_or_else(|_| panic!("active page"));
+    assert_eq!(result.items.len(), 1);
+    assert!(
+        matches!(&result.items[0].record.state,EnvironmentState::Active {name:actual,..} if actual==name)
+    );
+    assert_eq!(result.generation, rev());
+    assert_eq!(
+        result.next_cursor,
+        Some(w::OpaqueId("native-next-cursor".into()))
+    );
+    assert_eq!(result.coverage, coverage);
+    let queries = store.scanned.lock().unwrap();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(
+        queries[0].filter.namespace,
+        ProjectRecordNamespace::Environment
+    );
+    assert_eq!(
+        queries[0].cursor.as_ref().unwrap().as_str(),
+        "original-cursor"
+    );
+    assert_eq!(store.closes.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn changed_page_generation_and_denied_page_never_become_empty_success() {
+    let registry = registry();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let store = Store::default();
+    let (entity, index) = fixtures(&registry, &store, "arbitrary-name");
+    *store.page.lock().unwrap() = Some(ProjectRecordPage {
+        items: vec![entity.clone()],
+        generation: rev(),
+        next_cursor: None,
+        coverage: entity.payload.clone(),
+    });
+    *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Bound {
+        index,
+        record: Box::new(entity),
+        generation: w::Revision("changed-generation".into()),
+    });
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    assert!(matches!(
+        ready(reader.list(&context, &id("project"), 1, None)),
+        Err(EnvironmentReadFailure::ObservationChanged)
+    ));
+    let unopened = Store::default();
+    let denied = Auth {
+        actor: context.actor.clone(),
+        deny: true,
+    };
+    let reader = EnvironmentReader {
+        project: &unopened,
+        artifacts: &unopened,
+        authorization: &denied,
+        registry: &registry,
+    };
+    assert!(matches!(
+        ready(reader.list(&context, &id("project"), 1, None)),
+        Err(EnvironmentReadFailure::AuthorizationDenied { .. })
+    ));
+    assert_eq!(unopened.reads.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -658,4 +775,19 @@ fn removed_id_returns_retained_removal_without_resolving_a_live_name() {
     );
     assert!(store.selected.lock().unwrap().is_empty());
     assert_eq!(store.closes.load(Ordering::Relaxed), 1);
+    *store.page.lock().unwrap() = Some(ProjectRecordPage {
+        items: vec![row],
+        generation: rev(),
+        next_cursor: Some(w::OpaqueId("next-after-removed-row".into())),
+        coverage: frozen.artifact().clone(),
+    });
+    let page = ready(reader.list(&context, &id("project"), 1, None))
+        .unwrap_or_else(|_| panic!("removed page"));
+    assert!(page.items.is_empty());
+    assert_eq!(
+        page.next_cursor,
+        Some(w::OpaqueId("next-after-removed-row".into()))
+    );
+    assert_eq!(store.scanned.lock().unwrap().len(), 1);
+    assert!(store.selected.lock().unwrap().is_empty());
 }

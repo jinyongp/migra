@@ -9,7 +9,7 @@ use crate::{
     foundation::{CallContext, PortError, UseCaseContext},
     storage::{
         ArtifactReadRequest, ArtifactStorePort, ProjectNameRead, ProjectRecordRead,
-        ProjectStorePort, ReadRange,
+        ProjectRecordScan, ProjectStorePort, ReadRange,
     },
 };
 use migra_contracts::{
@@ -20,8 +20,8 @@ use migra_contracts::{
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
     storage::{
-        EnvironmentNameIndexRecord, ProjectNameLookup, ProjectRecord, ProjectRecordKey,
-        ProjectUniqueSelector, UniqueIndexState,
+        EnvironmentNameIndexRecord, ProjectNameLookup, ProjectRecord, ProjectRecordFilter,
+        ProjectRecordKey, ProjectRecordNamespace, ProjectUniqueSelector, UniqueIndexState,
     },
 };
 use migra_core::{
@@ -52,6 +52,12 @@ pub enum EnvironmentLookup {
         original: EnvironmentRecord,
         record: ProjectRecord,
     },
+}
+pub struct EnvironmentPage {
+    pub items: Vec<EnvironmentObservation>,
+    pub generation: w::Revision,
+    pub next_cursor: Option<w::OpaqueId>,
+    pub coverage: w::ArtifactRef,
 }
 pub enum EnvironmentReadFailure {
     Port(PortError),
@@ -113,6 +119,153 @@ fn limits(call: &CallContext) -> Result<CodecLimits, EnvironmentReadFailure> {
     })
 }
 impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
+    async fn authorize_read(
+        &self,
+        context: &UseCaseContext,
+        project_id: &ProjectId,
+    ) -> Result<(), EnvironmentReadFailure> {
+        use EnvironmentReadFailure as F;
+        live(&context.call)?;
+        let scope = AuthorizationScope::Project {
+            project_id: project_id.clone(),
+        };
+        let actions = vec![AuthorizationAction::Read];
+        match self
+            .authorization
+            .revalidate(AuthorizationRecheck {
+                ctx: &context.call,
+                handle: &context.auth,
+                scope: scope.clone(),
+                actions: actions.clone(),
+            })
+            .await
+            .map_err(F::Port)?
+        {
+            AuthorizationDecision::Denied { snapshot, verdict } => {
+                Err(F::AuthorizationDenied { snapshot, verdict })
+            }
+            AuthorizationDecision::Allowed {
+                snapshot, verdict, ..
+            } => {
+                if verdict.scope != scope
+                    || verdict.actions != actions
+                    || snapshot.scope != scope
+                    || snapshot.actions != actions
+                    || snapshot.actor != context.actor
+                {
+                    Err(F::InvalidAuthorization { snapshot, verdict })
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+    /// Bounded active-environment page. Removed rows may make a page shorter;
+    /// the original native cursor is preserved rather than silently draining
+    /// additional pages. Every name/entity pair must match the scan generation.
+    pub async fn list(
+        &self,
+        context: &UseCaseContext,
+        project_id: &ProjectId,
+        page_size: u32,
+        cursor: Option<migra_core::CursorId>,
+    ) -> Result<EnvironmentPage, EnvironmentReadFailure> {
+        use EnvironmentReadFailure as F;
+        live(&context.call)?;
+        limits(&context.call)?;
+        if page_size == 0 || u64::from(page_size) > budget(&context.call, "store.entries").min(1000)
+        {
+            return Err(F::BudgetExceeded);
+        }
+        self.authorize_read(context, project_id).await?;
+        let page = self
+            .project
+            .scan(ProjectRecordScan {
+                project_id: project_id.clone(),
+                filter: ProjectRecordFilter {
+                    namespace: ProjectRecordNamespace::Environment,
+                    ids: vec![],
+                    kind: None,
+                },
+                page_size,
+                cursor,
+                ctx: context.call.clone(),
+            })
+            .await
+            .map_err(F::Port)?;
+        live(&context.call)?;
+        if page.items.len() > page_size as usize {
+            return Err(F::InvalidObservation);
+        }
+        w::raw_core::revision(&page.generation).map_err(F::Scalar)?;
+        w::raw_core::artifact(&page.coverage).map_err(F::Scalar)?;
+        if let Some(cursor) = &page.next_cursor {
+            w::raw_core::identity::<migra_core::identity::Cursor>(cursor).map_err(F::Scalar)?;
+        }
+        let mut remaining = budget(&context.call, "store.read_bytes").min(16 * 1024 * 1024);
+        let mut seen = BTreeSet::new();
+        let mut items = Vec::new();
+        for row in page.items {
+            live(&context.call)?;
+            let record = self
+                .environment(&context.call, &row, &mut remaining)
+                .await?;
+            if !seen.insert(record.id.clone()) {
+                return Err(F::InvalidObservation);
+            }
+            let EnvironmentState::Active { name, .. } = &record.state else {
+                continue;
+            };
+            if name.is_empty() || name.contains('\0') {
+                return Err(F::InvalidObservation);
+            }
+            if name.len() as u64 > budget(&context.call, "store.artifact_bytes").min(1_048_576) {
+                return Err(F::BudgetExceeded);
+            }
+            let lookup = self
+                .project
+                .read_by_name(ProjectNameRead {
+                    project_id: project_id.clone(),
+                    selector: ProjectUniqueSelector::EnvironmentName { name: name.clone() },
+                    ctx: context.call.clone(),
+                })
+                .await
+                .map_err(F::Port)?;
+            live(&context.call)?;
+            let ProjectNameLookup::Bound {
+                index,
+                record: current,
+                generation,
+            } = lookup
+            else {
+                return Err(F::ObservationChanged);
+            };
+            if generation != page.generation || *current != row {
+                return Err(F::ObservationChanged);
+            }
+            let claim = self
+                .name(&context.call, &index, name, &mut remaining)
+                .await?;
+            if claim.environment_id != record.id
+                || !matches!(claim.state, UniqueIndexState::Bound {})
+            {
+                return Err(F::InvalidObservation);
+            }
+            items.push(EnvironmentObservation {
+                record,
+                revision: row.revision,
+                payload: row.payload,
+                name_index: claim,
+                name_index_revision: index.revision,
+            });
+        }
+        Ok(EnvironmentPage {
+            items,
+            generation: page.generation,
+            next_cursor: page.next_cursor,
+            coverage: page.coverage,
+        })
+    }
     async fn document(
         &self,
         call: &CallContext,
@@ -258,37 +411,7 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
         use EnvironmentReadFailure as F;
         live(&context.call)?;
         limits(&context.call)?;
-        let scope = AuthorizationScope::Project {
-            project_id: project_id.clone(),
-        };
-        let actions = vec![AuthorizationAction::Read];
-        match self
-            .authorization
-            .revalidate(AuthorizationRecheck {
-                ctx: &context.call,
-                handle: &context.auth,
-                scope: scope.clone(),
-                actions: actions.clone(),
-            })
-            .await
-            .map_err(F::Port)?
-        {
-            AuthorizationDecision::Denied { snapshot, verdict } => {
-                return Err(F::AuthorizationDenied { snapshot, verdict });
-            }
-            AuthorizationDecision::Allowed {
-                snapshot, verdict, ..
-            } => {
-                if verdict.scope != scope
-                    || verdict.actions != actions
-                    || snapshot.scope != scope
-                    || snapshot.actions != actions
-                    || snapshot.actor != context.actor
-                {
-                    return Err(F::InvalidAuthorization { snapshot, verdict });
-                }
-            }
-        }
+        self.authorize_read(context, project_id).await?;
         let mut remaining = budget(&context.call, "store.read_bytes").min(3_145_728);
         let (name, selected) = match selector {
             EnvironmentSelector::Name(name) => (name, None),
