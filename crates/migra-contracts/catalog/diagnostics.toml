@@ -600,6 +600,12 @@ summary = "Formatting cannot prove required meaning and comment preservation"
 template = "Formatting cannot preserve the declared source contract."
 parameters = {}
 
+[diagnostics."migra.authoring.format_required"]
+group = "authoring"
+summary = "A checked source differs from the selected formatter output"
+template = "The source needs formatting."
+parameters = {}
+
 [diagnostics."migra.authoring.upgrade_loss"]
 group = "authoring"
 summary = "Requested source upgrade would lose declared meaning"

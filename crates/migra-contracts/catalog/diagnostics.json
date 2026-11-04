@@ -841,6 +841,12 @@
       "template": "Formatting cannot preserve the declared source contract.",
       "parameters": {}
     },
+    "migra.authoring.format_required": {
+      "group": "authoring",
+      "summary": "A checked source differs from the selected formatter output",
+      "template": "The source needs formatting.",
+      "parameters": {}
+    },
     "migra.authoring.nondeterministic_input": {
       "group": "authoring",
       "summary": "Compilation input depends on undeclared ambient state",

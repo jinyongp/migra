@@ -132,3 +132,44 @@ fn schema_error_is_input_failure_and_a_symlink_is_not_followed_as_a_source() {
     assert!(!output.status.success());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("secret.toml"));
 }
+
+#[test]
+fn document_format_returns_source_and_check_is_a_read_only_exit_five_gate() {
+    let project = Project::new();
+    let source = b"# retained comment\nkind='migra.values'\ndsl_version=1\n[values]\n";
+    let path = project.0.join("values.toml");
+    fs::write(&path, source).unwrap();
+    let output = run(
+        &project.0,
+        &[
+            "document",
+            "format",
+            "--source-file",
+            "values.toml",
+            "--output",
+            "text",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("# retained comment"));
+    assert_ne!(output.stdout, source);
+    assert_eq!(fs::read(&path).unwrap(), source);
+    let check = run(
+        &project.0,
+        &[
+            "document",
+            "format",
+            "--source-file",
+            "values.toml",
+            "--check",
+            "--output",
+            "json",
+        ],
+    );
+    assert_eq!(check.status.code(), Some(5));
+    let result: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(result["data"]["changed"], true);
+    assert_eq!(result["effect_status"], "none");
+    assert_eq!(fs::read(&path).unwrap(), source);
+}

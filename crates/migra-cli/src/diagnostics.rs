@@ -109,6 +109,39 @@ impl InvocationDiagnostics {
             "migra-cli",
         )
     }
+    /// A source-style validation result, distinct from target predicates. The
+    /// application gate assesses exit5 from its actual comparison, not this code.
+    pub fn format_required(
+        &self,
+        data: &cli::DocumentFormatData,
+    ) -> Result<CommandDiagnostic, Failure> {
+        if !data.changed
+            || data.semantic_digest_before != data.semantic_digest_after
+            || !matches!(data.written_revision, Nullable::Null)
+        {
+            return Err(Failure::InvalidFacts);
+        }
+        let mut facts = self.facts("migra-authoring");
+        facts.context_slots.insert(
+            catalog::ContextSlot::ObservedRevision,
+            ContextSlotValue::Observed {
+                value: Box::new(ContextObservedValue::Revision {
+                    value: data.source_revision.clone(),
+                }),
+            },
+        );
+        self.catalog.issue(DiagnosticEmission {
+            code: DiagnosticCode("migra.authoring.format_required".into()),
+            parameters: BTreeMap::new(),
+            severity: Severity::Error,
+            phase: Phase::BeforeDispatch,
+            retry: Retry::AfterInput,
+            facts,
+            path: Location::None,
+            related: vec![],
+            observation: ObservationContext::OwnedContract,
+        })
+    }
     pub fn codec(
         &self,
         cause: CodecFailure,

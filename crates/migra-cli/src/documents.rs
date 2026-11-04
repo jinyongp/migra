@@ -99,6 +99,54 @@ pub fn check<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
+/// Formatting is a projection of captured bytes. Replacing a file requires the
+/// original request/source-write journal and is not implemented by this reader.
+pub fn format(
+    bytes: &[u8],
+    source_revision: Revision,
+    mode: &DocumentFormatMode,
+) -> Result<DocumentFormatData, ParseFailure> {
+    if matches!(mode, DocumentFormatMode::Write { .. }) {
+        return Err(invalid(CodecErrorCode::UnresolvedSchema));
+    }
+    let read_error = |cause| ParseFailure {
+        cause: AdmissionCause::Input(InputIssue::Document(cause)),
+        diagnostics: vec![],
+    };
+    let before = migra_authoring::toml::read(bytes, Default::default()).map_err(&read_error)?;
+    let formatted =
+        migra_authoring::format::source(bytes, Default::default()).map_err(&read_error)?;
+    let after =
+        migra_authoring::toml::read(&formatted.bytes, Default::default()).map_err(read_error)?;
+    if before.canonical.digest != after.canonical.digest {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
+    let frontend = migra_authoring::frontend::BuiltinTomlFrontend::new(())
+        .map_err(|cause| invalid(cause.code))?;
+    let manifest = w::semantic_json::artifact_ref(&frontend.formatter().manifest)
+        .map_err(|_| invalid(CodecErrorCode::InvalidValue))?;
+    Ok(DocumentFormatData {
+        source_revision,
+        formatter_profile: w::release::ProfileRef {
+            id: OpaqueId(frontend.formatter().id.as_str().into()),
+            revision: 1,
+            digest: manifest.digest,
+        },
+        changed: formatted.changed,
+        content: if matches!(mode, DocumentFormatMode::Return) {
+            Nullable::Value(
+                String::from_utf8(formatted.bytes)
+                    .map_err(|_| invalid(CodecErrorCode::InvalidUtf8))?,
+            )
+        } else {
+            Nullable::Null
+        },
+        written_revision: Nullable::Null,
+        semantic_digest_before: before.canonical.digest,
+        semantic_digest_after: after.canonical.digest,
+    })
+}
+
 #[cfg(target_os = "linux")]
 fn capture<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
@@ -225,13 +273,15 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     catalog: Arc<w::diagnostics::DiagnosticCatalog>,
     presentation: &w::text::TextPresentationContext,
 ) -> Result<Option<pipeline::StaticResult>, DocumentFailure> {
-    let CommandInput::DocumentCheck(request) = &invocation.request else {
-        return Ok(None);
+    let source_file = match &invocation.request {
+        CommandInput::DocumentCheck(request) => &request.body.source_file,
+        CommandInput::DocumentFormat(request) => &request.body.source_file,
+        _ => return Ok(None),
     };
     let spec = registry.lookup(
         &CommandKey {
             executable: Program::Migra,
-            path: request.command.clone(),
+            path: invocation.request.header().command.to_vec(),
         },
         1,
     )?;
@@ -248,17 +298,168 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    let (bytes, revision) = capture(inputs, &request.body.source_file.0, &invocation_id)?;
-    let data = check(registry, &bytes, revision)?;
-    prepare(
+    if matches!(&invocation.request,CommandInput::DocumentFormat(request) if matches!(request.body.mode,DocumentFormatMode::Write { .. }))
+    {
+        return Err(ParseFailure {
+            cause: AdmissionCause::Codec(CodecErrorCode::UnresolvedSchema.into()),
+            diagnostics: vec![
+                publisher
+                    .dependency("project.source-write-journal")
+                    .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?,
+            ],
+        }
+        .into());
+    }
+    let (bytes, revision) = capture(inputs, &source_file.0, &invocation_id)?;
+    match &invocation.request {
+        CommandInput::DocumentCheck(_) => {
+            let data = check(registry, &bytes, revision)?;
+            prepare(
+                registry,
+                codec,
+                invocation,
+                invocation_id,
+                data,
+                presentation,
+            )
+            .map(Some)
+        }
+        CommandInput::DocumentFormat(request) => {
+            let data = format(&bytes, revision, &request.body.mode)?;
+            prepare_format(
+                registry,
+                codec,
+                invocation,
+                invocation_id,
+                data,
+                &request.body.mode,
+                presentation,
+            )
+            .map(Some)
+        }
+        _ => unreachable!("document command was selected above"),
+    }
+}
+
+fn prepare_format<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    invocation: &ParsedInvocation,
+    invocation_id: OpaqueId,
+    data: DocumentFormatData,
+    mode: &DocumentFormatMode,
+    presentation: &w::text::TextPresentationContext,
+) -> Result<pipeline::StaticResult, DocumentFailure> {
+    let engine = w::classifier::AssessmentEngine::builtin()?;
+    let is_check = matches!(mode, DocumentFormatMode::Check);
+    let failed = is_check && data.changed;
+    let diagnostics = if failed {
+        let catalog = w::diagnostics::DiagnosticCatalog::builtin()
+            .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?;
+        let spec = registry.lookup(
+            &CommandKey {
+                executable: Program::Migra,
+                path: invocation.request.header().command.to_vec(),
+            },
+            1,
+        )?;
+        let publisher =
+            InvocationDiagnostics::new(Arc::new(catalog), invocation_id.clone(), Some(spec))
+                .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?;
+        vec![
+            publisher
+                .format_required(&data)
+                .map_err(|_| invalid(CodecErrorCode::InvalidValue))?,
+        ]
+    } else {
+        vec![]
+    };
+    let facts = TypedFailureFacts {
+        contract: if is_check {
+            w::CompletionContract::Gate
+        } else {
+            w::CompletionContract::Query
+        },
+        completion: if failed {
+            CompletionFact::NotReached
+        } else {
+            CompletionFact::Met
+        },
+        dispatch: DispatchStage::NotApplicable,
+        effect: EffectStatus::None,
+        effect_resolution: EffectResolution::NotApplicable,
+        condition: if !is_check {
+            ConditionStatus::NotChecked
+        } else if failed {
+            ConditionStatus::Unsatisfied
+        } else {
+            ConditionStatus::Satisfied
+        },
+        output: OutputKnowledge::Available,
+        required_effect: false,
+        required_condition: is_check,
+        required_completion: false,
+        same_request_verified: false,
+        reporting_failed: false,
+        failures: if failed {
+            vec![TypedFailureFact {
+                basis: FailureBasis::UnsatisfiedCondition,
+                category: FailureCategory::Execution,
+                phase: Phase::Observation,
+                causal_rank: 0,
+                obligation: FailureObligation::Contract,
+            }]
+        } else {
+            vec![]
+        },
+        queried_subject_effect: None,
+    };
+    let transcript = if let Nullable::Value(content) = &data.content {
+        text::Transcript {
+            stdout: content.clone(),
+            stderr: String::new(),
+        }
+    } else {
+        text::summary(
+            &text::Summary {
+                status: if failed {
+                    w::text::TextStatus::Failed
+                } else {
+                    w::text::TextStatus::Ok
+                },
+                headline: if failed {
+                    "Document needs formatting"
+                } else {
+                    "Document is formatted"
+                },
+                context: None,
+                consequences: &[],
+                diagnostics: &[],
+                action: None,
+            },
+            &invocation.options,
+            presentation,
+        )
+    };
+    let outcome = migra_app::UseCaseResult::assess(
+        &engine,
+        facts,
+        Some(CommandData::DocumentFormat(Box::new(data))),
+        diagnostics,
+        vec![],
+    )?;
+    pipeline::prepare_application(
         registry,
         codec,
         invocation,
         invocation_id,
-        data,
+        outcome,
+        Some(transcript),
+        None,
         presentation,
+        &engine,
     )
-    .map(Some)
+    .map_err(DocumentFailure::Reporting)
 }
 
 fn prepare<E: Fn(CodecFailure) -> CodecError>(
