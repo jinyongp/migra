@@ -1,48 +1,13 @@
 //! Stable set ordering and semantic hashing of portable retention closures.
 use crate::errors::ObjectValidationError as Error;
-use migra_contracts::{codec, storage::*, storage_codec};
-use serde_json::Value;
+use migra_contracts::{storage::*, storage_codec};
 
-pub const DOMAIN: &str = "migra/stored-closure/1/jcs-rfc8785-v1";
+pub const DOMAIN: &str = storage_codec::STORED_CLOSURE_DOMAIN;
 
 /// Construct a fixed closure digest. This does not prove availability, semantic
 /// dependency completeness, protected-data recovery, or execution authority.
-pub fn seal(mut closure: StoredClosure) -> Result<StoredClosure, Error> {
-    closure.digest = codec::sha256(b"");
-    let mut value = serde_json::to_value(&closure).map_err(|_| Error::InvalidDescriptor)?;
-    storage_codec::validate_stored_closure(&value).map_err(|_| Error::InvalidDescriptor)?;
-    for field in ["artifacts", "blobs", "runtimes", "protected_dependencies"] {
-        let array = value[field]
-            .as_array_mut()
-            .ok_or(Error::InvalidDescriptor)?;
-        let mut entries = array
-            .drain(..)
-            .map(|entry| {
-                codec::canonical_json(DOMAIN, &entry)
-                    .map(|encoded| (encoded.bytes, entry))
-                    .map_err(|_| Error::InvalidDescriptor)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
-        array.extend(entries.into_iter().map(|(_, entry)| entry));
-    }
-    if closure.artifacts.contains(&closure.root)
-        || closure.protected_dependencies.contains(&closure.root)
-    {
-        return Err(Error::InvalidDescriptor);
-    }
-    let mut manifest = value.clone();
-    manifest
-        .as_object_mut()
-        .ok_or(Error::InvalidDescriptor)?
-        .remove("digest");
-    value["digest"] = Value::String(
-        codec::canonical_json(DOMAIN, &manifest)
-            .map_err(|_| Error::InvalidDescriptor)?
-            .digest
-            .0,
-    );
-    serde_json::from_value(value).map_err(|_| Error::InvalidDescriptor)
+pub fn seal(closure: StoredClosure) -> Result<StoredClosure, Error> {
+    storage_codec::seal_stored_closure(closure).map_err(|_| Error::InvalidDescriptor)
 }
 pub fn verify(closure: &StoredClosure) -> Result<StoredClosure, Error> {
     let normalized = seal(closure.clone())?;
@@ -85,7 +50,7 @@ pub fn members(closure: &StoredClosure) -> Vec<ResourceSubject> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use migra_contracts::{ArtifactRef, UInt64Decimal};
+    use migra_contracts::{ArtifactRef, UInt64Decimal, codec};
     fn closure() -> StoredClosure {
         let root = ArtifactRef {
             kind: "migra.test".into(),

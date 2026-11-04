@@ -2,6 +2,52 @@
 use crate::codec::{self, JsonBoundaryError};
 use std::sync::OnceLock;
 
+pub const STORED_CLOSURE_DOMAIN: &str = "migra/stored-closure/1/jcs-rfc8785-v1";
+
+/// Canonical portable closure identity only. The caller bounds/adopts the
+/// input; providers independently verify completeness, bytes and live pins.
+/// This owns no filesystem/catalog state and grants no availability proof.
+pub fn seal_stored_closure(
+    mut closure: crate::storage::StoredClosure,
+) -> Result<crate::storage::StoredClosure, JsonBoundaryError> {
+    let invalid = || JsonBoundaryError {
+        code: crate::commands::CodecErrorCode::InvalidValue,
+        line: 0,
+        column: 0,
+    };
+    closure.digest = codec::sha256(b"");
+    let mut value = serde_json::to_value(&closure).map_err(|_| invalid())?;
+    validate_stored_closure(&value)?;
+    for field in ["artifacts", "blobs", "runtimes", "protected_dependencies"] {
+        let array = value[field].as_array_mut().ok_or_else(invalid)?;
+        let mut entries = array
+            .drain(..)
+            .map(|entry| {
+                codec::canonical_json(STORED_CLOSURE_DOMAIN, &entry)
+                    .map(|encoded| (encoded.bytes, entry))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        array.extend(entries.into_iter().map(|(_, entry)| entry));
+    }
+    if closure.artifacts.contains(&closure.root)
+        || closure.protected_dependencies.contains(&closure.root)
+    {
+        return Err(invalid());
+    }
+    let mut manifest = value.clone();
+    manifest
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("digest");
+    value["digest"] = serde_json::Value::String(
+        codec::canonical_json(STORED_CLOSURE_DOMAIN, &manifest)?
+            .digest
+            .0,
+    );
+    serde_json::from_value(value).map_err(|_| invalid())
+}
+
 /// Stable IDs for ProjectRecordFilter. Compound keys use their canonical JSON
 /// object, including the discriminator; artifact indexes use the artifact digest.
 pub fn project_record_filter_identity(key: &crate::storage::ProjectRecordKey) -> String {
