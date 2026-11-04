@@ -134,7 +134,7 @@ states!(ManagementAction {
     WriteOutput
 });
 union!(AuthorizationAction { Read, CompileWriter, InitializeAuthority, Admit, Dispatch, Observe, Cancel, DelegateWorker, ResolveSecret, DeliverSecret, Management { operation: ManagementAction } });
-union!(AuthorizationScope { Project { project_id: OpaqueId }, Connection { target: InspectionTarget }, Bootstrap { binding: Box<BootstrapBinding> }, Target { binding: TargetBinding }, Program { program: TrustedProgram }, Runner { runner: RunnerRef }, Secret { provider: ArtifactRef, purpose: SecretPurpose }, HostPackage { package: ArtifactRef, platform: Name }, TrustAuthority { authority: ArtifactRef } });
+union!(AuthorizationScope { ProjectInitialization { host_id: OpaqueId, source_root: OpaqueId }, Project { project_id: OpaqueId }, Connection { target: InspectionTarget }, Bootstrap { binding: Box<BootstrapBinding> }, Target { binding: TargetBinding }, Program { program: TrustedProgram }, Runner { runner: RunnerRef }, Secret { provider: ArtifactRef, purpose: SecretPurpose }, HostPackage { package: ArtifactRef, platform: Name }, TrustAuthority { authority: ArtifactRef } });
 states!(RuleEffect { Permit, Deny });
 record!(AuthorizationRule { effect: RuleEffect, principal: OpaqueId,
     #[cfg_attr(feature = "schema", schemars(length(min = 1), extend("uniqueItems" = true)))] actions: Vec<AuthorizationAction>, scope: AuthorizationScope } optional { valid_from: Timestamp, valid_until: Timestamp });

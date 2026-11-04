@@ -167,6 +167,12 @@ pub enum AuthorizationAction {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorizationScope {
+    /// Initialization is authorized before any project identity is selected.
+    /// Both IDs come from trusted native host/source registration.
+    ProjectInitialization {
+        host_id: HostId,
+        source_root: SourceRootId,
+    },
     Project {
         project_id: ProjectId,
     },

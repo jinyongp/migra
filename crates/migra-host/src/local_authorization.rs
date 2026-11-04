@@ -1,5 +1,5 @@
-//! A trusted host registration binds one private local catalog root/project to
-//! a narrow local-metadata policy. Repository declarations cannot register it.
+//! Trusted host registration binds a private local root to one project or
+//! initialization scope. Repository declarations cannot register this policy.
 //! Native ownership never grants DB dispatch, secrets, runners or waivers.
 use crate::{
     authorization::{AuthenticatedSubject, AuthorizationSource},
@@ -20,7 +20,7 @@ use std::{
 };
 
 pub struct LocalAuthorizationRegistration {
-    pub project_id: ProjectId,
+    pub scope: AuthorizationScope,
     pub root: Arc<ManagedDirectory>,
     /// Host-selected upper bound, never copied from repository/CLI actions.
     pub management: Vec<ManagementAction>,
@@ -117,10 +117,84 @@ fn local(action: ManagementAction) -> Option<&'static str> {
         _ => return None,
     })
 }
+fn supported_scope(scope: &AuthorizationScope) -> bool {
+    match scope {
+        AuthorizationScope::Project { project_id } => project_id.as_str().len() <= 4096,
+        AuthorizationScope::ProjectInitialization {
+            host_id,
+            source_root,
+        } => host_id.as_str().len() <= 4096 && source_root.as_str().len() <= 4096,
+        _ => false,
+    }
+}
+fn scoped_action(scope: &AuthorizationScope, action: ManagementAction) -> bool {
+    match scope {
+        AuthorizationScope::Project { .. } => {
+            action != ManagementAction::CreateProject && local(action).is_some()
+        }
+        AuthorizationScope::ProjectInitialization { .. } => {
+            action == ManagementAction::CreateProject
+        }
+        _ => false,
+    }
+}
+fn scope_document(
+    scope: &AuthorizationScope,
+) -> Result<serde_json::Value, LocalAuthorizationFault> {
+    Ok(match scope {
+        AuthorizationScope::Project { project_id } => {
+            serde_json::json!({"kind":"project","project_id":project_id.as_str()})
+        }
+        AuthorizationScope::ProjectInitialization {
+            host_id,
+            source_root,
+        } => {
+            serde_json::json!({"kind":"project_initialization","host_id":host_id.as_str(),"source_root":source_root.as_str()})
+        }
+        _ => return Err(LocalAuthorizationFault::UnsupportedScope),
+    })
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initial_creation_is_a_narrow_host_source_scope_without_a_proposed_project() {
+        let initial = AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity("host-observed".into()).unwrap(),
+            source_root: StandardScalars.identity("source-observed".into()).unwrap(),
+        };
+        let project = AuthorizationScope::Project {
+            project_id: StandardScalars.identity("project-selected".into()).unwrap(),
+        };
+        assert!(supported_scope(&initial));
+        assert!(supported_scope(&project));
+        assert!(scoped_action(&initial, ManagementAction::CreateProject));
+        assert!(!scoped_action(&project, ManagementAction::CreateProject));
+        for action in [
+            ManagementAction::ManageEnvironment,
+            ManagementAction::EditSource,
+            ManagementAction::IssueWaiver,
+            ManagementAction::WriteOutput,
+            ManagementAction::MaterializeAdapter,
+        ] {
+            assert!(!scoped_action(&initial, action));
+        }
+        assert!(scoped_action(&project, ManagementAction::ManageEnvironment));
+        assert_eq!(
+            scope_document(&initial).unwrap_or_else(|_| panic!("scope profile")),
+            serde_json::to_value(w::execution::AuthorizationScope::ProjectInitialization {
+                host_id: w::OpaqueId("host-observed".into()),
+                source_root: w::OpaqueId("source-observed".into())
+            })
+            .unwrap()
+        );
+        let oversized = AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity("x".repeat(4097)).unwrap(),
+            source_root: StandardScalars.identity("source-observed".into()).unwrap(),
+        };
+        assert!(!supported_scope(&oversized));
+    }
     #[test]
     fn native_owner_registration_cannot_grant_waivers_external_workers_or_target_execution() {
         assert_eq!(
@@ -187,12 +261,12 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
         if !(1..=4096).contains(&registration.max_observations)
             || !(1..=4096).contains(&registration.max_path_segments)
             || registration.management.len() > 16
-            || registration.project_id.as_str().len() > 4096
+            || !supported_scope(&registration.scope)
             || call.correlation_id.as_str().len() > 4096
             || registration
                 .management
                 .iter()
-                .any(|action| local(*action).is_none())
+                .any(|action| !scoped_action(&registration.scope, *action))
             || registration
                 .management
                 .iter()
@@ -220,8 +294,8 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
         management.sort_unstable();
         let directory = native_key(&owner.directory);
         let (policy, profile) = document(&serde_json::json!({
-            "profile":"migra.local-owner-policy/1",
-            "project_id":registration.project_id.as_str(),
+            "profile":"migra.local-owner-policy/2",
+            "scope":scope_document(&registration.scope)?,
             "uid":owner.effective_uid,"gid":owner.effective_gid,"directory":directory,
             "writable":owner.writable_handle,"owner_permissions":owner.owner_permissions,"filesystem_profile":owner.filesystem_profile,
             "management":management,
@@ -358,8 +432,7 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync> Au
     ) -> PortFuture<'a, Result<AuthorizationSnapshot, PortError>> {
         Box::pin(async move {
             self.current(call)?;
-            if !matches!(&scope,AuthorizationScope::Project { project_id } if project_id.as_str().len()<=4096)
-            {
+            if !supported_scope(&scope) {
                 return Err((self.errors)(
                     LocalAuthorizationFault::UnsupportedScope,
                     call,
@@ -390,9 +463,7 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync> Au
                     operation: *operation,
                 }
             }));
-            let policy_scope = AuthorizationScope::Project {
-                project_id: self.registration.project_id.clone(),
-            };
+            let policy_scope = self.registration.scope.clone();
             let snapshot = AuthorizationSnapshot {
                 actor: self.actor.clone(),
                 scope,

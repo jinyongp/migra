@@ -106,22 +106,17 @@ fn confirmed(value: &BlobPublish, expected: &w::BlobRef) -> bool {
 async fn authorize(
     context: &UseCaseContext,
     authorization: &dyn AuthorizationPort,
-    project_id: &c::ProjectId,
+    scope: &AuthorizationScope,
 ) -> Result<(), InitialFilesAdmissionFailure> {
     use InitialFilesAdmissionFailure as F;
     if !live(&context.call) {
         return Err(F::Deadline);
     }
-    let scope = AuthorizationScope::Project {
-        project_id: project_id.clone(),
-    };
+    let scope = scope.clone();
     let actions = vec![
         AuthorizationAction::Read,
         AuthorizationAction::Management {
             operation: ManagementAction::CreateProject,
-        },
-        AuthorizationAction::Management {
-            operation: ManagementAction::EditSource,
         },
     ];
     match authorization
@@ -191,7 +186,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
         if !live(&context.call) {
             return Err(F::Deadline);
         }
-        authorize(context, authorization, &mapping.project_id).await?;
+        authorize(context, authorization, self.journal.scope()).await?;
         if !live(&context.call) {
             return Err(F::Deadline);
         }
@@ -268,7 +263,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
         }
         // Bind all bytes/paths before any upload or source file effect. This
         // original no-row transaction uses the existing durable native journal.
-        authorize(context, authorization, &mapping.project_id).await?;
+        authorize(context, authorization, self.journal.scope()).await?;
         let bound_operation_id = bridge::child(&mapping.operation_id, "initial-files-bound");
         let bound = self.journal.runtime.catalog.execute(
             bound_operation_id.clone(),
@@ -304,7 +299,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
                 &mapping.operation_id,
                 &format!("initial-bytes:{}", path.digest.0),
             );
-            if let Err(original) = authorize(context, authorization, &mapping.project_id).await {
+            if let Err(original) = authorize(context, authorization, self.journal.scope()).await {
                 report.stop = Some(InitialFilesStop::Authorization {
                     operation_id: operation,
                     original: Box::new(original),
@@ -429,7 +424,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
                 &mapping.operation_id,
                 &format!("initial-source:{}", path.digest.0),
             );
-            if let Err(original) = authorize(context, authorization, &mapping.project_id).await {
+            if let Err(original) = authorize(context, authorization, self.journal.scope()).await {
                 report.stop = Some(InitialFilesStop::Authorization {
                     operation_id: output_operation,
                     original: Box::new(original),

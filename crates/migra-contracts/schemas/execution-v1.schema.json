@@ -1653,6 +1653,27 @@
         {
           "additionalProperties": false,
           "properties": {
+            "host_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "project_initialization",
+              "type": "string"
+            },
+            "source_root": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "host_id",
+            "source_root"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "kind": {
               "const": "project",
               "type": "string"

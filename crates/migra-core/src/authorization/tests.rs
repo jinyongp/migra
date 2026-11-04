@@ -93,6 +93,50 @@ fn permit(value: &AuthorizationVerdict) -> bool {
     matches!(value, AuthorizationVerdict::Permit { .. })
 }
 #[test]
+fn initialization_authority_binds_host_and_source_before_project_identity_exists() {
+    let engine = evaluator();
+    let mut input = snapshot();
+    let scope = AuthorizationScope::ProjectInitialization {
+        host_id: StandardScalars.identity("host/a".into()).unwrap(),
+        source_root: StandardScalars.identity("source/a".into()).unwrap(),
+    };
+    input.scope = scope.clone();
+    input.actions = vec![AuthorizationAction::Management {
+        operation: ManagementAction::CreateProject,
+    }];
+    input.rules[0].scope = scope;
+    input.rules[0].actions = input.actions.clone();
+    let checked = engine
+        .validate_authorization_snapshot(input.clone())
+        .unwrap();
+    assert!(permit(&engine.evaluate_authorization(&checked)));
+    for scope in [
+        AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity("host/b".into()).unwrap(),
+            source_root: StandardScalars.identity("source/a".into()).unwrap(),
+        },
+        AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity("host/a".into()).unwrap(),
+            source_root: StandardScalars.identity("source/b".into()).unwrap(),
+        },
+        project("proposed-project-is-not-the-initialization-authority"),
+    ] {
+        let mut foreign = input.clone();
+        foreign.scope = scope;
+        let checked = engine.validate_authorization_snapshot(foreign).unwrap();
+        assert!(matches!(
+            engine.evaluate_authorization(&checked),
+            AuthorizationVerdict::Deny { .. }
+        ));
+    }
+    input.actions.push(AuthorizationAction::Dispatch);
+    let checked = engine.validate_authorization_snapshot(input).unwrap();
+    assert!(matches!(
+        engine.evaluate_authorization(&checked),
+        AuthorizationVerdict::Deny { .. }
+    ));
+}
+#[test]
 fn every_action_requires_a_current_exact_scope_permit_and_explicit_deny_wins() {
     let engine = evaluator();
     let mut input = snapshot();

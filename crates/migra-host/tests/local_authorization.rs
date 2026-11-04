@@ -122,7 +122,9 @@ fn actual_owner_permits_only_registered_project_actions_and_revokes_on_permissio
     let call = call();
     let source = LocalAuthorizationSource::new(
         LocalAuthorizationRegistration {
-            project_id: id("project-A"),
+            scope: AuthorizationScope::Project {
+                project_id: id("project-A"),
+            },
             root: root.open(),
             management: vec![ManagementAction::ManageEnvironment],
             max_observations: 8,
@@ -179,6 +181,130 @@ fn actual_owner_permits_only_registered_project_actions_and_revokes_on_permissio
                 operation: ManagementAction::IssueWaiver,
             }],
         ),
+    ] {
+        assert!(matches!(
+            ready(engine.authorize(AuthorizationQuery {
+                ctx: &call,
+                identity: &identity,
+                scope,
+                actions
+            })),
+            Ok(AuthorizationDecision::Denied { .. })
+        ));
+    }
+    fs::set_permissions(&root.0, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(
+        ready(engine.revalidate(AuthorizationRecheck {
+            ctx: &call,
+            handle: &handle,
+            scope,
+            actions
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn native_initialization_scope_requires_the_registered_host_and_source_without_a_project() {
+    let root = Root::new();
+    let call = call();
+    let directory = Directory::open(RootOpen {
+        path: NativePath::Unix {
+            bytes: root.0.as_os_str().as_bytes().to_vec(),
+        },
+        mode: RootMode::ExistingReadWrite,
+        ctx: native(),
+    })
+    .unwrap_or_else(|_| panic!("open source"));
+    let source = migra_platform::unix::source::SourceDirectory::admit(directory, &native())
+        .unwrap_or_else(|_| panic!("observe source"));
+    let observed = source
+        .root_identity()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let scope = AuthorizationScope::ProjectInitialization {
+        host_id: id(&format!("fixture-host-root:{observed}")),
+        source_root: id(&observed),
+    };
+    let source = Arc::new(
+        LocalAuthorizationSource::new(
+            LocalAuthorizationRegistration {
+                scope: scope.clone(),
+                root: root.open(),
+                management: vec![ManagementAction::CreateProject],
+                max_observations: 16,
+                max_path_segments: 64,
+            },
+            call.clone(),
+            error,
+        )
+        .unwrap_or_else(|_| panic!("register initialization authority")),
+    );
+    let profile: serde_json::Value = serde_json::from_slice(source.policy_bytes()).unwrap();
+    assert_eq!(profile["scope"]["kind"], "project_initialization");
+    assert!(profile["scope"].get("project_id").is_none());
+    let engine = PolicyAuthorization::new(
+        source,
+        AuthorizationLimits {
+            max_rules: 8,
+            max_actions: 16,
+            max_evidence: 8,
+        },
+        policy_error,
+    );
+    let identity = ready(engine.authenticate_current(&call)).unwrap();
+    let actions = vec![
+        AuthorizationAction::Read,
+        AuthorizationAction::Management {
+            operation: ManagementAction::CreateProject,
+        },
+    ];
+    let permitted = ready(engine.authorize(AuthorizationQuery {
+        ctx: &call,
+        identity: &identity,
+        scope: scope.clone(),
+        actions: actions.clone(),
+    }))
+    .unwrap();
+    let AuthorizationDecision::Allowed { handle, .. } = permitted else {
+        panic!("actual registered initialization denied")
+    };
+    let AuthorizationScope::ProjectInitialization {
+        host_id,
+        source_root,
+    } = &scope
+    else {
+        unreachable!()
+    };
+    for (scope, actions) in [
+        (
+            AuthorizationScope::ProjectInitialization {
+                host_id: id("another-host"),
+                source_root: source_root.clone(),
+            },
+            actions.clone(),
+        ),
+        (
+            AuthorizationScope::ProjectInitialization {
+                host_id: host_id.clone(),
+                source_root: id("another-root"),
+            },
+            actions.clone(),
+        ),
+        (
+            AuthorizationScope::Project {
+                project_id: id("a-proposed-project"),
+            },
+            actions.clone(),
+        ),
+        (
+            scope.clone(),
+            vec![AuthorizationAction::Management {
+                operation: ManagementAction::EditSource,
+            }],
+        ),
+        (scope.clone(), vec![AuthorizationAction::Dispatch]),
     ] {
         assert!(matches!(
             ready(engine.authorize(AuthorizationQuery {

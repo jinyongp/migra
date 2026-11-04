@@ -38,7 +38,7 @@ impl AuthorizationPort for Authorization {
         query: AuthorizationRecheck<'a>,
     ) -> PortFuture<'a, Result<AuthorizationDecision, PortError>> {
         assert!(
-            matches!(&query.scope,core::AuthorizationScope::Project{project_id} if project_id.as_str()=="init-files-project")
+            matches!(&query.scope,core::AuthorizationScope::ProjectInitialization{host_id,source_root} if host_id.as_str()=="fixture-owner" && !source_root.as_str().is_empty())
         );
         assert_eq!(
             query.actions,
@@ -46,9 +46,6 @@ impl AuthorizationPort for Authorization {
                 core::AuthorizationAction::Read,
                 core::AuthorizationAction::Management {
                     operation: core::ManagementAction::CreateProject
-                },
-                core::AuthorizationAction::Management {
-                    operation: core::ManagementAction::EditSource
                 }
             ]
         );

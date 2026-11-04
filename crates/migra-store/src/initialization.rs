@@ -47,6 +47,7 @@ pub struct InitializationJournal<V, E> {
     runtime: Arc<StoreCoordinator<V, E>>,
     source_root: w::OpaqueId,
     slot: c::OperationId,
+    scope: c::AuthorizationScope,
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
     /// `source_root` is the host registration of an actually opened source root,
@@ -67,11 +68,34 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                 "The initialization journal slot is invalid.",
             )
         })?;
+        let CatalogViewKind::Runtime { owner } = runtime.catalog.scope() else {
+            unreachable!("source slot admitted runtime scope")
+        };
+        let scope = c::AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity(owner.0.clone()).map_err(|_| {
+                catalog::failure(
+                    CatalogErrorCode::Invalid,
+                    "Invalid registered host identity.",
+                )
+            })?,
+            source_root: StandardScalars
+                .identity(source_root.0.clone())
+                .map_err(|_| {
+                    catalog::failure(
+                        CatalogErrorCode::Invalid,
+                        "Invalid registered source identity.",
+                    )
+                })?,
+        };
         Ok(Self {
             runtime,
             source_root,
             slot,
+            scope,
         })
+    }
+    pub fn scope(&self) -> &c::AuthorizationScope {
+        &self.scope
     }
     pub fn slot(&self) -> &c::OperationId {
         &self.slot
