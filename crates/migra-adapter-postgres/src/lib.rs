@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod crypto;
 pub mod driver;
 pub mod guard;
 pub mod ledger;

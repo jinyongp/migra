@@ -83,6 +83,10 @@ exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "ledger::", "-
 [commands."test:postgres-records"]
 exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "record_codec::tests", "--locked"]
 
+# Native build: run only in the final integration group.
+[commands."test:postgres-crypto"]
+exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "--features", "native-crypto", "crypto::tests", "--locked"]
+
 [commands."test:error-mappings"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contract", "--locked"]
 

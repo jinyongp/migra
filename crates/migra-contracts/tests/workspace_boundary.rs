@@ -191,6 +191,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "tokio",
             "tokio-postgres",
             "futures-core",
+            "aws-lc-rs",
             "rustls",
             "tokio-postgres-rustls",
             "zeroize",
