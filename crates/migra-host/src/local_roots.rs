@@ -13,6 +13,8 @@ use migra_platform::{
 use std::sync::Arc;
 
 pub enum LocalRootMode {
+    /// Existing native owners with no write/create capability.
+    ReadOnly,
     /// Existing roots only. A missing or invalid root never triggers creation.
     Existing,
     /// Explicit initialization may create the private state leaf. Parents must
@@ -100,7 +102,11 @@ impl RegisteredLocalRoots {
         // source file is created by registration.
         let source = Directory::open(RootOpen {
             path: source_path,
-            mode: RootMode::ExistingReadWrite,
+            mode: if matches!(mode, LocalRootMode::ReadOnly) {
+                RootMode::ExistingReadOnly
+            } else {
+                RootMode::ExistingReadWrite
+            },
             ctx: context(ctx),
         })
         .map_err(|error| fail(LocalRootStage::SourceOpen, error, false))?;
@@ -116,6 +122,8 @@ impl RegisteredLocalRoots {
             path: state_path,
             mode: if attempted {
                 RootMode::CreatePrivateIfAbsent
+            } else if matches!(mode, LocalRootMode::ReadOnly) {
+                RootMode::ExistingReadOnly
             } else {
                 RootMode::ExistingReadWrite
             },

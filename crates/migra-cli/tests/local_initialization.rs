@@ -135,6 +135,89 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn history_factory_reads_original_without_creation_authority_or_new_state() {
+    let fixture = Fixture::new();
+    let missing = ready(LocalInitializationHost::open_history(
+        native(&fixture.0.join("tree-a")),
+        native(&fixture.0.join("state")),
+        call("history-missing"),
+        None,
+        source_error,
+        policy_error,
+    ));
+    let failure = match missing {
+        Ok(_) => panic!("history created a missing root"),
+        Err(failure) => failure,
+    };
+    assert!(!failure.state_creation_attempted);
+    assert!(!fixture.0.join("state").exists());
+    let host = ready(LocalInitializationHost::open(
+        native(&fixture.0.join("tree-a")),
+        native(&fixture.0.join("state")),
+        call("history-initialize"),
+        None,
+        source_error,
+        policy_error,
+    ))
+    .unwrap_or_else(|_| panic!("host"));
+    let template = migra_authoring::initialization::BuiltinProjectTemplate::new()
+        .unwrap_or_else(|_| panic!("template"));
+    let identities = migra_host::identities::RandomIdentities {
+        diagnostics: |_: migra_platform::PlatformError, _: &CallContext| -> PortError {
+            panic!("entropy")
+        },
+    };
+    let intent = || LocalProjectIntent {
+        request_id: StandardScalars
+            .identity("history-original-request".into())
+            .unwrap(),
+        requested_project_id: None,
+        name: None,
+    };
+    let reserved = ready(host.reserve(
+        intent(),
+        &template,
+        Arc::new(UnexpectedDiagnostics),
+        &identities,
+    ))
+    .unwrap_or_else(|_| panic!("reservation"));
+    let original = match reserved.original() {
+        InitializationReservationOutcome::Submitted(MutationOutcome::Committed {
+            value, ..
+        }) => value.clone(),
+        _ => panic!("committed reservation"),
+    };
+    let retained = host.runtime().profile().clone();
+    drop(reserved);
+    drop(host);
+    let history = ready(LocalInitializationHost::open_history(
+        native(&fixture.0.join("tree-a")),
+        native(&fixture.0.join("state")),
+        call("history-read"),
+        Some(retained),
+        source_error,
+        policy_error,
+    ))
+    .unwrap_or_else(|_| panic!("readonly history owner"));
+    assert!(history.runtime().creation().is_none());
+    let journal = ready(history.history(Arc::new(UnexpectedDiagnostics)))
+        .unwrap_or_else(|_| panic!("authorized readonly journal"));
+    assert!(
+        matches!(journal.observe(&call("history-read")).unwrap(),InitializationReservationObservation::Reserved {original:observed,..} if observed==original)
+    );
+    let refused = ready(history.reserve(
+        intent(),
+        &template,
+        Arc::new(UnexpectedDiagnostics),
+        &NoAllocation,
+    ));
+    assert!(matches!(refused,Err(reservation::LocalReservationFailure::Reservation(
+        migra_store::initialization::reservation::InitializationReservationFailure::AuthorizationDenied {..}))));
+    assert!(!fixture.0.join("tree-a/migra.toml").exists());
+    assert!(!fixture.0.join("state/objects").exists());
+}
+
+#[test]
 fn complete_workflow_restores_original_without_rewriting_edited_sources() {
     let fixture = Fixture::new();
     let host = ready(LocalInitializationHost::open(

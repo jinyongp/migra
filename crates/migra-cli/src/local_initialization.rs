@@ -65,6 +65,7 @@ pub struct LocalInitializationHost<S, P> {
     runtime: OpenedNativeCatalog,
     builtin_profile: BuiltinCatalogProfile,
     call: CallContext,
+    read_only: bool,
 }
 fn native(call: &CallContext) -> PlatformContext {
     let limit = |name: &str| {
@@ -96,7 +97,10 @@ fn scope(roots: &RegisteredLocalRoots) -> AuthorizationScope {
         source_root: roots.source_id().clone(),
     }
 }
-fn actions() -> Vec<AuthorizationAction> {
+fn actions(read_only: bool) -> Vec<AuthorizationAction> {
+    if read_only {
+        return vec![AuthorizationAction::Read];
+    }
     vec![
         AuthorizationAction::Read,
         AuthorizationAction::Management {
@@ -132,15 +136,60 @@ where
         source_errors: S,
         policy_errors: P,
     ) -> Result<Self, InitializationHostFailure> {
+        Self::open_mode(
+            source_path,
+            state_path,
+            call,
+            retained_profile,
+            source_errors,
+            policy_errors,
+            false,
+        )
+        .await
+    }
+    /// History observation opens existing native owners read-only. Missing
+    /// roots/catalogs never trigger initialization, repair or a write fallback.
+    pub async fn open_history(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        retained_profile: Option<CatalogProfile>,
+        source_errors: S,
+        policy_errors: P,
+    ) -> Result<Self, InitializationHostFailure> {
+        Self::open_mode(
+            source_path,
+            state_path,
+            call,
+            retained_profile,
+            source_errors,
+            policy_errors,
+            true,
+        )
+        .await
+    }
+    async fn open_mode(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        retained_profile: Option<CatalogProfile>,
+        source_errors: S,
+        policy_errors: P,
+        read_only: bool,
+    ) -> Result<Self, InitializationHostFailure> {
         use InitializationHostCause as C;
         let failed = |original| InitializationHostFailure {
             original,
-            state_creation_attempted: true,
+            state_creation_attempted: !read_only,
         };
         let roots = RegisteredLocalRoots::open(
             source_path,
             state_path,
-            LocalRootMode::Initialize,
+            if read_only {
+                LocalRootMode::ReadOnly
+            } else {
+                LocalRootMode::Initialize
+            },
             &native(&call),
         )
         .map_err(|original| InitializationHostFailure {
@@ -153,7 +202,11 @@ where
                 LocalAuthorizationRegistration {
                     scope: requested_scope.clone(),
                     root: roots.state().clone(),
-                    management: vec![ManagementAction::CreateProject],
+                    management: if read_only {
+                        vec![]
+                    } else {
+                        vec![ManagementAction::CreateProject]
+                    },
                     max_observations: 256,
                     max_path_segments: 4096,
                 },
@@ -181,7 +234,7 @@ where
                 ctx: &call,
                 identity: &identity,
                 scope: requested_scope,
-                actions: actions(),
+                actions: actions(read_only),
             })
             .await
             .map_err(|cause| failed(C::Port(cause)))?
@@ -207,8 +260,14 @@ where
             },
             profile,
         })
-        .open(NativeCatalogMode::Initialize { original_operation }, &call)
-        {
+        .open(
+            if read_only {
+                NativeCatalogMode::ExistingReadOnly
+            } else {
+                NativeCatalogMode::Initialize { original_operation }
+            },
+            &call,
+        ) {
             NativeCatalogOutcome::Opened(runtime) => runtime,
             original => return Err(failed(C::Catalog(Box::new(original)))),
         };
@@ -220,6 +279,7 @@ where
             runtime,
             builtin_profile,
             call,
+            read_only,
         })
     }
     /// A fresh current permit is obtained for each consumer that takes ownership
@@ -227,7 +287,7 @@ where
     pub async fn authorize(&self) -> Result<UseCaseContext, InitializationHostFailure> {
         let failed = |original| InitializationHostFailure {
             original,
-            state_creation_attempted: true,
+            state_creation_attempted: !self.read_only,
         };
         match self
             .authorization
@@ -235,7 +295,7 @@ where
                 ctx: &self.call,
                 identity: &self.identity,
                 scope: scope(&self.roots),
-                actions: actions(),
+                actions: actions(self.read_only),
             })
             .await
             .map_err(|cause| failed(InitializationHostCause::Port(cause)))?
@@ -284,12 +344,16 @@ where
             .state()
             .open_private_child(
                 "objects",
-                migra_platform::RootMode::CreatePrivateIfAbsent,
+                if self.read_only {
+                    migra_platform::RootMode::ExistingReadOnly
+                } else {
+                    migra_platform::RootMode::CreatePrivateIfAbsent
+                },
                 &native(&context.call),
             )
             .map_err(|original| InitializationHostFailure {
                 original: InitializationHostCause::Objects(original),
-                state_creation_attempted: true,
+                state_creation_attempted: !self.read_only,
             })?;
         Ok(Arc::new(migra_store::objects::ObjectBytes::new(
             root,

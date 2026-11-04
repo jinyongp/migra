@@ -60,6 +60,29 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync,
 {
+    /// Current read authority over the registered native source/runtime. This
+    /// does not reserve a request or issue a project-creation permit.
+    pub async fn history<E: StoreDiagnostics>(
+        &self,
+        diagnostics: Arc<E>,
+    ) -> Result<InitializationJournal<SqliteView, E>, InitializationHostFailure> {
+        let context = self.authorize().await?;
+        let coordinator = Arc::new(StoreCoordinator::new(
+            self.runtime.session().clone(),
+            diagnostics,
+            context.actor.policy,
+        ));
+        InitializationJournal::new(
+            coordinator,
+            OpaqueId(self.roots.source_id().as_str().into()),
+        )
+        .map_err(|error| InitializationHostFailure {
+            original: InitializationHostCause::Catalog(Box::new(NativeCatalogOutcome::Rejected {
+                error,
+            })),
+            state_creation_attempted: !self.read_only,
+        })
+    }
     /// No new project/operation identity is allocated in this composition. The
     /// actual reservation service observes the native original before asking
     /// the supplied trusted host identity provider to allocate anything.

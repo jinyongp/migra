@@ -77,6 +77,40 @@ fn existing_registration_does_not_create_a_missing_state_root() {
     );
     assert!(!fixture.path.join("state").exists());
 }
+
+#[test]
+fn readonly_registration_never_creates_state_or_grants_directory_writes() {
+    let fixture = Fixture::new();
+    let failure = match fixture.open("worktree-a", LocalRootMode::ReadOnly) {
+        Ok(_) => panic!("missing state root"),
+        Err(failure) => failure,
+    };
+    assert!(!failure.state_creation_attempted);
+    assert!(!fixture.path.join("state").exists());
+    let initialized = fixture
+        .open("worktree-a", LocalRootMode::Initialize)
+        .unwrap_or_else(|_| panic!("initialize roots"));
+    let host = initialized.host_id().clone();
+    drop(initialized);
+    let readonly = fixture
+        .open("worktree-a", LocalRootMode::ReadOnly)
+        .unwrap_or_else(|_| panic!("readonly roots"));
+    assert_eq!(readonly.host_id(), &host);
+    assert!(
+        !readonly
+            .state()
+            .observe_owner(&context())
+            .unwrap_or_else(|_| panic!("actual readonly owner"))
+            .writable_handle
+    );
+    let attempted = readonly.state().open_private_child(
+        "forbidden-child",
+        migra_platform::RootMode::CreatePrivateIfAbsent,
+        &context(),
+    );
+    assert!(attempted.is_err());
+    assert!(!fixture.path.join("state/forbidden-child").exists());
+}
 #[test]
 fn explicit_initialization_reopens_same_host_and_distinguishes_worktrees() {
     let fixture = Fixture::new();
