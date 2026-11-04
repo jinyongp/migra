@@ -67,6 +67,11 @@ pub struct LocalInitializationHost<S, P> {
     call: CallContext,
     read_only: bool,
 }
+enum HostOpenMode {
+    Initialize,
+    History,
+    Existing,
+}
 pub(crate) fn native(call: &CallContext) -> PlatformContext {
     let limit = |name: &str| {
         call.budget
@@ -143,7 +148,7 @@ where
             retained_profile,
             source_errors,
             policy_errors,
-            false,
+            HostOpenMode::Initialize,
         )
         .await
     }
@@ -164,7 +169,29 @@ where
             retained_profile,
             source_errors,
             policy_errors,
-            true,
+            HostOpenMode::History,
+        )
+        .await
+    }
+    /// Existing writable native owners for a separately authorized project
+    /// workflow. This bootstrap has Read authority only and creates no roots
+    /// or catalog. The caller must establish current project write authority.
+    pub async fn open_existing(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        retained_profile: Option<CatalogProfile>,
+        source_errors: S,
+        policy_errors: P,
+    ) -> Result<Self, InitializationHostFailure> {
+        Self::open_mode(
+            source_path,
+            state_path,
+            call,
+            retained_profile,
+            source_errors,
+            policy_errors,
+            HostOpenMode::Existing,
         )
         .await
     }
@@ -175,9 +202,10 @@ where
         retained_profile: Option<CatalogProfile>,
         source_errors: S,
         policy_errors: P,
-        read_only: bool,
+        mode: HostOpenMode,
     ) -> Result<Self, InitializationHostFailure> {
         use InitializationHostCause as C;
+        let read_only = !matches!(mode, HostOpenMode::Initialize);
         let failed = |original| InitializationHostFailure {
             original,
             state_creation_attempted: !read_only,
@@ -185,10 +213,10 @@ where
         let roots = RegisteredLocalRoots::open(
             source_path,
             state_path,
-            if read_only {
-                LocalRootMode::ReadOnly
-            } else {
-                LocalRootMode::Initialize
+            match mode {
+                HostOpenMode::History => LocalRootMode::ReadOnly,
+                HostOpenMode::Existing => LocalRootMode::Existing,
+                HostOpenMode::Initialize => LocalRootMode::Initialize,
             },
             &native(&call),
         )
@@ -261,10 +289,10 @@ where
             profile,
         })
         .open(
-            if read_only {
-                NativeCatalogMode::ExistingReadOnly
-            } else {
-                NativeCatalogMode::Initialize { original_operation }
+            match mode {
+                HostOpenMode::History => NativeCatalogMode::ExistingReadOnly,
+                HostOpenMode::Existing => NativeCatalogMode::ExistingReadWrite,
+                HostOpenMode::Initialize => NativeCatalogMode::Initialize { original_operation },
             },
             &call,
         ) {

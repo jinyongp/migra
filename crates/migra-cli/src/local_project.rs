@@ -1,4 +1,4 @@
-//! Read-only project composition from the source's actual completed native
+//! Project composition from the source's actual completed native
 //! initialization. A repository project ID or serialized receipt is not a grant.
 use crate::local_initialization::{InitializationHostFailure, LocalInitializationHost};
 use migra_app::{
@@ -12,7 +12,8 @@ use migra_contracts::{
     storage::CatalogViewKind,
 };
 use migra_core::{
-    AuthorizationAction, AuthorizationLimits, AuthorizationScope, AuthorizationSnapshot, ProjectId,
+    AuthorizationAction, AuthorizationLimits, AuthorizationScope, AuthorizationSnapshot,
+    ManagementAction, ProjectId,
 };
 use migra_host::{
     authorization::{AuthorizationFault, PolicyAuthorization},
@@ -47,7 +48,7 @@ pub enum LocalProjectReadFailure {
     Objects(PlatformError),
     Store(migra_store::management::ManagementStoreFailure),
 }
-pub struct LocalProjectReader<S, P> {
+pub struct LocalProjectOwner<S, P> {
     bootstrap: LocalInitializationHost<S, P>,
     project_id: ProjectId,
     original: FrozenProjectCreation,
@@ -56,8 +57,27 @@ pub struct LocalProjectReader<S, P> {
     authorization: PolicyAuthorization<LocalAuthorizationSource<S>, P>,
     identity: IdentityHandle,
     call: CallContext,
+    access: ProjectAccess,
 }
-impl<S, P> LocalProjectReader<S, P>
+/// Existing read frontend name; `open` always selects physical read-only owners.
+pub type LocalProjectReader<S, P> = LocalProjectOwner<S, P>;
+#[derive(Clone, Copy)]
+enum ProjectAccess {
+    Read,
+    ManageEnvironment,
+}
+impl ProjectAccess {
+    fn actions(self) -> Vec<AuthorizationAction> {
+        let mut actions = vec![AuthorizationAction::Read];
+        if matches!(self, Self::ManageEnvironment) {
+            actions.push(AuthorizationAction::Management {
+                operation: ManagementAction::ManageEnvironment,
+            });
+        }
+        actions
+    }
+}
+impl<S, P> LocalProjectOwner<S, P>
 where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
@@ -76,16 +96,80 @@ where
         E: StoreDiagnostics,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
-        use LocalProjectReadFailure as F;
-        let bootstrap = LocalInitializationHost::open_history(
+        Self::open_access(
             source_path,
             state_path,
-            call.clone(),
-            None,
-            source_errors.clone(),
-            policy_errors.clone(),
+            call,
+            source_errors,
+            policy_errors,
+            diagnostics,
+            ProjectAccess::Read,
         )
         .await
+    }
+    /// Explicit management composition; missing native owners are never
+    /// initialized. Current local ownership authorizes this exact action.
+    pub async fn open_management<E, D>(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        source_errors: S,
+        policy_errors: P,
+        diagnostics: D,
+    ) -> Result<Self, LocalProjectReadFailure>
+    where
+        E: StoreDiagnostics,
+        D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
+    {
+        Self::open_access(
+            source_path,
+            state_path,
+            call,
+            source_errors,
+            policy_errors,
+            diagnostics,
+            ProjectAccess::ManageEnvironment,
+        )
+        .await
+    }
+    async fn open_access<E, D>(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        source_errors: S,
+        policy_errors: P,
+        diagnostics: D,
+        access: ProjectAccess,
+    ) -> Result<Self, LocalProjectReadFailure>
+    where
+        E: StoreDiagnostics,
+        D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
+    {
+        use LocalProjectReadFailure as F;
+        let bootstrap = match access {
+            ProjectAccess::Read => {
+                LocalInitializationHost::open_history(
+                    source_path,
+                    state_path,
+                    call.clone(),
+                    None,
+                    source_errors.clone(),
+                    policy_errors.clone(),
+                )
+                .await
+            }
+            ProjectAccess::ManageEnvironment => {
+                LocalInitializationHost::open_existing(
+                    source_path,
+                    state_path,
+                    call.clone(),
+                    None,
+                    source_errors.clone(),
+                    policy_errors.clone(),
+                )
+                .await
+            }
+        }
         .map_err(F::Host)?;
         let context = bootstrap.authorize().await.map_err(F::Host)?;
         let errors = diagnostics(&context.actor.policy, &call).map_err(F::Port)?;
@@ -121,7 +205,12 @@ where
                 LocalAuthorizationRegistration {
                     scope: scope.clone(),
                     root: bootstrap.roots().state().clone(),
-                    management: vec![],
+                    management: match access {
+                        ProjectAccess::Read => vec![],
+                        ProjectAccess::ManageEnvironment => {
+                            vec![ManagementAction::ManageEnvironment]
+                        }
+                    },
                     max_observations: 256,
                     max_path_segments: 4096,
                 },
@@ -134,7 +223,7 @@ where
             source.clone(),
             AuthorizationLimits {
                 max_rules: 8,
-                max_actions: 1,
+                max_actions: 2,
                 max_evidence: 8,
             },
             policy_errors,
@@ -148,7 +237,7 @@ where
                 ctx: &call,
                 identity: &identity,
                 scope,
-                actions: vec![AuthorizationAction::Read],
+                actions: access.actions(),
             })
             .await
             .map_err(F::Port)?
@@ -166,8 +255,13 @@ where
             },
             profile: bootstrap.runtime().profile().clone(),
         })
-        .open(NativeCatalogMode::ExistingReadOnly, &call)
-        {
+        .open(
+            match access {
+                ProjectAccess::Read => NativeCatalogMode::ExistingReadOnly,
+                ProjectAccess::ManageEnvironment => NativeCatalogMode::ExistingReadWrite,
+            },
+            &call,
+        ) {
             NativeCatalogOutcome::Opened(project) => project,
             original => return Err(F::Catalog(Box::new(original))),
         };
@@ -227,6 +321,7 @@ where
             authorization,
             identity,
             call,
+            access,
         })
     }
     pub fn project_id(&self) -> &ProjectId {
@@ -261,7 +356,7 @@ where
                 scope: AuthorizationScope::Project {
                     project_id: self.project_id.clone(),
                 },
-                actions: vec![AuthorizationAction::Read],
+                actions: self.access.actions(),
             })
             .await
             .map_err(F::Port)?
@@ -288,7 +383,10 @@ where
             .state()
             .open_private_child(
                 "objects",
-                RootMode::ExistingReadOnly,
+                match self.access {
+                    ProjectAccess::Read => RootMode::ExistingReadOnly,
+                    ProjectAccess::ManageEnvironment => RootMode::ExistingReadWrite,
+                },
                 &crate::local_initialization::native(&context.call),
             )
             .map_err(LocalProjectReadFailure::Objects)?;
@@ -322,7 +420,24 @@ where
                 admission,
                 request_codec,
                 archive,
-                project_access: migra_store::management::ProjectPortAccess::ReadOnly,
+                project_access: match self.access {
+                    ProjectAccess::Read => migra_store::management::ProjectPortAccess::ReadOnly,
+                    ProjectAccess::ManageEnvironment => {
+                        let ArtifactDocument::ProjectCreation(receipt) = self.original.document()
+                        else {
+                            return Err(LocalProjectReadFailure::WrongScope);
+                        };
+                        migra_store::management::ProjectPortAccess::Write {
+                            owner: w::storage::PinOwner::ProjectLock {
+                                project_id: receipt.reservation.project_id.clone(),
+                                worktree_id: w::OpaqueId(
+                                    self.roots().worktree_id().as_str().into(),
+                                ),
+                                lock_digest: receipt.lock.digest.clone(),
+                            },
+                        }
+                    }
+                },
             },
             &context.call,
         )

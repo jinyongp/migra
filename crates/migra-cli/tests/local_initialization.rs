@@ -366,6 +366,84 @@ fn complete_workflow_restores_original_without_rewriting_edited_sources() {
     let objects = ready(project.objects(Arc::new(UnexpectedDiagnostics)))
         .unwrap_or_else(|_| panic!("existing object owner"));
     drop(objects);
+    drop(context);
+    drop(project);
+    // The read owner's SQLite sessions must be gone before the writable reopen.
+    let project = ready(
+        migra_cli::local_project::LocalProjectOwner::open_management(
+            native(&fixture.0.join("tree-a")),
+            native(&fixture.0.join("state")),
+            call("environment-writer"),
+            source_error,
+            policy_error,
+            |_: &ArtifactRef, _: &CallContext| Ok(Arc::new(UnexpectedDiagnostics)),
+        ),
+    )
+    .unwrap_or_else(|_| panic!("existing project management owner"));
+    assert!(project.project().creation().is_none());
+    assert!(project.runtime().creation().is_none());
+    let context = ready(project.authorize())
+        .unwrap_or_else(|_| panic!("current project management authority"));
+    assert!(matches!(
+        ready(project.authorization().revalidate(AuthorizationRecheck {
+            ctx: &context.call,
+            handle: &context.auth,
+            scope: AuthorizationScope::Project {
+                project_id: project.project_id().clone()
+            },
+            actions: vec![
+                AuthorizationAction::Read,
+                AuthorizationAction::Management {
+                    operation: ManagementAction::ManageEnvironment
+                }
+            ],
+        }))
+        .unwrap(),
+        AuthorizationDecision::Allowed { .. }
+    ));
+    assert!(matches!(
+        ready(project.authorization().revalidate(AuthorizationRecheck {
+            ctx: &context.call,
+            handle: &context.auth,
+            scope: AuthorizationScope::Project {
+                project_id: project.project_id().clone()
+            },
+            actions: vec![
+                AuthorizationAction::Read,
+                AuthorizationAction::Management {
+                    operation: ManagementAction::CreateProject
+                }
+            ],
+        }))
+        .unwrap(),
+        AuthorizationDecision::Denied { .. }
+    ));
+}
+
+#[test]
+fn management_owner_refuses_missing_state_without_bootstrapping_it() {
+    let fixture = Fixture::new();
+    let absent = fixture.0.join("not-initialized");
+    let result = ready(
+        migra_cli::local_project::LocalProjectOwner::open_management(
+            native(&fixture.0.join("tree-a")),
+            native(&absent),
+            call("missing-management-owner"),
+            source_error,
+            policy_error,
+            |_: &ArtifactRef, _: &CallContext| Ok(Arc::new(UnexpectedDiagnostics)),
+        ),
+    );
+    assert!(matches!(
+        result,
+        Err(migra_cli::local_project::LocalProjectReadFailure::Host(
+            InitializationHostFailure {
+                state_creation_attempted: false,
+                ..
+            }
+        ))
+    ));
+    assert!(!absent.exists());
 }
 
 #[test]
