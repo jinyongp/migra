@@ -750,6 +750,7 @@ dependencies = [
  "futures-core",
  "log",
  "migra-app",
+ "migra-contracts",
  "rustls",
  "tokio",
  "tokio-postgres",

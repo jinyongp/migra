@@ -8,6 +8,7 @@ description = "PostgreSQL session transport and execution profile composition"
 
 [dependencies]
 migra-app = { path = "../migra-app" }
+migra-contracts = { path = "../migra-contracts" }
 tokio.workspace = true
 tokio-postgres.workspace = true
 futures-core.workspace = true

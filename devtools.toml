@@ -80,6 +80,9 @@ exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "guard::tests"
 [commands."test:postgres-ledger"]
 exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "ledger::", "--locked"]
 
+[commands."test:postgres-records"]
+exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "record_codec::tests", "--locked"]
+
 [commands."test:error-mappings"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contract", "--locked"]
 
