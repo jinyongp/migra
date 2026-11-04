@@ -19,6 +19,7 @@ use migra_platform::{
     unix::{
         OpenFile, StagedDirectory,
         catalog::{ManagedDirectory, ResourceWriterGuard},
+        flat_removal::{MissingTree, RemovalAdmission, RemovalCompletion, RemovalEntry},
     },
     *,
 };
@@ -49,6 +50,49 @@ pub struct PhysicalObject {
     pub marker_ref: wire::ArtifactRef,
     pub durability: NativeDurability,
     _guard: ResourceWriterGuard,
+}
+/// A checked original object under its resource writer barrier. The owning
+/// prune transaction must commit its tombstone before calling remove.
+pub struct PreparedObjectRemoval {
+    admission: RemovalAdmission,
+}
+pub struct ObjectRemoval {
+    state: ObjectRemovalState,
+}
+enum ObjectRemovalState {
+    Missing(MissingTree),
+    Completed(RemovalCompletion),
+}
+pub enum ObjectRemovalStatus<'a> {
+    Missing { durability: &'a NativeDurability },
+    Completed { outcome: &'a FsMutation<()> },
+}
+impl PreparedObjectRemoval {
+    pub fn was_missing(&self) -> bool {
+        matches!(self.admission, RemovalAdmission::Missing(_))
+    }
+    pub fn remove(self) -> ObjectRemoval {
+        ObjectRemoval {
+            state: match self.admission {
+                RemovalAdmission::Present(plan) => ObjectRemovalState::Completed(plan.remove()),
+                RemovalAdmission::Missing(missing) => ObjectRemovalState::Missing(missing),
+            },
+        }
+    }
+}
+impl ObjectRemoval {
+    /// Keep this owner alive through catalog resolution; dropping it releases
+    /// the original resource writer guard even for rejected/unknown removal.
+    pub fn status(&self) -> ObjectRemovalStatus<'_> {
+        match &self.state {
+            ObjectRemovalState::Missing(missing) => ObjectRemovalStatus::Missing {
+                durability: missing.durability(),
+            },
+            ObjectRemovalState::Completed(completion) => ObjectRemovalStatus::Completed {
+                outcome: completion.outcome(),
+            },
+        }
+    }
 }
 #[must_use]
 pub enum ObjectPublication {
@@ -162,6 +206,97 @@ fn digest_text(bytes: &[u8; 32]) -> String {
 }
 
 impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
+    /// Verify the fixed ownership marker without rehashing a possibly large
+    /// payload that is about to be deleted. Missing files are admissible only
+    /// for the caller's original bounded tombstone recovery.
+    pub fn prepare_remove(
+        &self,
+        subject: ResourceSubject,
+        generation: wire::Revision,
+        expected_marker: wire::ArtifactRef,
+        operation_id: OperationId,
+        call: CallContext,
+    ) -> Result<PreparedObjectRemoval, PortError> {
+        let fail = |source| {
+            report(
+                &*self.diagnostics,
+                source,
+                StoreDiagnosticScope::FixedBytes,
+                Phase::Materialization,
+                Some(&operation_id),
+                Some(&subject),
+                &call,
+            )
+        };
+        if expected_marker.kind != "migra.materialization_marker"
+            || expected_marker.format_revision != 1
+        {
+            return Err(fail(semantic(V::UnsupportedMarker)));
+        }
+        let name = subject_name(&subject).map_err(|code| fail(semantic(code)))?;
+        let context = native(&call, Some(&operation_id));
+        let guard = self
+            .root
+            .acquire_resource_writer(&name[7..], &context)
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        let admission = self
+            .root
+            .prepare_flat_removal(
+                relative(&name),
+                vec![
+                    RemovalEntry {
+                        name: NativePath::Unix {
+                            bytes: b"payload".to_vec(),
+                        },
+                        max_bytes: u64::MAX,
+                    },
+                    RemovalEntry {
+                        name: NativePath::Unix {
+                            bytes: b"marker.json".to_vec(),
+                        },
+                        max_bytes: MARKER_LIMIT,
+                    },
+                ],
+                guard,
+                &name[7..],
+                context,
+            )
+            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        if let RemovalAdmission::Present(plan) = &admission {
+            match plan.file(b"marker.json") {
+                Some(file) => {
+                    let (marker, _) = checked_marker(
+                        file,
+                        &subject,
+                        &generation,
+                        &expected_marker,
+                        self.root.profile_id(),
+                        &fail,
+                    )?;
+                    if let Some(payload) = plan.file(b"payload") {
+                        let expected = marker
+                            .content
+                            .byte_length
+                            .0
+                            .parse::<u64>()
+                            .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+                        let observed = payload
+                            .observe()
+                            .map_err(|e| fail(StoreFailureSource::Native(e)))?
+                            .byte_length;
+                        if expected != observed {
+                            return Err(fail(semantic(V::LengthMismatch { expected, observed })));
+                        }
+                    }
+                }
+                None if plan.file(b"payload").is_some() => {
+                    return Err(fail(semantic(V::MarkerMismatch)));
+                }
+                None => {}
+            }
+        }
+        Ok(PreparedObjectRemoval { admission })
+    }
     pub fn source_reader(
         &self,
         root: &migra_platform::unix::source::SourceDirectory,
@@ -538,6 +673,64 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
     }
 }
 
+fn checked_marker(
+    marker_file: &OpenFile,
+    subject: &ResourceSubject,
+    generation: &wire::Revision,
+    expected_marker: &wire::ArtifactRef,
+    profile: &str,
+    fail: &impl Fn(StoreFailureSource) -> PortError,
+) -> Result<(MaterializationMarker, u64), PortError> {
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = marker_file
+            .read_chunk(NativeReadRange {
+                offset: bytes.len() as u64,
+                max_bytes: 4096,
+            })
+            .map_err(|error| fail(StoreFailureSource::Native(error)))?;
+        bytes.extend_from_slice(&chunk.bytes);
+        if chunk.end {
+            break;
+        }
+        if chunk.bytes.is_empty() {
+            return Err(fail(semantic(V::DigestMismatch)));
+        }
+    }
+    let value = codec::parse_json(
+        &bytes,
+        &CodecLimits {
+            max_bytes: wire::UInt64Decimal(MARKER_LIMIT.to_string()),
+            max_depth: 32,
+            max_items: wire::UInt64Decimal("1024".into()),
+        },
+    )
+    .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    storage_codec::validate_materialization_marker(&value)
+        .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    let marker: MaterializationMarker =
+        serde_json::from_value(value).map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    let (canonical, actual_ref) = marker_document(&marker).map_err(|code| fail(semantic(code)))?;
+    if canonical != bytes || &actual_ref != expected_marker {
+        return Err(fail(semantic(V::MarkerMismatch)));
+    }
+    if &marker.subject != subject
+        || matches!(subject, ResourceSubject::Blob { blob } if *blob != marker.content)
+    {
+        return Err(fail(semantic(V::SubjectMismatch)));
+    }
+    if &marker.materialization_generation != generation {
+        return Err(fail(semantic(V::GenerationMismatch {
+            expected: generation.clone(),
+            observed: marker.materialization_generation,
+        })));
+    }
+    if marker.fs_profile.0 != profile {
+        return Err(fail(semantic(V::WrongFilesystemProfile)));
+    }
+    Ok((marker, bytes.len() as u64))
+}
+
 fn open_object<E: StoreDiagnostics + 'static>(
     root: &ManagedDirectory,
     diagnostics: &Arc<E>,
@@ -580,53 +773,14 @@ fn open_object<E: StoreDiagnostics + 'static>(
             ctx: native(&call, operation_id.as_ref()),
         })
         .map_err(|error| fail(StoreFailureSource::Native(error)))?;
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = marker_file
-            .read_chunk(NativeReadRange {
-                offset: bytes.len() as u64,
-                max_bytes: 4096,
-            })
-            .map_err(|error| fail(StoreFailureSource::Native(error)))?;
-        bytes.extend_from_slice(&chunk.bytes);
-        if chunk.end {
-            break;
-        }
-        if chunk.bytes.is_empty() {
-            return Err(fail(semantic(V::DigestMismatch)));
-        }
-    }
-    let value = codec::parse_json(
-        &bytes,
-        &CodecLimits {
-            max_bytes: wire::UInt64Decimal(MARKER_LIMIT.to_string()),
-            max_depth: 32,
-            max_items: wire::UInt64Decimal("1024".into()),
-        },
-    )
-    .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
-    storage_codec::validate_materialization_marker(&value)
-        .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
-    let marker: MaterializationMarker =
-        serde_json::from_value(value).map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
-    let (canonical, actual_ref) = marker_document(&marker).map_err(|code| fail(semantic(code)))?;
-    if canonical != bytes || actual_ref != expected_marker {
-        return Err(fail(semantic(V::MarkerMismatch)));
-    }
-    if marker.subject != subject
-        || matches!(&subject, ResourceSubject::Blob { blob } if *blob != marker.content)
-    {
-        return Err(fail(semantic(V::SubjectMismatch)));
-    }
-    if marker.materialization_generation != generation {
-        return Err(fail(semantic(V::GenerationMismatch {
-            expected: generation,
-            observed: marker.materialization_generation,
-        })));
-    }
-    if marker.fs_profile.0 != root.profile_id() {
-        return Err(fail(semantic(V::WrongFilesystemProfile)));
-    }
+    let (marker, marker_length) = checked_marker(
+        &marker_file,
+        &subject,
+        &generation,
+        &expected_marker,
+        root.profile_id(),
+        &fail,
+    )?;
     let length = marker
         .content
         .byte_length
@@ -634,9 +788,7 @@ fn open_object<E: StoreDiagnostics + 'static>(
         .parse::<u64>()
         .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
     let mut data_context = native(&call, operation_id.as_ref());
-    data_context.max_read_bytes = data_context
-        .max_read_bytes
-        .saturating_sub(bytes.len() as u64);
+    data_context.max_read_bytes = data_context.max_read_bytes.saturating_sub(marker_length);
     if length
         .checked_mul(2)
         .is_none_or(|n| n.max(1) > data_context.max_read_bytes)

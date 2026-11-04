@@ -26,6 +26,185 @@ use std::{
 struct Diagnostics {
     validation: Mutex<Vec<ObjectValidationError>>,
 }
+
+#[test]
+fn removal_checks_original_marker_and_keeps_writer_through_resolution() {
+    let fixture = Fixture::new();
+    let payload = vec![0x61; 2 * 1024 * 1024];
+    let object = publish(&fixture, &payload, "generation-1", "publish-removal");
+    let marker = object.marker.clone();
+    let reference = object.marker_ref.clone();
+    drop(object);
+    let mut bounded = call();
+    for (name, value) in &mut bounded.budget.limits {
+        if name.as_str() == "store.read_bytes" {
+            *value = 65536;
+        }
+    }
+    let prepare = || {
+        fixture.bytes.prepare_remove(
+            marker.subject.clone(),
+            marker.materialization_generation.clone(),
+            reference.clone(),
+            operation("remove-original"),
+            bounded.clone(),
+        )
+    };
+    let prepared = prepare().unwrap();
+    assert!(!prepared.was_missing());
+    assert!(prepare().is_err());
+    let completion = prepared.remove();
+    assert!(matches!(
+        completion.status(),
+        ObjectRemovalStatus::Completed {
+            outcome: migra_platform::FsMutation::Applied {
+                durability: NativeDurability::Confirmed { .. },
+                ..
+            }
+        }
+    ));
+    assert!(prepare().is_err());
+    drop(completion);
+    let missing = prepare().unwrap();
+    assert!(missing.was_missing());
+    let completion = missing.remove();
+    assert!(matches!(
+        completion.status(),
+        ObjectRemovalStatus::Missing {
+            durability: NativeDurability::Confirmed { .. }
+        }
+    ));
+    assert!(prepare().is_err());
+    drop(completion);
+    assert!(prepare().unwrap().was_missing());
+}
+
+#[test]
+fn removal_preserves_wrong_generation_markerless_payload_and_length_mismatch() {
+    let fixture = Fixture::new();
+    let object = publish(&fixture, b"abcd", "generation-1", "publish-removal");
+    let marker = object.marker.clone();
+    let reference = object.marker_ref.clone();
+    drop(object);
+    assert!(
+        fixture
+            .bytes
+            .prepare_remove(
+                marker.subject.clone(),
+                wire::Revision("generation-2".into()),
+                reference.clone(),
+                operation("wrong-generation"),
+                call(),
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(ObjectValidationError::GenerationMismatch { .. })
+    ));
+    let path = fixture.payload_path();
+    assert_eq!(std::fs::read(&path).unwrap(), b"abcd");
+    std::fs::write(&path, b"extra bytes").unwrap();
+    assert!(
+        fixture
+            .bytes
+            .prepare_remove(
+                marker.subject.clone(),
+                marker.materialization_generation.clone(),
+                reference.clone(),
+                operation("wrong-length"),
+                call(),
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(ObjectValidationError::LengthMismatch {
+            expected: 4,
+            observed: 11
+        })
+    ));
+    std::fs::remove_file(path.parent().unwrap().join("marker.json")).unwrap();
+    assert!(
+        fixture
+            .bytes
+            .prepare_remove(
+                marker.subject,
+                marker.materialization_generation,
+                reference,
+                operation("missing-marker"),
+                call(),
+            )
+            .is_err()
+    );
+    assert_eq!(
+        fixture.diagnostics.validation.lock().unwrap().last(),
+        Some(&ObjectValidationError::MarkerMismatch)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"extra bytes");
+}
+
+#[test]
+fn original_partial_removal_requires_a_matching_remaining_marker() {
+    let fixture = Fixture::new();
+    let object = publish(&fixture, b"abcd", "generation-1", "publish-removal");
+    let marker = object.marker.clone();
+    let mut reference = object.marker_ref.clone();
+    drop(object);
+    let path = fixture.payload_path();
+    std::fs::remove_file(&path).unwrap();
+    reference.digest = codec::sha256(b"foreign-marker");
+    assert!(
+        fixture
+            .bytes
+            .prepare_remove(
+                marker.subject.clone(),
+                marker.materialization_generation.clone(),
+                reference,
+                operation("wrong-marker"),
+                call(),
+            )
+            .is_err()
+    );
+    let reference = {
+        let bytes = std::fs::read(path.parent().unwrap().join("marker.json")).unwrap();
+        let value = codec::parse_json(
+            &bytes,
+            &wire::commands::CodecLimits {
+                max_bytes: wire::UInt64Decimal("65536".into()),
+                max_depth: 32,
+                max_items: wire::UInt64Decimal("1024".into()),
+            },
+        )
+        .unwrap();
+        let canonical =
+            codec::canonical_json("migra/materialization_marker/1/jcs-rfc8785-v1", &value).unwrap();
+        wire::ArtifactRef {
+            kind: "migra.materialization_marker".into(),
+            format_revision: 1,
+            digest: canonical.digest,
+            byte_length: wire::UInt64Decimal(canonical.bytes.len().to_string()),
+        }
+    };
+    let completion = fixture
+        .bytes
+        .prepare_remove(
+            marker.subject,
+            marker.materialization_generation,
+            reference,
+            operation("original-partial"),
+            call(),
+        )
+        .unwrap()
+        .remove();
+    assert!(matches!(
+        completion.status(),
+        ObjectRemovalStatus::Completed {
+            outcome: migra_platform::FsMutation::Applied { .. }
+        }
+    ));
+    assert!(!path.parent().unwrap().exists());
+}
 impl StoreDiagnostics for Diagnostics {
     fn export(
         &self,
