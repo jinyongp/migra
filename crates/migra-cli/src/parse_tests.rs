@@ -199,3 +199,27 @@ fn preflight_conflicts_reject_before_consuming_unneeded_inputs() {
     );
     assert_eq!(inputs.reads.get(), 1);
 }
+
+#[test]
+fn unsupported_output_rejects_before_request_or_targets_input_is_read() {
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    let inputs = Inputs {
+        reads: Cell::new(0),
+        bytes: b"not a request".to_vec(),
+    };
+    for words in [
+        vec!["schema", "--output=jsonl", "--input=missing.json"],
+        vec!["schema", "--output=jsonl", "--input=-"],
+    ] {
+        let error = match parse(&registry, &codec, &inputs, &args(&words), limits()) {
+            Err(error) => error,
+            Ok(_) => panic!("unsupported output accepted"),
+        };
+        assert_eq!(
+            error.cause.codec().unwrap().code,
+            CodecErrorCode::InvalidValue
+        );
+    }
+    assert_eq!(inputs.reads.get(), 0);
+}

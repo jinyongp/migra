@@ -226,6 +226,16 @@ pub fn parse(
     let selected = select(registry, arguments)?;
     let spec = selected.spec;
     let supplied = argv::scan(spec, &selected.arguments)?;
+    if let Some((_, mode)) = supplied
+        .iter()
+        .find(|(index, _)| spec.parameters[*index].field_path == "/options/output")
+    {
+        let mode = serde_json::from_value(mode.clone())
+            .map_err(|_| invalid(CodecErrorCode::InvalidValue))?;
+        if !spec.output_modes.contains(&mode) {
+            return Err(invalid(CodecErrorCode::InvalidValue));
+        }
+    }
     let input_path = supplied.iter().find_map(|(index, value)| {
         (spec.parameters[*index].field_path == "/transport/input")
             .then(|| value.as_str())
