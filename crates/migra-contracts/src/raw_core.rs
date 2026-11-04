@@ -13,6 +13,9 @@ pub use execution::{operation, step};
 #[path = "raw_core/recipe.rs"]
 mod recipe;
 pub use recipe::{plan_intent, plan_selection, recipe, source};
+#[path = "raw_core/plan.rs"]
+mod plan;
+pub use plan::{binding_identity, bound_plan, condition, evidence, obligation};
 fn invalid<T>(_: T) -> CodecFailure {
     CodecErrorCode::InvalidValue.into()
 }
