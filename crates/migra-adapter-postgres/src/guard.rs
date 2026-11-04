@@ -79,6 +79,46 @@ impl DatabaseGuard {
     pub fn facts(&self) -> ServerSessionFacts {
         self.session.facts()
     }
+    async fn check_session(&mut self, deadline: Instant) -> Result<(), DriverFailure> {
+        let statement = self.session.prepare(CHECK, &[], deadline).await?;
+        let reply = self
+            .session
+            .query(&statement, &[], LIMITS, deadline)
+            .await?;
+        match lock_reply(reply.rows(), self.backend_pid) {
+            Ok(true) => Ok(()),
+            _ => {
+                self.session.invalidate();
+                Err(invalid())
+            }
+        }
+    }
+    /// Concurrent index statements require this explicit nontransactional path.
+    /// Success still is not an atomic effect+receipt or permission to redispatch.
+    pub async fn execute_schema_outside_transaction(
+        &mut self,
+        statement: &GeneratedStatement,
+        deadline: Instant,
+    ) -> Result<StatementReply, DriverFailure> {
+        if !statement.requires_autocommit() {
+            return Err(DriverFailure {
+                code: DriverFailureCode::InvalidConfiguration,
+                stage: DriverStage::BeforeRequest,
+                sqlstate: None,
+            });
+        }
+        self.check_session(deadline).await?;
+        let prepared = self.session.prepare(statement.sql(), &[], deadline).await?;
+        let reply = self.session.execute(&prepared, &[], deadline).await?;
+        self.check_session(deadline).await.map_err(|mut failure| {
+            // The schema request already returned. Failure of the following
+            // guard observation cannot claim that request was never dispatched.
+            self.session.invalidate();
+            failure.stage = DriverStage::Executing;
+            failure
+        })?;
+        Ok(reply)
+    }
     pub async fn transaction(
         &mut self,
         mode: TransactionMode,
@@ -139,6 +179,7 @@ impl GuardedTransaction<'_> {
         statement: &GeneratedStatement,
         deadline: Instant,
     ) -> Result<StatementReply, DriverFailure> {
+        statement.require_transactional()?;
         if let Err(failure) = check(&mut self.transaction, self.backend_pid, deadline).await {
             self.transaction.invalidate();
             return Err(failure);

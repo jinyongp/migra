@@ -427,6 +427,9 @@ impl PgSession {
     pub fn facts(&self) -> ServerSessionFacts {
         self.facts
     }
+    pub(crate) fn invalidate(&self) {
+        poison(&self.state, &self.connection.abort_handle());
+    }
     pub(crate) fn admit_fresh_guard(&mut self) -> Result<(), DriverFailure> {
         if !std::mem::replace(&mut self.guard_eligible, false) {
             return Err(fail(

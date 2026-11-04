@@ -2,6 +2,8 @@
 //! smuggled into this path; native scripts retain their separate opaque profile.
 use crate::driver::{DriverFailure, DriverFailureCode, DriverStage};
 use std::collections::BTreeSet;
+mod objects;
+pub use objects::*;
 
 impl crate::driver::PgTransaction<'_> {
     /// Executes only a statement produced by this module's closed schema builder.
@@ -11,6 +13,7 @@ impl crate::driver::PgTransaction<'_> {
         statement: &GeneratedStatement,
         deadline: std::time::Instant,
     ) -> Result<crate::driver::StatementReply, DriverFailure> {
+        statement.require_transactional()?;
         let prepared = self.prepare(statement.sql(), &[], deadline).await?;
         self.execute(&prepared, &[], deadline).await
     }
@@ -26,6 +29,11 @@ pub enum SqlBuildViolation {
     ColumnBudget,
     StatementBudget,
     NonNullableAddColumn,
+    EmptyKeys,
+    DuplicateKey,
+    KeyBudget,
+    ForeignKeyArity,
+    InvalidIndexOptions,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlBuildFailure {
@@ -45,9 +53,9 @@ fn failure(
         limit,
         failure: DriverFailure {
             code: match violation {
-                SqlBuildViolation::ColumnBudget | SqlBuildViolation::StatementBudget => {
-                    DriverFailureCode::BudgetExceeded
-                }
+                SqlBuildViolation::ColumnBudget
+                | SqlBuildViolation::StatementBudget
+                | SqlBuildViolation::KeyBudget => DriverFailureCode::BudgetExceeded,
                 _ => DriverFailureCode::InvalidConfiguration,
             },
             stage: DriverStage::BeforeRequest,
@@ -150,6 +158,8 @@ pub enum SchemaCommand {
     CreateSchema { name: Identifier },
     CreateTable(CreateTable),
     AddNullableColumn(AddColumn),
+    Constraint(ConstraintCommand),
+    Btree(BtreeCommand),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqlBuildLimits {
@@ -163,6 +173,21 @@ pub struct GeneratedStatement {
     sql: String,
 }
 impl GeneratedStatement {
+    /// A syntax-level minimum requirement. Actual relation kind, partitioning,
+    /// permissions and supported execution profile still require live admission.
+    pub fn requires_autocommit(&self) -> bool {
+        matches!(&self.command, SchemaCommand::Btree(command) if command.concurrently())
+    }
+    pub(crate) fn require_transactional(&self) -> Result<(), DriverFailure> {
+        if self.requires_autocommit() {
+            return Err(DriverFailure {
+                code: DriverFailureCode::InvalidConfiguration,
+                stage: DriverStage::BeforeRequest,
+                sqlstate: None,
+            });
+        }
+        Ok(())
+    }
     pub fn command(&self) -> &SchemaCommand {
         &self.command
     }
@@ -245,6 +270,8 @@ pub fn generate(
             append(&mut sql, " ADD COLUMN ", limit)?;
             column(&mut sql, &value.column, limit)?;
         }
+        SchemaCommand::Constraint(value) => objects::constraint(&mut sql, value, limits)?,
+        SchemaCommand::Btree(value) => objects::btree(&mut sql, value, limits)?,
     }
     Ok(GeneratedStatement { command, sql })
 }
