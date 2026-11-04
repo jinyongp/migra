@@ -215,6 +215,9 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "classifier::tests", 
 [commands."test:diagnostics"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "diagnostics::tests", "--locked"]
 
+[commands."test:diagnostic-archive"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "diagnostic_archive::tests", "--locked"]
+
 [commands."test:semantic-codec"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "semantic_json::tests", "--locked"]
 

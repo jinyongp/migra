@@ -13,6 +13,7 @@ pub mod cli;
 pub mod codec;
 pub mod commands;
 pub mod diagnostic;
+pub mod diagnostic_archive;
 pub mod diagnostics;
 pub mod document_codec;
 pub mod documents;
