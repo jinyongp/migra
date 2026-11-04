@@ -8,6 +8,8 @@ pub mod credential_files;
 pub mod identities;
 #[cfg(target_os = "linux")]
 pub mod local_authorization;
+#[cfg(target_os = "linux")]
+pub mod local_roots;
 pub mod protected;
 pub mod secrets;
 
