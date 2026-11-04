@@ -119,25 +119,7 @@ where
             evidence,
         } => {
             let evidence = observations(evidence)?;
-            for diagnostic in issued {
-                budget.node(0)?;
-                budget.text(&diagnostic.message)?;
-            }
-            let imported = diagnostics(issued)?;
-            if imported.len() != issued.len()
-                || imported.iter().zip(issued).any(|(core, wire)| {
-                    core.code.as_str() != wire.code.0
-                        || core.message != wire.message
-                        || !matches!(
-                            (core.severity, wire.severity),
-                            (c::Severity::Error, w::Severity::Error)
-                                | (c::Severity::Warning, w::Severity::Warning)
-                                | (c::Severity::Info, w::Severity::Info)
-                        )
-                })
-            {
-                return Err(invalid(()));
-            }
+            let imported = import_diagnostics(issued, budget, diagnostics)?;
             c::Condition::Unknown {
                 diagnostics: imported,
                 evidence,
@@ -150,6 +132,37 @@ where
             }
         }
     })
+}
+/// Fixed-memory import must retain full original wire provenance separately;
+/// generic core diagnostics cannot reconstruct that provenance on later export.
+pub fn import_diagnostics<D>(
+    issued: &[w::CommandDiagnostic],
+    budget: &mut ValueBudget,
+    diagnostics: &mut D,
+) -> Result<c::Diagnostics>
+where
+    D: FnMut(&[w::CommandDiagnostic]) -> Result<c::Diagnostics>,
+{
+    for diagnostic in issued {
+        budget.node(0)?;
+        budget.text(&diagnostic.message)?;
+    }
+    let imported = diagnostics(issued)?;
+    if imported.len() != issued.len()
+        || imported.iter().zip(issued).any(|(core, wire)| {
+            core.code.as_str() != wire.code.0
+                || core.message != wire.message
+                || !matches!(
+                    (core.severity, wire.severity),
+                    (c::Severity::Error, w::Severity::Error)
+                        | (c::Severity::Warning, w::Severity::Warning)
+                        | (c::Severity::Info, w::Severity::Info)
+                )
+        })
+    {
+        return Err(invalid(()));
+    }
+    Ok(imported)
 }
 pub fn obligation(value: &d::Obligation, budget: &mut ValueBudget) -> Result<c::Obligation> {
     budget.node(0)?;

@@ -15,7 +15,7 @@ mod recipe;
 pub use recipe::{plan_intent, plan_selection, recipe, source};
 #[path = "raw_core/plan.rs"]
 mod plan;
-pub use plan::{binding_identity, bound_plan, condition, evidence, obligation};
+pub use plan::{binding_identity, bound_plan, condition, evidence, import_diagnostics, obligation};
 fn invalid<T>(_: T) -> CodecFailure {
     CodecErrorCode::InvalidValue.into()
 }
@@ -329,14 +329,14 @@ pub struct ValueBudget {
     pub string_bytes: usize,
 }
 impl ValueBudget {
-    fn node(&mut self, depth: usize) -> Result<()> {
+    pub fn node(&mut self, depth: usize) -> Result<()> {
         if self.nodes == 0 || depth > self.max_depth || depth > 64 {
             return Err(exhausted());
         }
         self.nodes -= 1;
         Ok(())
     }
-    fn text(&mut self, value: &str) -> Result<()> {
+    pub fn text(&mut self, value: &str) -> Result<()> {
         self.string_bytes = self
             .string_bytes
             .checked_sub(value.len())

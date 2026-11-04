@@ -12,6 +12,26 @@ trait SemanticJson {
 pub enum SemanticBridgeError {
     Unrepresentable,
 }
+/// Bare wire digests omit their domain. Never silently retag one during export.
+pub fn digest(
+    value: &c::Digest,
+    expected_domain: &str,
+) -> Result<crate::Digest, SemanticBridgeError> {
+    if value.domain().as_str() != expected_domain {
+        return Err(SemanticBridgeError::Unrepresentable);
+    }
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn plan_intent(
+    value: &c::PlanIntent,
+) -> Result<crate::domain::PlanIntent, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn plan_selection(
+    value: &c::PlanSelection,
+) -> Result<crate::domain::PlanSelection, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn component(
     value: &c::PinnedComponent,
 ) -> Result<crate::domain::PinnedComponent, SemanticBridgeError> {

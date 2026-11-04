@@ -7,6 +7,7 @@ pub mod execution;
 pub mod foundation;
 pub mod management;
 pub mod planning;
+pub mod project_requests;
 pub mod storage;
 
 pub use foundation::*;
