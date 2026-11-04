@@ -305,8 +305,18 @@ where
             Ok(upload) => upload,
             Err(error) => return rejected(error),
         };
-        for (index, chunk) in bytes.bytes.chunks(65536).enumerate() {
-            let offset = index as u64 * 65536;
+        let mut offset = upload.progress().accepted_length;
+        if offset > bytes.bytes.len() as u64 {
+            return rejected(self.records.project.invalid(
+                CatalogErrorCode::Corrupt,
+                "The request upload returned an inconsistent initial prefix.",
+                Some(operation),
+                &call,
+            ));
+        }
+        while offset < bytes.bytes.len() as u64 {
+            let chunk =
+                &bytes.bytes[offset as usize..bytes.bytes.len().min(offset as usize + 65536)];
             match upload
                 .append(UploadChunk {
                     offset,
@@ -314,7 +324,12 @@ where
                 })
                 .await
             {
-                Ok(progress) if progress.accepted_length == offset + chunk.len() as u64 => {}
+                Ok(progress)
+                    if progress.accepted_length >= offset + chunk.len() as u64
+                        && progress.accepted_length <= bytes.bytes.len() as u64 =>
+                {
+                    offset = progress.accepted_length;
+                }
                 Ok(_) => {
                     return rejected(self.records.project.invalid(
                         CatalogErrorCode::Corrupt,

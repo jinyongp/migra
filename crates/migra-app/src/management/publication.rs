@@ -197,8 +197,17 @@ impl RecordPublicationPlan<'_> {
                         };
                     }
                 };
-                let mut offset = 0;
-                for bytes in self.record.bytes().chunks(65_536) {
+                let body = self.record.bytes();
+                let mut offset = upload.progress().accepted_length;
+                if offset > body.len() as u64 {
+                    return R::InvalidProgress {
+                        expected: body.len() as u64,
+                        observed: offset,
+                    };
+                }
+                while offset < body.len() as u64 {
+                    let end = body.len().min(offset as usize + 65_536);
+                    let bytes = &body[offset as usize..end];
                     let progress = match upload
                         .append(UploadChunk {
                             offset,
@@ -214,13 +223,20 @@ impl RecordPublicationPlan<'_> {
                             };
                         }
                     };
-                    offset += bytes.len() as u64;
-                    if progress.accepted_length != offset {
+                    let expected = offset + bytes.len() as u64;
+                    if progress.accepted_length < expected
+                        || progress.accepted_length > body.len() as u64
+                    {
                         return R::InvalidProgress {
-                            expected: offset,
+                            expected: if progress.accepted_length < expected {
+                                expected
+                            } else {
+                                body.len() as u64
+                            },
                             observed: progress.accepted_length,
                         };
                     }
+                    offset = progress.accepted_length;
                 }
                 let original = upload.finish().await;
                 if !matches!(&original, MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. } if confirmed_blob(value, &expected))

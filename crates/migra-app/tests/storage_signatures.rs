@@ -19,8 +19,9 @@ fn reader_can_be_used_then_consumed(mut reader: Box<dyn ArtifactReader>) {
 
 #[allow(dead_code)]
 fn upload_can_be_appended_then_finished(mut upload: Box<dyn BlobUpload>) {
+    let progress: UploadProgress = upload.progress();
     let appended: PortFuture<'_, Result<UploadProgress, PortError>> = upload.append(UploadChunk {
-        offset: 0,
+        offset: progress.accepted_length,
         bytes: b"abc".to_vec(),
     });
     drop(appended);

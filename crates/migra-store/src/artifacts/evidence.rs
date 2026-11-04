@@ -143,8 +143,13 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             Ok(v) => v,
             Err(error) => return MutationOutcome::Rejected { error },
         };
-        for (index, chunk) in encoded.bytes.chunks(4096).enumerate() {
-            let offset = index as u64 * 4096;
+        let mut offset = upload.progress().accepted_length;
+        if offset > encoded.bytes.len() as u64 {
+            return failed(ObjectValidationError::InvalidChunkRange);
+        }
+        while offset < encoded.bytes.len() as u64 {
+            let chunk =
+                &encoded.bytes[offset as usize..encoded.bytes.len().min(offset as usize + 4096)];
             match upload
                 .append(UploadChunk {
                     offset,
@@ -152,7 +157,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
                 })
                 .await
             {
-                Ok(progress) if progress.accepted_length == offset + chunk.len() as u64 => {}
+                Ok(progress)
+                    if progress.accepted_length >= offset + chunk.len() as u64
+                        && progress.accepted_length <= encoded.bytes.len() as u64 =>
+                {
+                    offset = progress.accepted_length;
+                }
                 Ok(_) => return failed(ObjectValidationError::InvalidChunkRange),
                 Err(error) => return MutationOutcome::Rejected { error },
             }

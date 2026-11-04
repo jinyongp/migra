@@ -723,14 +723,22 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                     Ok(upload) => upload,
                     Err(_) => return unknown(),
                 };
-                if let Err(_) = upload
-                    .append(UploadChunk {
-                        offset: 0,
-                        bytes: document.bytes,
-                    })
-                    .await
-                {
+                let offset = upload.progress().accepted_length;
+                if offset > document.bytes.len() as u64 {
                     return unknown();
+                }
+                if offset < document.bytes.len() as u64 {
+                    match upload
+                        .append(UploadChunk {
+                            offset,
+                            bytes: document.bytes[offset as usize..].to_vec(),
+                        })
+                        .await
+                    {
+                        Ok(progress) if progress.accepted_length == document.bytes.len() as u64 => {
+                        }
+                        _ => return unknown(),
+                    }
                 }
                 match upload.finish().await {
                     MutationOutcome::Committed { value, .. }
@@ -835,27 +843,42 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                 Ok(upload) => upload,
                 Err(_) => return unknown(),
             };
-            let mut offset = 0;
+            let mut offset = upload.progress().accepted_length;
+            if offset > file.byte_length() {
+                return unknown();
+            }
             while offset < file.byte_length() {
                 let chunk = match file.read_chunk(NativeReadRange {
                     offset,
                     max_bytes: (file.byte_length() - offset).min(1024 * 1024),
                 }) {
-                    Ok(chunk) if !chunk.bytes.is_empty() => chunk,
+                    Ok(chunk)
+                        if !chunk.bytes.is_empty()
+                            && chunk.offset == offset
+                            && chunk.bytes.len() as u64
+                                <= (file.byte_length() - offset).min(1024 * 1024) =>
+                    {
+                        chunk
+                    }
                     _ => return unknown(),
                 };
                 let length = chunk.bytes.len() as u64;
-                if upload
+                let progress = match upload
                     .append(UploadChunk {
                         offset,
                         bytes: chunk.bytes,
                     })
                     .await
-                    .is_err()
                 {
-                    return unknown();
-                }
-                offset += length;
+                    Ok(progress)
+                        if progress.accepted_length >= offset + length
+                            && progress.accepted_length <= file.byte_length() =>
+                    {
+                        progress
+                    }
+                    _ => return unknown(),
+                };
+                offset = progress.accepted_length;
             }
             match upload.finish().await {
                 MutationOutcome::Committed { value, .. }

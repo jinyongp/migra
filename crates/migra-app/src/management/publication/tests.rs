@@ -27,6 +27,11 @@ enum Scenario {
     UnknownFinish,
     UnknownArtifact,
     WrongProgress,
+    PartialPrefix,
+    CompletePrefix,
+    AdvancedPrefix,
+    InvalidInitialProgress,
+    StalledProgress,
 }
 struct MemoryArtifacts {
     scenario: Scenario,
@@ -34,6 +39,7 @@ struct MemoryArtifacts {
     closure: StoredClosure,
     log: Arc<Mutex<Vec<&'static str>>>,
     bytes: Arc<Mutex<Vec<u8>>>,
+    fixed: Vec<u8>,
 }
 fn identity<T>(value: &str) -> c::Id<T> {
     StandardScalars.identity(value.into()).unwrap()
@@ -165,7 +171,12 @@ impl MemoryArtifacts {
             artifact: plan.record.artifact().clone(),
             closure: plan.closure.clone(),
             log: Arc::new(Mutex::new(vec![])),
-            bytes: Arc::new(Mutex::new(vec![])),
+            bytes: Arc::new(Mutex::new(match scenario {
+                Scenario::PartialPrefix => plan.record.bytes()[..60_123].to_vec(),
+                Scenario::CompletePrefix => plan.record.bytes().to_vec(),
+                _ => vec![],
+            })),
+            fixed: plan.record.bytes().to_vec(),
         }
     }
     fn blob(&self) -> migra_contracts::BlobRef {
@@ -177,21 +188,48 @@ struct Upload {
     expected: migra_contracts::BlobRef,
     log: Arc<Mutex<Vec<&'static str>>>,
     bytes: Arc<Mutex<Vec<u8>>>,
+    fixed: Vec<u8>,
 }
 impl BlobUpload for Upload {
+    fn progress(&self) -> UploadProgress {
+        UploadProgress {
+            accepted_length: if matches!(self.scenario, Scenario::InvalidInitialProgress) {
+                self.fixed.len() as u64 + 1
+            } else {
+                self.bytes.lock().unwrap().len() as u64
+            },
+        }
+    }
     fn append(&mut self, chunk: UploadChunk) -> PortFuture<'_, Result<UploadProgress, PortError>> {
         self.log.lock().unwrap().push("append");
         let mut bytes = self.bytes.lock().unwrap();
         assert_eq!(chunk.offset, bytes.len() as u64);
         bytes.extend(chunk.bytes);
-        let accepted_length =
-            bytes.len() as u64 + u64::from(matches!(self.scenario, Scenario::WrongProgress));
+        if matches!(self.scenario, Scenario::AdvancedPrefix) && bytes.len() == 65_536 {
+            bytes.extend(&self.fixed[65_536..100_003]);
+        }
+        let accepted_length = bytes.len() as u64
+            + u64::from(matches!(self.scenario, Scenario::WrongProgress))
+            - u64::from(matches!(self.scenario, Scenario::StalledProgress));
         Box::pin(std::future::ready(Ok(UploadProgress { accepted_length })))
     }
     fn finish(self: Box<Self>) -> PortFuture<'static, MutationOutcome<BlobPublish>> {
         self.log.lock().unwrap().push("finish");
+        assert_eq!(
+            codec::sha256(&self.bytes.lock().unwrap()),
+            self.expected.digest
+        );
+        assert_eq!(
+            self.bytes.lock().unwrap().len().to_string(),
+            self.expected.byte_length.0
+        );
         let result = if matches!(self.scenario, Scenario::UnknownFinish) {
             unknown("blob-op")
+        } else if matches!(self.scenario, Scenario::CompletePrefix) {
+            MutationOutcome::Unchanged {
+                value: publication(self.expected),
+                revision: revision(),
+            }
         } else {
             MutationOutcome::Committed {
                 value: publication(self.expected),
@@ -233,6 +271,7 @@ impl ArtifactStorePort for MemoryArtifacts {
             expected: self.blob(),
             log: Arc::clone(&self.log),
             bytes: Arc::clone(&self.bytes),
+            fixed: self.fixed.clone(),
         }) as Box<dyn BlobUpload>)))
     }
     fn publish(
@@ -534,4 +573,62 @@ fn multiple_chunks_preserve_offsets_and_known_chunk_budget_rejects_before_begin(
         *store.log.lock().unwrap(),
         ["lookup-artifact", "lookup-blob"]
     );
+}
+
+#[test]
+fn original_accepted_prefixes_resume_without_resending_and_still_require_finish() {
+    let record = record_named(&"x".repeat(140_000));
+    let plan = plan(&record);
+    for (scenario, expected_appends) in [
+        (Scenario::PartialPrefix, 2),
+        (Scenario::CompletePrefix, 0),
+        (Scenario::AdvancedPrefix, 2),
+    ] {
+        let store = MemoryArtifacts::new(scenario, &plan);
+        let result = ready(plan.execute(&store, &call()));
+        if matches!(scenario, Scenario::CompletePrefix) {
+            assert!(matches!(
+                result,
+                RecordPublicationOutcome::ArtifactSubmitted {
+                    blob: BlobMaterialization::Finished(MutationOutcome::Unchanged { .. }),
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(
+                result,
+                RecordPublicationOutcome::ArtifactSubmitted { .. }
+            ));
+        }
+        assert_eq!(*store.bytes.lock().unwrap(), record.bytes());
+        let log = store.log.lock().unwrap();
+        assert_eq!(
+            log.iter().filter(|value| **value == "append").count(),
+            expected_appends
+        );
+        assert_eq!(log.iter().filter(|value| **value == "begin").count(), 1);
+        assert_eq!(log.iter().filter(|value| **value == "finish").count(), 1);
+        assert_eq!(log.iter().filter(|value| **value == "publish").count(), 1);
+    }
+}
+
+#[test]
+fn impossible_or_stalled_prefixes_stop_without_finish_abort_or_publication() {
+    let record = record_named(&"x".repeat(140_000));
+    let plan = plan(&record);
+    for scenario in [Scenario::InvalidInitialProgress, Scenario::StalledProgress] {
+        let store = MemoryArtifacts::new(scenario, &plan);
+        assert!(matches!(
+            ready(plan.execute(&store, &call())),
+            RecordPublicationOutcome::InvalidProgress { .. }
+        ));
+        let log = store.log.lock().unwrap();
+        assert!(!log.contains(&"finish"));
+        assert!(!log.contains(&"publish"));
+        assert_eq!(log.iter().filter(|value| **value == "begin").count(), 1);
+        assert_eq!(
+            log.iter().filter(|value| **value == "append").count(),
+            usize::from(matches!(scenario, Scenario::StalledProgress))
+        );
+    }
 }

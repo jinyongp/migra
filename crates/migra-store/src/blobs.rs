@@ -43,6 +43,7 @@ struct CompletedUpload<V, E> {
     call: CallContext,
     publication: BlobPublish,
     revision: core::Revision,
+    accepted_length: u64,
 }
 fn id(operation: &core::OperationId) -> wire::OpaqueId {
     wire::OpaqueId(operation.as_str().into())
@@ -434,6 +435,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                         call: request.ctx,
                         publication,
                         revision,
+                        accepted_length: request.expected.byte_length,
                     }) as Box<dyn BlobUpload>);
                 }
                 CatalogOperationObservation::NotRecorded {} => {}
@@ -580,6 +582,11 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> Upload<V, E
     }
 }
 impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> BlobUpload for Upload<V, E> {
+    fn progress(&self) -> UploadProgress {
+        UploadProgress {
+            accepted_length: self.pending.accepted_length(),
+        }
+    }
     fn append(&mut self, chunk: UploadChunk) -> PortFuture<'_, Result<UploadProgress, PortError>> {
         Box::pin(async move {
             self.pending
@@ -681,6 +688,11 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> BlobUpload 
 impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> BlobUpload
     for CompletedUpload<V, E>
 {
+    fn progress(&self) -> UploadProgress {
+        UploadProgress {
+            accepted_length: self.accepted_length,
+        }
+    }
     fn append(&mut self, _: UploadChunk) -> PortFuture<'_, Result<UploadProgress, PortError>> {
         Box::pin(async move {
             Err(self.coordinator.invalid(CatalogErrorCode::Conflict,

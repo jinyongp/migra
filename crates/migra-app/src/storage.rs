@@ -133,6 +133,10 @@ pub struct UploadProgress {
 /// }
 /// ```
 pub trait BlobUpload: Send {
+    /// The handle's already accepted prefix for the exact begin request. This
+    /// fixed local observation performs no IO and is not durable publication
+    /// or retention proof. Even a complete prefix still requires finish.
+    fn progress(&self) -> UploadProgress;
     fn append(&mut self, chunk: UploadChunk) -> PortFuture<'_, Result<UploadProgress, PortError>>;
     fn finish(self: Box<Self>) -> PortFuture<'static, MutationOutcome<BlobPublish>>;
     fn abort(self: Box<Self>) -> PortFuture<'static, MutationOutcome<StagingDisposition>>;

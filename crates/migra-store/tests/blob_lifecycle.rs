@@ -1658,6 +1658,7 @@ fn upload_read_and_original_receipt_replay_are_one_usable_flow() {
         _ => panic!("lost original receipt"),
     }
     let mut replay = fixture.begin("original", bytes);
+    assert_eq!(replay.progress().accepted_length, bytes.len() as u64);
     assert_eq!(
         ready(replay.append(UploadChunk {
             offset: 0,
