@@ -69,7 +69,7 @@ exec = ["cargo", "check", "-p", "migra-authoring", "--lib", "--locked"]
 exec = ["cargo", "check", "-p", "migra-adapter-postgres", "--lib", "--locked"]
 
 [commands."test:postgres-policy"]
-exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "driver::tests", "--locked"]
+exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "driver::", "--locked"]
 
 [commands."test:error-mappings"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contract", "--locked"]

@@ -26,6 +26,12 @@ use tokio_postgres::{
 use tokio_postgres_rustls::MakeRustlsConnect;
 use zeroize::Zeroizing;
 
+mod transaction;
+pub use transaction::{
+    PgTransaction, TransactionEndCommand, TransactionEndFailure, TransactionEndReply,
+    TransactionIsolation, TransactionMode,
+};
+
 // Upstream logs SQL and ToSql Debug values. This build invariant keeps those
 // branches disabled regardless of a process logger or runtime verbosity flags.
 const _: () = assert!(matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Off));
@@ -69,12 +75,22 @@ fn fail(code: DriverFailureCode, stage: DriverStage) -> DriverFailure {
 }
 fn driver_error(error: tokio_postgres::Error, stage: DriverStage) -> DriverFailure {
     match error.as_db_error() {
-        Some(db) => DriverFailure {
-            code: DriverFailureCode::ServerRejected,
-            stage,
-            sqlstate: Some(db.code().code().into()),
-        },
+        Some(db) => server_error(db.code().code(), stage),
         None => fail(DriverFailureCode::TransportOrProtocol, stage),
+    }
+}
+fn server_error(sqlstate: &str, stage: DriverStage) -> DriverFailure {
+    if sqlstate.len() != 5
+        || !sqlstate
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return fail(DriverFailureCode::InvalidReply, stage);
+    }
+    DriverFailure {
+        code: DriverFailureCode::ServerRejected,
+        stage,
+        sqlstate: Some(sqlstate.into()),
     }
 }
 
@@ -215,6 +231,7 @@ impl ServerRequirement {
             && version >= self.minimum_version_num
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DriverLimits {
     pub statement_bytes: usize,
     pub parameters: usize,
@@ -368,6 +385,8 @@ impl PgSession {
         self.facts
     }
     fn fence(&self, deadline: Instant) -> Result<AttemptFence, DriverFailure> {
+        tokio::runtime::Handle::try_current()
+            .map_err(|_| fail(DriverFailureCode::NoRuntime, DriverStage::BeforeRequest))?;
         if self.state.poisoned.load(Ordering::Acquire)
             || self.client.is_closed()
             || self.connection.is_finished()
@@ -516,6 +535,8 @@ impl PgControl {
         // Poison BEFORE cancellation: a concurrent task cannot reuse this
         // original connection after the control attempt or its cancellation.
         poison(&self.state, &self.abort);
+        tokio::runtime::Handle::try_current()
+            .map_err(|_| fail(DriverFailureCode::NoRuntime, DriverStage::BeforeRequest))?;
         if Instant::now() >= deadline {
             return Err(fail(
                 DriverFailureCode::Deadline,
@@ -536,6 +557,24 @@ impl PgControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn server_failure_export_retains_only_a_valid_fixed_width_sqlstate() {
+        for state in ["23505", "40001", "57014", "P0001", "XX000"] {
+            let failure = server_error(state, DriverStage::Executing);
+            assert_eq!(failure.code, DriverFailureCode::ServerRejected);
+            assert_eq!(failure.sqlstate.as_deref(), Some(state));
+        }
+        for invalid in ["", "abcde", "42\n01", "this is not a SQLSTATE", "秘密"] {
+            assert_eq!(
+                server_error(invalid, DriverStage::Executing),
+                DriverFailure {
+                    code: DriverFailureCode::InvalidReply,
+                    stage: DriverStage::Executing,
+                    sqlstate: None,
+                }
+            );
+        }
+    }
     #[test]
     fn upstream_raw_sql_and_parameter_logging_is_compiled_out() {
         assert!(matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Off));
