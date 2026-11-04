@@ -139,6 +139,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             &artifacts,
         ),
         (
+            "migra.management_result",
+            "ManagementResultRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.storage_evidence",
             "StorageEvidence",
             "artifact",

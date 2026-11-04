@@ -447,6 +447,7 @@ pub enum ArtifactDocument {
     WorktreeContext(Box<crate::storage::ContextForWorktreeIndexRecord>),
     SourceSnapshot(Box<crate::storage::SourceSnapshotManifest>),
     ProjectRequest(Box<crate::domain::ProjectRequestRecord>),
+    ManagementResult(Box<crate::management_result::ManagementResultRecord>),
     StorageEvidence(Box<crate::storage::StorageEvidence>),
     Operation(Box<crate::domain::Operation>),
     Ir(Box<crate::domain::RecipeIr>),

@@ -122,6 +122,7 @@ artifacts! {
     WorktreeContext,"migra.worktree_context",crate::storage::ContextForWorktreeIndexRecord;
     SourceSnapshot,"migra.source_snapshot",crate::storage::SourceSnapshotManifest;
     ProjectRequest,"migra.project_request",crate::domain::ProjectRequestRecord;
+    ManagementResult,"migra.management_result",crate::management_result::ManagementResultRecord;
     StorageEvidence,"migra.storage_evidence",crate::storage::StorageEvidence;
     Operation,"migra.operation",crate::domain::Operation;
     Ir,"migra.ir",crate::domain::RecipeIr;

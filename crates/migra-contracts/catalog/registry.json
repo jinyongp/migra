@@ -3221,6 +3221,16 @@
       "source": "artifact"
     },
     {
+      "definition": "ManagementResultRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:ed2b0c67dfe092cbe04f7bf5415a280879f08d436ea0c779e07ac445184270c5",
+        "id": "migra.management_result",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "StorageEvidence",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
