@@ -387,6 +387,93 @@ summary = "Requested CLI API version is unsupported"
 template = "CLI API version {version} is not supported."
 parameters = { version = "version" }
 
+[diagnostics."migra.input.source_busy"]
+group = "dependency"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Invocation input is already claimed or temporarily busy"
+template = "The invocation input is already claimed or temporarily busy."
+parameters = {}
+
+[diagnostics."migra.input.source_changed"]
+group = "conflict"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Invocation input changed during capture"
+template = "The invocation input changed while it was being read."
+parameters = {}
+
+[diagnostics."migra.input.source_deadline"]
+group = "dependency"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Invocation input deadline was reached"
+template = "The invocation input deadline was reached."
+parameters = {}
+
+[diagnostics."migra.input.source_denied"]
+group = "authority"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Native permissions denied invocation input access"
+template = "Permission to read the invocation input was denied."
+parameters = {}
+
+[diagnostics."migra.input.source_missing"]
+group = "dependency"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Explicit invocation input does not exist"
+template = "The explicit invocation input does not exist."
+parameters = {}
+
+[diagnostics."migra.input.source_path_invalid"]
+group = "input"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Explicit invocation input path is invalid"
+template = "The invocation input path is invalid."
+parameters = {}
+
+[diagnostics."migra.input.source_unreadable"]
+group = "dependency"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Invocation input could not be read"
+template = "The invocation input could not be read consistently."
+parameters = {}
+
+[diagnostics."migra.input.source_unsupported"]
+group = "unsupported"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch"]
+summary = "Native input kind or provider is unsupported"
+template = "The invocation input kind or native provider is not supported."
+parameters = {}
+
+[diagnostics."migra.input.unsafe_integer"]
+group = "authoring"
+owner = "migra-authoring"
+summary = "Source contains an integer outside the supported exact range"
+template = "The source contains an integer outside the supported exact range."
+parameters = {}
+
 [diagnostics."migra.input.invalid_utf8"]
 group = "input"
 summary = "Input is not valid UTF-8"

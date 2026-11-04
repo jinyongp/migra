@@ -1272,44 +1272,100 @@
       }
     },
     "migra.input.source_busy": {
-      "group": "dependency", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "dependency",
       "summary": "Invocation input is already claimed or temporarily busy",
-      "template": "The invocation input is already claimed or temporarily busy.", "parameters": {}
+      "template": "The invocation input is already claimed or temporarily busy.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_changed": {
-      "group": "conflict", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "conflict",
       "summary": "Invocation input changed during capture",
-      "template": "The invocation input changed while it was being read.", "parameters": {}
+      "template": "The invocation input changed while it was being read.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_deadline": {
-      "group": "dependency", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "dependency",
       "summary": "Invocation input deadline was reached",
-      "template": "The invocation input deadline was reached.", "parameters": {}
+      "template": "The invocation input deadline was reached.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_denied": {
-      "group": "authority", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "authority",
       "summary": "Native permissions denied invocation input access",
-      "template": "Permission to read the invocation input was denied.", "parameters": {}
+      "template": "Permission to read the invocation input was denied.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_missing": {
-      "group": "dependency", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "dependency",
       "summary": "Explicit invocation input does not exist",
-      "template": "The explicit invocation input does not exist.", "parameters": {}
+      "template": "The explicit invocation input does not exist.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_path_invalid": {
-      "group": "input", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "input",
       "summary": "Explicit invocation input path is invalid",
-      "template": "The invocation input path is invalid.", "parameters": {}
+      "template": "The invocation input path is invalid.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_unreadable": {
-      "group": "dependency", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "dependency",
       "summary": "Invocation input could not be read",
-      "template": "The invocation input could not be read consistently.", "parameters": {}
+      "template": "The invocation input could not be read consistently.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.source_unsupported": {
-      "group": "unsupported", "owner": "migra-cli", "context": "invocation", "evidence": "validation",
+      "group": "unsupported",
       "summary": "Native input kind or provider is unsupported",
-      "template": "The invocation input kind or native provider is not supported.", "parameters": {}
+      "template": "The invocation input kind or native provider is not supported.",
+      "parameters": {},
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch"
+      ]
     },
     "migra.input.trailing_document": {
       "group": "input",
@@ -1330,9 +1386,11 @@
       "parameters": {}
     },
     "migra.input.unsafe_integer": {
-      "group": "authoring", "owner": "migra-authoring",
+      "group": "authoring",
       "summary": "Source contains an integer outside the supported exact range",
-      "template": "The source contains an integer outside the supported exact range.", "parameters": {}
+      "template": "The source contains an integer outside the supported exact range.",
+      "parameters": {},
+      "owner": "migra-authoring"
     },
     "migra.input.unsupported_api": {
       "group": "unsupported",
