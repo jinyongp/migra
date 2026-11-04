@@ -248,39 +248,8 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         migra_contracts::storage::CatalogCommitOutcome::Committed { .. }
     ));
     assert!(!fixture.0.join("tree-b/migra.toml").exists());
-    let objects_path = fixture.0.join("state/objects");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&objects_path)
-        .unwrap();
-    let native_context = migra_platform::PlatformContext {
-        operation_id: migra_platform::NativeOperationId(b"admit-objects-fixture".to_vec()),
-        deadline_monotonic_ns: Some(unix::monotonic_ns() + 5_000_000_000),
-        max_read_bytes: 16 * 1024 * 1024,
-        max_write_bytes: 16 * 1024 * 1024,
-        max_entries: 128,
-        max_processes: 0,
-    };
-    let directory = unix::Directory::open(migra_platform::RootOpen {
-        path: native(&objects_path),
-        mode: migra_platform::RootMode::ExistingReadWrite,
-        ctx: native_context,
-    })
-    .unwrap_or_else(|_| panic!("open object root"));
-    let native_context = migra_platform::PlatformContext {
-        operation_id: migra_platform::NativeOperationId(b"admit-objects-fixture".to_vec()),
-        deadline_monotonic_ns: Some(unix::monotonic_ns() + 5_000_000_000),
-        max_read_bytes: 16 * 1024 * 1024,
-        max_write_bytes: 16 * 1024 * 1024,
-        max_entries: 128,
-        max_processes: 0,
-    };
-    let managed = unix::catalog::ManagedDirectory::admit(directory, &native_context)
-        .unwrap_or_else(|_| panic!("admit actual object root"));
-    let objects = Arc::new(migra_store::objects::ObjectBytes::new(
-        managed,
-        Arc::new(UnexpectedDiagnostics),
-    ));
+    let objects = ready(host.object_bytes(Arc::new(UnexpectedDiagnostics)))
+        .unwrap_or_else(|_| panic!("actual host object owner registration"));
     let materialized = ready(host.materialize_sources(&reservation, prepared, objects.clone()))
         .unwrap_or_else(|_| panic!("original source publication"));
     assert!(materialized.original.stop.is_none());

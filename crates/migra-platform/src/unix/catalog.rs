@@ -306,6 +306,116 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    /// Register one private child relative to this already opened owner. Only
+    /// explicit create mode may add it; existing paths are never repaired.
+    pub fn open_private_child(
+        &self,
+        name: &str,
+        mode: RootMode,
+        ctx: &PlatformContext,
+    ) -> Result<Self, PlatformError> {
+        live(ctx, PlatformPhase::BeforeOpen)?;
+        root_current(&self.root, ctx)?;
+        if name.is_empty() || name.len() > 255 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let relative = RelativePath {
+            segments: vec![NativePath::Unix {
+                bytes: name.as_bytes().to_vec(),
+            }],
+        };
+        paths::validate_relative(&relative, paths::Encoding::Unix).map_err(|_| {
+            error(
+                ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::BeforeOpen,
+                false,
+            )
+        })?;
+        let writable = !matches!(mode, RootMode::ExistingReadOnly);
+        let create = matches!(mode, RootMode::CreatePrivateIfAbsent);
+        if ctx.max_entries == 0 || (create && ctx.max_write_bytes == 0) {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        if writable && !self.root.writable {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let created = if create {
+            match fs::mkdirat(&self.root.fd, name, Mode::RWXU) {
+                Ok(()) => true,
+                Err(rustix::io::Errno::EXIST) => false,
+                Err(cause) => {
+                    return Err(native_error(ctx, cause, PlatformPhase::BeforeOpen, false));
+                }
+            }
+        } else {
+            false
+        };
+        let preserve_effect = |mut original: PlatformError| {
+            original.may_have_mutated |= created;
+            original
+        };
+        let mut child = self
+            .root
+            .open_directory(relative, ctx)
+            .map_err(preserve_effect)?;
+        child.writable = writable;
+        let parent_stat = fs::fstat(&self.root.fd).map_err(|cause| {
+            preserve_effect(native_error(ctx, cause, PlatformPhase::Opened, false))
+        })?;
+        let child_stat = fs::fstat(&child.fd).map_err(|cause| {
+            preserve_effect(native_error(ctx, cause, PlatformPhase::Opened, false))
+        })?;
+        if parent_stat.st_dev != child_stat.st_dev {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                created,
+            ));
+        }
+        let required = if writable { 0o700 } else { 0o500 };
+        if child_stat.st_mode & required != required {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                created,
+            ));
+        }
+        let child = Self::admit(child, ctx).map_err(preserve_effect)?;
+        if child.profile_id() != self.profile_id() {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                created,
+            ));
+        }
+        if created {
+            fs::fsync(&self.root.fd)
+                .map_err(|cause| native_error(ctx, cause, PlatformPhase::NameChanged, true))?;
+        }
+        root_current(&self.root, ctx).map_err(preserve_effect)?;
+        root_current(&child.root, ctx).map_err(preserve_effect)?;
+        Ok(child)
+    }
+
     pub fn observe_owner(&self, ctx: &PlatformContext) -> Result<OwnerObservation, PlatformError> {
         live(ctx, PlatformPhase::Opened)?;
         root_current(&self.root, ctx)?;

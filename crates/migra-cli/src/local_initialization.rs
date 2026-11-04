@@ -42,6 +42,7 @@ pub enum InitializationHostCause {
     Profile(codec::JsonBoundaryError),
     Scalar(codec::CodecFailure),
     Catalog(Box<NativeCatalogOutcome>),
+    Objects(migra_platform::PlatformError),
 }
 pub struct InitializationHostFailure {
     pub original: InitializationHostCause,
@@ -263,6 +264,30 @@ where
     /// retained profile returned by runtime().profile().
     pub fn builtin_catalog_assets(&self) -> &BuiltinCatalogProfile {
         &self.builtin_profile
+    }
+    /// Explicit init-only object owner registration after current authorization.
+    /// Returns the actual native owner; it does not publish or adopt any bytes.
+    pub async fn object_bytes<E: migra_store::diagnostics::StoreDiagnostics + 'static>(
+        &self,
+        diagnostics: Arc<E>,
+    ) -> Result<Arc<migra_store::objects::ObjectBytes<E>>, InitializationHostFailure> {
+        let context = self.authorize().await?;
+        let root = self
+            .roots
+            .state()
+            .open_private_child(
+                "objects",
+                migra_platform::RootMode::CreatePrivateIfAbsent,
+                &native(&context.call),
+            )
+            .map_err(|original| InitializationHostFailure {
+                original: InitializationHostCause::Objects(original),
+                state_creation_attempted: true,
+            })?;
+        Ok(Arc::new(migra_store::objects::ObjectBytes::new(
+            root,
+            diagnostics,
+        )))
     }
 }
 

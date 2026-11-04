@@ -13,6 +13,10 @@ use std::{
 struct Fixture(PathBuf);
 
 #[cfg(target_os = "linux")]
+#[path = "native_io/private_child.rs"]
+mod private_child;
+
+#[cfg(target_os = "linux")]
 fn removal_root(fixture: &Fixture) -> migra_platform::unix::catalog::ManagedDirectory {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
