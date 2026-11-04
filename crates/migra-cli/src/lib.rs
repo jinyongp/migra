@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admission;
 pub mod argv;
 mod clap_backend;
 pub mod completion;
