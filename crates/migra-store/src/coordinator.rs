@@ -43,12 +43,15 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
             CatalogCommitOutcome::Rejected { error } => {
                 Err(self.error(error, Some(operation.clone()), call))
             }
-            CatalogCommitOutcome::Unknown { .. } => Err(self.invalid(
-                CatalogErrorCode::StorageUnavailable,
-                "The original request reservation must be reconciled.",
-                Some(operation.clone()),
-                call,
-            )),
+            CatalogCommitOutcome::Unknown { .. } => {
+                let mut error = catalog::failure(
+                    CatalogErrorCode::StorageUnavailable,
+                    "The original request reservation must be reconciled.",
+                );
+                error.phase = CatalogPhase::Recovery;
+                error.retry = CatalogRetry::ReconcileOriginal;
+                Err(self.error(error, Some(operation.clone()), call))
+            }
         }
     }
     pub(crate) fn reserve_intent(

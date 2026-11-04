@@ -544,4 +544,67 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn uncertain_request_reservation_publishes_reconcile_original_without_a_new_transaction() {
+        use crate::diagnostics::*;
+        use migra_app::foundation::PortError;
+        struct Diagnostics;
+        impl StoreDiagnostics for Diagnostics {
+            fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
+                let StoreFailureSource::Catalog(error) = request.source else {
+                    panic!("original catalog cause");
+                };
+                assert_eq!(error.code, CatalogErrorCode::StorageUnavailable);
+                assert_eq!(error.phase, CatalogPhase::Recovery);
+                assert_eq!(error.retry, CatalogRetry::ReconcileOriginal);
+                assert_eq!(request.operation_id, Some(operation()));
+                assert_eq!(request.call.correlation_id, call().correlation_id);
+                PortError {
+                    code: migra_core::ErrorCode::Unavailable,
+                    diagnostics: vec![],
+                    retry: migra_core::Retry::ReconcileFirst,
+                    phase: request.phase,
+                }
+            }
+            fn export(
+                &self,
+                _: &PortError,
+                _: &CallContext,
+            ) -> Result<migra_contracts::foundation::PortErrorDto, PortError> {
+                panic!("reservation does not export errors")
+            }
+        }
+        let (catalog, begins) = session(
+            Ok(CatalogOperationObservation::Unknown {
+                operation_id: OpaqueId("original-intent".into()),
+            }),
+            false,
+        );
+        let digest = codec::sha256(b"original-document");
+        let authority = migra_contracts::raw_core::artifact(&migra_contracts::ArtifactRef {
+            kind: "migra.store_authority".into(),
+            format_revision: 1,
+            digest: codec::sha256(b"fixture-authority"),
+            byte_length: migra_contracts::UInt64Decimal("17".into()),
+        })
+        .unwrap();
+        let owner = crate::coordinator::StoreCoordinator::new(
+            Arc::new(catalog),
+            Arc::new(Diagnostics),
+            authority,
+        );
+        let error = owner
+            .reserve_document(
+                &operation(),
+                digest.clone(),
+                StorageRequestDocument::OutputPrepared {
+                    operation_id: OpaqueId(operation().as_str().into()),
+                    native_identity: digest,
+                },
+                &call(),
+            )
+            .unwrap_err();
+        assert_eq!(error.retry, migra_core::Retry::ReconcileFirst);
+        assert_eq!(begins.load(Ordering::SeqCst), 0);
+    }
 }

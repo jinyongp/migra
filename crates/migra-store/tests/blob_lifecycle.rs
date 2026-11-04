@@ -34,6 +34,187 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn ordinary_prune_rechecks_after_evidence_and_replays_without_deleting_new_bytes() {
+    use migra_app::storage::{PruneApply, PrunePort, PrunePrepare};
+    use migra_store::{prune::LocalPrune, retention::RetentionLimits};
+    let fixture = Fixture::new();
+    let bytes = b"original cleanup bytes";
+    let mut upload = fixture.begin("prune-input", bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: bytes.to_vec(),
+    }))
+    .unwrap();
+    let (publication, _) = finish(upload);
+    let subject = ResourceSubject::Blob {
+        blob: publication.blob.clone(),
+    };
+    let read_resource = || {
+        let mut rows = fixture
+            .session
+            .read(
+                vec![CatalogKey::Resource {
+                    subject: subject.clone(),
+                }],
+                None,
+                catalog_context("prune-read"),
+            )
+            .unwrap()
+            .records;
+        let CatalogBody::Resource { value } = rows.pop().unwrap().body else {
+            panic!("resource");
+        };
+        value
+    };
+    let resource = read_resource();
+    let candidate = PruneCandidate {
+        subject: subject.clone(),
+        expected_resource_revision: resource.revision.clone(),
+    };
+    let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let codec = wire::protocol::ProtocolCodec::new(&registry);
+    let artifacts = Arc::new(LocalArtifacts::new(
+        fixture.blobs.clone(),
+        ProtocolArtifactAdmission {
+            codec: &codec,
+            errors: |_: wire::commands::CodecError| PortError {
+                code: core::ErrorCode::IntegrityFailed,
+                diagnostics: vec![],
+                retry: core::Retry::Never,
+                phase: core::Phase::BeforeDispatch,
+            },
+        },
+    ));
+    let prune = LocalPrune::new(
+        artifacts,
+        RetentionLimits {
+            page_size: 32,
+            max_pages: 32,
+            max_records: 256,
+            max_bytes: 4 * 1024 * 1024,
+            max_edges: 10000,
+        },
+    );
+    let prepare = || PrunePrepare {
+        operation_id: operation("prepare-prune"),
+        candidates: vec![candidate.clone()],
+        ctx: call(),
+    };
+    assert!(
+        matches!(ready(prune.prepare(prepare())), Ok(PruneDecision::Blocked { pins, .. })
+        if pins == vec![publication.publication_pin.as_ref().unwrap().id.clone()])
+    );
+    let pin = publication.publication_pin.as_ref().unwrap();
+    assert!(matches!(
+        fixture.session.execute(
+            operation("release-prune-input"),
+            migra_store::catalog::CatalogChanges {
+                pins: vec![PinCommand::Transition {
+                    request: PinTransitionRequestBody {
+                        operation_id: wire::OpaqueId("release-prune-input".into()),
+                        pin_id: pin.id.clone(),
+                        expected: pin.revision.clone(),
+                        next: PinState::Released {
+                            release_evidence: resource.materialization_evidence.clone()
+                        },
+                        evidence_refs: resource.materialization_evidence,
+                    }
+                }],
+                ..Default::default()
+            },
+            &call()
+        ),
+        CatalogCommitOutcome::Committed { .. }
+    ));
+    let PruneDecision::Eligible { proposal } = ready(prune.prepare(prepare())).unwrap() else {
+        panic!("eligible after release");
+    };
+    // Own evidence publication already changed the generation. The returned
+    // proposal must bind the actual post-publication generation.
+    assert_eq!(
+        fixture
+            .session
+            .read(vec![], None, catalog_context("check-prune-generation"))
+            .unwrap()
+            .generation,
+        proposal.catalog_generation
+    );
+    let apply = || PruneApply {
+        operation_id: operation("apply-prune"),
+        proposal: proposal.clone(),
+        expected: StandardScalars
+            .revision(proposal.catalog_generation.0.clone())
+            .unwrap(),
+        ctx: call(),
+    };
+    let result = match ready(prune.apply(apply())) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("prune outcome: {outcome:?}"),
+    };
+    assert!(
+        matches!(result.items.as_slice(), [PruneItemResult::Deleted { subject: observed, evidence }]
+        if observed == &subject && evidence.len() == 1)
+    );
+    assert!(matches!(
+        read_resource().state,
+        ResourceState::Deleted { .. }
+    ));
+    let observed = ready(prune.reconcile(
+        StandardScalars.identity(proposal.id.0.clone()).unwrap(),
+        call(),
+    ))
+    .unwrap();
+    assert_eq!(observed.items, result.items);
+    let mut republish = fixture.begin("new-generation-after-prune", bytes);
+    ready(republish.append(UploadChunk {
+        offset: 0,
+        bytes: bytes.to_vec(),
+    }))
+    .unwrap();
+    finish(republish);
+    let new_resource = read_resource();
+    assert_ne!(
+        new_resource.materialization_generation,
+        resource.materialization_generation
+    );
+    assert!(
+        matches!(ready(prune.apply(apply())), MutationOutcome::Unchanged { value, .. } if value == result)
+    );
+    let mut reader = ready(fixture.blobs.open_blob(BlobReadRequest {
+        blob: blob(bytes),
+        ctx: call(),
+    }))
+    .unwrap();
+    assert_eq!(
+        ready(reader.read(ReadRange {
+            offset: 0,
+            max_bytes: 1024
+        }))
+        .unwrap()
+        .bytes,
+        bytes
+    );
+    ready(reader.close()).unwrap();
+    // Even an edited request under the old operation cannot touch this new generation.
+    let mut edited = apply();
+    edited.proposal.scope_digest = codec::sha256(b"changed-scope");
+    assert!(matches!(
+        ready(prune.apply(edited)),
+        MutationOutcome::Rejected {
+            error: PortError {
+                code: core::ErrorCode::Conflict,
+                ..
+            }
+        }
+    ));
+    assert_eq!(read_resource(), new_resource);
+}
+
+#[test]
 fn fixed_storage_evidence_round_trips_without_pinning_observed_subjects() {
     let fixture = Fixture::new();
     let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
@@ -121,6 +302,191 @@ fn fixed_storage_evidence_round_trips_without_pinning_observed_subjects() {
         ));
     } else {
         panic!("evidence resource");
+    }
+}
+
+#[test]
+fn prune_preserves_racing_pins_and_foreign_files_and_observes_original_missing_bytes() {
+    use migra_app::storage::{PruneApply, PrunePort, PrunePrepare};
+    use migra_store::{prune::LocalPrune, retention::RetentionLimits};
+    for scenario in ["racing-pin", "foreign-file", "missing"] {
+        let fixture = Fixture::new();
+        let bytes = b"preserved unless original cleanup succeeds";
+        let mut upload = fixture.begin("input", bytes);
+        ready(upload.append(UploadChunk {
+            offset: 0,
+            bytes: bytes.to_vec(),
+        }))
+        .unwrap();
+        let (publication, _) = finish(upload);
+        let subject = ResourceSubject::Blob {
+            blob: publication.blob,
+        };
+        let row = fixture
+            .session
+            .read(
+                vec![CatalogKey::Resource {
+                    subject: subject.clone(),
+                }],
+                None,
+                catalog_context("read-input"),
+            )
+            .unwrap()
+            .records
+            .pop()
+            .unwrap();
+        let CatalogBody::Resource { value: resource } = row.body else {
+            panic!("resource");
+        };
+        let pin = publication.publication_pin.unwrap();
+        assert!(matches!(
+            fixture.session.execute(
+                operation("release-input"),
+                migra_store::catalog::CatalogChanges {
+                    pins: vec![PinCommand::Transition {
+                        request: PinTransitionRequestBody {
+                            operation_id: wire::OpaqueId("release-input".into()),
+                            pin_id: pin.id,
+                            expected: pin.revision,
+                            next: PinState::Released {
+                                release_evidence: resource.materialization_evidence.clone()
+                            },
+                            evidence_refs: resource.materialization_evidence.clone(),
+                        }
+                    }],
+                    ..Default::default()
+                },
+                &call()
+            ),
+            CatalogCommitOutcome::Committed { .. }
+        ));
+        let registry =
+            wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+                code: failure.code,
+                diagnostics: vec![],
+            })
+            .unwrap();
+        let codec = wire::protocol::ProtocolCodec::new(&registry);
+        let artifacts = Arc::new(LocalArtifacts::new(
+            fixture.blobs.clone(),
+            ProtocolArtifactAdmission {
+                codec: &codec,
+                errors: |_: wire::commands::CodecError| PortError {
+                    code: core::ErrorCode::IntegrityFailed,
+                    diagnostics: vec![],
+                    retry: core::Retry::Never,
+                    phase: core::Phase::BeforeDispatch,
+                },
+            },
+        ));
+        let prune = LocalPrune::new(
+            artifacts,
+            RetentionLimits {
+                page_size: 32,
+                max_pages: 32,
+                max_records: 256,
+                max_bytes: 4 * 1024 * 1024,
+                max_edges: 10000,
+            },
+        );
+        let candidate = PruneCandidate {
+            subject: subject.clone(),
+            expected_resource_revision: resource.revision,
+        };
+        let PruneDecision::Eligible { proposal } = ready(prune.prepare(PrunePrepare {
+            operation_id: operation("prepare"),
+            candidates: vec![candidate.clone()],
+            ctx: call(),
+        }))
+        .unwrap() else {
+            panic!("eligible");
+        };
+        let identity = wire::storage_codec::resource_identity(&subject)
+            .unwrap()
+            .digest;
+        let path = fixture
+            .path
+            .join("objects")
+            .join(format!("object-{}", &identity.0[7..]));
+        // Fixture stores the admitted object root under objects, independently
+        // from both SQLite files. No live SQLite file is reopened here.
+        match scenario {
+            "racing-pin" => {
+                assert!(matches!(
+                    fixture.session.execute(
+                        operation("racing-pin"),
+                        migra_store::catalog::CatalogChanges {
+                            pins: vec![PinCommand::Acquire {
+                                request: PinAcquireRequestBody {
+                                    operation_id: wire::OpaqueId("racing-pin".into()),
+                                    pin_id: wire::OpaqueId("racing-pin".into()),
+                                    subject: subject.clone(),
+                                    owner: PinOwner::Run {
+                                        run_id: wire::OpaqueId("other-run".into())
+                                    },
+                                    expected: ExpectedRevision::Absent {},
+                                    evidence_refs: vec![],
+                                }
+                            }],
+                            ..Default::default()
+                        },
+                        &call()
+                    ),
+                    CatalogCommitOutcome::Committed { .. }
+                ));
+            }
+            "foreign-file" => {
+                std::fs::write(path.join("foreign.txt"), b"preserve foreign bytes").unwrap()
+            }
+            _ => std::fs::remove_dir_all(&path).unwrap(),
+        }
+        let outcome = ready(
+            prune.apply(PruneApply {
+                operation_id: operation("apply"),
+                expected: StandardScalars
+                    .revision(proposal.catalog_generation.0.clone())
+                    .unwrap(),
+                proposal: proposal.clone(),
+                ctx: call(),
+            }),
+        );
+        if scenario == "missing" {
+            assert!(matches!(outcome, MutationOutcome::Committed { value, .. }
+                if matches!(value.items.as_slice(), [PruneItemResult::Missing { subject: observed, evidence }]
+                    if observed == &subject && evidence.len() == 1)));
+            assert!(matches!(
+                ready(prune.reconcile(StandardScalars.identity(proposal.id.0).unwrap(), call()))
+                    .unwrap()
+                    .items
+                    .as_slice(),
+                [PruneItemResult::Missing { .. }]
+            ));
+        } else {
+            assert!(matches!(outcome, MutationOutcome::Rejected { .. }));
+            assert_eq!(std::fs::read(path.join("payload")).unwrap(), bytes);
+            let tombstones = fixture
+                .session
+                .scan(CatalogScanRequest {
+                    namespace: CatalogNamespace::Tombstone,
+                    limit: 32,
+                    cursor: None,
+                    ctx: catalog_context("no-deletion-intent"),
+                })
+                .unwrap();
+            assert!(tombstones.records.is_empty());
+            if scenario == "foreign-file" {
+                assert_eq!(
+                    std::fs::read(path.join("foreign.txt")).unwrap(),
+                    b"preserve foreign bytes"
+                );
+            } else {
+                assert!(
+                    matches!(ready(prune.prepare(PrunePrepare { operation_id: operation("prepare"),
+                    candidates: vec![candidate], ctx: call() })), Ok(PruneDecision::Blocked { pins, .. })
+                    if pins == vec![wire::OpaqueId("racing-pin".into())])
+                );
+            }
+        }
     }
 }
 
