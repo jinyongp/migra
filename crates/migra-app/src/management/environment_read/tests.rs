@@ -10,6 +10,7 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use std::{
+    collections::VecDeque,
     future::Future,
     sync::{
         Arc, Mutex,
@@ -139,6 +140,7 @@ struct Store {
     bodies: Mutex<Vec<(w::ArtifactRef, Vec<u8>)>>,
     row: Mutex<Option<ProjectRecord>>,
     lookup: Mutex<Option<ProjectNameLookup>>,
+    additional_lookups: Mutex<VecDeque<ProjectNameLookup>>,
     page: Mutex<Option<ProjectRecordPage>>,
     scanned: Mutex<Vec<ProjectRecordScan>>,
     selected: Mutex<Vec<ProjectUniqueSelector>>,
@@ -246,7 +248,8 @@ impl ProjectStorePort for Store {
             .lock()
             .unwrap()
             .take()
-            .expect("single snapshot lookup"))))
+            .or_else(|| self.additional_lookups.lock().unwrap().pop_front())
+            .expect("controlled snapshot lookup"))))
     }
     fn compare_put(&self, _: ProjectRecordWrite) -> PortFuture<'_, MutationOutcome<ProjectRecord>> {
         panic!("no writes")
@@ -304,6 +307,14 @@ fn fixtures<E: Fn(CodecFailure) -> CodecError>(
     store: &Store,
     name: &str,
 ) -> (ProjectRecord, ProjectRecord) {
+    fixtures_with_bindings(registry, store, name, vec![])
+}
+fn fixtures_with_bindings<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    store: &Store,
+    name: &str,
+    binding_ids: Vec<w::OpaqueId>,
+) -> (ProjectRecord, ProjectRecord) {
     let codec = EnvironmentRecordCodec::new(registry);
     let bounds = limits(&context().call).unwrap_or_else(|_| panic!("limits"));
     let entity = codec
@@ -314,7 +325,7 @@ fn fixtures<E: Fn(CodecFailure) -> CodecError>(
                 id: w::OpaqueId("environment".into()),
                 state: EnvironmentState::Active {
                     name: name.into(),
-                    binding_ids: vec![],
+                    binding_ids,
                 },
             },
             bounds.clone(),
@@ -347,6 +358,193 @@ fn fixtures<E: Fn(CodecFailure) -> CodecError>(
         }
     };
     (row(&entity), row(&claim))
+}
+
+fn fixed_record<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    store: &Store,
+    key: ProjectRecordKey,
+    value: &serde_json::Value,
+    kind: &str,
+) -> ProjectRecord {
+    let canonical = w::codec::canonical_json(
+        &format!(
+            "migra/{}/1/jcs-rfc8785-v1",
+            kind.strip_prefix("migra.").unwrap()
+        ),
+        value,
+    )
+    .unwrap();
+    let reference = w::ArtifactRef {
+        kind: kind.into(),
+        format_revision: 1,
+        digest: canonical.digest,
+        byte_length: w::UInt64Decimal(canonical.bytes.len().to_string()),
+    };
+    let codec = ProtocolCodec::new(registry);
+    let bounds = limits(&context().call).unwrap_or_else(|_| panic!("bounds"));
+    let frozen = codec
+        .freeze_artifact(&reference, &canonical.bytes, bounds.clone())
+        .unwrap();
+    let references = codec
+        .artifact_references(&reference, &canonical.bytes, bounds)
+        .unwrap();
+    store
+        .bodies
+        .lock()
+        .unwrap()
+        .push((reference.clone(), canonical.bytes));
+    ProjectRecord {
+        key,
+        schema: frozen.schema().clone(),
+        payload: reference,
+        references,
+        revision: rev(),
+    }
+}
+
+#[test]
+fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_joins() {
+    for scenario in [
+        "valid",
+        "foreign-environment",
+        "changed-generation",
+        "entry-budget",
+    ] {
+        let registry = registry();
+        let store = Store::default();
+        let mut context = context();
+        if scenario == "entry-budget" {
+            *context
+                .call
+                .budget
+                .limits
+                .get_mut(&StandardScalars.name("store.entries".into()).unwrap())
+                .unwrap() = 5;
+        }
+        let auth = Auth {
+            actor: context.actor.clone(),
+            deny: false,
+        };
+        let binding_id = w::OpaqueId("binding-1".into());
+        let (env, index) = fixtures_with_bindings(
+            &registry,
+            &store,
+            "customer/고객 α",
+            vec![binding_id.clone()],
+        );
+        *store.page.lock().unwrap() = Some(ProjectRecordPage {
+            items: vec![env.clone()],
+            generation: rev(),
+            next_cursor: Some(w::OpaqueId("original-next".into())),
+            coverage: env.payload.clone(),
+        });
+        *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Bound {
+            index,
+            record: Box::new(env),
+            generation: rev(),
+        });
+        let environment_id = w::OpaqueId(
+            if scenario == "foreign-environment" {
+                "foreign-env"
+            } else {
+                "environment"
+            }
+            .into(),
+        );
+        let binding = BindingRecord {
+            kind: BindingRecordKind::BindingRecord,
+            format_revision: FormatRevisionOne(1),
+            id: binding_id.clone(),
+            environment_id: environment_id.clone(),
+            resource: "orders/eu".into(),
+            state: BindingState::Active {
+                binding: Box::new(PersistentBinding::Database {
+                    target_ref: w::OpaqueId("target-eu".into()),
+                    scope_ref: w::OpaqueId("schema-orders".into()),
+                    graph_ref: w::OpaqueId("orders-graph".into()),
+                    goal_ref: None,
+                }),
+            },
+        };
+        let row = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::Binding {
+                id: binding_id.clone(),
+            },
+            &serde_json::to_value(&binding).unwrap(),
+            "migra.binding_record",
+        );
+        let claim = w::storage::BindingNameIndexRecord {
+            kind: w::storage::BindingNameKind::BindingName,
+            format_version: 1,
+            environment_id: environment_id.clone(),
+            resource: "orders/eu".into(),
+            binding_id,
+            state: UniqueIndexState::Bound {},
+        };
+        let index = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::BindingName {
+                environment_id,
+                resource: "orders/eu".into(),
+            },
+            &serde_json::to_value(&claim).unwrap(),
+            "migra.binding_name",
+        );
+        *store.row.lock().unwrap() = Some(row.clone());
+        store
+            .additional_lookups
+            .lock()
+            .unwrap()
+            .push_back(ProjectNameLookup::Bound {
+                index,
+                record: Box::new(row),
+                generation: if scenario == "changed-generation" {
+                    w::Revision("new-generation".into())
+                } else {
+                    rev()
+                },
+            });
+        let reader = EnvironmentReader {
+            project: &store,
+            artifacts: &store,
+            authorization: &auth,
+            registry: &registry,
+        };
+        let result = ready(reader.list_views(&context, &id("project"), 1, None));
+        match scenario {
+            "valid" => {
+                let page = result.unwrap_or_else(|_| panic!("joined view"));
+                assert_eq!(page.items.len(), 1);
+                assert_eq!(page.next_cursor, Some(w::OpaqueId("original-next".into())));
+                assert_eq!(page.items[0].name, "customer/고객 α");
+                assert!(
+                    matches!(&page.items[0].bindings[..],[BindingView::Database {resource,target_ref,scope_ref,graph_ref,goal_ref:w::Nullable::Null,..}]
+                    if resource=="orders/eu" && target_ref.0=="target-eu" && scope_ref.0=="schema-orders" && graph_ref.0=="orders-graph")
+                );
+                assert_eq!(store.closes.load(Ordering::Relaxed), 4);
+            }
+            "foreign-environment" => assert!(matches!(
+                result,
+                Err(EnvironmentReadFailure::InvalidObservation)
+            )),
+            "changed-generation" => assert!(matches!(
+                result,
+                Err(EnvironmentReadFailure::ObservationChanged)
+            )),
+            "entry-budget" => {
+                assert!(matches!(
+                    result,
+                    Err(EnvironmentReadFailure::BudgetExceeded)
+                ));
+                assert!(store.row.lock().unwrap().is_some());
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[test]

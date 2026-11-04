@@ -14,7 +14,10 @@ use crate::{
 };
 use migra_contracts::{
     self as w,
-    cli::{EnvironmentRecord, EnvironmentState},
+    cli::{
+        BindingState, BindingView, EnvironmentRecord, EnvironmentState, EnvironmentView,
+        PersistentBinding,
+    },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError, CodecErrorCode, CodecLimits},
     protocol::ProtocolCodec,
@@ -55,6 +58,14 @@ pub enum EnvironmentLookup {
 }
 pub struct EnvironmentPage {
     pub items: Vec<EnvironmentObservation>,
+    pub generation: w::Revision,
+    pub next_cursor: Option<w::OpaqueId>,
+    pub coverage: w::ArtifactRef,
+    remaining_read_bytes: u64,
+    remaining_entries: u64,
+}
+pub struct EnvironmentViewPage {
+    pub items: Vec<EnvironmentView>,
     pub generation: w::Revision,
     pub next_cursor: Option<w::OpaqueId>,
     pub coverage: w::ArtifactRef,
@@ -197,6 +208,8 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
         if page.items.len() > page_size as usize {
             return Err(F::InvalidObservation);
         }
+        let mut remaining_entries =
+            budget(&context.call, "store.entries").saturating_sub(page.items.len() as u64);
         w::raw_core::revision(&page.generation).map_err(F::Scalar)?;
         w::raw_core::artifact(&page.coverage).map_err(F::Scalar)?;
         if let Some(cursor) = &page.next_cursor {
@@ -222,6 +235,7 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
             if name.len() as u64 > budget(&context.call, "store.artifact_bytes").min(1_048_576) {
                 return Err(F::BudgetExceeded);
             }
+            remaining_entries = remaining_entries.checked_sub(2).ok_or(F::BudgetExceeded)?;
             let lookup = self
                 .project
                 .read_by_name(ProjectNameRead {
@@ -260,6 +274,153 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
             });
         }
         Ok(EnvironmentPage {
+            items,
+            generation: page.generation,
+            next_cursor: page.next_cursor,
+            coverage: page.coverage,
+            remaining_read_bytes: remaining,
+            remaining_entries,
+        })
+    }
+    /// Project registered binding metadata at the same generation; no target
+    /// probe or execution readiness is inferred from these retained links.
+    pub async fn list_views(
+        &self,
+        context: &UseCaseContext,
+        project_id: &ProjectId,
+        page_size: u32,
+        cursor: Option<migra_core::CursorId>,
+    ) -> Result<EnvironmentViewPage, EnvironmentReadFailure> {
+        use EnvironmentReadFailure as F;
+        let page = self.list(context, project_id, page_size, cursor).await?;
+        let mut remaining = page.remaining_read_bytes;
+        let mut entries = page.remaining_entries;
+        let mut items = Vec::new();
+        for observed in page.items {
+            let EnvironmentState::Active { name, binding_ids } = observed.record.state else {
+                return Err(F::InvalidObservation);
+            };
+            let mut bindings = Vec::new();
+            let mut ids = BTreeSet::new();
+            let mut resources = BTreeSet::new();
+            for id in binding_ids {
+                if !ids.insert(id.clone()) {
+                    return Err(F::InvalidObservation);
+                }
+                entries = entries.checked_sub(3).ok_or(F::BudgetExceeded)?;
+                live(&context.call)?;
+                let row = self
+                    .project
+                    .read(ProjectRecordRead {
+                        project_id: project_id.clone(),
+                        key: ProjectRecordKey::Binding { id: id.clone() },
+                        ctx: context.call.clone(),
+                    })
+                    .await
+                    .map_err(F::Port)?
+                    .ok_or(F::ObservationChanged)?;
+                let ArtifactDocument::BindingRecord(binding) =
+                    self.document(&context.call, &row, &mut remaining).await?
+                else {
+                    return Err(F::InvalidObservation);
+                };
+                if row.key != (ProjectRecordKey::Binding { id: id.clone() })
+                    || binding.id != id
+                    || binding.environment_id != observed.record.id
+                    || binding.resource.is_empty()
+                    || binding.resource.contains('\0')
+                    || !resources.insert(binding.resource.clone())
+                {
+                    return Err(F::InvalidObservation);
+                }
+                let BindingState::Active { binding: body } = binding.state else {
+                    return Err(F::ObservationChanged);
+                };
+                live(&context.call)?;
+                let lookup = self
+                    .project
+                    .read_by_name(ProjectNameRead {
+                        project_id: project_id.clone(),
+                        selector: ProjectUniqueSelector::BindingName {
+                            environment_id: observed.record.id.clone(),
+                            resource: binding.resource.clone(),
+                        },
+                        ctx: context.call.clone(),
+                    })
+                    .await
+                    .map_err(F::Port)?;
+                live(&context.call)?;
+                let ProjectNameLookup::Bound {
+                    index,
+                    record: current,
+                    generation,
+                } = lookup
+                else {
+                    return Err(F::ObservationChanged);
+                };
+                if generation != page.generation || *current != row {
+                    return Err(F::ObservationChanged);
+                }
+                let ArtifactDocument::BindingName(claim) =
+                    self.document(&context.call, &index, &mut remaining).await?
+                else {
+                    return Err(F::InvalidObservation);
+                };
+                if index.key
+                    != (ProjectRecordKey::BindingName {
+                        environment_id: observed.record.id.clone(),
+                        resource: binding.resource.clone(),
+                    })
+                    || claim.environment_id != observed.record.id
+                    || claim.resource != binding.resource
+                    || claim.binding_id != id
+                    || !matches!(claim.state, UniqueIndexState::Bound {})
+                {
+                    return Err(F::InvalidObservation);
+                }
+                bindings.push(match *body {
+                    PersistentBinding::Database {
+                        target_ref,
+                        scope_ref,
+                        graph_ref,
+                        goal_ref,
+                    } => BindingView::Database {
+                        id,
+                        resource: binding.resource,
+                        target_ref,
+                        scope_ref,
+                        graph_ref,
+                        goal_ref: goal_ref
+                            .map(w::Nullable::Value)
+                            .unwrap_or(w::Nullable::Null),
+                        revision: row.revision,
+                    },
+                    PersistentBinding::Resource {
+                        binding_ref,
+                        binding_revision,
+                        profile,
+                        goal_ref,
+                    } => BindingView::Resource {
+                        id,
+                        resource: binding.resource,
+                        binding_ref,
+                        binding_revision,
+                        profile,
+                        goal_ref: goal_ref
+                            .map(w::Nullable::Value)
+                            .unwrap_or(w::Nullable::Null),
+                        revision: row.revision,
+                    },
+                });
+            }
+            items.push(EnvironmentView {
+                id: observed.record.id,
+                name,
+                revision: observed.revision,
+                bindings,
+            });
+        }
+        Ok(EnvironmentViewPage {
             items,
             generation: page.generation,
             next_cursor: page.next_cursor,
