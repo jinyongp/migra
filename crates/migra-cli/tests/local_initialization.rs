@@ -379,6 +379,27 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
     };
     assert_eq!(cold.artifact(), &original_receipt);
     assert_eq!(cold.bytes(), original_bytes);
+    let prepared_receipt = ready(host.prepare_receipt(&reservation, &materialized, &batch))
+        .unwrap_or_else(|_| panic!("actual original receipt preparation"));
+    assert_eq!(
+        prepared_receipt.selected().unwrap().artifact(),
+        &original_receipt
+    );
+    let published_receipt =
+        ready(host.publish_receipt(&prepared_receipt, &batch, artifacts.as_ref()))
+            .unwrap_or_else(|_| panic!("publish actual original creation receipt"));
+    assert!(published_receipt.is_confirmed());
+    assert_eq!(published_receipt.artifact, original_receipt);
+    let replayed_receipt =
+        ready(host.publish_receipt(&prepared_receipt, &batch, artifacts.as_ref()))
+            .unwrap_or_else(|_| panic!("original creation receipt publication"));
+    assert!(replayed_receipt.is_confirmed());
+    assert!(matches!(
+        replayed_receipt.original,
+        migra_app::management::publication::RecordPublicationOutcome::Original(
+            migra_app::storage::StoreOperationObservation::Committed { .. }
+        )
+    ));
     drop(artifacts);
     drop(materialized); // Close project SQLite before original creation replay.
     fs::write(

@@ -49,6 +49,7 @@ struct Asset {
     publication: OperationId,
 }
 pub struct InitialAssetBatch {
+    operation_id: OperationId,
     source_root: migra_core::SourceRootId,
     assets: Vec<Asset>,
     catalog: w::ArtifactRef,
@@ -56,6 +57,14 @@ pub struct InitialAssetBatch {
     files: Vec<SourceFileWrite>,
 }
 impl InitialAssetBatch {
+    pub(super) fn matches(&self, mapping: &migra_app::management::InitMapping) -> bool {
+        self.operation_id == mapping.operation_id && self.source_root == mapping.source_root
+    }
+    pub(super) fn backing_blobs(&self) -> &[w::BlobRef] {
+        self.assets
+            .last()
+            .map_or(&[], |asset| asset.closure.blobs.as_slice())
+    }
     pub fn catalog(&self) -> &w::ArtifactRef {
         &self.catalog
     }
@@ -89,7 +98,7 @@ fn budget(call: &CallContext, key: &str) -> u64 {
         .find(|(name, _)| name.as_str() == key)
         .map_or(0, |(_, limit)| *limit)
 }
-fn operation(
+pub(super) fn operation(
     parent: &OperationId,
     artifact: &w::ArtifactRef,
     phase: &str,
@@ -101,10 +110,14 @@ fn operation(
     .map_err(|cause| codec::CodecFailure::from(cause.code))?;
     raw_core::identity(&OpaqueId(format!("init-asset:{}", &document.digest.0[7..])))
 }
-fn confirmed(outcome: &RecordPublicationOutcome, asset: &Asset) -> bool {
+pub(super) fn confirmed_publication(
+    outcome: &RecordPublicationOutcome,
+    artifact: &w::ArtifactRef,
+    closure: &StoredClosure,
+) -> bool {
     let matches = |publication: &ArtifactPublication, revision: &migra_core::Revision| {
-        publication.artifact == *asset.record.artifact()
-            && publication.closure == asset.closure
+        publication.artifact == *artifact
+            && publication.closure == *closure
             && publication.catalog_revision.0 == revision.as_str()
     };
     match outcome {
@@ -120,6 +133,9 @@ fn confirmed(outcome: &RecordPublicationOutcome, asset: &Asset) -> bool {
         } => matches(value, revision),
         _ => false,
     }
+}
+fn confirmed(outcome: &RecordPublicationOutcome, asset: &Asset) -> bool {
+    confirmed_publication(outcome, asset.record.artifact(), &asset.closure)
 }
 impl<S, P> LocalInitializationHost<S, P>
 where
@@ -352,6 +368,7 @@ where
             });
         }
         Ok(InitialAssetBatch {
+            operation_id: project.mapping().operation_id.clone(),
             source_root: self.roots.source_id().clone(),
             assets,
             catalog: catalog.artifact().clone(),

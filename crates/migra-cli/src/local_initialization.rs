@@ -31,6 +31,7 @@ use std::sync::Arc;
 pub mod assets;
 pub mod project;
 pub mod protection;
+pub mod receipt;
 pub mod reservation;
 
 pub enum InitializationHostCause {
