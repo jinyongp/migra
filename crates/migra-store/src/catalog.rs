@@ -416,6 +416,58 @@ mod tests {
         }
     }
     #[test]
+    fn original_operation_lookup_failure_is_observation_and_never_starts_a_mutation() {
+        use crate::{coordinator::StoreCoordinator, diagnostics::*};
+        use migra_app::foundation::PortError;
+        use migra_core as core;
+        struct Diagnostics;
+        impl StoreDiagnostics for Diagnostics {
+            fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
+                assert_eq!(request.phase, core::Phase::Observation);
+                assert_eq!(request.operation_id.as_ref(), Some(&operation()));
+                assert!(matches!(
+                    request.source,
+                    StoreFailureSource::Catalog(CatalogError {
+                        code: CatalogErrorCode::StorageUnavailable,
+                        ..
+                    })
+                ));
+                PortError {
+                    code: core::ErrorCode::Unavailable,
+                    diagnostics: vec![],
+                    retry: core::Retry::Never,
+                    phase: request.phase,
+                }
+            }
+            fn export(
+                &self,
+                _: &PortError,
+                _: &CallContext,
+            ) -> Result<migra_contracts::foundation::PortErrorDto, PortError> {
+                panic!("no persistence")
+            }
+        }
+        let (session, begins) = session(
+            Err(failure(
+                CatalogErrorCode::StorageUnavailable,
+                "injected lookup failure",
+            )),
+            false,
+        );
+        let authority = migra_contracts::raw_core::artifact(&migra_contracts::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: migra_contracts::codec::sha256(b"fixture"),
+            byte_length: migra_contracts::UInt64Decimal("7".into()),
+        })
+        .unwrap();
+        let coordinator =
+            StoreCoordinator::new(Arc::new(session), Arc::new(Diagnostics), authority);
+        let error = coordinator.lookup(operation(), &call()).unwrap_err();
+        assert_eq!(error.phase, core::Phase::Observation);
+        assert_eq!(begins.load(Ordering::SeqCst), 0);
+    }
+    #[test]
     fn failed_retention_fence_never_runs_the_dependent_project_action() {
         let (session, _) = session(Ok(CatalogOperationObservation::NotRecorded {}), false);
         let invoked = AtomicUsize::new(0);

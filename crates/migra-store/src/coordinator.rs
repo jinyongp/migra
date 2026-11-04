@@ -102,14 +102,24 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
         operation: Option<core::OperationId>,
         call: &CallContext,
     ) -> PortError {
+        let phase = if operation.is_some() {
+            core::Phase::Materialization
+        } else {
+            core::Phase::Observation
+        };
+        self.error_at(error, operation, phase, call)
+    }
+    pub(crate) fn error_at(
+        &self,
+        error: CatalogError,
+        operation: Option<core::OperationId>,
+        phase: core::Phase,
+        call: &CallContext,
+    ) -> PortError {
         self.diagnostics.issue(StoreDiagnosticRequest {
             source: StoreFailureSource::Catalog(error),
             scope: StoreDiagnosticScope::Catalog,
-            phase: if operation.is_some() {
-                core::Phase::Materialization
-            } else {
-                core::Phase::Observation
-            },
+            phase,
             operation_id: operation,
             subject: None,
             call: call.clone(),
@@ -221,7 +231,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
     ) -> Result<CatalogOperationObservation, PortError> {
         self.catalog
             .lookup(operation.clone(), catalog::context(operation.clone(), call))
-            .map_err(|error| self.error(error, Some(operation), call))
+            .map_err(|error| self.error_at(error, Some(operation), core::Phase::Observation, call))
     }
     pub(crate) fn resolve(
         &self,

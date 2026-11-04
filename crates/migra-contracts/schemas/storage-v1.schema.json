@@ -4155,6 +4155,33 @@
       ],
       "type": "object"
     },
+    "ProjectInitializationFileRecipe": {
+      "additionalProperties": false,
+      "properties": {
+        "bound_meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SourceFileWrite"
+          },
+          "type": "array"
+        },
+        "reservation": {
+          "$ref": "#/$defs/ProjectInitializationReservation"
+        },
+        "reservation_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "reservation",
+        "reservation_revision",
+        "bound_meaning_digest",
+        "files"
+      ],
+      "type": "object"
+    },
     "ProjectInitializationReservation": {
       "additionalProperties": false,
       "properties": {
@@ -6225,6 +6252,23 @@
           "required": [
             "kind",
             "reservation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project_initialization_files",
+              "type": "string"
+            },
+            "recipe": {
+              "$ref": "#/$defs/ProjectInitializationFileRecipe"
+            }
+          },
+          "required": [
+            "kind",
+            "recipe"
           ],
           "type": "object"
         },

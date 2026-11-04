@@ -265,17 +265,30 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
         // original no-row transaction uses the existing durable native journal.
         authorize(context, authorization, self.journal.scope()).await?;
         let bound_operation_id = bridge::child(&mapping.operation_id, "initial-files-bound");
+        let result = StoreOperationResult::RequestReserved {
+            request: Box::new(StorageRequestDocument::ProjectInitializationFiles {
+                recipe: ProjectInitializationFileRecipe {
+                    reservation,
+                    reservation_revision: w::Revision(mapping.revision.as_str().into()),
+                    bound_meaning_digest: meaning.digest.clone(),
+                    files: recipe.clone(),
+                },
+            }),
+        };
         let bound = self.journal.runtime.catalog.execute(
             bound_operation_id.clone(),
             CatalogChanges {
                 request_digest: Some(meaning.digest),
+                store_result: Some(CatalogResultTemplate::Fixed {
+                    result: Box::new(result.clone()),
+                }),
                 ..Default::default()
             },
             &context.call,
         );
         let proceed = matches!(
             &bound,
-            CatalogCommitOutcome::Committed { .. } | CatalogCommitOutcome::Unchanged { .. }
+            CatalogCommitOutcome::Committed { value,.. } | CatalogCommitOutcome::Unchanged { value,.. } if value.store_result.as_ref()==Some(&result)
         );
         let mut report = InitialFilesPublication {
             operation_id: mapping.operation_id.clone(),

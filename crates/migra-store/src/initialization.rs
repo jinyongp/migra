@@ -43,6 +43,25 @@ pub enum InitializationReservationOutcome {
         lookup: PortError,
     },
 }
+pub enum InitializationFileRecipeObservation {
+    Unreserved {
+        original: InitializationReservationObservation,
+    },
+    NotRecorded {
+        operation_id: c::OperationId,
+    },
+    Bound {
+        original: ProjectInitializationFileRecipe,
+        revision: c::Revision,
+    },
+    Rejected {
+        operation_id: c::OperationId,
+        error: PortError,
+    },
+    Unknown {
+        operation_id: c::OperationId,
+    },
+}
 pub struct InitializationJournal<V, E> {
     runtime: Arc<StoreCoordinator<V, E>>,
     source_root: w::OpaqueId,
@@ -100,6 +119,68 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
     pub fn slot(&self) -> &c::OperationId {
         &self.slot
     }
+    /// Restore the complete original recipe from native metadata without
+    /// rerunning a template/compiler or reading current source files.
+    pub fn observe_files(
+        &self,
+        call: &CallContext,
+    ) -> Result<InitializationFileRecipeObservation, PortError> {
+        use InitializationFileRecipeObservation as O;
+        let (mapping, revision) = match self.observe(call)? {
+            InitializationReservationObservation::Reserved { original, revision } => {
+                (original, revision)
+            }
+            original => return Ok(O::Unreserved { original }),
+        };
+        let root = StandardScalars
+            .identity(mapping.operation_id.0.clone())
+            .map_err(|_| self.corrupt(call, &self.slot))?;
+        let operation = crate::bridge::child(&root, "initial-files-bound");
+        Ok(match self.runtime.lookup(operation.clone(), call)? {
+            CatalogOperationObservation::NotRecorded {} => O::NotRecorded {
+                operation_id: operation,
+            },
+            CatalogOperationObservation::Committed { commit, .. } => {
+                let Some(StoreOperationResult::RequestReserved { request }) = commit.store_result
+                else {
+                    return Err(self.corrupt(call, &operation));
+                };
+                let StorageRequestDocument::ProjectInitializationFiles { recipe } = *request else {
+                    return Err(self.corrupt(call, &operation));
+                };
+                if recipe.reservation != mapping
+                    || recipe.reservation_revision.0 != revision.as_str()
+                    || rules::files_meaning(
+                        &recipe.reservation,
+                        &recipe.reservation_revision,
+                        &recipe.files,
+                    )
+                    .map(|meaning| meaning.digest != recipe.bound_meaning_digest)
+                    .unwrap_or(true)
+                {
+                    return Err(self.corrupt(call, &operation));
+                }
+                O::Bound {
+                    original: recipe,
+                    revision: StandardScalars
+                        .revision(commit.generation.0)
+                        .map_err(|_| self.corrupt(call, &operation))?,
+                }
+            }
+            CatalogOperationObservation::Rejected { error, .. } => O::Rejected {
+                operation_id: operation.clone(),
+                error: self.runtime.error(error, Some(operation), call),
+            },
+            CatalogOperationObservation::Unknown { operation_id } => {
+                if operation_id.0 != operation.as_str() {
+                    return Err(self.corrupt(call, &operation));
+                }
+                O::Unknown {
+                    operation_id: operation,
+                }
+            }
+        })
+    }
     fn invalid(&self, call: &CallContext, code: CatalogErrorCode) -> PortError {
         self.runtime.diagnostics.issue(StoreDiagnosticRequest {
             source: StoreFailureSource::Catalog(catalog::failure(
@@ -113,6 +194,17 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             call: call.clone(),
         })
     }
+    fn corrupt(&self, call: &CallContext, operation: &c::OperationId) -> PortError {
+        self.runtime.error_at(
+            catalog::failure(
+                CatalogErrorCode::Corrupt,
+                "The original initialization journal record is inconsistent.",
+            ),
+            Some(operation.clone()),
+            c::Phase::Observation,
+            call,
+        )
+    }
     pub fn observe(
         &self,
         call: &CallContext,
@@ -123,19 +215,19 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             CatalogOperationObservation::Committed { commit, .. } => {
                 let Some(StoreOperationResult::RequestReserved { request }) = commit.store_result
                 else {
-                    return Err(self.invalid(call, CatalogErrorCode::Corrupt));
+                    return Err(self.corrupt(call, &self.slot));
                 };
                 let StorageRequestDocument::ProjectInitialization { reservation } = *request else {
-                    return Err(self.invalid(call, CatalogErrorCode::Corrupt));
+                    return Err(self.corrupt(call, &self.slot));
                 };
                 if reservation.source_root != self.source_root
                     || rules::validate(&reservation).is_err()
                 {
-                    return Err(self.invalid(call, CatalogErrorCode::Corrupt));
+                    return Err(self.corrupt(call, &self.slot));
                 }
                 let revision = StandardScalars
                     .revision(commit.generation.0)
-                    .map_err(|_| self.invalid(call, CatalogErrorCode::Corrupt))?;
+                    .map_err(|_| self.corrupt(call, &self.slot))?;
                 O::Reserved {
                     original: reservation,
                     revision,
@@ -146,7 +238,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             },
             CatalogOperationObservation::Unknown { operation_id } => {
                 if operation_id.0 != self.slot.as_str() {
-                    return Err(self.invalid(call, CatalogErrorCode::Corrupt));
+                    return Err(self.corrupt(call, &self.slot));
                 }
                 O::Unknown {
                     operation_id: self.slot.clone(),

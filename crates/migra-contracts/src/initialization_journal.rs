@@ -22,6 +22,7 @@ pub fn files_meaning(
         return Err(invalid());
     }
     let mut paths = std::collections::BTreeSet::new();
+    let mut total = 0u64;
     for file in files {
         if !matches!(file.expected, crate::storage::ExpectedRevision::Absent {})
             || file.path.segments.is_empty()
@@ -32,6 +33,15 @@ pub fn files_meaning(
             || !paths.insert(&file.path.segments)
         {
             return Err(invalid());
+        }
+        let blob = crate::raw_core::blob(&file.content).map_err(|_| invalid())?;
+        total = total.checked_add(blob.byte_length).ok_or_else(invalid)?;
+        if total > 16 * 1024 * 1024 {
+            return Err(JsonBoundaryError {
+                code: CodecErrorCode::ResourceLimit,
+                line: 0,
+                column: 0,
+            });
         }
         crate::storage_codec::validate_source_file_write(
             &serde_json::to_value(file).map_err(|_| invalid())?,
@@ -341,5 +351,40 @@ mod tests {
         assert!(files_meaning(&original, &revision, &changed).is_err());
         assert!(files_meaning(&original, &revision, &[]).is_err());
         assert!(files_meaning(&original, &revision, &vec![valid[0].clone(); 33]).is_err());
+    }
+    #[test]
+    fn stored_original_recipe_is_closed_and_contains_the_full_ordered_input() {
+        let reservation = proposal();
+        let revision = crate::Revision("original-revision".into());
+        let files = files();
+        let digest = files_meaning(&reservation, &revision, &files)
+            .unwrap()
+            .digest;
+        let recipe = crate::storage::ProjectInitializationFileRecipe {
+            reservation,
+            reservation_revision: revision,
+            bound_meaning_digest: digest,
+            files,
+        };
+        let document = StorageRequestDocument::ProjectInitializationFiles {
+            recipe: recipe.clone(),
+        };
+        let mut encoded = serde_json::to_value(&document).unwrap();
+        crate::storage_codec::validate_storage_request(&encoded).unwrap();
+        let restored: StorageRequestDocument = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(restored, document);
+        encoded["recipe"]["regenerate_with_current_template"] = serde_json::json!(true);
+        assert!(crate::storage_codec::validate_storage_request(&encoded).is_err());
+        let mut huge = recipe.files.clone();
+        huge[0].content.byte_length = UInt64Decimal("16777217".into());
+        assert!(matches!(
+            files_meaning(&recipe.reservation, &recipe.reservation_revision, &huge),
+            Err(JsonBoundaryError {
+                code: CodecErrorCode::ResourceLimit,
+                ..
+            })
+        ));
+        huge[0].content.byte_length = UInt64Decimal("18446744073709551616".into());
+        assert!(files_meaning(&recipe.reservation, &recipe.reservation_revision, &huge).is_err());
     }
 }

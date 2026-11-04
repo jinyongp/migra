@@ -257,6 +257,30 @@ fn initial_sources_replay_original_publication_without_overwriting_later_edits()
     assert!(report.stop.is_none());
     assert_eq!(report.files.len(), 3);
     assert_eq!(report.blobs.len(), 3);
+    let journal = InitializationJournal::new(
+        Arc::new(StoreCoordinator::new(
+            fixture.session.clone(),
+            Arc::new(Diagnostics),
+            mapping.host_authority.clone(),
+        )),
+        wire::OpaqueId(mapping.source_root.as_str().into()),
+    )
+    .unwrap();
+    let restored = journal.observe_files(&call()).unwrap();
+    let migra_store::initialization::InitializationFileRecipeObservation::Bound {
+        original: recipe,
+        ..
+    } = restored
+    else {
+        panic!("restore original recipe")
+    };
+    assert_eq!(recipe.reservation, original);
+    assert_eq!(recipe.reservation_revision.0, mapping.revision.as_str());
+    assert_eq!(recipe.files.len(), 3);
+    assert_eq!(
+        recipe.bound_meaning_digest,
+        wire::semantic_json::digest(&bound, wire::initialization_journal::FILES_DOMAIN).unwrap()
+    );
     for file in files() {
         assert_eq!(
             std::fs::read(fixture.path.join(&file.path.segments[0])).unwrap(),
@@ -264,6 +288,9 @@ fn initial_sources_replay_original_publication_without_overwriting_later_edits()
         );
     }
     std::fs::write(fixture.path.join("first.toml"), b"# user edit\n").unwrap();
+    assert!(
+        matches!(journal.observe_files(&call()).unwrap(),migra_store::initialization::InitializationFileRecipeObservation::Bound{original,..} if original==recipe)
+    );
     let replay = ready(writer.publish(&context, &authorization, &mapping, &bound, files()))
         .unwrap_or_else(|_| panic!("replay"));
     assert!(replay.stop.is_none());
