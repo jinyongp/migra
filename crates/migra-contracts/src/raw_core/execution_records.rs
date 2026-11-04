@@ -3,17 +3,20 @@
 use super::*;
 use crate::execution as e;
 
-fn id<T>(value: &w::OpaqueId, budget: &mut ValueBudget) -> Result<c::Id<T>> {
+pub(super) fn id<T>(value: &w::OpaqueId, budget: &mut ValueBudget) -> Result<c::Id<T>> {
     budget.node(0)?;
     budget.text(&value.0)?;
     identity(value)
 }
-fn rev(value: &w::Revision, budget: &mut ValueBudget) -> Result<c::Revision> {
+pub(super) fn rev(value: &w::Revision, budget: &mut ValueBudget) -> Result<c::Revision> {
     budget.node(0)?;
     budget.text(&value.0)?;
     revision(value)
 }
-fn reference(value: &w::ArtifactRef, budget: &mut ValueBudget) -> Result<c::ArtifactRef> {
+pub(super) fn reference(
+    value: &w::ArtifactRef,
+    budget: &mut ValueBudget,
+) -> Result<c::ArtifactRef> {
     budget.node(0)?;
     budget.text(&value.kind)?;
     budget.text(&value.digest.0)?;
@@ -105,7 +108,10 @@ fn inspection(
             .transpose()?,
     })
 }
-fn target(value: &e::TargetBinding, budget: &mut ValueBudget) -> Result<c::TargetBinding> {
+pub(super) fn target(
+    value: &e::TargetBinding,
+    budget: &mut ValueBudget,
+) -> Result<c::TargetBinding> {
     budget.node(0)?;
     budget.text(&value.resource_name.0)?;
     Ok(c::TargetBinding {
@@ -131,7 +137,7 @@ fn binding(
         meaning_digest: digest(&value.meaning_digest, meaning_domain)?,
     })
 }
-fn timestamp(value: &d::Timestamp, budget: &mut ValueBudget) -> Result<c::Timestamp> {
+pub(super) fn timestamp(value: &d::Timestamp, budget: &mut ValueBudget) -> Result<c::Timestamp> {
     budget.node(0)?;
     budget.text(&value.0)?;
     StandardScalars.timestamp(value.0.clone()).map_err(invalid)

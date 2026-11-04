@@ -3,6 +3,8 @@
 use migra_core as c;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+mod execution_reports;
+pub use execution_reports::{dispatch_report, effect_observation};
 
 trait SemanticJson {
     fn json(&self) -> Value;
@@ -470,6 +472,10 @@ records! {
     BootstrapRecord { binding,physical_target_id,target_incarnation,run_id,creation_receipt,authority_revision,created_at }
     AdmissionRecord { binding,run_id,activation_id,admission_revision,receipt,accepted_at }
     EffectTicket { admission,target,attempt,qualified_step,unit_digest,expected_effect_revision,authority_proof }
+    ObservationStamp { observed_at,evidence }
+    Coverage { requested,checked,excluded,unsupported }
+    RecoveryKey { target,request_id,meaning_digest,plan,attempt,reservation }
+    ReservationRecovery { request_id,meaning_digest }
     InputDecl { name,r#type,phase,required,default }
     ResourceDecl { name,kind,adapter }
     SecretDecl { name,r#type,purpose }
@@ -554,6 +560,7 @@ tagged_enum!(BindingIdentity {
     Storage=>"storage" { authority,namespace,revision },Resource=>"resource" { identity_schema,identity,authority,revision }
 });
 labels!(AuthorityPresence { Present=>"present",Absent=>"absent",Unknown=>"unknown" });
+tagged_enum!(GuardState { Held=>"held" { session_generation,evidence },Lost=>"lost" { evidence },Unknown=>"unknown" { evidence } });
 tagged_enum!(ObservedTargetIdentity {
     Database=>"database" { physical_target_id,target_incarnation,authority_presence },
     Storage=>"storage" { authority,namespace,revision },

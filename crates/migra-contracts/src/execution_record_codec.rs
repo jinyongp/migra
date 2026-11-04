@@ -16,6 +16,8 @@ pub enum ExecutionRecordKind {
     Bootstrap,
     Admission,
     EffectTicket,
+    DispatchReport,
+    EffectObservation,
 }
 impl ExecutionRecordKind {
     fn index(self) -> usize {
@@ -23,6 +25,8 @@ impl ExecutionRecordKind {
             Self::Bootstrap => 0,
             Self::Admission => 1,
             Self::EffectTicket => 2,
+            Self::DispatchReport => 3,
+            Self::EffectObservation => 4,
         }
     }
     fn root(self) -> &'static str {
@@ -30,6 +34,8 @@ impl ExecutionRecordKind {
             Self::Bootstrap => "BootstrapRecord",
             Self::Admission => "AdmissionRecord",
             Self::EffectTicket => "EffectTicket",
+            Self::DispatchReport => "DispatchReport",
+            Self::EffectObservation => "EffectObservation",
         }
     }
     fn domain(self) -> &'static str {
@@ -37,6 +43,8 @@ impl ExecutionRecordKind {
             Self::Bootstrap => "migra/ledger/bootstrap/1/jcs-rfc8785-v1",
             Self::Admission => "migra/ledger/admission/1/jcs-rfc8785-v1",
             Self::EffectTicket => "migra/ledger/effect_ticket/1/jcs-rfc8785-v1",
+            Self::DispatchReport => "migra/ledger/dispatch_report/1/jcs-rfc8785-v1",
+            Self::EffectObservation => "migra/ledger/effect_observation/1/jcs-rfc8785-v1",
         }
     }
 }
@@ -44,6 +52,8 @@ pub enum ExecutionRecordDocument {
     Bootstrap(Box<e::BootstrapRecord>),
     Admission(Box<e::AdmissionRecord>),
     EffectTicket(Box<e::EffectTicket>),
+    DispatchReport(Box<e::DispatchReport>),
+    EffectObservation(Box<e::EffectObservation>),
 }
 impl ExecutionRecordDocument {
     pub fn kind(&self) -> ExecutionRecordKind {
@@ -51,10 +61,12 @@ impl ExecutionRecordDocument {
             Self::Bootstrap(_) => ExecutionRecordKind::Bootstrap,
             Self::Admission(_) => ExecutionRecordKind::Admission,
             Self::EffectTicket(_) => ExecutionRecordKind::EffectTicket,
+            Self::DispatchReport(_) => ExecutionRecordKind::DispatchReport,
+            Self::EffectObservation(_) => ExecutionRecordKind::EffectObservation,
         }
     }
 }
-static VALIDATORS: OnceLock<Result<[jsonschema::Validator; 3], CodecFailure>> = OnceLock::new();
+static VALIDATORS: OnceLock<Result<[jsonschema::Validator; 5], CodecFailure>> = OnceLock::new();
 fn validator(kind: ExecutionRecordKind) -> Result<&'static jsonschema::Validator, CodecFailure> {
     let validators = VALIDATORS
         .get_or_init(|| {
@@ -68,6 +80,8 @@ fn validator(kind: ExecutionRecordKind) -> Result<&'static jsonschema::Validator
                 make(ExecutionRecordKind::Bootstrap)?,
                 make(ExecutionRecordKind::Admission)?,
                 make(ExecutionRecordKind::EffectTicket)?,
+                make(ExecutionRecordKind::DispatchReport)?,
+                make(ExecutionRecordKind::EffectObservation)?,
             ])
         })
         .as_ref()
@@ -123,6 +137,12 @@ pub fn decode(
         ExecutionRecordKind::EffectTicket => ExecutionRecordDocument::EffectTicket(Box::new(
             serde_json::from_value(value).map_err(invalid)?,
         )),
+        ExecutionRecordKind::DispatchReport => ExecutionRecordDocument::DispatchReport(Box::new(
+            serde_json::from_value(value).map_err(invalid)?,
+        )),
+        ExecutionRecordKind::EffectObservation => ExecutionRecordDocument::EffectObservation(
+            Box::new(serde_json::from_value(value).map_err(invalid)?),
+        ),
     })
 }
 struct BoundedWriter {
@@ -168,6 +188,8 @@ pub fn encode(
         ExecutionRecordDocument::Bootstrap(value) => serialize(value, max)?,
         ExecutionRecordDocument::Admission(value) => serialize(value, max)?,
         ExecutionRecordDocument::EffectTicket(value) => serialize(value, max)?,
+        ExecutionRecordDocument::DispatchReport(value) => serialize(value, max)?,
+        ExecutionRecordDocument::EffectObservation(value) => serialize(value, max)?,
     };
     let (_, canonical) = admitted(document.kind(), &bytes, &limits)?;
     if canonical.bytes.len() > max {
@@ -265,5 +287,58 @@ mod tests {
         writer.write_all(b"abc").unwrap();
         assert!(writer.write_all(b"d").is_err());
         assert_eq!(writer.bytes, b"abc");
+    }
+    #[test]
+    fn report_schema_rejects_false_stage_or_continuation_claims_before_restoration() {
+        let mut report = crate::raw_core::execution_reports::tests::unknown_report();
+        let canonical = encode(
+            &ExecutionRecordDocument::DispatchReport(Box::new(report.clone())),
+            limits(),
+        )
+        .unwrap();
+        assert!(
+            decode(
+                ExecutionRecordKind::DispatchReport,
+                &canonical.bytes,
+                limits()
+            )
+            .is_ok()
+        );
+        report.effect = e::EffectOutcome::Committed {
+            receipt: crate::raw_core::execution_records::tests::admission().receipt,
+        };
+        assert_eq!(
+            encode(
+                &ExecutionRecordDocument::DispatchReport(Box::new(report.clone())),
+                limits()
+            )
+            .err()
+            .unwrap()
+            .code,
+            CodecErrorCode::InvalidValue
+        );
+        report.stage = e::DispatchStage::Dispatched;
+        report.output = e::OutputState::Unavailable {
+            diagnostics: report.diagnostics.clone(),
+        };
+        report.continuation = e::Continuation::ExplicitResume;
+        assert_eq!(
+            encode(
+                &ExecutionRecordDocument::DispatchReport(Box::new(report.clone())),
+                limits()
+            )
+            .err()
+            .unwrap()
+            .code,
+            CodecErrorCode::InvalidValue
+        );
+        report.continuation = e::Continuation::RecoverOutput;
+        assert!(
+            encode(
+                &ExecutionRecordDocument::DispatchReport(Box::new(report)),
+                limits()
+            )
+            .is_ok()
+        );
     }
 }
