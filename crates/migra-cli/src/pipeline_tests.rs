@@ -331,6 +331,17 @@ fn admitted_static_commands_reach_real_views_and_wire_validation_with_original_r
         } else {
             assert_ne!(result.output.stdout[0], b'{');
         }
+        let expected = result.output.stdout.clone();
+        let mut stdout = vec![];
+        let mut stderr = vec![];
+        let delivered = result.deliver(&mut stdout, &mut stderr).unwrap();
+        assert_eq!(stdout, expected);
+        assert!(stderr.is_empty());
+        assert!(delivered.failures.is_empty());
+        assert_eq!(
+            delivered.directive.exit,
+            OutputExitExpectation::Assessed { code: 0 }
+        );
     }
 }
 #[test]

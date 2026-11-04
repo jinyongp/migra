@@ -1277,6 +1277,7 @@
       "out_of_memory",
       "stdout_failed_after_prefix",
       "stdout_failed_before_write",
+      "stderr_failed",
       "ambiguous_format",
       "unsupported_jsonl",
       "unavailable_input",
@@ -1345,6 +1346,16 @@
         "recovery": "original_result_or_complete_event_cursor",
         "stderr": "minimal_safe_diagnostic_and_recovery",
         "stdout": "no_write"
+      },
+      {
+        "dispatch": "no_redispatch",
+        "exit": "reporting_failure_unless_nonzero",
+        "final_envelope": "never_append",
+        "key": "stderr_failed",
+        "mode": "selected_or_default",
+        "recovery": "original_result_or_complete_event_cursor",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "preserve_written_prefix"
       },
       {
         "dispatch": "no_redispatch",

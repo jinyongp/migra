@@ -4,7 +4,7 @@
 use migra_contracts::*;
 
 pub const POLICY: &str = include_str!("../../policy/output-rules.toml");
-pub const KEYS: [OutputRuleKey; 10] = [
+pub const KEYS: [OutputRuleKey; 11] = [
     OutputRuleKey::Normal,
     OutputRuleKey::AmbiguousFormat,
     OutputRuleKey::UnsupportedJsonl,
@@ -12,6 +12,7 @@ pub const KEYS: [OutputRuleKey; 10] = [
     OutputRuleKey::UnavailableInput,
     OutputRuleKey::StdoutFailedBeforeWrite,
     OutputRuleKey::StdoutFailedAfterPrefix,
+    OutputRuleKey::StderrFailed,
     OutputRuleKey::Interrupted,
     OutputRuleKey::Killed,
     OutputRuleKey::OutOfMemory,
@@ -55,7 +56,9 @@ pub fn validate_policy(policy: &OutputPolicy) -> Result<(), String> {
     }
     for rule in &policy.rules {
         match rule.key {
-            OutputRuleKey::StdoutFailedBeforeWrite | OutputRuleKey::StdoutFailedAfterPrefix => {
+            OutputRuleKey::StdoutFailedBeforeWrite
+            | OutputRuleKey::StdoutFailedAfterPrefix
+            | OutputRuleKey::StderrFailed => {
                 if rule.final_envelope != FinalEnvelopePolicy::NeverAppend
                     || rule.dispatch != OutputDispatchPolicy::NoRedispatch
                     || rule.exit != OutputExitPolicy::ReportingFailureUnlessNonzero
@@ -110,6 +113,9 @@ pub fn validate_policy(policy: &OutputPolicy) -> Result<(), String> {
 }
 
 pub fn validate_facts(facts: &OutputFacts) -> Result<(), String> {
+    if facts.stderr_failed && facts.stderr_available {
+        return Err("failed stderr cannot remain available".into());
+    }
     if facts.assessed_exit > 8 {
         return Err("invalid assessment exit".into());
     }
@@ -154,6 +160,7 @@ pub fn matches(key: OutputRuleKey, facts: &OutputFacts) -> bool {
         OutputRuleKey::OutOfMemory => facts.termination == OutputTermination::OutOfMemory,
         OutputRuleKey::StdoutFailedBeforeWrite => facts.stdout == StdoutState::FailedBeforeWrite,
         OutputRuleKey::StdoutFailedAfterPrefix => facts.stdout == StdoutState::FailedAfterPrefix,
+        OutputRuleKey::StderrFailed => facts.stderr_failed,
         OutputRuleKey::AmbiguousFormat => facts.selection == FormatSelection::Ambiguous,
         OutputRuleKey::UnsupportedJsonl => {
             facts.selection == FormatSelection::Jsonl

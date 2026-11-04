@@ -936,6 +936,11 @@
         "stderr_available": {
           "type": "boolean"
         },
+        "stderr_failed": {
+          "default": false,
+          "description": "Actual failed write/flush, distinct from an absent optional stderr sink.",
+          "type": "boolean"
+        },
         "stdout": {
           "$ref": "#/$defs/StdoutState"
         },

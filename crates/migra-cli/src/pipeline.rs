@@ -20,6 +20,26 @@ pub struct StaticResult {
     pub output: output::PreparedOutput,
     pub exit: ExitAssessment,
     pub directive: OutputDirective,
+    facts: OutputFacts,
+    policy: output_policy::OutputPolicyEngine,
+    presentation: TextPresentationContext,
+}
+impl StaticResult {
+    /// Consume this invocation's prepared output once. Write success is not
+    /// receipt proof and a transport failure never reaches runtime dispatch.
+    pub fn deliver(
+        self,
+        stdout: &mut impl std::io::Write,
+        stderr: &mut impl std::io::Write,
+    ) -> Result<output::Delivery, classifier::AssessmentError> {
+        self.output.deliver(
+            &self.facts,
+            &self.policy,
+            &self.presentation,
+            stdout,
+            stderr,
+        )
+    }
 }
 pub enum StaticDispatch {
     Handled(Box<StaticResult>),
@@ -152,29 +172,31 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
     let diagnostics = publisher
         .failure(failure, boundary)
         .map_err(|_| classifier::AssessmentError::InvalidFacts("Invalid admission diagnostic."))?;
-    let directive = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?
-        .assess(&OutputFacts {
-            selection,
-            command: if spec.is_some_and(|spec| spec.key.path == ["run", "events"]) {
-                OutputCommandSupport::RunEvents
-            } else {
-                OutputCommandSupport::Ordinary
-            },
-            input: if assessment.assessment.code == 2 {
-                OutputInputState::Rejected
-            } else {
-                OutputInputState::Unavailable
-            },
-            termination: OutputTermination::Normal,
-            stdout: StdoutState::Available,
-            stderr_available: true,
-            quiet: options.quiet,
-            stdout_is_terminal: context.stdout_is_terminal,
-            assessed_exit: assessment.assessment.code,
-            effect_status: assessment.effect_status,
-            last_complete_event_cursor: None,
-            incomplete_event_cursor: None,
-        })?;
+    let policy = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?;
+    let facts = OutputFacts {
+        selection,
+        command: if spec.is_some_and(|spec| spec.key.path == ["run", "events"]) {
+            OutputCommandSupport::RunEvents
+        } else {
+            OutputCommandSupport::Ordinary
+        },
+        input: if assessment.assessment.code == 2 {
+            OutputInputState::Rejected
+        } else {
+            OutputInputState::Unavailable
+        },
+        termination: OutputTermination::Normal,
+        stdout: StdoutState::Available,
+        stderr_available: true,
+        stderr_failed: false,
+        quiet: options.quiet,
+        stdout_is_terminal: context.stdout_is_terminal,
+        assessed_exit: assessment.assessment.code,
+        effect_status: assessment.effect_status,
+        last_complete_event_cursor: None,
+        incomplete_event_cursor: None,
+    };
+    let directive = policy.assess(&facts)?;
     let result = ResultEnvelope {
         api_version: 1,
         command: spec.map(|spec| spec.key.path.clone()).unwrap_or_default(),
@@ -240,6 +262,9 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
         output,
         exit: assessment.assessment,
         directive,
+        facts,
+        policy,
+        presentation: context.clone(),
     })
 }
 fn invalid(code: CodecErrorCode) -> ParseFailure {
@@ -297,25 +322,27 @@ pub fn execute_static<E: Fn(CodecFailure) -> CodecError>(
         failures: vec![],
         queried_subject_effect: None,
     })?;
-    let directive = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?
-        .assess(&OutputFacts {
-            selection: match invocation.options.output {
-                OutputMode::Text => FormatSelection::Text,
-                OutputMode::Json => FormatSelection::Json,
-                OutputMode::Jsonl => FormatSelection::Jsonl,
-            },
-            command: OutputCommandSupport::Ordinary,
-            input: OutputInputState::Parsed,
-            termination: OutputTermination::Normal,
-            stdout: StdoutState::Available,
-            stderr_available: true,
-            quiet: invocation.options.quiet,
-            stdout_is_terminal: context.stdout_is_terminal,
-            assessed_exit: assessment.assessment.code,
-            effect_status: assessment.effect_status,
-            last_complete_event_cursor: None,
-            incomplete_event_cursor: None,
-        })?;
+    let policy = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?;
+    let facts = OutputFacts {
+        selection: match invocation.options.output {
+            OutputMode::Text => FormatSelection::Text,
+            OutputMode::Json => FormatSelection::Json,
+            OutputMode::Jsonl => FormatSelection::Jsonl,
+        },
+        command: OutputCommandSupport::Ordinary,
+        input: OutputInputState::Parsed,
+        termination: OutputTermination::Normal,
+        stdout: StdoutState::Available,
+        stderr_available: true,
+        stderr_failed: false,
+        quiet: invocation.options.quiet,
+        stdout_is_terminal: context.stdout_is_terminal,
+        assessed_exit: assessment.assessment.code,
+        effect_status: assessment.effect_status,
+        last_complete_event_cursor: None,
+        incomplete_event_cursor: None,
+    };
+    let directive = policy.assess(&facts)?;
     let transcript = views::discovery(&data, &invocation.options, context);
     let result = ResultEnvelope {
         api_version: 1,
@@ -339,5 +366,8 @@ pub fn execute_static<E: Fn(CodecFailure) -> CodecError>(
         output,
         exit: assessment.assessment,
         directive,
+        facts,
+        policy,
+        presentation: context.clone(),
     })))
 }

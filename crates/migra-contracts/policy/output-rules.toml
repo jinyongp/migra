@@ -1,7 +1,7 @@
 kind = "migra.output_policy"
 api_version = 1
 default_mode = "text"
-priority = ["interrupted", "killed", "out_of_memory", "stdout_failed_after_prefix", "stdout_failed_before_write", "ambiguous_format", "unsupported_jsonl", "unavailable_input", "rejected_input", "normal"]
+priority = ["interrupted", "killed", "out_of_memory", "stdout_failed_after_prefix", "stdout_failed_before_write", "stderr_failed", "ambiguous_format", "unsupported_jsonl", "unavailable_input", "rejected_input", "normal"]
 machine_framing = "utf8_json_document_lf_and_jsonl_one_value_per_line_no_decoration"
 jsonl_authority = "authority_events_only_no_synthetic_terminal"
 evidence = "never_infer_effect_or_completion_from_output"
@@ -62,6 +62,16 @@ recovery = "fix_input"
 key = "stdout_failed_before_write"
 mode = "selected_or_default"
 stdout = "no_write"
+final_envelope = "never_append"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "reporting_failure_unless_nonzero"
+dispatch = "no_redispatch"
+recovery = "original_result_or_complete_event_cursor"
+
+[[rules]]
+key = "stderr_failed"
+mode = "selected_or_default"
+stdout = "preserve_written_prefix"
 final_envelope = "never_append"
 stderr = "minimal_safe_diagnostic_and_recovery"
 exit = "reporting_failure_unless_nonzero"

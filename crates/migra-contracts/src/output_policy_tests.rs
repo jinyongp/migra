@@ -2,6 +2,33 @@ use super::*;
 fn corpus() -> OutputCaseCorpus {
     serde_json::from_str(include_str!("../fixtures/output-cases.json")).unwrap()
 }
+#[test]
+fn failed_stderr_is_distinct_from_an_absent_optional_sink_and_keeps_original_effect_knowledge() {
+    let engine = OutputPolicyEngine::builtin().unwrap();
+    let mut facts = corpus().profiles["stderr_failed_success"].clone();
+    for code in 0..=8 {
+        facts.assessed_exit = code;
+        let directive = engine.assess(&facts).unwrap();
+        assert_eq!(
+            directive.exit,
+            OutputExitExpectation::Assessed {
+                code: if code == 0 { 1 } else { code }
+            }
+        );
+        assert_eq!(directive.effect_status, EffectStatus::Complete);
+        assert_eq!(directive.dispatch, OutputDispatchPolicy::NoRedispatch);
+        assert_eq!(directive.final_envelope, EnvelopeDisposition::NeverAppend);
+    }
+    facts.assessed_exit = 0;
+    facts.stderr_failed = false;
+    assert_eq!(
+        engine.assess(&facts).unwrap().exit,
+        OutputExitExpectation::Assessed { code: 0 }
+    );
+    facts.stderr_failed = true;
+    facts.stderr_available = true;
+    assert!(engine.assess(&facts).is_err());
+}
 fn policy() -> OutputPolicy {
     #[derive(serde::Deserialize)]
     struct Image {

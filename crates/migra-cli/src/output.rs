@@ -2,12 +2,15 @@
 //! invents receipts, or derives completion from bytes successfully written.
 use crate::{RenderErrorCode, parse::ParseFailure, text::Transcript};
 use migra_contracts::{
-    ArtifactRef, OutputMode, ResultEnvelope,
+    ArtifactRef, OutputDirective, OutputFacts, OutputMode, OutputTermination, ResultEnvelope,
+    StdoutState,
+    classifier::AssessmentError,
     cli::{CommandData, InvocationOptions, RunEvent},
     codec::CodecFailure,
     commands::*,
+    output_policy::OutputPolicyEngine,
     protocol::ProtocolCodec,
-    text::TextStream,
+    text::{TextPresentationContext, TextStream},
 };
 use std::io::{self, Write};
 
@@ -23,6 +26,11 @@ pub struct SinkFailure {
     /// Bytes accepted by Write, not proof that a user received the whole result.
     pub accepted_bytes: usize,
     pub result_receipt: Option<ArtifactRef>,
+}
+pub struct Delivery {
+    pub directive: OutputDirective,
+    /// Primary sink failure, followed by at most one failed safe-stderr report.
+    pub failures: Vec<SinkFailure>,
 }
 pub fn result(
     codec: &impl ContractCodec,
@@ -84,6 +92,7 @@ fn write_bytes(
         accepted_bytes: accepted,
         result_receipt: receipt.clone(),
     };
+    let mut interruptions = 0;
     while accepted < bytes.len() {
         match writer.write(&bytes[accepted..]) {
             Ok(0) => return Err(failed(io::Error::from(io::ErrorKind::WriteZero), accepted)),
@@ -94,7 +103,10 @@ fn write_bytes(
                     accepted,
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && interruptions < 32 => {
+                interruptions += 1;
+                continue;
+            }
             Err(error) => return Err(failed(error, accepted)),
         }
     }
@@ -102,7 +114,10 @@ fn write_bytes(
         loop {
             match writer.flush() {
                 Ok(()) => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted && interruptions < 32 => {
+                    interruptions += 1;
+                    continue;
+                }
                 Err(error) => return Err(failed(error, accepted)),
             }
         }
@@ -110,6 +125,88 @@ fn write_bytes(
     Ok(())
 }
 impl PreparedOutput {
+    /// Apply actual sink observations to the original assessed knowledge. This
+    /// boundary has no dispatcher and never advances a receiver event cursor.
+    pub fn deliver(
+        &self,
+        facts: &OutputFacts,
+        policy: &OutputPolicyEngine,
+        context: &TextPresentationContext,
+        stdout: &mut impl Write,
+        stderr: &mut impl Write,
+    ) -> Result<Delivery, AssessmentError> {
+        if facts.termination != OutputTermination::Normal
+            || facts.stdout != StdoutState::Available
+            || facts.stderr_failed
+            || (!facts.stderr_available && !self.stderr.is_empty())
+        {
+            return Err(AssessmentError::InvalidFacts(
+                "Delivery requires original unwritten sink facts.",
+            ));
+        }
+        let original = policy.assess(facts)?;
+        if (original.stdout == migra_contracts::StdoutDisposition::Empty && !self.stdout.is_empty())
+            || (original.stdout == migra_contracts::StdoutDisposition::JsonEnvelopeDocument
+                && self.stdout.is_empty())
+        {
+            return Err(AssessmentError::InvalidFacts(
+                "Prepared output contradicts its required framing.",
+            ));
+        }
+        let Err(failure) = self.write(stdout, stderr) else {
+            return Ok(Delivery {
+                directive: original,
+                failures: vec![],
+            });
+        };
+        let mut observed = facts.clone();
+        let stdout_failed = failure.stream == TextStream::Stdout;
+        if stdout_failed {
+            observed.stdout = if failure.accepted_bytes == 0 {
+                StdoutState::FailedBeforeWrite
+            } else {
+                StdoutState::FailedAfterPrefix
+            };
+        } else {
+            observed.stderr_available = false;
+            observed.stderr_failed = true;
+        }
+        let mut failures = vec![failure];
+        if stdout_failed && observed.stderr_available {
+            let columns = crate::text::columns(context, TextStream::Stderr);
+            let mut message =
+                crate::text::wrap("Output could not be delivered completely.", columns, 0, &[]);
+            message.push_str(&crate::text::wrap(
+                "Check the original invocation before retrying.",
+                columns,
+                0,
+                &[],
+            ));
+            let report = write_bytes(
+                stderr,
+                &self.stderr,
+                TextStream::Stderr,
+                &self.result_receipt,
+            )
+            .and_then(|()| {
+                write_bytes(
+                    stderr,
+                    message.as_bytes(),
+                    TextStream::Stderr,
+                    &self.result_receipt,
+                )
+            });
+            if let Err(failure) = report {
+                observed.stderr_available = false;
+                observed.stderr_failed = true;
+                failures.push(failure);
+            }
+        }
+        Ok(Delivery {
+            directive: policy.assess(&observed)?,
+            failures,
+        })
+    }
     pub fn write(
         &self,
         stdout: &mut impl Write,
@@ -134,6 +231,200 @@ impl PreparedOutput {
 mod tests {
     use super::*;
     use migra_contracts::{cli::*, registry::BuiltinRegistry, *};
+    fn context() -> TextPresentationContext {
+        TextPresentationContext {
+            stdout_is_terminal: false,
+            stderr_is_terminal: false,
+            stdout_columns: None,
+            stderr_columns: None,
+            no_color: true,
+        }
+    }
+    fn delivery_facts() -> OutputFacts {
+        let corpus: OutputCaseCorpus = serde_json::from_str(include_str!(
+            "../../migra-contracts/fixtures/output-cases.json"
+        ))
+        .unwrap();
+        corpus.profiles["json_success"].clone()
+    }
+    #[test]
+    fn two_failed_sinks_preserve_both_observations_and_never_try_stdout_again() {
+        let output = PreparedOutput {
+            stdout: b"{\"ok\":true}\n".to_vec(),
+            stderr: b"diagnostic\n".to_vec(),
+            result_receipt: None,
+        };
+        let mut stdout = PrefixThenFailure { accepted: 0 };
+        let mut stderr = PrefixThenFailure { accepted: 0 };
+        let delivery = output
+            .deliver(
+                &delivery_facts(),
+                &OutputPolicyEngine::builtin().unwrap(),
+                &context(),
+                &mut stdout,
+                &mut stderr,
+            )
+            .unwrap();
+        assert_eq!(delivery.failures.len(), 2);
+        assert_eq!(stdout.accepted, 5);
+        assert_eq!(stderr.accepted, 5);
+        assert_eq!(delivery.failures[0].stream, TextStream::Stdout);
+        assert_eq!(delivery.failures[1].stream, TextStream::Stderr);
+        assert_eq!(delivery.directive.stderr, StderrDisposition::Unavailable);
+        assert_eq!(delivery.directive.effect_status, EffectStatus::Complete);
+        assert_eq!(
+            delivery.directive.exit,
+            OutputExitExpectation::Assessed { code: 1 }
+        );
+    }
+    #[test]
+    fn transport_failure_advice_respects_the_actual_narrow_stderr_width() {
+        let output = PreparedOutput {
+            stdout: b"{\"ok\":true}\n".to_vec(),
+            stderr: vec![],
+            result_receipt: None,
+        };
+        let mut narrow = context();
+        narrow.stderr_is_terminal = true;
+        narrow.stderr_columns = Some(13);
+        let mut stderr = vec![];
+        output
+            .deliver(
+                &delivery_facts(),
+                &OutputPolicyEngine::builtin().unwrap(),
+                &narrow,
+                &mut PrefixThenFailure { accepted: 0 },
+                &mut stderr,
+            )
+            .unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(!stderr.is_empty());
+        assert!(
+            stderr
+                .lines()
+                .all(|line| unicode_width::UnicodeWidthStr::width(line) <= 12)
+        );
+    }
+    #[test]
+    fn delivery_preserves_complete_stdout_and_effects_when_required_stderr_fails() {
+        let output = PreparedOutput {
+            stdout: b"{\"ok\":true}\n".to_vec(),
+            stderr: b"required diagnostic\n".to_vec(),
+            result_receipt: None,
+        };
+        let mut stdout = vec![];
+        let delivery = output
+            .deliver(
+                &delivery_facts(),
+                &OutputPolicyEngine::builtin().unwrap(),
+                &context(),
+                &mut stdout,
+                &mut PrefixThenFailure { accepted: 0 },
+            )
+            .unwrap();
+        assert_eq!(stdout, output.stdout);
+        assert_eq!(delivery.failures.len(), 1);
+        assert_eq!(delivery.failures[0].stream, TextStream::Stderr);
+        assert_eq!(
+            delivery.directive.exit,
+            OutputExitExpectation::Assessed { code: 1 }
+        );
+        assert_eq!(delivery.directive.effect_status, EffectStatus::Complete);
+        assert_eq!(
+            delivery.directive.final_envelope,
+            EnvelopeDisposition::NeverAppend
+        );
+        assert_eq!(
+            delivery.directive.dispatch,
+            OutputDispatchPolicy::NoRedispatch
+        );
+    }
+    #[test]
+    fn broken_stdout_reports_safely_to_stderr_without_appending_or_redispatching() {
+        let output = PreparedOutput {
+            stdout: b"{\"ok\":false}\n".to_vec(),
+            stderr: b"original diagnostic\n".to_vec(),
+            result_receipt: None,
+        };
+        let mut facts = delivery_facts();
+        facts.assessed_exit = 5;
+        facts.effect_status = EffectStatus::Partial;
+        let mut stderr = vec![];
+        let delivery = output
+            .deliver(
+                &facts,
+                &OutputPolicyEngine::builtin().unwrap(),
+                &context(),
+                &mut PrefixThenFailure { accepted: 0 },
+                &mut stderr,
+            )
+            .unwrap();
+        assert_eq!(delivery.failures.len(), 1);
+        assert_eq!(delivery.failures[0].accepted_bytes, 5);
+        assert!(stderr.starts_with(&output.stderr));
+        assert!(
+            String::from_utf8(stderr)
+                .unwrap()
+                .contains("Check the original invocation")
+        );
+        assert_eq!(
+            delivery.directive.exit,
+            OutputExitExpectation::Assessed { code: 5 }
+        );
+        assert_eq!(delivery.directive.effect_status, EffectStatus::Partial);
+        assert_eq!(
+            delivery.directive.dispatch,
+            OutputDispatchPolicy::NoRedispatch
+        );
+    }
+    #[test]
+    fn endlessly_interrupted_writers_are_bounded_and_invalid_sink_facts_write_nothing() {
+        struct Interrupted {
+            calls: usize,
+        }
+        impl Write for Interrupted {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                Err(io::ErrorKind::Interrupted.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                panic!("an unwritten stream cannot flush");
+            }
+        }
+        let output = PreparedOutput {
+            stdout: b"{}\n".to_vec(),
+            stderr: vec![],
+            result_receipt: None,
+        };
+        let mut writer = Interrupted { calls: 0 };
+        let delivery = output
+            .deliver(
+                &delivery_facts(),
+                &OutputPolicyEngine::builtin().unwrap(),
+                &context(),
+                &mut writer,
+                &mut vec![],
+            )
+            .unwrap();
+        assert_eq!(writer.calls, 33);
+        assert_eq!(delivery.failures[0].code, RenderErrorCode::WriteFailed);
+        assert_eq!(delivery.failures[0].accepted_bytes, 0);
+        let mut invalid = delivery_facts();
+        invalid.stdout = StdoutState::FailedAfterPrefix;
+        let mut untouched = vec![];
+        assert!(
+            output
+                .deliver(
+                    &invalid,
+                    &OutputPolicyEngine::builtin().unwrap(),
+                    &context(),
+                    &mut untouched,
+                    &mut vec![]
+                )
+                .is_err()
+        );
+        assert!(untouched.is_empty());
+    }
     fn registry() -> BuiltinRegistry<impl Fn(CodecFailure) -> CodecError> {
         BuiltinRegistry::load(|error| CodecError {
             code: error.code,

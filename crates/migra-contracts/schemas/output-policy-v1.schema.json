@@ -111,6 +111,7 @@
         "unavailable_input",
         "stdout_failed_before_write",
         "stdout_failed_after_prefix",
+        "stderr_failed",
         "interrupted",
         "killed",
         "out_of_memory"

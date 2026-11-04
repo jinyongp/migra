@@ -74,6 +74,9 @@ pub struct OutputFacts {
     pub termination: OutputTermination,
     pub stdout: StdoutState,
     pub stderr_available: bool,
+    /// Actual failed write/flush, distinct from an absent optional stderr sink.
+    #[serde(default)]
+    pub stderr_failed: bool,
     pub quiet: bool,
     /// This never selects a machine output mode automatically.
     pub stdout_is_terminal: bool,
@@ -99,6 +102,7 @@ pub enum OutputRuleKey {
     UnavailableInput,
     StdoutFailedBeforeWrite,
     StdoutFailedAfterPrefix,
+    StderrFailed,
     Interrupted,
     Killed,
     OutOfMemory,

@@ -6,12 +6,13 @@ use crate::{classifier::AssessmentError as Error, *};
 #[path = "output_policy_tests.rs"]
 mod tests;
 
-const PRIORITY: [OutputRuleKey; 10] = [
+const PRIORITY: [OutputRuleKey; 11] = [
     OutputRuleKey::Interrupted,
     OutputRuleKey::Killed,
     OutputRuleKey::OutOfMemory,
     OutputRuleKey::StdoutFailedAfterPrefix,
     OutputRuleKey::StdoutFailedBeforeWrite,
+    OutputRuleKey::StderrFailed,
     OutputRuleKey::AmbiguousFormat,
     OutputRuleKey::UnsupportedJsonl,
     OutputRuleKey::UnavailableInput,
@@ -68,7 +69,9 @@ fn safe(rule: &OutputRule) -> bool {
             OutputDispatchPolicy::Forbidden,
             OutputRecoveryPolicy::FixInput,
         ),
-        OutputRuleKey::StdoutFailedBeforeWrite | OutputRuleKey::StdoutFailedAfterPrefix => (
+        OutputRuleKey::StdoutFailedBeforeWrite
+        | OutputRuleKey::StdoutFailedAfterPrefix
+        | OutputRuleKey::StderrFailed => (
             OutputModePolicy::SelectedOrDefault,
             if rule.key == OutputRuleKey::StdoutFailedBeforeWrite {
                 StdoutPolicy::NoWrite
@@ -109,6 +112,7 @@ fn matches(key: OutputRuleKey, facts: &OutputFacts) -> bool {
         OutputRuleKey::OutOfMemory => facts.termination == OutputTermination::OutOfMemory,
         OutputRuleKey::StdoutFailedBeforeWrite => facts.stdout == StdoutState::FailedBeforeWrite,
         OutputRuleKey::StdoutFailedAfterPrefix => facts.stdout == StdoutState::FailedAfterPrefix,
+        OutputRuleKey::StderrFailed => facts.stderr_failed,
         OutputRuleKey::AmbiguousFormat => facts.selection == FormatSelection::Ambiguous,
         OutputRuleKey::UnsupportedJsonl => {
             facts.selection == FormatSelection::Jsonl
@@ -119,6 +123,11 @@ fn matches(key: OutputRuleKey, facts: &OutputFacts) -> bool {
     }
 }
 fn facts(value: &OutputFacts) -> Result<(), Error> {
+    if value.stderr_failed && value.stderr_available {
+        return Err(Error::InvalidFacts(
+            "A failed stderr sink cannot remain available.",
+        ));
+    }
     if value.assessed_exit > 8 {
         return Err(Error::InvalidFacts("Invalid output assessment exit."));
     }
