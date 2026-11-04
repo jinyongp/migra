@@ -385,6 +385,75 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
         self.validate(&spec.output, &document)?;
         serde_json::to_vec(&document).map_err(|_| self.reject(CodecErrorCode::NoncanonicalValue))
     }
+    fn encode_unselected_result(
+        &self,
+        value: &ResultEnvelope<CommandData>,
+    ) -> Result<Vec<u8>, CodecError> {
+        if value.api_version != 1
+            || !value.command.is_empty()
+            || !matches!(value.request_id, Nullable::Null)
+            || !matches!(value.data, Nullable::Null)
+            || !matches!(
+                value.outcome,
+                CommandOutcome::Rejected | CommandOutcome::Failed
+            )
+            || value.effect_status != EffectStatus::None
+            || value.condition_status != ConditionStatus::NotChecked
+            || value.diagnostics.is_empty()
+        {
+            return Err(self.reject(CodecErrorCode::InvalidValue));
+        }
+        static CATALOG: std::sync::OnceLock<
+            Result<diagnostics::DiagnosticCatalog, diagnostics::DiagnosticPublicationError>,
+        > = std::sync::OnceLock::new();
+        let catalog = CATALOG
+            .get_or_init(diagnostics::DiagnosticCatalog::builtin)
+            .as_ref()
+            .map_err(|_| self.reject(CodecErrorCode::UnresolvedSchema))?;
+        for diagnostic in &value.diagnostics {
+            catalog
+                .validate(diagnostic, diagnostics::ObservationContext::OwnedContract)
+                .map_err(|_| self.reject(CodecErrorCode::InvalidValue))?;
+            let Some(facts) = diagnostic.facts.as_ref() else {
+                return Err(self.reject(CodecErrorCode::InvalidValue));
+            };
+            if diagnostic.scope != DiagnosticScope::Invocation
+                || facts.dispatch != DispatchKnowledge::NotApplicable
+                || facts.effect != EffectKnowledge::None
+                || facts.condition != ConditionKnowledge::NotChecked
+                || facts.request.is_some()
+                || facts.authority_scope.is_some()
+                || !facts.evidence_refs.is_empty()
+                || !matches!(facts.context_slots.get(&catalog::ContextSlot::Invocation),
+                    Some(ContextSlotValue::Observed { value: observed }) if matches!(observed.as_ref(),
+                        ContextObservedValue::Identity { namespace: catalog::ContextSlot::Invocation, value: id } if id == &value.invocation_id))
+                || !matches!(facts.context_slots.get(&catalog::ContextSlot::Command),
+                    Some(ContextSlotValue::Observed { value: observed }) if matches!(observed.as_ref(),
+                        ContextObservedValue::Command { program: Program::Migra, path } if path.is_empty()))
+                || !matches!(facts.context_slots.get(&catalog::ContextSlot::Phase),
+                    Some(ContextSlotValue::Observed { value: observed }) if matches!(observed.as_ref(),
+                        ContextObservedValue::Phase { value: Phase::BeforeDispatch }))
+            {
+                return Err(self.reject(CodecErrorCode::InvalidValue));
+            }
+        }
+        static VALIDATOR: std::sync::OnceLock<Result<jsonschema::Validator, CodecErrorCode>> =
+            std::sync::OnceLock::new();
+        let validator = VALIDATOR
+            .get_or_init(|| {
+                let document =
+                    serde_json::from_str(include_str!("../schemas/result-envelope-v1.schema.json"))
+                        .map_err(|_| CodecErrorCode::UnresolvedSchema)?;
+                offline_validator(&document).map_err(|error| error.code)
+            })
+            .as_ref()
+            .map_err(|code| self.reject(*code))?;
+        let document = envelope_json(value).map_err(|code| self.reject(code))?;
+        if !validator.is_valid(&document) {
+            return Err(self.reject(CodecErrorCode::InvalidValue));
+        }
+        serde_json::to_vec(&document).map_err(|_| self.reject(CodecErrorCode::NoncanonicalValue))
+    }
     fn encode_installer(
         &self,
         value: &ResultEnvelope<crate::installer::InstallerData>,
@@ -493,6 +562,80 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unselected_results_validate_real_invocation_diagnostics_without_echoing_a_command() {
+        let registry = BuiltinRegistry::load(|cause| CodecError {
+            code: cause.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let catalog = diagnostics::DiagnosticCatalog::builtin().unwrap();
+        let invocation_id = OpaqueId("invocation-original".into());
+        let diagnostic = catalog
+            .issue(diagnostics::DiagnosticEmission {
+                code: DiagnosticCode("migra.input.invalid_command".into()),
+                parameters: BTreeMap::new(),
+                severity: Severity::Error,
+                phase: Phase::BeforeDispatch,
+                retry: Retry::AfterInput,
+                facts: catalog.input_facts(invocation_id.clone(), Program::Migra, vec![]),
+                path: Location::None,
+                related: vec![],
+                observation: diagnostics::ObservationContext::OwnedContract,
+            })
+            .unwrap();
+        let result = ResultEnvelope {
+            api_version: 1,
+            command: vec![],
+            invocation_id,
+            request_id: Nullable::Null,
+            outcome: CommandOutcome::Rejected,
+            effect_status: EffectStatus::None,
+            condition_status: ConditionStatus::NotChecked,
+            data: Nullable::Null,
+            diagnostics: vec![diagnostic],
+            next_actions: vec![],
+        };
+        let bytes = codec.encode_unselected_result(&result).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual["command"], serde_json::json!([]));
+        assert_eq!(actual["invocation_id"], "invocation-original");
+        assert!(actual["request_id"].is_null() && actual["data"].is_null());
+        for field in 0..10 {
+            let mut invalid = result.clone();
+            match field {
+                0 => {
+                    invalid.command = vec!["unrecognized-sensitive-argv-must-not-be-echoed".into()]
+                }
+                1 => invalid.request_id = Nullable::Value(OpaqueId("not-admitted".into())),
+                2 => invalid.outcome = CommandOutcome::Succeeded,
+                3 => invalid.effect_status = EffectStatus::Partial,
+                4 => invalid.condition_status = ConditionStatus::Satisfied,
+                5 => invalid.diagnostics.clear(),
+                6 => invalid.invocation_id = OpaqueId("other-invocation".into()),
+                7 => invalid.diagnostics[0].message = "unreviewed source excerpt".into(),
+                8 => invalid.api_version = 2,
+                _ => {
+                    invalid.data = Nullable::Value(CommandData::Help(Box::new(HelpData {
+                        path: vec![],
+                        specs: vec![],
+                        text: "not admitted".into(),
+                    })))
+                }
+            }
+            assert!(
+                codec.encode_unselected_result(&invalid).is_err(),
+                "accepted invalid field {field}"
+            );
+        }
+        // A selected-command result is never a back door into this envelope.
+        let key = CommandKey {
+            executable: Program::Migra,
+            path: vec!["--help".into()],
+        };
+        assert!(codec.encode_result(&key, &result).is_err());
+    }
     #[test]
     fn schema_artifacts_require_the_actual_meta_schema_without_fetching_refs() {
         let registry = BuiltinRegistry::load(|failure| CodecError {

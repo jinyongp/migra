@@ -52,6 +52,67 @@ fn parsed(
 fn no_version() -> Result<VersionData, CodecError> {
     panic!("an unrelated command initialized version/runtime services")
 }
+#[test]
+fn unknown_command_selection_uses_the_common_error_envelope_and_no_raw_argument_identity() {
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    let failure = parse::select(
+        &registry,
+        &[OsString::from("credential-like-unrecognized-value")],
+    )
+    .err()
+    .unwrap();
+    for output in [OutputMode::Json, OutputMode::Text, OutputMode::Jsonl] {
+        let options = cli::InvocationOptions {
+            output,
+            color: cli::ColorMode::Never,
+            no_input: true,
+            interactive: false,
+            quiet: true,
+            wait_timeout: None,
+            project: None,
+            config: None,
+        };
+        let rejected = reject_unselected(
+            &registry,
+            &codec,
+            OpaqueId("invocation-original".into()),
+            &failure,
+            &options,
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(rejected.exit.code, 2);
+        assert!(rejected.result.command.is_empty());
+        assert!(matches!(rejected.result.request_id, Nullable::Null));
+        for bytes in [&rejected.output.stdout, &rejected.output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains("credential-like-unrecognized-value"));
+        }
+        match output {
+            OutputMode::Json => {
+                let value: serde_json::Value =
+                    serde_json::from_slice(&rejected.output.stdout).unwrap();
+                assert_eq!(value["command"], serde_json::json!([]));
+                assert_eq!(value["invocation_id"], "invocation-original");
+                assert!(rejected.output.stderr.is_empty());
+                assert_eq!(
+                    rejected
+                        .output
+                        .stdout
+                        .iter()
+                        .filter(|b| **b == b'\n')
+                        .count(),
+                    1
+                );
+            }
+            OutputMode::Jsonl => {
+                assert!(rejected.output.stdout.is_empty());
+                assert!(!rejected.output.stderr.is_empty());
+            }
+            OutputMode::Text => assert!(!rejected.output.stderr.is_empty()),
+        }
+    }
+}
 
 #[test]
 fn rejected_selected_requests_preserve_typed_exits_and_never_invent_requests_or_run_events() {

@@ -370,6 +370,13 @@ pub trait ContractCodec {
         &self,
         value: &crate::ResultEnvelope<crate::installer::InstallerData>,
     ) -> Result<Vec<u8>, CodecError>;
+    /// Before command selection: empty command, no admitted request/data,
+    /// invocation-scoped before-dispatch diagnostics and no application effects.
+    /// Uses the common result envelope; unrecognized argv is never a command ID.
+    fn encode_unselected_result(
+        &self,
+        value: &crate::ResultEnvelope<crate::cli::CommandData>,
+    ) -> Result<Vec<u8>, CodecError>;
     fn canonicalize(
         &self,
         contract: &ContractId,

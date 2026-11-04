@@ -44,6 +44,47 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
     if registry.lookup(&spec.key, 1)? != spec || !spec.output_modes.contains(&options.output) {
         return Err(invalid(CodecErrorCode::InvalidValue));
     }
+    prepare_rejection(
+        registry,
+        codec,
+        Some(spec),
+        invocation_id,
+        failure,
+        boundary,
+        options,
+        context,
+    )
+}
+/// Failed command selection retains no unrecognized argv as a command identity.
+pub fn reject_unselected<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    invocation_id: OpaqueId,
+    failure: &ParseFailure,
+    options: &cli::InvocationOptions,
+    context: &TextPresentationContext,
+) -> Result<StaticResult, ParseFailure> {
+    prepare_rejection(
+        registry,
+        codec,
+        None,
+        invocation_id,
+        failure,
+        crate::diagnostics::AdmissionBoundary::CommandSelection,
+        options,
+        context,
+    )
+}
+fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    spec: Option<&commands::CommandSpec>,
+    invocation_id: OpaqueId,
+    failure: &ParseFailure,
+    boundary: crate::diagnostics::AdmissionBoundary,
+    options: &cli::InvocationOptions,
+    context: &TextPresentationContext,
+) -> Result<StaticResult, ParseFailure> {
     let assessment = crate::admission::assess(
         &classifier::AssessmentEngine::builtin()?,
         &failure.cause,
@@ -55,7 +96,7 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
                 .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?,
         ),
         invocation_id.clone(),
-        Some(spec),
+        spec,
     )
     .map_err(|_| classifier::AssessmentError::InvalidFacts("Invalid admission identity."))?;
     let diagnostics = publisher
@@ -68,7 +109,7 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
                 OutputMode::Json => FormatSelection::Json,
                 OutputMode::Jsonl => FormatSelection::Jsonl,
             },
-            command: if spec.key.path == ["run", "events"] {
+            command: if spec.is_some_and(|spec| spec.key.path == ["run", "events"]) {
                 OutputCommandSupport::RunEvents
             } else {
                 OutputCommandSupport::Ordinary
@@ -90,7 +131,7 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
         })?;
     let result = ResultEnvelope {
         api_version: 1,
-        command: spec.key.path.clone(),
+        command: spec.map(|spec| spec.key.path.clone()).unwrap_or_default(),
         invocation_id,
         // A rejected document has not admitted a transport request identity.
         request_id: Nullable::Null,
@@ -118,6 +159,11 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
         options,
         context,
     );
+    let unselected = if spec.is_none() {
+        Some(codec.encode_unselected_result(&result)?)
+    } else {
+        None
+    };
     let output = if options.output == OutputMode::Jsonl {
         // The failed invocation owns no run event/cursor and cannot manufacture
         // a synthetic event or put an ordinary final envelope in a JSONL stream.
@@ -126,8 +172,22 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
             stderr: transcript.stderr.into_bytes(),
             result_receipt: None,
         }
-    } else {
+    } else if let Some(spec) = spec {
         output::result(codec, spec, &result, options, Some(transcript), None)?
+    } else if options.output == OutputMode::Json {
+        let mut bytes = unselected.expect("unselected result validated");
+        bytes.push(b'\n');
+        output::PreparedOutput {
+            stdout: bytes,
+            stderr: vec![],
+            result_receipt: None,
+        }
+    } else {
+        output::PreparedOutput {
+            stdout: transcript.stdout.into_bytes(),
+            stderr: transcript.stderr.into_bytes(),
+            result_receipt: None,
+        }
     };
     Ok(StaticResult {
         result,
