@@ -1,0 +1,116 @@
+//! CLI composition of current native authorization, complete init intent,
+//! authoritative original lookup and host identity allocation.
+use super::*;
+use migra_app::management::{ExpectedAbsent, IdentitySourcePort, ProjectInitReservation};
+use migra_authoring::initialization::BuiltinProjectTemplate;
+use migra_catalog::sqlite::SqliteView;
+use migra_contracts::{initialization_journal, semantic_json, storage::CatalogError};
+use migra_core::{Name, ProjectId, RequestId};
+use migra_store::{
+    coordinator::StoreCoordinator,
+    diagnostics::StoreDiagnostics,
+    initialization::{
+        InitializationJournal, InitializationReservationOutcome,
+        reservation::{InitializationReservationFailure, InitializationReservationService},
+    },
+};
+
+pub struct LocalProjectIntent {
+    pub request_id: RequestId,
+    pub requested_project_id: Option<ProjectId>,
+    pub name: Option<Name>,
+}
+pub enum LocalReservationFailure {
+    Host(InitializationHostFailure),
+    Catalog(CatalogError),
+    Boundary(codec::JsonBoundaryError),
+    Scalar(codec::CodecFailure),
+    Semantic(semantic_json::SemanticBridgeError),
+    Reservation(InitializationReservationFailure),
+}
+pub struct ReservedLocalInitialization<E> {
+    journal: InitializationJournal<SqliteView, E>,
+    original: InitializationReservationOutcome,
+}
+impl<E> ReservedLocalInitialization<E> {
+    pub fn journal(&self) -> &InitializationJournal<SqliteView, E> {
+        &self.journal
+    }
+    pub fn original(&self) -> &InitializationReservationOutcome {
+        &self.original
+    }
+    pub fn into_parts(
+        self,
+    ) -> (
+        InitializationJournal<SqliteView, E>,
+        InitializationReservationOutcome,
+    ) {
+        (self.journal, self.original)
+    }
+}
+impl<S, P> LocalInitializationHost<S, P>
+where
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync,
+{
+    /// No new project/operation identity is allocated in this composition. The
+    /// actual reservation service observes the native original before asking
+    /// the supplied trusted host identity provider to allocate anything.
+    pub async fn reserve<E: StoreDiagnostics>(
+        &self,
+        intent: LocalProjectIntent,
+        template: &BuiltinProjectTemplate,
+        diagnostics: Arc<E>,
+        identities: &dyn IdentitySourcePort,
+    ) -> Result<ReservedLocalInitialization<E>, LocalReservationFailure> {
+        use LocalReservationFailure as F;
+        let context = self.authorize().await.map_err(F::Host)?;
+        let coordinator = Arc::new(StoreCoordinator::new(
+            self.runtime.session().clone(),
+            diagnostics,
+            context.actor.policy.clone(),
+        ));
+        let source_root = OpaqueId(self.roots.source_id().as_str().into());
+        let journal =
+            InitializationJournal::new(coordinator, source_root.clone()).map_err(F::Catalog)?;
+        let requested = intent
+            .requested_project_id
+            .as_ref()
+            .map(|id| OpaqueId(id.as_str().into()));
+        let fixed_template =
+            semantic_json::artifact_ref(template.profile()).map_err(F::Semantic)?;
+        let meaning = initialization_journal::intent(
+            self.runtime.session().scope(),
+            &source_root,
+            &OpaqueId(intent.request_id.as_str().into()),
+            requested.as_ref(),
+            intent.name.as_ref().map(|name| name.as_str()),
+            &fixed_template,
+        )
+        .map_err(F::Boundary)?;
+        let authority = context.actor.policy.clone();
+        let original = InitializationReservationService {
+            journal: &journal,
+            authorization: &self.authorization,
+            identities,
+            template: template.profile(),
+            host_authority: &authority,
+        }
+        .reserve(ProjectInitReservation {
+            call: context.call,
+            auth: context.auth,
+            actor: context.actor,
+            request_id: intent.request_id,
+            intent_digest: raw_core::digest(&meaning.digest, initialization_journal::INTENT_DOMAIN)
+                .map_err(F::Scalar)?,
+            source_root: self.roots.source_id().clone(),
+            requested_project_id: intent.requested_project_id,
+            name: intent.name,
+            template_profile: template.profile().clone(),
+            expected: ExpectedAbsent::Absent,
+        })
+        .await
+        .map_err(F::Reservation)?;
+        Ok(ReservedLocalInitialization { journal, original })
+    }
+}

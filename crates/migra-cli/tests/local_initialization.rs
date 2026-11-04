@@ -1,15 +1,22 @@
 //! Actual local composition fixtures. Typecheck now; native/SQLite execution is
 //! reserved for final grouped integration validation.
 #![cfg(all(target_os = "linux", feature = "native-local"))]
+use migra_app::management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort};
 use migra_app::{
     execution::{AuthorizationDecision, AuthorizationPort, AuthorizationRecheck},
     foundation::*,
 };
+use migra_cli::local_initialization::reservation::LocalProjectIntent;
 use migra_cli::local_initialization::*;
 use migra_core::*;
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_platform::{NativePath, unix};
 use migra_store::native_catalog::NativeCatalogCreation;
+use migra_store::{
+    diagnostics::{StoreDiagnosticRequest, StoreDiagnostics},
+    initialization::{InitializationReservationObservation, InitializationReservationOutcome},
+};
+use std::sync::Arc;
 use std::{
     fs,
     future::Future,
@@ -20,6 +27,30 @@ use std::{
     path::{Path, PathBuf},
     task::{Context, Poll, Waker},
 };
+
+struct UnexpectedDiagnostics;
+impl StoreDiagnostics for UnexpectedDiagnostics {
+    fn issue(&self, _: StoreDiagnosticRequest) -> PortError {
+        panic!("unexpected native storage failure")
+    }
+    fn export(
+        &self,
+        _: &PortError,
+        _: &CallContext,
+    ) -> Result<migra_contracts::foundation::PortErrorDto, PortError> {
+        panic!("no diagnostic serialization expected")
+    }
+}
+struct NoAllocation;
+impl IdentitySourcePort for NoAllocation {
+    fn allocate(
+        &self,
+        _: &CallContext,
+        _: IdentityPurpose,
+    ) -> Result<AllocatedIdentity, PortError> {
+        panic!("original lookup must precede any new identity")
+    }
+}
 
 fn ready<T>(future: impl Future<Output = T>) -> T {
     match std::pin::pin!(future)
@@ -61,6 +92,7 @@ fn call(invocation: &str) -> CallContext {
                 ("catalog.records", 1024),
                 ("catalog.operations", 1024),
                 ("source.path_segments", 128),
+                ("host.identity_bytes", 32),
             ]
             .into_iter()
             .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))
@@ -143,6 +175,58 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         host.runtime().creation(),
         Some(NativeCatalogCreation::Unchanged { .. })
     ));
+    let template = migra_authoring::initialization::BuiltinProjectTemplate::new()
+        .unwrap_or_else(|_| panic!("actual builtin template"));
+    let intent = |request: &str| LocalProjectIntent {
+        request_id: StandardScalars.identity(request.into()).unwrap(),
+        requested_project_id: None,
+        name: Some(StandardScalars.name("arbitrary/고객 A".into()).unwrap()),
+    };
+    let identities = migra_host::identities::RandomIdentities {
+        diagnostics: |_: migra_platform::PlatformError, _: &CallContext| -> PortError {
+            panic!("native entropy unavailable")
+        },
+    };
+    let reservation = ready(host.reserve(
+        intent("original-request"),
+        &template,
+        Arc::new(UnexpectedDiagnostics),
+        &identities,
+    ))
+    .unwrap_or_else(|_| panic!("reserve native original"));
+    let InitializationReservationOutcome::Submitted(MutationOutcome::Committed { value, revision }) =
+        reservation.original()
+    else {
+        panic!("original native reservation commit")
+    };
+    let original = value.clone();
+    let original_revision = revision.clone();
+    let replayed = ready(host.reserve(
+        intent("original-request"),
+        &template,
+        Arc::new(UnexpectedDiagnostics),
+        &NoAllocation,
+    ))
+    .unwrap_or_else(|_| panic!("original replay"));
+    assert!(
+        matches!(replayed.original(), InitializationReservationOutcome::Original(
+        InitializationReservationObservation::Reserved { original: value, revision })
+        if value == &original && revision == &original_revision)
+    );
+    let conflict = ready(host.reserve(
+        intent("different-request"),
+        &template,
+        Arc::new(UnexpectedDiagnostics),
+        &NoAllocation,
+    ))
+    .unwrap_or_else(|_| panic!("original conflict preserved"));
+    assert!(
+        matches!(conflict.original(), InitializationReservationOutcome::Conflict { original: value, revision }
+        if value == &original && revision == &original_revision)
+    );
+    drop(conflict);
+    drop(replayed);
+    drop(reservation);
     fs::set_permissions(fixture.0.join("state"), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(ready(host.authorize()).is_err());
     drop(host);
