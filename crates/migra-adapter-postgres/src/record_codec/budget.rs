@@ -3,6 +3,161 @@ use super::*;
 use migra_app::execution::*;
 pub(super) struct SourceBudget(pub raw::ValueBudget);
 impl SourceBudget {
+    fn blob(&mut self, value: &BlobRef) -> Result<(), CodecFailure> {
+        self.digest(&value.digest)?;
+        if value.digest.domain().as_str() != "migra/blob/1/raw-sha256" {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    fn location(&mut self, value: &Location) -> Result<(), CodecFailure> {
+        self.0.node(0)?;
+        match value {
+            Location::None => Ok(()),
+            Location::JsonPointer { pointer } => self.text(pointer.as_str()),
+            Location::SourceSpan { span } => self.blob(&span.source),
+        }
+    }
+    fn diagnostics(&mut self, values: &Diagnostics) -> Result<(), CodecFailure> {
+        for value in values {
+            self.text(value.code.as_str())?;
+            self.text(&value.message)?;
+            self.location(&value.path)?;
+            for location in &value.related {
+                self.location(location)?;
+            }
+            for (key, value) in &value.redacted_details {
+                self.text(key.as_str())?;
+                self.text(value)?;
+            }
+        }
+        Ok(())
+    }
+    fn references(&mut self, values: &[ArtifactRef]) -> Result<(), CodecFailure> {
+        for value in values {
+            self.reference(value)?;
+        }
+        Ok(())
+    }
+    fn attempt(&mut self, value: &AttemptRef) -> Result<(), CodecFailure> {
+        self.id(&value.run_id)?;
+        self.id(&value.activation_id)?;
+        self.id(&value.effect_id)?;
+        self.id(&value.attempt_id)?;
+        self.id(&value.session_generation)
+    }
+    fn stamp(&mut self, value: &ObservationStamp) -> Result<(), CodecFailure> {
+        self.text(value.observed_at.as_str())?;
+        self.references(&value.evidence)
+    }
+    fn guard(&mut self, value: &GuardState) -> Result<(), CodecFailure> {
+        match value {
+            GuardState::Held {
+                session_generation,
+                evidence,
+            } => {
+                self.id(session_generation)?;
+                self.references(evidence)
+            }
+            GuardState::Lost { evidence } | GuardState::Unknown { evidence } => {
+                self.references(evidence)
+            }
+        }
+    }
+    fn output(&mut self, value: &OutputState) -> Result<(), CodecFailure> {
+        match value {
+            OutputState::Available {
+                schema,
+                value,
+                receipt,
+            } => {
+                self.schema(schema)?;
+                self.blob(value)?;
+                self.reference(receipt)
+            }
+            OutputState::NotRequired => Ok(()),
+            OutputState::Unavailable { diagnostics } => self.diagnostics(diagnostics),
+            OutputState::Unknown { evidence } => self.references(evidence),
+        }
+    }
+    fn effect(&mut self, value: &EffectOutcome) -> Result<(), CodecFailure> {
+        match value {
+            EffectOutcome::NotStarted { evidence } | EffectOutcome::Unknown { evidence } => {
+                self.references(evidence)
+            }
+            EffectOutcome::Running { job } => {
+                if let Some(job) = job {
+                    self.reference(job)?;
+                }
+                Ok(())
+            }
+            EffectOutcome::Committed { receipt } | EffectOutcome::RolledBack { receipt } => {
+                self.reference(receipt)
+            }
+            EffectOutcome::Failed {
+                receipt,
+                diagnostics,
+            } => {
+                self.reference(receipt)?;
+                self.diagnostics(diagnostics)
+            }
+            EffectOutcome::StateSatisfied { evidence } => self.reference(evidence),
+        }
+    }
+    pub(super) fn dispatch(&mut self, value: &DispatchReport) -> Result<(), CodecFailure> {
+        self.0.node(0)?;
+        self.attempt(&value.attempt)?;
+        self.digest(&value.unit_digest)?;
+        self.effect(&value.effect)?;
+        self.output(&value.output)?;
+        self.guard(&value.guard)?;
+        if let Some(revision) = &value.authority_revision {
+            self.revision(revision)?;
+        }
+        if let Some(revision) = &value.effect_revision {
+            self.revision(revision)?;
+        }
+        self.stamp(&value.stamp)?;
+        self.diagnostics(&value.diagnostics)?;
+        let recovery = &value.recovery;
+        self.target(&recovery.target)?;
+        self.id(&recovery.request_id)?;
+        self.digest(&recovery.meaning_digest)?;
+        self.reference(&recovery.plan)?;
+        if let Some(attempt) = &recovery.attempt {
+            self.attempt(attempt)?;
+        }
+        if let Some(reservation) = &recovery.reservation {
+            self.id(&reservation.request_id)?;
+            self.digest(&reservation.meaning_digest)?;
+        }
+        Ok(())
+    }
+    pub(super) fn observation(&mut self, value: &EffectObservation) -> Result<(), CodecFailure> {
+        self.0.node(0)?;
+        self.attempt(&value.attempt)?;
+        self.effect(&value.effect)?;
+        self.output(&value.output)?;
+        self.guard(&value.guard)?;
+        if let Some(revision) = &value.authority_revision {
+            self.revision(revision)?;
+        }
+        if let Some(revision) = &value.effect_revision {
+            self.revision(revision)?;
+        }
+        for values in [
+            &value.coverage.requested,
+            &value.coverage.checked,
+            &value.coverage.excluded,
+            &value.coverage.unsupported,
+        ] {
+            for name in values {
+                self.text(name.as_str())?;
+            }
+        }
+        self.stamp(&value.stamp)?;
+        self.diagnostics(&value.diagnostics)
+    }
     fn text(&mut self, value: &str) -> Result<(), CodecFailure> {
         self.0.node(0)?;
         self.0.text(value)
