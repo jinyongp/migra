@@ -85,7 +85,7 @@ fn policy_error(error: AuthorizationFault, _: &CallContext) -> PortError {
 fn call(invocation: &str) -> CallContext {
     CallContext {
         correlation_id: StandardScalars.identity(invocation.into()).unwrap(),
-        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(30)),
         budget: Budget {
             limits: [
                 ("catalog.bytes", 16 * 1024 * 1024),
@@ -93,6 +93,19 @@ fn call(invocation: &str) -> CallContext {
                 ("catalog.operations", 1024),
                 ("source.path_segments", 128),
                 ("host.identity_bytes", 32),
+                ("store.read_bytes", 16 * 1024 * 1024),
+                ("store.write_bytes", 16 * 1024 * 1024),
+                ("store.entries", 128),
+                ("store.chunks", 32),
+                ("store.artifact_bytes", 1024 * 1024),
+                ("store.document_items", 10000),
+                ("store.document_depth", 64),
+                ("source.entries", 128),
+                ("source.read_bytes", 16 * 1024 * 1024),
+                ("source.write_bytes", 16 * 1024 * 1024),
+                ("output.read_bytes", 16 * 1024 * 1024),
+                ("output.write_bytes", 16 * 1024 * 1024),
+                ("output.path_segments", 32),
             ]
             .into_iter()
             .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))
@@ -224,6 +237,78 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         matches!(conflict.original(), InitializationReservationOutcome::Conflict { original: value, revision }
         if value == &original && revision == &original_revision)
     );
+    assert!(matches!(
+        ready(host.prepare_project(&conflict, &template, "local")),
+        Err(migra_cli::local_initialization::project::LocalProjectFailure::ReservationNotConfirmed)
+    ));
+    let prepared = ready(host.prepare_project(&reservation, &template, "local"))
+        .unwrap_or_else(|_| panic!("native project catalog"));
+    assert!(matches!(
+        &prepared.catalog().original,
+        migra_contracts::storage::CatalogCommitOutcome::Committed { .. }
+    ));
+    assert!(!fixture.0.join("tree-b/migra.toml").exists());
+    let objects_path = fixture.0.join("state/objects");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&objects_path)
+        .unwrap();
+    let native_context = migra_platform::PlatformContext {
+        operation_id: migra_platform::NativeOperationId(b"admit-objects-fixture".to_vec()),
+        deadline_monotonic_ns: Some(unix::monotonic_ns() + 5_000_000_000),
+        max_read_bytes: 16 * 1024 * 1024,
+        max_write_bytes: 16 * 1024 * 1024,
+        max_entries: 128,
+        max_processes: 0,
+    };
+    let directory = unix::Directory::open(migra_platform::RootOpen {
+        path: native(&objects_path),
+        mode: migra_platform::RootMode::ExistingReadWrite,
+        ctx: native_context,
+    })
+    .unwrap_or_else(|_| panic!("open object root"));
+    let native_context = migra_platform::PlatformContext {
+        operation_id: migra_platform::NativeOperationId(b"admit-objects-fixture".to_vec()),
+        deadline_monotonic_ns: Some(unix::monotonic_ns() + 5_000_000_000),
+        max_read_bytes: 16 * 1024 * 1024,
+        max_write_bytes: 16 * 1024 * 1024,
+        max_entries: 128,
+        max_processes: 0,
+    };
+    let managed = unix::catalog::ManagedDirectory::admit(directory, &native_context)
+        .unwrap_or_else(|_| panic!("admit actual object root"));
+    let objects = Arc::new(migra_store::objects::ObjectBytes::new(
+        managed,
+        Arc::new(UnexpectedDiagnostics),
+    ));
+    let materialized = ready(host.materialize_sources(&reservation, prepared, objects.clone()))
+        .unwrap_or_else(|_| panic!("original source publication"));
+    assert!(materialized.original.stop.is_none());
+    assert_eq!(materialized.original.files.len(), 2);
+    let config = fs::read_to_string(fixture.0.join("tree-b/migra.toml")).unwrap();
+    assert!(config.contains(original.project_id.0.as_str()));
+    assert!(!config.lines().any(|line| line.starts_with("version")));
+    assert!(fixture.0.join("tree-b/migra.lock.json").is_file());
+    drop(materialized); // Close project SQLite before original creation replay.
+    fs::write(
+        fixture.0.join("tree-b/migra.toml"),
+        b"# user's later edit\n",
+    )
+    .unwrap();
+    let prepared = ready(host.prepare_project(&replayed, &template, "local"))
+        .unwrap_or_else(|_| panic!("original project replay"));
+    assert!(matches!(
+        &prepared.catalog().original,
+        migra_contracts::storage::CatalogCommitOutcome::Unchanged { .. }
+    ));
+    let replayed_sources = ready(host.materialize_sources(&replayed, prepared, objects))
+        .unwrap_or_else(|_| panic!("original source replay"));
+    assert!(replayed_sources.original.stop.is_none());
+    assert_eq!(
+        fs::read(fixture.0.join("tree-b/migra.toml")).unwrap(),
+        b"# user's later edit\n"
+    );
+    drop(replayed_sources);
     drop(conflict);
     drop(replayed);
     drop(reservation);

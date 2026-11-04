@@ -29,10 +29,14 @@ pub enum LocalReservationFailure {
     Reservation(InitializationReservationFailure),
 }
 pub struct ReservedLocalInitialization<E> {
+    coordinator: Arc<StoreCoordinator<SqliteView, E>>,
     journal: InitializationJournal<SqliteView, E>,
     original: InitializationReservationOutcome,
 }
 impl<E> ReservedLocalInitialization<E> {
+    pub fn coordinator(&self) -> &Arc<StoreCoordinator<SqliteView, E>> {
+        &self.coordinator
+    }
     pub fn journal(&self) -> &InitializationJournal<SqliteView, E> {
         &self.journal
     }
@@ -71,8 +75,8 @@ where
             context.actor.policy.clone(),
         ));
         let source_root = OpaqueId(self.roots.source_id().as_str().into());
-        let journal =
-            InitializationJournal::new(coordinator, source_root.clone()).map_err(F::Catalog)?;
+        let journal = InitializationJournal::new(coordinator.clone(), source_root.clone())
+            .map_err(F::Catalog)?;
         let requested = intent
             .requested_project_id
             .as_ref()
@@ -111,6 +115,10 @@ where
         })
         .await
         .map_err(F::Reservation)?;
-        Ok(ReservedLocalInitialization { journal, original })
+        Ok(ReservedLocalInitialization {
+            coordinator,
+            journal,
+            original,
+        })
     }
 }
