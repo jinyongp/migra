@@ -122,6 +122,7 @@ artifacts! {
     WorktreeContext,"migra.worktree_context",crate::storage::ContextForWorktreeIndexRecord;
     SourceSnapshot,"migra.source_snapshot",crate::storage::SourceSnapshotManifest;
     ProjectRequest,"migra.project_request",crate::domain::ProjectRequestRecord;
+    StorageEvidence,"migra.storage_evidence",crate::storage::StorageEvidence;
     Ir,"migra.ir",crate::domain::RecipeIr;
     Candidate,"migra.candidate",crate::domain::CandidateManifest;
     Plan,"migra.plan",crate::domain::BoundPlanManifest;
@@ -866,6 +867,82 @@ mod tests {
             let mut extra = body;
             extra["environment_class"] = serde_json::json!("production");
             assert!(crate::storage_codec::validate_name_index(&extra, &reference.kind).is_err());
+        }
+    }
+    #[test]
+    fn storage_observations_are_closed_artifacts_without_retaining_observed_targets() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let original = serde_json::json!({
+            "kind":"migra.storage_evidence","format_version":1,
+            "observation":{"kind":"removal","subject_digest":sha256(b"subject"),
+                "materialization_generation":"original-generation","operation_id":"original-removal",
+                "marker_digest":sha256(b"marker"),"observation":{"kind":"unknown"}}
+        });
+        for observation in [
+            serde_json::json!({"kind":"unknown"}),
+            serde_json::json!({"kind":"deleted","fs_profile":"actual-profile"}),
+            serde_json::json!({"kind":"missing","fs_profile":"actual-profile"}),
+        ] {
+            let mut value = original.clone();
+            value["observation"]["observation"] = observation;
+            let document =
+                canonical_json("migra/storage_evidence/1/jcs-rfc8785-v1", &value).unwrap();
+            let reference = ArtifactRef {
+                kind: "migra.storage_evidence".into(),
+                format_revision: 1,
+                digest: document.digest,
+                byte_length: UInt64Decimal(document.bytes.len().to_string()),
+            };
+            assert!(matches!(
+                codec
+                    .verify_artifact(&reference, &document.bytes, limits())
+                    .unwrap()
+                    .value,
+                ArtifactDocument::StorageEvidence(_)
+            ));
+            assert!(
+                codec
+                    .artifact_references(&reference, &document.bytes, limits())
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        for mutation in [
+            "promoted_unknown",
+            "extra_field",
+            "missing_profile",
+            "future_version",
+        ] {
+            let mut value = original.clone();
+            match mutation {
+                "promoted_unknown" => {
+                    value["observation"]["observation"]["committed"] = true.into()
+                }
+                "extra_field" => value["authority_granted"] = true.into(),
+                "missing_profile" => {
+                    value["observation"]["observation"] = serde_json::json!({"kind":"deleted"})
+                }
+                _ => value["format_version"] = 2.into(),
+            }
+            let document =
+                canonical_json("migra/storage_evidence/1/jcs-rfc8785-v1", &value).unwrap();
+            let reference = ArtifactRef {
+                kind: "migra.storage_evidence".into(),
+                format_revision: 1,
+                digest: document.digest,
+                byte_length: UInt64Decimal(document.bytes.len().to_string()),
+            };
+            assert!(
+                codec
+                    .verify_artifact(&reference, &document.bytes, limits())
+                    .is_err(),
+                "{mutation}"
+            );
         }
     }
     #[test]

@@ -3221,6 +3221,16 @@
       "source": "artifact"
     },
     {
+      "definition": "StorageEvidence",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:d2dc6bb6364d6b0cc5acd709b34345c9c150dc60621e4e8f9945b3b41029eace",
+        "id": "migra.storage_evidence",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "RecipeIr",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

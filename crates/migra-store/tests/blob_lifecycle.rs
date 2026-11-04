@@ -34,6 +34,97 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn fixed_storage_evidence_round_trips_without_pinning_observed_subjects() {
+    let fixture = Fixture::new();
+    let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let codec = wire::protocol::ProtocolCodec::new(&registry);
+    let artifacts = LocalArtifacts::new(
+        fixture.blobs.clone(),
+        ProtocolArtifactAdmission {
+            codec: &codec,
+            errors: |_: wire::commands::CodecError| PortError {
+                code: core::ErrorCode::IntegrityFailed,
+                diagnostics: vec![],
+                retry: core::Retry::Never,
+                phase: core::Phase::BeforeDispatch,
+            },
+        },
+    );
+    let document = StorageEvidence {
+        kind: StorageEvidenceKind::StorageEvidence,
+        format_version: 1,
+        observation: StorageEvidenceObservation::Removal {
+            subject_digest: codec::sha256(b"original-observed-subject"),
+            materialization_generation: wire::Revision("original-materialization".into()),
+            operation_id: wire::OpaqueId("original-removal".into()),
+            marker_digest: codec::sha256(b"marker"),
+            observation: RemovalObservation::Unknown {},
+        },
+    };
+    let reference =
+        match ready(artifacts.publish_evidence(operation("evidence"), document.clone(), call())) {
+            MutationOutcome::Committed { value, .. } => value,
+            outcome => panic!("evidence publication: {outcome:?}"),
+        };
+    assert_eq!(
+        ready(artifacts.read_evidence(reference.clone(), call())).unwrap(),
+        document
+    );
+    assert!(
+        matches!(ready(artifacts.publish_evidence(operation("evidence"), document.clone(), call())),
+        MutationOutcome::Unchanged { value, .. } if value == reference)
+    );
+    let mut changed = document.clone();
+    if let StorageEvidenceObservation::Removal { observation, .. } = &mut changed.observation {
+        *observation = RemovalObservation::Missing {
+            fs_profile: wire::OpaqueId(fixture.objects.profile_id().into()),
+        };
+    }
+    assert!(matches!(
+        ready(artifacts.publish_evidence(operation("evidence"), changed, call())),
+        MutationOutcome::Rejected { .. }
+    ));
+    let row = fixture
+        .session
+        .read(
+            vec![CatalogKey::Resource {
+                subject: ResourceSubject::Artifact {
+                    artifact: wire::ArtifactRef {
+                        kind: reference.kind.as_str().into(),
+                        format_revision: reference.format_revision.get(),
+                        digest: codec::canonical_json(
+                            "migra/storage_evidence/1/jcs-rfc8785-v1",
+                            &serde_json::to_value(document).unwrap(),
+                        )
+                        .unwrap()
+                        .digest,
+                        byte_length: wire::UInt64Decimal(reference.byte_length.to_string()),
+                    },
+                },
+            }],
+            None,
+            catalog_context("evidence-read"),
+        )
+        .unwrap()
+        .records
+        .pop()
+        .unwrap();
+    if let CatalogBody::Resource { value } = row.body {
+        assert_eq!(value.closure_members.len(), 1);
+        assert!(matches!(
+            value.closure_members[0],
+            ResourceSubject::Blob { .. }
+        ));
+    } else {
+        panic!("evidence resource");
+    }
+}
+
+#[test]
 fn complete_project_port_reserves_retained_requests_and_replays_original_mapping() {
     use migra_app::{
         planning::*,
@@ -803,7 +894,8 @@ impl StoreDiagnostics for Diagnostics {
         }
     }
 }
-fn ready<T>(mut future: PortFuture<'_, T>) -> T {
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
     match Future::poll(future.as_mut(), &mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("native fixture unexpectedly suspended"),

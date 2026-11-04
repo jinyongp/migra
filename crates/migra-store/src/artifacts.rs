@@ -17,8 +17,10 @@ use migra_core::{self as core, ScalarSemantics, StandardScalars};
 use migra_platform::NativeDurability;
 use std::sync::Arc;
 
+mod evidence;
+
 pub struct LocalArtifacts<V, E: StoreDiagnostics, A> {
-    blobs: Arc<LocalBlobs<V, E>>,
+    pub(crate) blobs: Arc<LocalBlobs<V, E>>,
     admission: A,
 }
 impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: ArtifactAdmission>

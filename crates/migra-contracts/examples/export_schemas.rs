@@ -134,6 +134,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 d::SquashVerificationReport,
                 d::SquashCatalogRecord,
                 d::ProjectRequestRecord,
+                s::StorageEvidence,
                 d::CompileAttemptRecord,
                 d::DraftRecord,
                 d::PlanSetIndex,

@@ -311,6 +311,29 @@ record!(PruneCandidate {
     subject: ResourceSubject,
     expected_resource_revision: Revision
 });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum StorageEvidenceKind {
+    #[serde(rename = "migra.storage_evidence")]
+    StorageEvidence,
+}
+// Observed identities are hashes, deliberately not retained ArtifactRef /
+// ResourceSubject edges: a deletion observation must not pin its deletion target.
+record!(StorageEvidence {
+    kind: StorageEvidenceKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_version: u32,
+    observation: StorageEvidenceObservation
+});
+union!(StorageEvidenceObservation {
+    Retention { view: CatalogViewKind, observed_generation: Revision, candidate_digest: Digest,
+        candidate_count: UInt64Decimal, observed_scope_digest: Digest },
+    Removal { subject_digest: Digest, materialization_generation: Revision,
+        operation_id: OpaqueId, marker_digest: Digest, observation: RemovalObservation }
+});
+union!(RemovalObservation {
+    Deleted { fs_profile: OpaqueId }, Missing { fs_profile: OpaqueId }, Unknown {}
+});
 record!(PruneProposal { id: OpaqueId, catalog_generation: Revision, candidates: Vec<PruneCandidate>, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] retention_evidence: Vec<ArtifactRef>, scope_digest: Digest });
 union!(PruneDecision { Eligible { proposal: PruneProposal }, Blocked { #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] pins: Vec<OpaqueId>, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] evidence_refs: Vec<ArtifactRef>, diagnostics: Vec<CommandDiagnostic> } });
 union!(PruneItemResult { Deleted { subject: ResourceSubject, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] evidence: Vec<ArtifactRef> }, Missing { subject: ResourceSubject, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] evidence: Vec<ArtifactRef> }, Retained { subject: ResourceSubject, diagnostics: Vec<CommandDiagnostic> }, Unknown { subject: ResourceSubject, tombstone_id: OpaqueId, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] evidence: Vec<ArtifactRef> } });
@@ -335,7 +358,9 @@ union!(StorageRequestDocument {
     ExplicitOutput { operation_id: OpaqueId, root_locator: OpaqueId, path: SourcePath, content: BlobRef, root_identity: Digest },
     OutputPrepared { operation_id: OpaqueId, native_identity: Digest },
     OutputObserved { operation_id: OpaqueId, native_identity: Digest, source_revision: Revision },
-    ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision }
+    ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision },
+    Prune { operation_id: OpaqueId, proposal: PruneProposal, expected_generation: Revision },
+    PruneEvidence { operation_id: OpaqueId, candidates: Vec<PruneCandidate>, document: StorageEvidence }
 });
 record!(SourceBeforeimage {
     blob: BlobRef,

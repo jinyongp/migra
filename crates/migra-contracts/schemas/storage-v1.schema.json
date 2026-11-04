@@ -4974,6 +4974,57 @@
       ],
       "type": "object"
     },
+    "RemovalObservation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fs_profile": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "deleted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fs_profile"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fs_profile": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "missing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fs_profile"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "RequestLink": {
       "additionalProperties": false,
       "properties": {
@@ -6001,6 +6052,105 @@
         }
       ]
     },
+    "StorageEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/StorageEvidenceKind"
+        },
+        "observation": {
+          "$ref": "#/$defs/StorageEvidenceObservation"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "observation"
+      ],
+      "type": "object"
+    },
+    "StorageEvidenceKind": {
+      "enum": [
+        "migra.storage_evidence"
+      ],
+      "type": "string"
+    },
+    "StorageEvidenceObservation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "candidate_count": {
+              "$ref": "#/$defs/UInt64Decimal"
+            },
+            "candidate_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "kind": {
+              "const": "retention",
+              "type": "string"
+            },
+            "observed_generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "observed_scope_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "view": {
+              "$ref": "#/$defs/CatalogViewKind"
+            }
+          },
+          "required": [
+            "kind",
+            "view",
+            "observed_generation",
+            "candidate_digest",
+            "candidate_count",
+            "observed_scope_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removal",
+              "type": "string"
+            },
+            "marker_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "materialization_generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "observation": {
+              "$ref": "#/$defs/RemovalObservation"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "subject_digest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "kind",
+            "subject_digest",
+            "materialization_generation",
+            "operation_id",
+            "marker_digest",
+            "observation"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "StorageRequestDocument": {
       "oneOf": [
         {
@@ -6223,6 +6373,59 @@
             "content",
             "closure",
             "expected"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expected_generation": {
+              "$ref": "#/$defs/Revision"
+            },
+            "kind": {
+              "const": "prune",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "proposal": {
+              "$ref": "#/$defs/PruneProposal"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "proposal",
+            "expected_generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "candidates": {
+              "items": {
+                "$ref": "#/$defs/PruneCandidate"
+              },
+              "type": "array"
+            },
+            "document": {
+              "$ref": "#/$defs/StorageEvidence"
+            },
+            "kind": {
+              "const": "prune_evidence",
+              "type": "string"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "operation_id",
+            "candidates",
+            "document"
           ],
           "type": "object"
         }

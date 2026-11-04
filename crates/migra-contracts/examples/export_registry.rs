@@ -138,6 +138,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             "artifact",
             &artifacts,
         ),
+        (
+            "migra.storage_evidence",
+            "StorageEvidence",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.ir", "RecipeIr", "artifact", &artifacts),
         (
             "migra.candidate",
