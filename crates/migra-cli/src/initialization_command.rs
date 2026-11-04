@@ -38,13 +38,32 @@ use std::{
 };
 
 #[derive(Clone)]
-struct Publications {
-    catalog: Arc<DiagnosticCatalog>,
-    archive: Arc<DiagnosticArchive>,
-    facts: DiagnosticFactsDto,
-    fallback: PortError,
-    fallback_wire: Vec<CommandDiagnostic>,
-    failed: Arc<AtomicBool>,
+pub(crate) struct Publications {
+    pub(crate) catalog: Arc<DiagnosticCatalog>,
+    pub(crate) archive: Arc<DiagnosticArchive>,
+    pub(crate) facts: DiagnosticFactsDto,
+    pub(crate) fallback: PortError,
+    pub(crate) fallback_wire: Vec<CommandDiagnostic>,
+    pub(crate) failed: Arc<AtomicBool>,
+    pub(crate) error_phase: Phase,
+}
+/// Every return path carries the store publisher's failure latch into the
+/// invocation assessment, including an early `?` while observing an original.
+pub(crate) struct StoreReporting<
+    'a,
+    F: Fn(&StoreDiagnosticRequest) -> DiagnosticFactsDto + Send + Sync,
+> {
+    pub(crate) publisher: &'a PublishedStoreDiagnostics<F>,
+    pub(crate) failed: &'a AtomicBool,
+}
+impl<F: Fn(&StoreDiagnosticRequest) -> DiagnosticFactsDto + Send + Sync> Drop
+    for StoreReporting<'_, F>
+{
+    fn drop(&mut self) {
+        if self.publisher.publication_failed() {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
 }
 fn phase(facts: &mut DiagnosticFactsDto, phase: Phase) {
     facts.context_slots.insert(
@@ -90,7 +109,7 @@ fn issued(
     })
 }
 impl Publications {
-    fn new(
+    pub(crate) fn new(
         catalog: Arc<DiagnosticCatalog>,
         archive: Arc<DiagnosticArchive>,
         facts: DiagnosticFactsDto,
@@ -112,9 +131,10 @@ impl Publications {
             fallback,
             fallback_wire,
             failed: Arc::new(AtomicBool::new(false)),
+            error_phase: Phase::Materialization,
         })
     }
-    fn error(&self, code: c::ErrorCode, label: &'static str) -> PortError {
+    pub(crate) fn error(&self, code: c::ErrorCode, label: &'static str) -> PortError {
         let (diagnostic, parameter) = match code {
             c::ErrorCode::Denied => ("migra.authority.denied", Some("action")),
             c::ErrorCode::Conflict => ("migra.storage.transition_conflict", None),
@@ -142,7 +162,7 @@ impl Publications {
                 .into_iter()
                 .collect(),
             code,
-            Phase::Materialization,
+            self.error_phase,
         )
         .unwrap_or_else(|_| {
             self.failed.store(true, Ordering::Release);
@@ -152,7 +172,7 @@ impl Publications {
             }
         })
     }
-    fn wire(&self, error: &PortError) -> Vec<CommandDiagnostic> {
+    pub(crate) fn wire(&self, error: &PortError) -> Vec<CommandDiagnostic> {
         self.archive.export(&error.diagnostics).unwrap_or_else(|_| {
             self.failed.store(true, Ordering::Release);
             self.fallback_wire.clone()
@@ -161,7 +181,7 @@ impl Publications {
 }
 /// Resolve dot components without following links or resolving `..` across a
 /// link. Native registration subsequently rejects all symlink components.
-fn absolute(path: PathBuf) -> Option<PathBuf> {
+pub(crate) fn absolute(path: PathBuf) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
@@ -175,12 +195,12 @@ fn absolute(path: PathBuf) -> Option<PathBuf> {
     }
     Some(result)
 }
-fn native(path: &Path) -> NativePath {
+pub(crate) fn native(path: &Path) -> NativePath {
     NativePath::Unix {
         bytes: path.as_os_str().as_bytes().to_vec(),
     }
 }
-fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
+pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
     Ok(CallContext {
         correlation_id: w::raw_core::identity(invocation)?,
         deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
@@ -463,6 +483,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .map_err(|_| publications.fallback.clone())?,
         );
+        let _reporting = StoreReporting {publisher:diagnostics.as_ref(),failed:publications.failed.as_ref()};
         let identity_publications = publications.clone();
         let identities = migra_host::identities::RandomIdentities {
             diagnostics: move |_: migra_platform::PlatformError, _: &CallContext| {
@@ -542,6 +563,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             None=>host.initialize(intent,"local",diagnostics.clone(),&identities,admission).await,
         }
             .map_err(|stopped| {
+                if diagnostics.publication_failed() {publications.failed.store(true,Ordering::Release);}
                 let conflict = stopped.progress.reservation.as_ref().is_some_and(|reserved|
                     matches!(reserved.original(), migra_store::initialization::InitializationReservationOutcome::Conflict { .. }));
                 let mut publisher=publications.clone();

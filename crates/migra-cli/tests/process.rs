@@ -198,6 +198,22 @@ fn init_replaces_only_an_explicit_original_before_source_binding() {
     );
     let result: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
     assert_eq!(result["data"]["project_id"], "replacement-project");
+    let historical = run_with_home(
+        &second,
+        &["request", "show", "second-request", "--output", "json"],
+        Some(&home),
+    );
+    assert_eq!(historical.status.code(), Some(0));
+    let historical: serde_json::Value = serde_json::from_slice(&historical.stdout).unwrap();
+    assert_eq!(historical["data"]["request_id"], "second-request");
+    assert_eq!(historical["data"]["disposition"], "accepted");
+    assert!(historical["data"]["receipt_ref"].is_null());
+    assert!(
+        historical["data"]["resource_refs"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("current-request:replacement-request"))
+    );
     let original_config = fs::read(first.join("migra.toml")).unwrap();
     let refusal = run_with_home(
         &first,
@@ -268,6 +284,81 @@ fn invalid_replacement_selectors_fail_before_state_creation() {
         assert!(!home.join(".migra").exists());
         assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
     }
+}
+
+#[cfg(feature = "native-local")]
+#[test]
+fn request_show_reads_original_after_edits_and_never_bootstraps_a_missing_store() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    let source = fixture.0.join("source");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&source).unwrap();
+    let absent = run_with_home(
+        &source,
+        &["request", "show", "original-request", "--output", "json"],
+        Some(&home),
+    );
+    assert_ne!(absent.status.code(), Some(0));
+    assert!(!home.join(".migra").exists());
+    assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
+    let initialized = run_with_home(
+        &source,
+        &[
+            "init",
+            "--request-id",
+            "original-request",
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    assert_eq!(initialized.status.code(), Some(0));
+    let original: serde_json::Value = serde_json::from_slice(&initialized.stdout).unwrap();
+    fs::write(source.join("migra.toml"), "# unrelated user edits\n").unwrap();
+    let query = run_with_home(
+        &source,
+        &["request", "show", "original-request", "--output", "json"],
+        Some(&home),
+    );
+    assert_eq!(
+        query.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&query.stdout)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(result["effect_status"], "none");
+    assert_eq!(result["data"]["request_id"], "original-request");
+    assert_eq!(result["data"]["disposition"], "committed");
+    assert!(result["data"]["receipt_ref"].is_object());
+    assert!(
+        result["data"]["resource_refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_str()
+                == Some(
+                    format!(
+                        "project:{}",
+                        original["data"]["project_id"].as_str().unwrap()
+                    )
+                    .as_str()
+                ))
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("migra.toml")).unwrap(),
+        "# unrelated user edits\n"
+    );
+    let missing = run_with_home(
+        &source,
+        &["request", "show", "unrecorded-request", "--output", "json"],
+        Some(&home),
+    );
+    assert_ne!(missing.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(result["effect_status"], "none");
+    assert!(result["data"].is_null());
 }
 #[test]
 fn document_check_reads_real_file_reports_common_json_and_preserves_source_bytes() {

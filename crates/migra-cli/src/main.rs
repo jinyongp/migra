@@ -148,7 +148,11 @@ fn start() -> Result<u8, ()> {
                     }
                 }
                 #[cfg(feature = "native-local")]
-                if matches!(input.request, migra_contracts::cli::CommandInput::Init(_)) {
+                if matches!(
+                    input.request,
+                    migra_contracts::cli::CommandInput::Init(_)
+                        | migra_contracts::cli::CommandInput::RequestShow(_)
+                ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
@@ -164,6 +168,22 @@ fn start() -> Result<u8, ()> {
                             )));
                         }
                     };
+                    if matches!(
+                        input.request,
+                        migra_contracts::cli::CommandInput::RequestShow(_)
+                    ) {
+                        return std::future::ready(executor.block_on(
+                            migra_cli::request_command::execute(
+                                registry_ref,
+                                codec_ref,
+                                inputs_ref,
+                                input,
+                                id,
+                                Arc::clone(catalog_ref),
+                                presentation_ref,
+                            ),
+                        ));
+                    }
                     return std::future::ready(executor.block_on(
                         migra_cli::initialization_command::execute(
                             registry_ref,
