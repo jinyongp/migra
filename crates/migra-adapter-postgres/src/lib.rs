@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod driver;
 pub mod guard;
 pub mod ledger;
+pub mod payload;
 pub mod record_codec;
 pub mod sql;
 

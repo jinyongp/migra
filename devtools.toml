@@ -86,6 +86,15 @@ exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "record_codec:
 [commands."test:postgres-credentials"]
 exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "credentials::tests", "--locked"]
 
+[commands."generate:postgres-schemas"]
+exec = ["cargo", "run", "-p", "migra-adapter-postgres", "--features", "schema", "--example", "export_payload_schemas", "--locked"]
+
+[commands."check:postgres-schemas"]
+exec = ["cargo", "run", "-p", "migra-adapter-postgres", "--features", "schema", "--example", "export_payload_schemas", "--locked", "--", "--check"]
+
+[commands."test:postgres-payloads"]
+exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "payload::", "--locked"]
+
 # Native build: run only in the final integration group.
 [commands."test:postgres-crypto"]
 exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "--features", "native-crypto", "crypto::tests", "--locked"]

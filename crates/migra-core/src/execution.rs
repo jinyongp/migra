@@ -329,6 +329,19 @@ pub struct ValidatedOperationView<'a> {
     pub profile: &'a RuntimeProfileRef,
     pub validation_evidence: &'a ArtifactRef,
 }
+impl ValidatedOperation {
+    /// Borrow the actual sealed value. A publicly constructible view is only a
+    /// carrier; providers requiring validation accept this owner, not a view.
+    pub fn view(&self) -> ValidatedOperationView<'_> {
+        ValidatedOperationView {
+            operation: &self.operation,
+            operation_digest: &self.operation_digest,
+            descriptor: &self.descriptor,
+            profile: &self.profile,
+            validation_evidence: &self.validation_evidence,
+        }
+    }
+}
 pub enum AtomicMember {
     Invoke {
         operation: Box<ValidatedOperation>,

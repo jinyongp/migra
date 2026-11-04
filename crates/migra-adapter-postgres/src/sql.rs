@@ -98,7 +98,9 @@ impl QualifiedName {
         format!("{}.{}", self.schema.quoted(), self.name.quoted())
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ScalarType {
     Boolean,
     Int16,

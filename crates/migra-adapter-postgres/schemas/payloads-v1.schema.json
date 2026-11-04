@@ -1,0 +1,518 @@
+{
+  "$defs": {
+    "ColumnDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/RawIdentifier"
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "scalar": {
+          "$ref": "#/$defs/ScalarType"
+        }
+      },
+      "required": [
+        "name",
+        "scalar",
+        "nullable"
+      ],
+      "type": "object"
+    },
+    "ConcurrentPayload": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/IndexDefinition"
+            },
+            "kind": {
+              "const": "create_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            },
+            "kind": {
+              "const": "drop_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            },
+            "kind": {
+              "const": "reindex",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ConcurrentPayload"
+    },
+    "ConstraintDefinition": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "columns": {
+              "items": {
+                "$ref": "#/$defs/RawIdentifier"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "deferral": {
+              "$ref": "#/$defs/Deferral"
+            },
+            "kind": {
+              "const": "primary_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "columns",
+            "deferral"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "columns": {
+              "items": {
+                "$ref": "#/$defs/RawIdentifier"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "deferral": {
+              "$ref": "#/$defs/Deferral"
+            },
+            "kind": {
+              "const": "unique",
+              "type": "string"
+            },
+            "nulls_not_distinct": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "columns",
+            "nulls_not_distinct",
+            "deferral"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "columns": {
+              "items": {
+                "$ref": "#/$defs/RawIdentifier"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "deferral": {
+              "$ref": "#/$defs/Deferral"
+            },
+            "kind": {
+              "const": "foreign_key",
+              "type": "string"
+            },
+            "not_valid": {
+              "type": "boolean"
+            },
+            "on_delete": {
+              "$ref": "#/$defs/ReferenceAction"
+            },
+            "on_update": {
+              "$ref": "#/$defs/ReferenceAction"
+            },
+            "referenced_columns": {
+              "items": {
+                "$ref": "#/$defs/RawIdentifier"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            "referenced_table": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "columns",
+            "referenced_table",
+            "referenced_columns",
+            "on_update",
+            "on_delete",
+            "deferral",
+            "not_valid"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Deferral": {
+      "enum": [
+        "immediate",
+        "deferrable_immediate",
+        "deferrable_deferred"
+      ],
+      "type": "string"
+    },
+    "IndexColumn": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "$ref": "#/$defs/RawIdentifier"
+        },
+        "direction": {
+          "$ref": "#/$defs/SortDirection"
+        },
+        "nulls": {
+          "$ref": "#/$defs/NullPosition"
+        }
+      },
+      "required": [
+        "column",
+        "direction",
+        "nulls"
+      ],
+      "type": "object"
+    },
+    "IndexDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "include": {
+          "items": {
+            "$ref": "#/$defs/RawIdentifier"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/IndexColumn"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "name": {
+          "$ref": "#/$defs/RawIdentifier"
+        },
+        "nulls_not_distinct": {
+          "type": "boolean"
+        },
+        "table": {
+          "$ref": "#/$defs/QualifiedIdentifier"
+        },
+        "unique": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "table",
+        "name",
+        "keys",
+        "include",
+        "unique",
+        "nulls_not_distinct"
+      ],
+      "type": "object"
+    },
+    "NullPosition": {
+      "enum": [
+        "first",
+        "last"
+      ],
+      "type": "string"
+    },
+    "QualifiedIdentifier": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/RawIdentifier"
+        },
+        "schema": {
+          "$ref": "#/$defs/RawIdentifier"
+        }
+      },
+      "required": [
+        "schema",
+        "name"
+      ],
+      "type": "object"
+    },
+    "RawIdentifier": {
+      "maxLength": 63,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string"
+    },
+    "ReferenceAction": {
+      "enum": [
+        "no_action",
+        "restrict",
+        "cascade",
+        "set_null",
+        "set_default"
+      ],
+      "type": "string"
+    },
+    "ScalarType": {
+      "enum": [
+        "boolean",
+        "int16",
+        "int32",
+        "int64",
+        "float32",
+        "float64",
+        "numeric",
+        "text",
+        "bytes",
+        "json",
+        "jsonb",
+        "uuid",
+        "date",
+        "timestamp",
+        "timestamp_tz"
+      ],
+      "type": "string"
+    },
+    "SortDirection": {
+      "enum": [
+        "ascending",
+        "descending"
+      ],
+      "type": "string"
+    },
+    "TransactionalPayload": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "create_schema",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/RawIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "columns": {
+              "items": {
+                "$ref": "#/$defs/ColumnDefinition"
+              },
+              "maxItems": 1600,
+              "minItems": 1,
+              "type": "array"
+            },
+            "kind": {
+              "const": "create_table",
+              "type": "string"
+            },
+            "table": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "columns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "add_nullable_column",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/RawIdentifier"
+            },
+            "scalar": {
+              "$ref": "#/$defs/ScalarType"
+            },
+            "table": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "name",
+            "scalar"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "definition": {
+              "$ref": "#/$defs/ConstraintDefinition"
+            },
+            "kind": {
+              "const": "add_constraint",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/RawIdentifier"
+            },
+            "table": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "name",
+            "definition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "validate_constraint",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/RawIdentifier"
+            },
+            "table": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "drop_constraint",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/RawIdentifier"
+            },
+            "table": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            }
+          },
+          "required": [
+            "kind",
+            "table",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/IndexDefinition"
+            },
+            "kind": {
+              "const": "create_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            },
+            "kind": {
+              "const": "drop_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/QualifiedIdentifier"
+            },
+            "kind": {
+              "const": "reindex",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "TransactionalPayload"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -260,13 +260,7 @@ impl<V: ExecutionEvidenceVerifier> ExecutionSemantics for StandardExecutionSeman
         self.verifier.program(program)
     }
     fn operation_view<'a>(&self, operation: &'a ValidatedOperation) -> ValidatedOperationView<'a> {
-        ValidatedOperationView {
-            operation: &operation.operation,
-            operation_digest: &operation.operation_digest,
-            descriptor: &operation.descriptor,
-            profile: &operation.profile,
-            validation_evidence: &operation.validation_evidence,
-        }
+        operation.view()
     }
     fn validate_coverage(&self, coverage: &Coverage) -> Result<(), Diagnostics> {
         self.reports().coverage(coverage)

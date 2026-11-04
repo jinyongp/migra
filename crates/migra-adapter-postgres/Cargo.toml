@@ -9,10 +9,15 @@ description = "PostgreSQL session transport and execution profile composition"
 [features]
 default = []
 native-crypto = ["dep:aws-lc-rs", "rustls/aws_lc_rs"]
+schema = ["dep:schemars"]
 
 [dependencies]
 migra-app = { path = "../migra-app" }
 migra-contracts = { path = "../migra-contracts" }
+serde.workspace = true
+serde_json.workspace = true
+jsonschema.workspace = true
+schemars = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-postgres.workspace = true
 futures-core.workspace = true
@@ -25,3 +30,7 @@ log.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "export_payload_schemas"
+required-features = ["schema"]
