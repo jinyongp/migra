@@ -2,6 +2,8 @@
 
 pub mod authorization;
 #[cfg(target_os = "linux")]
+pub mod credential_files;
+#[cfg(target_os = "linux")]
 pub mod identities;
 pub mod protected;
 pub mod secrets;

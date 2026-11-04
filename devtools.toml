@@ -89,6 +89,9 @@ exec = ["cargo", "test", "-p", "migra-host", "--lib", "authorization::tests", "-
 [commands."test:host-secrets"]
 exec = ["cargo", "test", "-p", "migra-host", "--lib", "secrets::tests", "--locked"]
 
+[commands."test:host-credential-files"]
+exec = ["cargo", "test", "-p", "migra-host", "--lib", "credential_files::tests", "--locked"]
+
 [commands."test:cli-argv"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "argv::tests", "--locked"]
 
@@ -106,6 +109,9 @@ exec = ["cargo", "test", "-p", "migra-platform", "--lib", "executable::tests", "
 
 [commands."test:platform-process"]
 exec = ["cargo", "test", "-p", "migra-platform", "--lib", "process::tests", "--locked"]
+
+[commands."test:platform-private-input"]
+exec = ["cargo", "test", "-p", "migra-platform", "--lib", "private_input::tests", "--locked"]
 
 [commands."test:cli-inputs"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "inputs::tests", "--locked"]

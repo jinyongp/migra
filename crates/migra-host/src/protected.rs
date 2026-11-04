@@ -18,6 +18,16 @@ use zeroize::{Zeroize, Zeroizing};
 /// ```
 pub struct ProtectedBytes(Zeroizing<Vec<u8>>);
 impl ProtectedBytes {
+    pub(crate) fn allocate(length: u64, maximum: u64) -> Result<Self, ErrorCode> {
+        if maximum == 0 || length > maximum {
+            return Err(ErrorCode::BudgetExceeded);
+        }
+        let length = usize::try_from(length).map_err(|_| ErrorCode::BudgetExceeded)?;
+        Self::new(vec![0; length], maximum)
+    }
+    pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
     pub fn new(bytes: Vec<u8>, maximum: u64) -> Result<Self, ErrorCode> {
         let bytes = Zeroizing::new(bytes);
         if maximum == 0 || bytes.len() as u64 > maximum {

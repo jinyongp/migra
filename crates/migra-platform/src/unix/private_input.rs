@@ -1,0 +1,164 @@
+//! Owner-only file input into caller-owned protected storage. No plaintext
+//! chunk allocation, path fallback, ownership repair or file mutation.
+use super::*;
+
+pub struct PrivateFileObservation {
+    pub identity: NativeObjectKey,
+    pub byte_length: u64,
+    pub owner_uid: u32,
+    pub mode: u32,
+}
+pub struct PrivateFileRead {
+    reader: OpenFile,
+    position: u64,
+    length: u64,
+}
+fn private(owner: u32, current: u32, mode: u32, links: u64) -> bool {
+    owner == current && links == 1 && matches!(mode & 0o7777, 0o400 | 0o600)
+}
+impl Directory {
+    pub fn private_input(
+        &self,
+        request: ReadOpen<Identity>,
+    ) -> Result<PrivateFileRead, PlatformError> {
+        let reader = self.read(request)?;
+        let stat = fs::fstat(&reader.file)
+            .map_err(|e| native_error(&reader.ctx, e, PlatformPhase::Opened, false))?;
+        if !private(
+            stat.st_uid,
+            rustix::process::geteuid().as_raw(),
+            stat.st_mode,
+            stat.st_nlink,
+        ) {
+            return Err(error(
+                &reader.ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let length = reader.initial.length;
+        Ok(PrivateFileRead {
+            reader,
+            position: 0,
+            length,
+        })
+    }
+}
+impl PrivateFileRead {
+    pub fn byte_length(&self) -> u64 {
+        self.length
+    }
+    /// The caller allocates/protects this buffer before entry. Reads remain
+    /// sequential and bounded even when native reads return short chunks.
+    pub fn read_into(&mut self, buffer: &mut [u8]) -> Result<usize, PlatformError> {
+        let ctx = &self.reader.ctx;
+        live(ctx, PlatformPhase::Opened)?;
+        if buffer.is_empty() {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        if self.position == self.length {
+            return Ok(0);
+        }
+        let remaining = ctx
+            .max_read_bytes
+            .saturating_sub(self.reader.consumed.get());
+        let maximum = (buffer.len() as u64)
+            .min(self.length - self.position)
+            .min(remaining)
+            .min(65536) as usize;
+        if maximum == 0 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let mut length = None;
+        for _ in 0..32 {
+            live(ctx, PlatformPhase::Opened)?;
+            match self
+                .reader
+                .file
+                .read_at(&mut buffer[..maximum], self.position)
+            {
+                Ok(n) => {
+                    length = Some(n);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(io_error(ctx, e, PlatformPhase::Opened, false)),
+            }
+        }
+        let length = length
+            .ok_or_else(|| error(ctx, PlatformErrorCode::Busy, PlatformPhase::Opened, false))?;
+        if length == 0 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.reader
+            .consumed
+            .set(self.reader.consumed.get() + length as u64);
+        self.position += length as u64;
+        Ok(length)
+    }
+    pub fn finish(self) -> Result<PrivateFileObservation, PlatformError> {
+        let ctx = &self.reader.ctx;
+        if self.position != self.length {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::Corrupt,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.reader.sync_snapshot()?;
+        let stat = fs::fstat(&self.reader.file)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+        if !private(
+            stat.st_uid,
+            rustix::process::geteuid().as_raw(),
+            stat.st_mode,
+            stat.st_nlink,
+        ) {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let observation = self.reader.observe()?;
+        Ok(PrivateFileObservation {
+            identity: observation.identity.key,
+            byte_length: self.length,
+            owner_uid: stat.st_uid,
+            mode: stat.st_mode & 0o7777,
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_file_policy_rejects_other_owners_links_permissions_and_executable_bits() {
+        assert!(private(1000, 1000, 0o100600, 1));
+        assert!(private(1000, 1000, 0o100400, 1));
+        for mode in [0o644, 0o640, 0o604, 0o700, 0o4600, 0o1600, 0] {
+            assert!(!private(1000, 1000, mode, 1));
+        }
+        assert!(!private(1001, 1000, 0o600, 1));
+        assert!(!private(1000, 1000, 0o600, 2));
+        assert!(!private(1000, 1000, 0o600, 0));
+    }
+}
