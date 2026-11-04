@@ -305,8 +305,8 @@ summary="Create explicitly absent project files with a versionless TOML config."
 profile="project_write"
 output_modes=["text","json"]
 parameter_sets=[]
-parameters=[{field_path="/body/directory",spelling={type="flag",long="--directory"},kind="path"},{field_path="/body/project_id",spelling={type="flag",long="--project-id"},kind="id"},{field_path="/body/name",spelling={type="flag",long="--name"},kind="string"}]
-constraints=[{type="semantic_check",code="expected_absent",description="Create only absent files; no target provisioning; inline config version fields are forbidden."}]
+parameters=[{field_path="/body/directory",spelling={type="flag",long="--directory"},kind="path"},{field_path="/body/project_id",spelling={type="flag",long="--project-id"},kind="id"},{field_path="/body/name",spelling={type="flag",long="--name"},kind="string"},{field_path="/body/replace_request_id",spelling={type="flag",long="--replace-request-id"},kind="id"},{field_path="/body/if_revision",spelling={type="flag",long="--if-revision"},kind="revision"}]
+constraints=[{type="semantic_check",code="expected_absent",description="Create only absent files; no target provisioning; inline config version fields are forbidden."},{type="semantic_check",code="initialization_replacement",description="Replacement requires replace_request_id, its exact if_revision and an explicit distinct request_id. Only a reservation without source binding may be replaced; ordinary init never replaces a conflicting request."}]
 [[commands]]
 id="doctor"
 path=["doctor"]

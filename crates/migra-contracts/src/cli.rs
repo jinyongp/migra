@@ -303,7 +303,7 @@ records! {
     CompletionData { shell: Shell, content: String, installed: AlwaysFalse } optional {}
     HelpInput { path: Vec<String> } optional {}
     HelpData { path: Vec<String>, text: String, specs: Vec<CommandSpec> } optional {}
-    InitInput {} optional { directory: PathInput, project_id: OpaqueId, name: String }
+    InitInput {} optional { directory: PathInput, project_id: OpaqueId, name: String, replace_request_id: OpaqueId, if_revision: Revision }
     InitData { project_id: OpaqueId, files: Vec<FileResult>, config_revision: Revision, lock_revision: Nullable<Revision>, execution_eligible: bool, missing_pins: Vec<String> } optional {}
     DoctorInput { #[serde(default)] live: bool, #[serde(default)] selection: SelectionInput } optional {}
     DoctorData { gate: GateResult, observations: Vec<ArtifactRef>, repairs_performed: AlwaysFalse } optional {}

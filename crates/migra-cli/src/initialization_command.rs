@@ -258,6 +258,26 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         let CommandInput::Init(request) = &invocation.request else {
             return Err(registry.rejection(CodecErrorCode::InvalidValue));
         };
+        let replacement = match (&request.body.replace_request_id, &request.body.if_revision) {
+            (None, None) => None,
+            (Some(previous), Some(revision)) => {
+                if request.request_id.is_none() {
+                    return Err(registry.rejection(CodecErrorCode::MissingField));
+                }
+                if request.request_id.as_ref() == Some(previous) {
+                    return Err(registry.rejection(CodecErrorCode::InvalidValue));
+                }
+                Some(
+                    migra_store::initialization::reservation::InitializationReplacement {
+                        request_id: w::raw_core::identity(previous)
+                            .map_err(|cause| registry.rejection(cause.code))?,
+                        revision: w::raw_core::revision(revision)
+                            .map_err(|cause| registry.rejection(cause.code))?,
+                    },
+                )
+            }
+            _ => return Err(registry.rejection(CodecErrorCode::MissingField)),
+        };
         let directory = inputs
             .path(Path::new(
                 request
@@ -314,9 +334,17 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             facts,
         )
         .map_err(|_| registry.rejection(CodecErrorCode::InvalidValue))?;
-        Ok((directory, state, call, requested, name, publications))
+        Ok((
+            directory,
+            state,
+            call,
+            requested,
+            name,
+            publications,
+            replacement,
+        ))
     };
-    let (directory, state, call, requested, name, publications) = match prepare() {
+    let (directory, state, call, requested, name, publications, replacement) = match prepare() {
         Ok(value) => value,
         Err(error) => {
             let failure = admission(error.code).unwrap_or_else(|error| error);
@@ -501,23 +529,40 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .error(c::ErrorCode::IntegrityFailed, "fixed.artifact-admission")
             },
         };
-        let completed = host
-            .initialize(
-                crate::local_initialization::reservation::LocalProjectIntent {
+        let intent=crate::local_initialization::reservation::LocalProjectIntent {
                     request_id,
                     requested_project_id: requested,
                     name,
-                },
-                "local",
-                diagnostics.clone(),
-                &identities,
-                admission,
-            )
-            .await
+                };
+        let completed = match replacement {
+            Some(expected)=>host.initialize_replacing(intent,expected,"local",diagnostics.clone(),&identities,admission).await,
+            None=>host.initialize(intent,"local",diagnostics.clone(),&identities,admission).await,
+        }
             .map_err(|stopped| {
                 let conflict = stopped.progress.reservation.as_ref().is_some_and(|reserved|
                     matches!(reserved.original(), migra_store::initialization::InitializationReservationOutcome::Conflict { .. }));
-                publications.error(if conflict {c::ErrorCode::Conflict}else{c::ErrorCode::Unavailable}, "local.initialization-workflow")
+                let mut publisher=publications.clone();
+                if let Some(reserved)=&stopped.progress.reservation {
+                    use migra_app::foundation::MutationOutcome;
+                    use migra_store::initialization::{InitializationReservationOutcome as O,InitializationReservationObservation as Q};
+                    let selected=match reserved.original() {
+                        O::Original(Q::Reserved {original,revision})|O::Conflict {original,revision} =>Some((original,revision)),
+                        O::Submitted(MutationOutcome::Committed {value,revision}|MutationOutcome::Unchanged {value,revision})=>Some((value,revision)),
+                        _=>None,
+                    };
+                    if let Some((original,revision))=selected {
+                        publisher.facts.request=Some(RequestLink {request_id:original.request_id.clone(),operation_id:Some(original.operation_id.clone()),
+                            run_id:None,effect_ids:vec![],attempt_id:None,session_generation:None,expected_revision:None,
+                            observed_revision:Some(Revision(revision.as_str().into()))});
+                        for (slot,id) in [(w::catalog::ContextSlot::Request,&original.request_id),(w::catalog::ContextSlot::Operation,&original.operation_id)] {
+                            publisher.facts.context_slots.insert(slot,ContextSlotValue::Observed {
+                                value:Box::new(ContextObservedValue::Identity {namespace:slot,value:id.clone()}) });
+                        }
+                        publisher.facts.context_slots.insert(w::catalog::ContextSlot::ObservedRevision,ContextSlotValue::Observed {
+                            value:Box::new(ContextObservedValue::Revision {value:Revision(revision.as_str().into())}) });
+                    }
+                }
+                publisher.error(if conflict {c::ErrorCode::Conflict}else{c::ErrorCode::Unavailable}, "local.initialization-workflow")
             })?;
         producer_completed = true;
         producer_replay = completed.progress.references.is_none();

@@ -103,10 +103,57 @@ where
         E: StoreDiagnostics + 'static,
         A: ArtifactAdmission + 'static,
     {
+        self.initialize_selected(
+            intent,
+            None,
+            store_alias,
+            diagnostics,
+            identities,
+            admission,
+        )
+        .await
+    }
+    pub async fn initialize_replacing<E, A>(
+        &self,
+        intent: LocalProjectIntent,
+        expected: migra_store::initialization::reservation::InitializationReplacement,
+        store_alias: &str,
+        diagnostics: Arc<E>,
+        identities: &dyn IdentitySourcePort,
+        admission: A,
+    ) -> Result<InitializationCompleted<E>, Box<InitializationStopped<E>>>
+    where
+        E: StoreDiagnostics + 'static,
+        A: ArtifactAdmission + 'static,
+    {
+        self.initialize_selected(
+            intent,
+            Some(expected),
+            store_alias,
+            diagnostics,
+            identities,
+            admission,
+        )
+        .await
+    }
+    async fn initialize_selected<E, A>(
+        &self,
+        intent: LocalProjectIntent,
+        expected: Option<migra_store::initialization::reservation::InitializationReplacement>,
+        store_alias: &str,
+        diagnostics: Arc<E>,
+        identities: &dyn IdentitySourcePort,
+        admission: A,
+    ) -> Result<InitializationCompleted<E>, Box<InitializationStopped<E>>>
+    where
+        E: StoreDiagnostics + 'static,
+        A: ArtifactAdmission + 'static,
+    {
         let mut progress = InitializationProgress::default();
         let result = self
             .initialize_steps(
                 intent,
+                expected,
                 store_alias,
                 diagnostics,
                 identities,
@@ -122,6 +169,7 @@ where
     async fn initialize_steps<E, A>(
         &self,
         intent: LocalProjectIntent,
+        expected: Option<migra_store::initialization::reservation::InitializationReplacement>,
         store_alias: &str,
         diagnostics: Arc<E>,
         identities: &dyn IdentitySourcePort,
@@ -135,9 +183,23 @@ where
         use InitializationStop as F;
         let template = BuiltinProjectTemplate::new().map_err(F::Template)?;
         progress.reservation = Some(
-            self.reserve(intent, &template, diagnostics.clone(), identities)
-                .await
-                .map_err(F::Reservation)?,
+            match expected {
+                Some(expected) => {
+                    self.replace_reservation(
+                        intent,
+                        expected,
+                        &template,
+                        diagnostics.clone(),
+                        identities,
+                    )
+                    .await
+                }
+                None => {
+                    self.reserve(intent, &template, diagnostics.clone(), identities)
+                        .await
+                }
+            }
+            .map_err(F::Reservation)?,
         );
         let reserved = progress.reservation.as_ref().expect("assigned reservation");
         if !matches!(

@@ -10218,6 +10218,19 @@
             "type": "null"
           }
         },
+        "if_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "name": {
           "not": {
             "type": "null"
@@ -10228,6 +10241,19 @@
           ]
         },
         "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "replace_request_id": {
           "anyOf": [
             {
               "$ref": "#/$defs/OpaqueId"

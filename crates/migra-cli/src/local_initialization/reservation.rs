@@ -11,7 +11,10 @@ use migra_store::{
     diagnostics::StoreDiagnostics,
     initialization::{
         InitializationJournal, InitializationReservationOutcome,
-        reservation::{InitializationReservationFailure, InitializationReservationService},
+        reservation::{
+            InitializationReplacement, InitializationReservationFailure,
+            InitializationReservationService,
+        },
     },
 };
 
@@ -67,6 +70,28 @@ where
         diagnostics: Arc<E>,
         identities: &dyn IdentitySourcePort,
     ) -> Result<ReservedLocalInitialization<E>, LocalReservationFailure> {
+        self.select_reservation(intent, None, template, diagnostics, identities)
+            .await
+    }
+    pub async fn replace_reservation<E: StoreDiagnostics>(
+        &self,
+        intent: LocalProjectIntent,
+        expected: InitializationReplacement,
+        template: &BuiltinProjectTemplate,
+        diagnostics: Arc<E>,
+        identities: &dyn IdentitySourcePort,
+    ) -> Result<ReservedLocalInitialization<E>, LocalReservationFailure> {
+        self.select_reservation(intent, Some(expected), template, diagnostics, identities)
+            .await
+    }
+    async fn select_reservation<E: StoreDiagnostics>(
+        &self,
+        intent: LocalProjectIntent,
+        expected: Option<InitializationReplacement>,
+        template: &BuiltinProjectTemplate,
+        diagnostics: Arc<E>,
+        identities: &dyn IdentitySourcePort,
+    ) -> Result<ReservedLocalInitialization<E>, LocalReservationFailure> {
         use LocalReservationFailure as F;
         let context = self.authorize().await.map_err(F::Host)?;
         let coordinator = Arc::new(StoreCoordinator::new(
@@ -93,14 +118,14 @@ where
         )
         .map_err(F::Boundary)?;
         let authority = context.actor.policy.clone();
-        let original = InitializationReservationService {
+        let service = InitializationReservationService {
             journal: &journal,
             authorization: &self.authorization,
             identities,
             template: template.profile(),
             host_authority: &authority,
-        }
-        .reserve(ProjectInitReservation {
+        };
+        let request = ProjectInitReservation {
             call: context.call,
             auth: context.auth,
             actor: context.actor,
@@ -112,8 +137,11 @@ where
             name: intent.name,
             template_profile: template.profile().clone(),
             expected: ExpectedAbsent::Absent,
-        })
-        .await
+        };
+        let original = match expected {
+            Some(expected) => service.replace(request, expected).await,
+            None => service.reserve(request).await,
+        }
         .map_err(F::Reservation)?;
         Ok(ReservedLocalInitialization {
             coordinator,

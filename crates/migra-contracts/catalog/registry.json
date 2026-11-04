@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:82dd44e9236b7e4f6b8b240eaad2dfc1a4add922b4dcbee0f027e75a93d62917",
+        "digest": "sha256:d754a36211ac9c328fd8fac46427af8172df67edd38cead2a13c435253735d17",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -213,7 +213,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:21a6e8f73f9aeb31c17c8fad3e2828cb8a6dbb9fcb0667977025c427066d95b0",
+        "digest": "sha256:0f2cbf454f377582c3e4d75253db113664eaf1b31eb2b837377d2bd8f1810c59",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -247,7 +247,7 @@
     {
       "id": "init",
       "request": {
-        "digest": "sha256:64468151be56e0df2dd1f7229446c94852d8a20a654d1012ed7fe72a48d863ed",
+        "digest": "sha256:b12efb7f10ffa99d7d40b0b87b05aeae2e75f4b5227868670be5059cc96ae8f2",
         "id": "migra.request.init",
         "revision": 1
       },
@@ -1414,7 +1414,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:82dd44e9236b7e4f6b8b240eaad2dfc1a4add922b4dcbee0f027e75a93d62917",
+        "digest": "sha256:d754a36211ac9c328fd8fac46427af8172df67edd38cead2a13c435253735d17",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1454,7 +1454,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:21a6e8f73f9aeb31c17c8fad3e2828cb8a6dbb9fcb0667977025c427066d95b0",
+        "digest": "sha256:0f2cbf454f377582c3e4d75253db113664eaf1b31eb2b837377d2bd8f1810c59",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -1504,7 +1504,7 @@
       "definition": "Request_Init",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:64468151be56e0df2dd1f7229446c94852d8a20a654d1012ed7fe72a48d863ed",
+        "digest": "sha256:b12efb7f10ffa99d7d40b0b87b05aeae2e75f4b5227868670be5059cc96ae8f2",
         "id": "migra.request.init",
         "revision": 1
       },
@@ -3756,6 +3756,11 @@
             "code": "expected_absent",
             "description": "Create only absent files; no target provisioning; inline config version fields are forbidden.",
             "type": "semantic_check"
+          },
+          {
+            "code": "initialization_replacement",
+            "description": "Replacement requires replace_request_id, its exact if_revision and an explicit distinct request_id. Only a reservation without source binding may be replaced; ordinary init never replaces a conflicting request.",
+            "type": "semantic_check"
           }
         ],
         "default_variants": [],
@@ -3805,6 +3810,34 @@
             "source": "semantic",
             "spelling": {
               "long": "--name",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/replace_request_id",
+            "kind": "id",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--replace-request-id",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/if_revision",
+            "kind": "revision",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--if-revision",
               "type": "flag"
             }
           }
