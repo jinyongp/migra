@@ -46,6 +46,26 @@ required_facts = ["responsibility_scope", "phase", "original_identity", "dispatc
 policy = { kind = "mirror", family = "core_port" }
 
 [[families]]
+id = "postgres_driver"
+source = "crates/migra-adapter-postgres/src/driver.rs"
+item = "DriverFailureCode"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidConfiguration = { candidates = ["migra.input.invalid_value", "migra.protocol.invalid_parameters"], required_facts = ["validation_evidence"] }
+BudgetExceeded = { candidates = ["migra.input.budget_exceeded"], required_facts = ["required_obligations", "validation_evidence"] }
+InvalidTrust = { candidates = ["migra.input.invalid_value", "migra.adapter.unsupported_profile"], required_facts = ["trust_evidence", "validation_evidence"] }
+NoRuntime = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+Deadline = { candidates = ["migra.dependency.unavailable", "migra.wait.deadline_exceeded", "migra.execution.outcome_unknown"], required_facts = ["required_obligations", "subject_kind"] }
+SessionUnavailable = { candidates = ["migra.guard.session_lost", "migra.dependency.unavailable", "migra.observation.unavailable"], required_facts = ["subject_kind", "required_obligations"] }
+ServerRejected = { candidates = ["migra.execution.operation_failed", "migra.execution.constraint_violated", "migra.execution.outcome_unknown"], required_facts = ["validation_evidence", "required_obligations"] }
+TransportOrProtocol = { candidates = ["migra.adapter.protocol_violation", "migra.dependency.unavailable", "migra.execution.outcome_unknown", "migra.execution.receipt_unavailable"], required_facts = ["subject_kind", "required_obligations"] }
+UnsupportedServer = { candidates = ["migra.adapter.unsupported_profile"], required_facts = ["validation_evidence"] }
+ForeignStatement = { candidates = ["migra.adapter.descriptor_mismatch", "migra.conflict.closure_mismatch", "migra.protocol.invalid_parameters"], required_facts = ["validation_evidence"] }
+InvalidReply = { candidates = ["migra.adapter.protocol_violation", "migra.internal.invalid_result"], required_facts = ["validation_evidence", "required_obligations"] }
+
+[[families]]
 id = "core_domain"
 source = "crates/migra-core/src/foundation.rs"
 item = "DomainViolationCode"

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod driver;
+
 use migra_app::execution::{AdapterDescriptor, StaticWriter, TargetAdapter};
 
 pub struct PostgresProviders<'a> {

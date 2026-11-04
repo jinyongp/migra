@@ -4,10 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Planned PostgreSQL execution profile contracts; no database implementation"
+description = "PostgreSQL session transport and execution profile composition"
 
 [dependencies]
 migra-app = { path = "../migra-app" }
+tokio.workspace = true
+tokio-postgres.workspace = true
+rustls.workspace = true
+tokio-postgres-rustls.workspace = true
+zeroize.workspace = true
+log.workspace = true
 
 [lints]
 workspace = true

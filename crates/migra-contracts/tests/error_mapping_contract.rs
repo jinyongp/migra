@@ -92,6 +92,7 @@ impl Parse for Record {
 
 fn tracked(name: &str) -> bool {
     name.ends_with("ErrorCode")
+        || name.ends_with("FailureCode")
         || name.ends_with("Error")
         || name == "DomainViolationCode"
         || name == "AuthoringBoundaryFailure"
@@ -432,10 +433,10 @@ fn all_actual_error_enums_and_every_variant_have_closed_mapping_policies() {
     validate(&registry(), &enums, &structs).unwrap();
     assert_eq!(
         enums.len(),
-        16,
+        17,
         "current independently reviewed layer families"
     );
-    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 183);
+    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 194);
 }
 
 #[test]
@@ -712,6 +713,30 @@ fn protected(effect: EffectStatus) -> PreservedFacts {
 fn independently_selected_native_fallbacks_require_context_and_keep_original_facts() {
     let catalog = registry();
     let cases = [
+        (
+            "postgres_transport_after_submit_does_not_prove_rollback",
+            "postgres_driver",
+            "TransportOrProtocol",
+            None,
+            "migra.execution.outcome_unknown",
+            EffectStatus::Unknown,
+        ),
+        (
+            "postgres_server_error_without_receipt_keeps_original_uncertainty",
+            "postgres_driver",
+            "ServerRejected",
+            None,
+            "migra.execution.outcome_unknown",
+            EffectStatus::Unknown,
+        ),
+        (
+            "postgres_poisoned_session_does_not_erase_prior_effects",
+            "postgres_driver",
+            "SessionUnavailable",
+            None,
+            "migra.guard.session_lost",
+            EffectStatus::Partial,
+        ),
         (
             "catalog_busy_after_commit",
             "catalog",
