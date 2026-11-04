@@ -12,16 +12,29 @@ use std::{collections::BTreeMap, ffi::OsString};
 #[path = "parse_tests.rs"]
 mod tests;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
+pub enum AdmissionCause {
+    Codec(CodecFailure),
+    Input(crate::inputs::InputIssue),
+}
+impl AdmissionCause {
+    pub fn codec(&self) -> Option<&CodecFailure> {
+        match self {
+            Self::Codec(cause) => Some(cause),
+            Self::Input(_) => None,
+        }
+    }
+}
+#[derive(Debug)]
 pub struct ParseFailure {
-    pub cause: CodecFailure,
+    pub cause: AdmissionCause,
     /// Already-issued diagnostics from a supplied codec are preserved verbatim.
     pub diagnostics: Vec<CommandDiagnostic>,
 }
 impl From<CodecFailure> for ParseFailure {
     fn from(cause: CodecFailure) -> Self {
         Self {
-            cause,
+            cause: AdmissionCause::Codec(cause),
             diagnostics: vec![],
         }
     }
@@ -34,7 +47,7 @@ impl From<argv::ArgumentFailure> for ParseFailure {
 impl From<CodecError> for ParseFailure {
     fn from(value: CodecError) -> Self {
         Self {
-            cause: value.code.into(),
+            cause: AdmissionCause::Codec(value.code.into()),
             diagnostics: value.diagnostics,
         }
     }
@@ -44,7 +57,7 @@ fn invalid(code: CodecErrorCode) -> ParseFailure {
 }
 fn published(value: CodecError) -> ParseFailure {
     ParseFailure {
-        cause: value.code.into(),
+        cause: AdmissionCause::Codec(value.code.into()),
         diagnostics: value.diagnostics,
     }
 }

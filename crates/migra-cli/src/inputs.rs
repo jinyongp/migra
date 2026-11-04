@@ -12,8 +12,8 @@ use std::{collections::BTreeSet, io::Read, path::Path};
 
 pub struct NativeInputs<R, D> {
     pub native: ExplicitInputs<R>,
-    /// The invocation's actual publisher retains native/authoring facts and
-    /// classifies unavailable input separately from malformed user syntax.
+    /// Publication borrows the original issue. It cannot replace native/authoring
+    /// facts with an unrelated protocol error or consume them before propagation.
     pub diagnostics: D,
 }
 #[derive(Debug)]
@@ -127,13 +127,13 @@ values_file = "params/west.toml"
         let provider = NativeInputs {
             native: ExplicitInputs::new(PathBuf::from("/work"), Cursor::new(b"{}".to_vec()))
                 .unwrap(),
-            diagnostics: |path: &str, issue: InputIssue| {
+            diagnostics: |path: &str, issue: &InputIssue| {
                 assert_eq!(path, "-");
                 let InputIssue::Native(issue) = issue else {
                     panic!("wrong issue")
                 };
                 assert_eq!(issue.code, migra_platform::PlatformErrorCode::Busy);
-                CodecFailure::from(CodecErrorCode::ResourceLimit).into()
+                vec![]
             },
         };
         let limits = CodecLimits {
@@ -142,14 +142,55 @@ values_file = "params/west.toml"
             max_items: migra_contracts::UInt64Decimal("64".into()),
         };
         assert_eq!(provider.request("-", &limits).unwrap(), b"{}");
-        assert_eq!(
-            provider.request("-", &limits).unwrap_err().cause.code,
-            CodecErrorCode::ResourceLimit
+        let failure = provider.request("-", &limits).unwrap_err();
+        assert!(failure.cause.codec().is_none());
+        assert!(
+            matches!(failure.cause, crate::parse::AdmissionCause::Input(InputIssue::Native(issue)) if issue.code == migra_platform::PlatformErrorCode::Busy)
         );
     }
+    #[test]
+    fn native_missing_and_toml_source_facts_are_never_replaced_by_codec_classification() {
+        let provider = NativeInputs {
+            native: ExplicitInputs::new(PathBuf::from("/work"), Cursor::new(Vec::<u8>::new()))
+                .unwrap(),
+            diagnostics: |_: &str, _: &InputIssue| vec![],
+        };
+        let native = provider.reported(
+            "request.json",
+            InputIssue::Native(InputFailure {
+                code: migra_platform::PlatformErrorCode::Missing,
+                os_code: Some(2),
+            }),
+        );
+        assert!(native.cause.codec().is_none());
+        assert!(
+            matches!(native.cause, crate::parse::AdmissionCause::Input(InputIssue::Native(issue)) if issue.code == migra_platform::PlatformErrorCode::Missing && issue.os_code == Some(2))
+        );
+        let document =
+            migra_authoring::toml::read(b"kind = [", migra_authoring::toml::ReadLimits::default())
+                .unwrap_err();
+        let kind = document.kind;
+        let range = document.range.clone();
+        let failure = provider.reported("targets.toml", InputIssue::Document(document));
+        let crate::parse::AdmissionCause::Input(InputIssue::Document(retained)) = failure.cause
+        else {
+            panic!("document cause was lost");
+        };
+        assert_eq!(retained.kind, kind);
+        assert_eq!(retained.range, range);
+    }
 }
-impl<R: Read + Send, D: Fn(&str, InputIssue) -> ParseFailure> InvocationInputs
-    for NativeInputs<R, D>
+impl<R, D: Fn(&str, &InputIssue) -> Vec<migra_contracts::CommandDiagnostic>> NativeInputs<R, D> {
+    fn reported(&self, path: &str, issue: InputIssue) -> ParseFailure {
+        let diagnostics = (self.diagnostics)(path, &issue);
+        ParseFailure {
+            cause: crate::parse::AdmissionCause::Input(issue),
+            diagnostics,
+        }
+    }
+}
+impl<R: Read + Send, D: Fn(&str, &InputIssue) -> Vec<migra_contracts::CommandDiagnostic>>
+    InvocationInputs for NativeInputs<R, D>
 {
     fn request(&self, path: &str, limits: &CodecLimits) -> Result<Vec<u8>, ParseFailure> {
         let cap = maximum(limits)?;
@@ -158,7 +199,7 @@ impl<R: Read + Send, D: Fn(&str, InputIssue) -> ParseFailure> InvocationInputs
         } else {
             self.native.file(Path::new(path), cap)
         }
-        .map_err(|issue| (self.diagnostics)(path, InputIssue::Native(issue)))
+        .map_err(|issue| self.reported(path, InputIssue::Native(issue)))
     }
     fn targets(&self, path: &str, limits: &CodecLimits) -> Result<Value, ParseFailure> {
         if path == "-" {
@@ -168,7 +209,7 @@ impl<R: Read + Send, D: Fn(&str, InputIssue) -> ParseFailure> InvocationInputs
         let bytes = self
             .native
             .file(Path::new(path), cap)
-            .map_err(|issue| (self.diagnostics)(path, InputIssue::Native(issue)))?;
+            .map_err(|issue| self.reported(path, InputIssue::Native(issue)))?;
         let defaults = migra_authoring::toml::ReadLimits::default();
         let read_limits = migra_authoring::toml::ReadLimits {
             max_bytes: usize::try_from(cap)
@@ -184,14 +225,14 @@ impl<R: Read + Send, D: Fn(&str, InputIssue) -> ParseFailure> InvocationInputs
             ..defaults
         };
         let parsed = migra_authoring::toml::read(&bytes, read_limits)
-            .map_err(|issue| (self.diagnostics)(path, InputIssue::Document(issue)))?;
+            .map_err(|issue| self.reported(path, InputIssue::Document(issue)))?;
         let AuthoredDocument::Targets(document) = parsed.document else {
             return Err(failure(CodecErrorCode::InvalidType).into());
         };
         let path = self
             .native
             .path(Path::new(path))
-            .map_err(|issue| (self.diagnostics)(path, InputIssue::Native(issue)))?;
+            .map_err(|issue| self.reported(path, InputIssue::Native(issue)))?;
         serde_json::to_value(target_entries(document, &path)?)
             .map_err(|_| failure(CodecErrorCode::InvalidValue).into())
     }

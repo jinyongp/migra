@@ -97,7 +97,7 @@ fn typo_paths_never_dispatch_and_secret_unknown_flags_are_not_repeated() {
             Err(value) => value,
             Ok(_) => panic!("unexpected dispatch"),
         };
-        assert!(error.cause.field.is_none());
+        assert!(error.cause.codec().unwrap().field.is_none());
         assert!(error.diagnostics.is_empty());
     }
 }
@@ -130,7 +130,7 @@ fn duplicate_json_keys_unknown_transport_and_unavailable_output_are_rejected() {
             Err(error) => error,
             Ok(_) => panic!("expected rejection"),
         };
-        assert_eq!(error.cause.code, code);
+        assert_eq!(error.cause.codec().unwrap().code, code);
     }
 }
 #[test]
@@ -193,6 +193,9 @@ fn preflight_conflicts_reject_before_consuming_unneeded_inputs() {
         Err(error) => error,
         Ok(_) => panic!("expected conflict"),
     };
-    assert_eq!(error.cause.code, CodecErrorCode::DuplicateKey);
+    assert_eq!(
+        error.cause.codec().unwrap().code,
+        CodecErrorCode::DuplicateKey
+    );
     assert_eq!(inputs.reads.get(), 1);
 }
