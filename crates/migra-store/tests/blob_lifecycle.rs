@@ -1278,6 +1278,172 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
         })
         .unwrap();
     assert_eq!(read, Some(original_record.clone()));
+    // Request reservation uses the real retained artifact and project CAS path.
+    let prepared = codec::canonical_json("migra/project_request/1/jcs-rfc8785-v1", &serde_json::json!({
+        "kind":"migra.project_request", "format_version":1,
+        "request_id":"request-original", "meaning_digest":codec::sha256(b"request-meaning"),
+        "workflow":{"kind":"management", "command_id":"env.create"},
+        "state":{"kind":"prepared", "operation_id":"reserve-request-original", "closure":published.artifact}
+    })).unwrap();
+    let request_document: wire::domain::ProjectRequestRecord =
+        serde_json::from_slice(&prepared.bytes).unwrap();
+    let request_ref = wire::ArtifactRef {
+        kind: "migra.project_request".into(),
+        format_revision: 1,
+        digest: prepared.digest.clone(),
+        byte_length: wire::UInt64Decimal(prepared.bytes.len().to_string()),
+    };
+    let request_artifact = wire::raw_core::artifact(&request_ref).unwrap();
+    let mut upload = fixture.begin("request-document-bytes", &prepared.bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: prepared.bytes.clone(),
+    }))
+    .unwrap();
+    let (request_backing, _) = finish(upload);
+    let request_closure = closure::seal(StoredClosure {
+        root: request_ref.clone(),
+        artifacts: vec![published.artifact.clone()],
+        blobs: vec![request_backing.blob],
+        runtimes: vec![],
+        protected_dependencies: vec![],
+        digest: codec::sha256(b""),
+    })
+    .unwrap();
+    assert!(matches!(
+        ready(artifacts.publish(ArtifactPublishRequest {
+            operation_id: operation("publish-request-document"),
+            artifact: request_artifact.clone(),
+            content: blob(&prepared.bytes),
+            closure: request_closure,
+            expected: core::ExpectedRevision::Absent,
+            ctx: call()
+        })),
+        MutationOutcome::Committed { .. }
+    ));
+    let request_pin = wire::OpaqueId("request-project-retention".into());
+    let pin = fixture.session.execute(
+        operation("acquire-request-retention"),
+        migra_store::catalog::CatalogChanges {
+            pins: vec![PinCommand::Acquire {
+                request: PinAcquireRequestBody {
+                    operation_id: wire::OpaqueId("acquire-request-retention".into()),
+                    pin_id: request_pin.clone(),
+                    subject: ResourceSubject::Artifact {
+                        artifact: request_ref.clone(),
+                    },
+                    owner: PinOwner::ProjectLock {
+                        project_id: wire::OpaqueId("project".into()),
+                        worktree_id: wire::OpaqueId("worktree".into()),
+                        lock_digest: codec::sha256(b"lock"),
+                    },
+                    expected: ExpectedRevision::Absent {},
+                    evidence_refs: vec![request_ref.clone()],
+                },
+            }],
+            store_result: Some(CatalogResultTemplate::PinChanged {
+                id: request_pin.clone(),
+            }),
+            ..Default::default()
+        },
+        &call(),
+    );
+    let pin = match pin {
+        CatalogCommitOutcome::Committed { value, .. } => match value.store_result {
+            Some(StoreOperationResult::PinChanged { pin }) => pin,
+            _ => panic!("request pin receipt"),
+        },
+        _ => panic!("request retention acquisition"),
+    };
+    assert!(matches!(
+        fixture.session.execute(
+            operation("activate-request-retention"),
+            migra_store::catalog::CatalogChanges {
+                pins: vec![PinCommand::Transition {
+                    request: PinTransitionRequestBody {
+                        operation_id: wire::OpaqueId("activate-request-retention".into()),
+                        pin_id: request_pin.clone(),
+                        expected: pin.revision,
+                        next: PinState::Active {
+                            binding_evidence: vec![request_ref.clone()]
+                        },
+                        evidence_refs: vec![request_ref.clone()]
+                    }
+                }],
+                store_result: Some(CatalogResultTemplate::PinChanged {
+                    id: request_pin.clone()
+                }),
+                ..Default::default()
+            },
+            &call()
+        ),
+        CatalogCommitOutcome::Committed { .. }
+    ));
+    let request_schema = wire::raw_core::schema(
+        registry
+            .contract(&wire::commands::ContractId {
+                kind: "migra.project_request".into(),
+                revision: 1,
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let request_write = |document: &wire::domain::ProjectRequestRecord| {
+        let bytes = codec::canonical_json(
+            "migra/project_request/1/jcs-rfc8785-v1",
+            &serde_json::to_value(document).unwrap(),
+        )
+        .unwrap();
+        let payload = wire::raw_core::artifact(&wire::ArtifactRef {
+            digest: bytes.digest,
+            byte_length: wire::UInt64Decimal(bytes.bytes.len().to_string()),
+            ..request_ref.clone()
+        })
+        .unwrap();
+        ProjectRecordWrite {
+            operation_id: operation("reserve-request-original"),
+            project_id: StandardScalars.identity("project".into()).unwrap(),
+            key: ProjectRecordKey::RequestReceipt {
+                id: wire::OpaqueId("request-original".into()),
+            },
+            schema: request_schema.clone(),
+            payload,
+            references: vec![ResourceSubject::Artifact {
+                artifact: published.artifact.clone(),
+            }],
+            expected: core::ExpectedRevision::Absent,
+            runtime_pin_ids: vec![StandardScalars.identity(request_pin.0.clone()).unwrap()],
+            ctx: call(),
+        }
+    };
+    let reserved = match ready(Box::pin(project.reserve_prepared(
+        request_write(&request_document),
+        request_document.clone(),
+        &artifacts,
+    ))) {
+        MutationOutcome::Committed { value, .. } => value,
+        other => panic!("request reservation: {other:?}"),
+    };
+    assert!(
+        matches!(ready(Box::pin(project.reserve_prepared(request_write(&request_document), request_document.clone(), &artifacts))),
+        MutationOutcome::Unchanged { value, .. } if value == reserved)
+    );
+    let (original, original_record) = ready(Box::pin(project.lookup_request_document(
+        StandardScalars.identity("project".into()).unwrap(),
+        StandardScalars.identity("request-original".into()).unwrap(),
+        &artifacts,
+        call(),
+    )))
+    .unwrap()
+    .unwrap();
+    assert_eq!(original, request_document);
+    assert_eq!(original_record, reserved);
+    let mut conflicting = request_document.clone();
+    conflicting.meaning_digest = codec::sha256(b"different-request-meaning");
+    assert!(
+        matches!(ready(Box::pin(project.reserve_prepared(request_write(&conflicting), conflicting, &artifacts))),
+        MutationOutcome::Rejected { error } if error.code == core::ErrorCode::Conflict)
+    );
     let alias = "검증/이름을 고정하지 않는 환경 🌍";
     let index_bytes = codec::canonical_json(
         "migra/environment_name/1/jcs-rfc8785-v1",

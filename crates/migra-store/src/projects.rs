@@ -2,6 +2,7 @@
 //! retention rows remain fenced in a separate, already opened runtime catalog.
 mod admission;
 mod queries;
+mod requests;
 use crate::{
     bridge,
     catalog::{self, CatalogChanges},

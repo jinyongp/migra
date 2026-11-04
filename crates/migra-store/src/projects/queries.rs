@@ -34,7 +34,7 @@ fn content(row: CatalogRecord) -> Option<ProjectRecord> {
     }
 }
 impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectRecords<P, R, E> {
-    async fn index_value<S: ArtifactStorePort>(
+    pub(super) async fn artifact_value<S: ArtifactStorePort>(
         &self,
         reference: &wire::ArtifactRef,
         artifacts: &S,
@@ -111,7 +111,6 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
             },
         )
         .map_err(|_| invalid())?;
-        storage_codec::validate_name_index(&value, &reference.kind).map_err(|_| invalid())?;
         let canonical = codec::canonical_json(&domain, &value).map_err(|_| invalid())?;
         if canonical.bytes != bytes || canonical.digest != reference.digest {
             return Err(invalid());
@@ -181,8 +180,9 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
             return Err(invalid());
         }
         let value = self
-            .index_value(&index.payload, artifacts, &request.ctx)
+            .artifact_value(&index.payload, artifacts, &request.ctx)
             .await?;
+        storage_codec::validate_name_index(&value, &index.payload.kind).map_err(|_| invalid())?;
         let (target, state) = match request.selector {
             ProjectUniqueSelector::EnvironmentName { name } => {
                 let record: EnvironmentNameIndexRecord =
