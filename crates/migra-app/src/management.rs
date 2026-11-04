@@ -1,5 +1,6 @@
 //! Management, initialization and user-scenario boundaries.
 pub mod commit;
+pub mod environment_read;
 pub mod environments;
 pub mod journal;
 pub mod publication;

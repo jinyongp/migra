@@ -1,0 +1,661 @@
+use super::*;
+use crate::{execution::*, foundation::*, storage::*};
+use migra_contracts::{
+    cli::*,
+    environment_records::EnvironmentRecordCodec,
+    storage::{
+        ArtifactPublication, EnvironmentNameKind, ProjectBatchResult, ProjectRecordPage,
+        ResourceSubject,
+    },
+};
+use migra_core::{self as c, ScalarSemantics, StandardScalars};
+use std::{
+    future::Future,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    match std::pin::pin!(future)
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("pure fixture suspended"),
+    }
+}
+fn id<T>(value: &str) -> c::Id<T> {
+    StandardScalars.identity(value.into()).unwrap()
+}
+fn rev() -> w::Revision {
+    w::Revision("observed-revision".into())
+}
+fn artifact() -> c::ArtifactRef {
+    w::raw_core::artifact(&w::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: w::codec::sha256(b"policy"),
+        byte_length: w::UInt64Decimal("6".into()),
+    })
+    .unwrap()
+}
+fn context() -> UseCaseContext {
+    UseCaseContext {
+        call: CallContext {
+            correlation_id: id("invocation"),
+            deadline: None,
+            budget: c::Budget {
+                limits: [
+                    ("store.artifact_bytes", 1_048_576),
+                    ("store.read_bytes", 3_145_728),
+                    ("store.document_items", 65_536),
+                    ("store.document_depth", 64),
+                ]
+                .into_iter()
+                .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))
+                .collect(),
+            },
+        },
+        auth: HandleIssuer::create().issue_authorization(()),
+        actor: ActorScope {
+            actor: id("actor"),
+            principal: id("principal"),
+            issuer: id("issuer"),
+            audience: "local".into(),
+            policy: artifact(),
+            policy_revision: StandardScalars.revision("policy-revision".into()).unwrap(),
+        },
+    }
+}
+struct Auth {
+    actor: ActorScope,
+    deny: bool,
+}
+impl AuthorizationPort for Auth {
+    fn snapshot<'a>(
+        &'a self,
+        _: AuthorizationQuery<'a>,
+    ) -> PortFuture<'a, Result<c::AuthorizationSnapshot, PortError>> {
+        panic!("revalidate required")
+    }
+    fn authorize<'a>(
+        &'a self,
+        _: AuthorizationQuery<'a>,
+    ) -> PortFuture<'a, Result<AuthorizationDecision, PortError>> {
+        panic!("revalidate required")
+    }
+    fn revalidate<'a>(
+        &'a self,
+        request: AuthorizationRecheck<'a>,
+    ) -> PortFuture<'a, Result<AuthorizationDecision, PortError>> {
+        let stamp = c::ObservationStamp {
+            observed_at: StandardScalars
+                .timestamp("2026-11-04T00:00:00Z".into())
+                .unwrap(),
+            evidence: vec![],
+        };
+        let snapshot = Box::new(c::AuthorizationSnapshot {
+            actor: self.actor.clone(),
+            scope: request.scope.clone(),
+            actions: request.actions.clone(),
+            rules: vec![],
+            trust: c::CheckResult::Satisfied {
+                stamp: stamp.clone(),
+            },
+            revocation: c::CheckResult::Satisfied {
+                stamp: stamp.clone(),
+            },
+            revocation_revision: StandardScalars.revision("revocation".into()).unwrap(),
+            evaluated_at: stamp.observed_at.clone(),
+            source_policy: artifact(),
+            stamp,
+        });
+        let decision = if self.deny {
+            AuthorizationDecision::Denied {
+                snapshot,
+                verdict: DeniedVerdict::Deny {
+                    diagnostics: vec![],
+                },
+            }
+        } else {
+            AuthorizationDecision::Allowed {
+                snapshot,
+                handle: HandleIssuer::create().issue_authorization(()),
+                verdict: Box::new(PermitVerdict {
+                    scope: request.scope,
+                    actions: request.actions,
+                }),
+            }
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+#[derive(Default)]
+struct Store {
+    bodies: Mutex<Vec<(w::ArtifactRef, Vec<u8>)>>,
+    row: Mutex<Option<ProjectRecord>>,
+    lookup: Mutex<Option<ProjectNameLookup>>,
+    selected: Mutex<Vec<ProjectUniqueSelector>>,
+    reads: AtomicUsize,
+    closes: Arc<AtomicUsize>,
+    bad_offset: bool,
+    close_error: bool,
+}
+fn port_error() -> PortError {
+    PortError {
+        code: c::ErrorCode::IntegrityFailed,
+        diagnostics: vec![],
+        retry: c::Retry::Never,
+        phase: c::Phase::Observation,
+    }
+}
+struct Reader {
+    bytes: Vec<u8>,
+    bad_offset: bool,
+    close_error: bool,
+    closes: Arc<AtomicUsize>,
+}
+impl ArtifactReader for Reader {
+    fn read(&mut self, range: ReadRange) -> PortFuture<'_, Result<ReadChunk, PortError>> {
+        let start = range.offset as usize;
+        let end = self.bytes.len().min(start + range.max_bytes as usize);
+        Box::pin(std::future::ready(Ok(ReadChunk {
+            offset: range.offset + u64::from(self.bad_offset),
+            bytes: self.bytes[start..end].to_vec(),
+            end: end == self.bytes.len(),
+        })))
+    }
+    fn close(self: Box<Self>) -> PortFuture<'static, Result<(), PortError>> {
+        self.closes.fetch_add(1, Ordering::Relaxed);
+        Box::pin(std::future::ready(if self.close_error {
+            Err(port_error())
+        } else {
+            Ok(())
+        }))
+    }
+}
+impl ArtifactStorePort for Store {
+    fn open_artifact(
+        &self,
+        request: ArtifactReadRequest,
+    ) -> PortFuture<'_, Result<Box<dyn ArtifactReader>, PortError>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let reference = w::semantic_json::artifact_ref(&request.artifact).unwrap();
+        let bytes = self
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key == &reference)
+            .expect("exact requested artifact")
+            .1
+            .clone();
+        Box::pin(std::future::ready(Ok(Box::new(Reader {
+            bytes,
+            bad_offset: self.bad_offset,
+            close_error: self.close_error,
+            closes: self.closes.clone(),
+        })
+            as Box<dyn ArtifactReader>)))
+    }
+    fn open_blob(
+        &self,
+        _: BlobReadRequest,
+    ) -> PortFuture<'_, Result<Box<dyn ArtifactReader>, PortError>> {
+        panic!("no blob fallback")
+    }
+    fn begin_blob(&self, _: UploadBegin) -> PortFuture<'_, Result<Box<dyn BlobUpload>, PortError>> {
+        panic!("no upload")
+    }
+    fn publish(
+        &self,
+        _: ArtifactPublishRequest,
+    ) -> PortFuture<'_, MutationOutcome<ArtifactPublication>> {
+        panic!("no publication")
+    }
+    fn resolve_operation(
+        &self,
+        _: c::OperationId,
+        _: CallContext,
+    ) -> PortFuture<'_, Result<StoreOperationObservation, PortError>> {
+        panic!("no operation")
+    }
+}
+impl ProjectStorePort for Store {
+    fn read(
+        &self,
+        _: ProjectRecordRead,
+    ) -> PortFuture<'_, Result<Option<ProjectRecord>, PortError>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        Box::pin(std::future::ready(Ok(self.row.lock().unwrap().clone())))
+    }
+    fn read_by_name(
+        &self,
+        request: ProjectNameRead,
+    ) -> PortFuture<'_, Result<ProjectNameLookup, PortError>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.selected.lock().unwrap().push(request.selector);
+        Box::pin(std::future::ready(Ok(self
+            .lookup
+            .lock()
+            .unwrap()
+            .take()
+            .expect("single snapshot lookup"))))
+    }
+    fn compare_put(&self, _: ProjectRecordWrite) -> PortFuture<'_, MutationOutcome<ProjectRecord>> {
+        panic!("no writes")
+    }
+    fn compare_batch(
+        &self,
+        _: ProjectRecordBatch,
+    ) -> PortFuture<'_, MutationOutcome<ProjectBatchResult>> {
+        panic!("no writes")
+    }
+    fn scan(&self, _: ProjectRecordScan) -> PortFuture<'_, Result<ProjectRecordPage, PortError>> {
+        panic!("no scan")
+    }
+    fn resolve_operation(
+        &self,
+        _: c::OperationId,
+        _: CallContext,
+    ) -> PortFuture<'_, Result<StoreOperationObservation, PortError>> {
+        panic!("no operation")
+    }
+    fn lookup_request(
+        &self,
+        _: c::ProjectId,
+        _: c::RequestId,
+        _: CallContext,
+    ) -> PortFuture<'_, Result<Option<ProjectRequestEntry>, PortError>> {
+        panic!("no request")
+    }
+    fn reserve_request(
+        &self,
+        _: ProjectRequestReserve,
+    ) -> PortFuture<'_, MutationOutcome<ProjectRequestEntry>> {
+        panic!("no reservation")
+    }
+}
+fn registry() -> BuiltinRegistry<impl Fn(CodecFailure) -> CodecError> {
+    BuiltinRegistry::load(|cause| CodecError {
+        code: cause.code,
+        diagnostics: vec![],
+    })
+    .unwrap()
+}
+fn fixtures<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    store: &Store,
+    name: &str,
+) -> (ProjectRecord, ProjectRecord) {
+    let codec = EnvironmentRecordCodec::new(registry);
+    let bounds = limits(&context().call).unwrap_or_else(|_| panic!("limits"));
+    let entity = codec
+        .environment(
+            &EnvironmentRecord {
+                kind: EnvironmentRecordKind::EnvironmentRecord,
+                format_revision: FormatRevisionOne(1),
+                id: w::OpaqueId("environment".into()),
+                state: EnvironmentState::Active {
+                    name: name.into(),
+                    binding_ids: vec![],
+                },
+            },
+            bounds.clone(),
+        )
+        .unwrap();
+    let claim = codec
+        .name(
+            &EnvironmentNameIndexRecord {
+                kind: EnvironmentNameKind::EnvironmentName,
+                format_version: 1,
+                name: name.into(),
+                environment_id: w::OpaqueId("environment".into()),
+                state: UniqueIndexState::Bound {},
+            },
+            bounds,
+        )
+        .unwrap();
+    let row = |frozen: &w::environment_records::FrozenEnvironmentRecord| {
+        store
+            .bodies
+            .lock()
+            .unwrap()
+            .push((frozen.artifact().clone(), frozen.bytes().to_vec()));
+        ProjectRecord {
+            key: frozen.key().clone(),
+            schema: frozen.schema().clone(),
+            payload: frozen.artifact().clone(),
+            references: vec![],
+            revision: rev(),
+        }
+    };
+    (row(&entity), row(&claim))
+}
+
+#[test]
+fn literal_unicode_name_reads_exact_documents_without_mutation() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let name = "Preview/고객-A ✨";
+    let (entity, index) = fixtures(&registry, &store, name);
+    *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Bound {
+        index,
+        record: Box::new(entity),
+        generation: rev(),
+    });
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    let result = ready(reader.lookup(
+        &context,
+        &id("project"),
+        EnvironmentSelector::Name(name.into()),
+    ))
+    .unwrap_or_else(|_| panic!("lookup"));
+    let EnvironmentLookup::Found { original, .. } = result else {
+        panic!("found")
+    };
+    assert!(
+        matches!(original.record.state,EnvironmentState::Active{name:actual,..} if actual==name)
+    );
+    assert_eq!(
+        *store.selected.lock().unwrap(),
+        [ProjectUniqueSelector::EnvironmentName { name: name.into() }]
+    );
+    assert_eq!(store.closes.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn denial_and_expired_deadline_perform_no_storage_reads() {
+    let registry = registry();
+    let store = Store::default();
+    let mut context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: true,
+    };
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    assert!(matches!(
+        ready(reader.lookup(
+            &context,
+            &id("project"),
+            EnvironmentSelector::Name("custom".into())
+        )),
+        Err(EnvironmentReadFailure::AuthorizationDenied { .. })
+    ));
+    context.call.deadline = Some(std::time::Instant::now());
+    assert!(matches!(
+        ready(reader.lookup(
+            &context,
+            &id("project"),
+            EnvironmentSelector::Name("custom".into())
+        )),
+        Err(EnvironmentReadFailure::Deadline)
+    ));
+    assert_eq!(store.reads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn foreign_id_and_changed_name_snapshot_never_redirect_selection() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let (entity, index) = fixtures(&registry, &store, "custom");
+    *store.row.lock().unwrap() = Some(entity.clone());
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    assert!(matches!(
+        ready(reader.lookup(
+            &context,
+            &id("project"),
+            EnvironmentSelector::Id(id("different-id"))
+        )),
+        Err(EnvironmentReadFailure::InvalidObservation)
+    ));
+    assert_eq!(store.closes.load(Ordering::Relaxed), 0);
+    let mut changed = entity;
+    changed.revision = w::Revision("changed-revision".into());
+    *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Bound {
+        index,
+        record: Box::new(changed),
+        generation: rev(),
+    });
+    assert!(matches!(
+        ready(reader.lookup(
+            &context,
+            &id("project"),
+            EnvironmentSelector::Id(id("environment"))
+        )),
+        Err(EnvironmentReadFailure::ObservationChanged)
+    ));
+    assert_eq!(store.closes.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn exact_schema_content_inventory_and_aggregate_read_budget_are_enforced() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let (mut entity, _) = fixtures(&registry, &store, "custom");
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    let mut remaining = 1;
+    assert!(matches!(
+        ready(reader.document(&context.call, &entity, &mut remaining)),
+        Err(EnvironmentReadFailure::BudgetExceeded)
+    ));
+    assert_eq!(store.reads.load(Ordering::Relaxed), 0);
+    entity.schema.digest = w::codec::sha256(b"wrong schema");
+    assert!(matches!(
+        ready(reader.document(&context.call, &entity, &mut 1_048_576)),
+        Err(EnvironmentReadFailure::InvalidObservation)
+    ));
+    entity.schema = registry
+        .contract(&w::commands::ContractId {
+            kind: "migra.environment_record".into(),
+            revision: 1,
+        })
+        .unwrap()
+        .clone();
+    entity.references.push(ResourceSubject::Artifact {
+        artifact: entity.payload.clone(),
+    });
+    assert!(matches!(
+        ready(reader.document(&context.call, &entity, &mut 1_048_576)),
+        Err(EnvironmentReadFailure::InvalidObservation)
+    ));
+    entity.references.clear();
+    store.bodies.lock().unwrap()[0].1[0] = b'[';
+    assert!(matches!(
+        ready(reader.document(&context.call, &entity, &mut 1_048_576)),
+        Err(EnvironmentReadFailure::Codec(_))
+    ));
+    assert_eq!(store.closes.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn malformed_chunk_and_close_failure_preserve_both_original_causes() {
+    let registry = registry();
+    let store = Store {
+        bad_offset: true,
+        close_error: true,
+        ..Default::default()
+    };
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let (entity, _) = fixtures(&registry, &store, "custom");
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    let result = ready(reader.document(&context.call, &entity, &mut 1_048_576));
+    assert!(
+        matches!(result,Err(EnvironmentReadFailure::CloseAfterFailure{original,close}) if matches!(*original,EnvironmentReadFailure::InvalidObservation) && close==port_error())
+    );
+    assert_eq!(store.closes.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn released_name_preserves_original_owner_and_release_operation() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let codec = EnvironmentRecordCodec::new(&registry);
+    let claim = EnvironmentNameIndexRecord {
+        kind: EnvironmentNameKind::EnvironmentName,
+        format_version: 1,
+        name: "custom".into(),
+        environment_id: w::OpaqueId("retired-owner".into()),
+        state: UniqueIndexState::Released {
+            operation_id: w::OpaqueId("original-release".into()),
+        },
+    };
+    let frozen = codec
+        .name(
+            &claim,
+            limits(&context.call).unwrap_or_else(|_| panic!("limits")),
+        )
+        .unwrap();
+    store
+        .bodies
+        .lock()
+        .unwrap()
+        .push((frozen.artifact().clone(), frozen.bytes().to_vec()));
+    *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Available {
+        index: ProjectRecord {
+            key: frozen.key().clone(),
+            schema: frozen.schema().clone(),
+            payload: frozen.artifact().clone(),
+            references: vec![],
+            revision: rev(),
+        },
+        generation: rev(),
+    });
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    let result = ready(reader.lookup(
+        &context,
+        &id("project"),
+        EnvironmentSelector::Name("custom".into()),
+    ))
+    .unwrap_or_else(|_| panic!("released lookup"));
+    assert!(
+        matches!(result,EnvironmentLookup::Released{original,..} if original.record==claim && original.revision==rev())
+    );
+    assert_eq!(store.closes.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn removed_id_returns_retained_removal_without_resolving_a_live_name() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let (entity, _) = fixtures(&registry, &store, "old-name");
+    let evidence = w::semantic_json::artifact_ref(&artifact()).unwrap();
+    let removed = EnvironmentRecord {
+        kind: EnvironmentRecordKind::EnvironmentRecord,
+        format_revision: FormatRevisionOne(1),
+        id: w::OpaqueId("environment".into()),
+        state: EnvironmentState::Removed {
+            removal: RemovalPayload {
+                previous: entity.payload,
+                request_id: w::OpaqueId("remove-request".into()),
+                operation_id: w::OpaqueId("remove-operation".into()),
+                evidence_refs: vec![evidence],
+            },
+        },
+    };
+    let frozen = EnvironmentRecordCodec::new(&registry)
+        .environment(
+            &removed,
+            limits(&context.call).unwrap_or_else(|_| panic!("limits")),
+        )
+        .unwrap();
+    let references = ProtocolCodec::new(&registry)
+        .artifact_references(
+            frozen.artifact(),
+            frozen.bytes(),
+            limits(&context.call).unwrap_or_else(|_| panic!("limits")),
+        )
+        .unwrap();
+    let row = ProjectRecord {
+        key: frozen.key().clone(),
+        schema: frozen.schema().clone(),
+        payload: frozen.artifact().clone(),
+        references,
+        revision: rev(),
+    };
+    *store.row.lock().unwrap() = Some(row.clone());
+    store
+        .bodies
+        .lock()
+        .unwrap()
+        .push((frozen.artifact().clone(), frozen.bytes().to_vec()));
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    let result = ready(reader.lookup(
+        &context,
+        &id("project"),
+        EnvironmentSelector::Id(id("environment")),
+    ))
+    .unwrap_or_else(|_| panic!("removed lookup"));
+    assert!(
+        matches!(result,EnvironmentLookup::Removed{original,record} if original==removed && record==row)
+    );
+    assert!(store.selected.lock().unwrap().is_empty());
+    assert_eq!(store.closes.load(Ordering::Relaxed), 1);
+}
