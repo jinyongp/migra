@@ -19,8 +19,12 @@ fn failed(code: PlatformErrorCode) -> InputFailure {
     }
 }
 fn io(error: std::io::Error) -> InputFailure {
+    io_ref(&error)
+}
+fn io_ref(error: &std::io::Error) -> InputFailure {
     InputFailure {
         code: match error.kind() {
+            std::io::ErrorKind::InvalidInput => PlatformErrorCode::InvalidPath,
             std::io::ErrorKind::NotFound => PlatformErrorCode::Missing,
             std::io::ErrorKind::PermissionDenied => PlatformErrorCode::PermissionDenied,
             std::io::ErrorKind::WouldBlock => PlatformErrorCode::Busy,
@@ -44,7 +48,7 @@ fn bounded(reader: &mut impl Read, maximum: u64) -> Result<Vec<u8>, InputFailure
     Ok(bytes)
 }
 pub struct ExplicitInputs<R> {
-    cwd: PathBuf,
+    cwd: Result<PathBuf, std::io::Error>,
     stdin: Mutex<Option<R>>,
 }
 impl<R: Read + Send> ExplicitInputs<R> {
@@ -54,9 +58,24 @@ impl<R: Read + Send> ExplicitInputs<R> {
             return Err(failed(PlatformErrorCode::InvalidPath));
         }
         Ok(Self {
-            cwd,
+            cwd: Ok(cwd),
             stdin: Mutex::new(Some(stdin)),
         })
+    }
+    /// Freeze the host's single cwd observation without making discovery depend
+    /// on its availability. Absolute files and stdin still work if a worktree
+    /// was deleted; only relative resolution reports the original cwd failure.
+    pub fn captured(cwd: std::io::Result<PathBuf>, stdin: R) -> Self {
+        Self {
+            cwd: cwd.and_then(|path| {
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Err(std::io::ErrorKind::InvalidInput.into())
+                }
+            }),
+            stdin: Mutex::new(Some(stdin)),
+        }
     }
     pub fn path(&self, path: &Path) -> Result<PathBuf, InputFailure> {
         if path.as_os_str().is_empty() {
@@ -65,7 +84,7 @@ impl<R: Read + Send> ExplicitInputs<R> {
         Ok(if path.is_absolute() {
             path.to_owned()
         } else {
-            self.cwd.join(path)
+            self.cwd.as_ref().map_err(io_ref)?.join(path)
         })
     }
     pub fn standard_input(&self, maximum: u64) -> Result<Vec<u8>, InputFailure> {
@@ -110,6 +129,31 @@ impl<R: Read + Send> ExplicitInputs<R> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[test]
+    fn unavailable_cwd_only_blocks_relative_paths_and_preserves_os_cause() {
+        let inputs = ExplicitInputs::captured(
+            Err(std::io::Error::from_raw_os_error(2)),
+            Cursor::new(b"{}"),
+        );
+        assert_eq!(inputs.standard_input(2).unwrap(), b"{}");
+        assert_eq!(
+            inputs.path(Path::new("/absolute/input.json")).unwrap(),
+            Path::new("/absolute/input.json")
+        );
+        let first = inputs.path(Path::new("relative.json")).unwrap_err();
+        let second = inputs.path(Path::new("other.json")).unwrap_err();
+        assert_eq!(first.code, PlatformErrorCode::Missing);
+        assert_eq!(first.os_code, Some(2));
+        assert_eq!(second.os_code, first.os_code);
+    }
+    #[test]
+    fn captured_relative_cwd_never_becomes_ambient_path_authority() {
+        let inputs = ExplicitInputs::captured(Ok(PathBuf::from("relative")), Cursor::new([]));
+        assert_eq!(
+            inputs.path(Path::new("input.json")).unwrap_err().code,
+            PlatformErrorCode::InvalidPath
+        );
+    }
     #[test]
     fn failed_stdin_read_is_still_consumed_and_bound_to_one_invocation() {
         let inputs =

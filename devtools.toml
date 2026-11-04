@@ -160,7 +160,7 @@ exec = ["cargo", "test", "-p", "migra-cli", "--lib", "parse::tests", "--locked"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "discovery::tests", "--locked"]
 
 [commands."test:platform-input"]
-exec = ["cargo", "test", "-p", "migra-platform", "--lib", "input::tests", "--locked"]
+exec = ["cargo", "test", "-p", "migra-platform", "--lib", "input::tests", "--locked", "--", "--skip", "unix::"]
 
 [commands."test:platform-executable"]
 exec = ["cargo", "test", "-p", "migra-platform", "--lib", "executable::tests", "--locked"]

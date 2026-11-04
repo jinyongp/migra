@@ -9,6 +9,19 @@ use migra_platform::{NativeOperationId, PlatformContext, PlatformError};
 pub struct RandomIdentities<E> {
     pub diagnostics: E,
 }
+
+/// Bootstrap correlation before a CallContext exists. The native operation
+/// label identifies this actual host action; no migration request/operation is
+/// fabricated to seed allocation. Failure returns no substitute identity.
+pub fn allocate_invocation(
+    ctx: &PlatformContext,
+) -> Result<migra_core::InvocationId, PlatformError> {
+    let mut entropy = [0; 32];
+    migra_platform::unix::random_bytes(&mut entropy, ctx)?;
+    Ok(StandardScalars
+        .identity(encode("inv", &entropy))
+        .expect("opaque encoded invocation identity"))
+}
 fn prefix(purpose: &P) -> &'static str {
     match purpose {
         P::Project => "prj",
@@ -148,6 +161,36 @@ impl<E: Fn(PlatformError, &CallContext) -> PortError + Send + Sync> IdentitySour
 mod tests {
     use super::*;
     use migra_core::{Budget, ErrorCode, Phase, Retry};
+    #[test]
+    fn invocation_bootstrap_has_no_fallback_when_entropy_is_not_admitted() {
+        let ctx = PlatformContext {
+            operation_id: NativeOperationId(b"initialize-invocation".to_vec()),
+            deadline_monotonic_ns: None,
+            max_read_bytes: 0,
+            max_write_bytes: 0,
+            max_entries: 0,
+            max_processes: 0,
+        };
+        let failure = allocate_invocation(&ctx).unwrap_err();
+        assert_eq!(
+            failure.code,
+            migra_platform::PlatformErrorCode::BudgetExceeded
+        );
+        assert_eq!(failure.operation_id.0, b"initialize-invocation");
+        assert!(!failure.may_have_mutated);
+    }
+    #[test]
+    fn invocation_encoding_preserves_all_entropy_without_request_namespace_aliasing() {
+        let mut entropy = [0; 32];
+        entropy[0] = 1;
+        entropy[31] = 255;
+        let encoded = encode("inv", &entropy);
+        assert_eq!(encoded.len(), 68);
+        assert!(encoded.starts_with("inv_01"));
+        assert!(encoded.ends_with("ff"));
+        let actual: migra_core::InvocationId = StandardScalars.identity(encoded).unwrap();
+        assert_ne!(actual.as_str(), encode("req", &entropy));
+    }
     #[test]
     fn missing_entropy_budget_rejects_before_os_read_and_never_falls_back_to_an_id() {
         let provider = RandomIdentities {
