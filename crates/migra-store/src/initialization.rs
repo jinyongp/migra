@@ -27,6 +27,7 @@ pub mod reservation;
 #[cfg(target_os = "linux")]
 pub mod result;
 pub mod sources;
+pub mod supersession;
 
 pub enum InitializationReservationObservation {
     NotRecorded,
@@ -215,7 +216,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             call,
         )
     }
-    pub fn observe(
+    fn observe_first(
         &self,
         call: &CallContext,
     ) -> Result<InitializationReservationObservation, PortError> {

@@ -115,6 +115,103 @@ fn files() -> Vec<InitialSourceFile> {
         })
         .collect()
 }
+
+#[test]
+fn replacement_before_binding_preserves_history_and_fences_stale_source_writer() {
+    let fixture = Fixture::new();
+    let (provider, mapping, digest, context, authorization, original) = setup(&fixture, usize::MAX);
+    let journal = InitializationJournal::new(
+        Arc::new(StoreCoordinator::new(
+            fixture.session.clone(),
+            Arc::new(Diagnostics),
+            mapping.host_authority.clone(),
+        )),
+        original.source_root.clone(),
+    )
+    .unwrap();
+    let mut replacement = original.clone();
+    replacement.request_id = wire::OpaqueId("replacement-request".into());
+    replacement.operation_id = wire::OpaqueId("replacement-operation".into());
+    replacement.project_id = wire::OpaqueId("replacement-project".into());
+    replacement.intent_digest = wire::initialization_journal::intent(
+        fixture.session.scope(),
+        &replacement.source_root,
+        &replacement.request_id,
+        replacement.requested_project_id.as_ref(),
+        replacement.name.as_deref(),
+        &replacement.template_profile,
+    )
+    .unwrap()
+    .digest;
+    let outcome = journal
+        .supersede(
+            original.clone(),
+            mapping.revision.clone(),
+            replacement.clone(),
+            &call(),
+        )
+        .unwrap();
+    let InitializationReservationOutcome::Submitted(MutationOutcome::Committed { value, revision }) =
+        outcome
+    else {
+        panic!("confirmed original supersession")
+    };
+    assert_eq!(value, replacement);
+    assert!(matches!(journal.observe(&call()).unwrap(),
+        migra_store::initialization::InitializationReservationObservation::Reserved {original,revision:head}
+            if original==replacement && head==revision));
+    let rejected = ready(provider.publish(&context, &authorization, &mapping, &digest, files()));
+    assert!(rejected.is_err());
+    for file in files() {
+        assert!(!fixture.path.join(file.path.segments.join("/")).exists());
+    }
+    // The original immutable first slot remains available, including the old IDs.
+    let root = journal.slot().clone();
+    let observed = fixture
+        .session
+        .lookup(root, catalog_context("observe-original-init"))
+        .unwrap();
+    let CatalogOperationObservation::Committed { commit, .. } = observed else {
+        panic!("original journal")
+    };
+    let Some(StoreOperationResult::RequestReserved { request }) = commit.store_result else {
+        panic!("original request")
+    };
+    assert!(
+        matches!(*request,StorageRequestDocument::ProjectInitialization {reservation} if reservation==original)
+    );
+    let mapping =
+        migra_store::initialization::reservation::restore_mapping(&replacement, &revision).unwrap();
+    let digest = meaning(&replacement, &mapping, &files());
+    let completed = ready(provider.publish(&context, &authorization, &mapping, &digest, files()))
+        .unwrap_or_else(|_| panic!("replacement sources"));
+    assert!(completed.stop.is_none());
+    let mut forbidden = replacement.clone();
+    forbidden.request_id = wire::OpaqueId("after-source-request".into());
+    forbidden.operation_id = wire::OpaqueId("after-source-operation".into());
+    forbidden.project_id = wire::OpaqueId("after-source-project".into());
+    forbidden.intent_digest = wire::initialization_journal::intent(
+        fixture.session.scope(),
+        &forbidden.source_root,
+        &forbidden.request_id,
+        forbidden.requested_project_id.as_ref(),
+        forbidden.name.as_deref(),
+        &forbidden.template_profile,
+    )
+    .unwrap()
+    .digest;
+    let refused = journal
+        .supersede(replacement.clone(), revision, forbidden, &call())
+        .unwrap();
+    assert!(!matches!(
+        refused,
+        InitializationReservationOutcome::Submitted(
+            MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. }
+        )
+    ));
+    assert!(matches!(journal.observe(&call()).unwrap(),
+        migra_store::initialization::InitializationReservationObservation::Reserved {original,..} if original==replacement));
+}
 fn setup(
     fixture: &Fixture,
     allow: usize,
@@ -549,6 +646,17 @@ fn reservation_authorizes_and_reuses_the_native_mapping_before_allocating_more_i
             ready(denied_service.reserve(request("request-original"))),
             Err(InitializationReservationFailure::AuthorizationDenied { .. })
         ));
+        assert!(matches!(
+            ready(denied_service.replace(
+                request("request-replacement"),
+                migra_store::initialization::reservation::InitializationReplacement {
+                    request_id: id("request-original"),
+                    revision: revision.clone(),
+                }
+            )),
+            Err(InitializationReservationFailure::AuthorizationDenied { .. })
+        ));
+        assert_eq!(identities.0.load(Ordering::Relaxed), allocated);
         assert_eq!(identities.0.load(Ordering::Relaxed), allocated);
     }
 }

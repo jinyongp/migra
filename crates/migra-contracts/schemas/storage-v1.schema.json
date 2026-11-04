@@ -4378,6 +4378,26 @@
       ],
       "type": "object"
     },
+    "ProjectInitializationSupersession": {
+      "additionalProperties": false,
+      "properties": {
+        "previous": {
+          "$ref": "#/$defs/ProjectInitializationReservation"
+        },
+        "previous_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "replacement": {
+          "$ref": "#/$defs/ProjectInitializationReservation"
+        }
+      },
+      "required": [
+        "previous",
+        "previous_revision",
+        "replacement"
+      ],
+      "type": "object"
+    },
     "ProjectNameLookup": {
       "oneOf": [
         {
@@ -6390,6 +6410,23 @@
           "required": [
             "kind",
             "reservation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project_initialization_superseded",
+              "type": "string"
+            },
+            "supersession": {
+              "$ref": "#/$defs/ProjectInitializationSupersession"
+            }
+          },
+          "required": [
+            "kind",
+            "supersession"
           ],
           "type": "object"
         },

@@ -16,6 +16,9 @@ pub enum InitializationReservationFailure {
     Port(PortError),
     InvalidInput,
     Deadline,
+    ReplacementNotAvailable {
+        original: Box<InitializationFileRecipeObservation>,
+    },
     InvalidIdentity {
         purpose: IdentityPurpose,
         original: AllocatedIdentity,
@@ -28,6 +31,10 @@ pub enum InitializationReservationFailure {
         snapshot: Box<AuthorizationSnapshot>,
         verdict: Box<PermitVerdict>,
     },
+}
+pub struct InitializationReplacement {
+    pub request_id: c::RequestId,
+    pub revision: c::Revision,
 }
 pub struct InitializationReservationService<'a, V, E> {
     pub journal: &'a InitializationJournal<V, E>,
@@ -107,6 +114,20 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationReservationServic
         &self,
         request: ProjectInitReservation,
     ) -> Result<InitializationReservationOutcome, InitializationReservationFailure> {
+        self.select(request, None).await
+    }
+    pub async fn replace(
+        &self,
+        request: ProjectInitReservation,
+        expected: InitializationReplacement,
+    ) -> Result<InitializationReservationOutcome, InitializationReservationFailure> {
+        self.select(request, Some(expected)).await
+    }
+    async fn select(
+        &self,
+        request: ProjectInitReservation,
+        expected: Option<InitializationReplacement>,
+    ) -> Result<InitializationReservationOutcome, InitializationReservationFailure> {
         use InitializationReservationFailure as F;
         live(&request.call)?;
         let template = reference(self.template)?;
@@ -137,21 +158,48 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationReservationServic
         self.authorize(&request).await?;
         let observed = self.journal.observe(&request.call).map_err(F::Port)?;
         live(&request.call)?;
+        let mut replacement_of = None;
         match observed {
             InitializationReservationObservation::Reserved { original, revision } => {
-                let mut expected = original.clone();
-                expected.request_id = w::OpaqueId(request.request_id.as_str().into());
-                expected.intent_digest = intent.digest;
-                expected.source_root = self.journal.source_root.clone();
-                expected.template_profile = template;
-                expected.requested_project_id = requested;
-                expected.name = name.map(str::to_owned);
-                return Ok(self.journal.original(
-                    InitializationReservationObservation::Reserved { original, revision },
-                    &expected,
-                ));
+                let mut desired = original.clone();
+                desired.request_id = w::OpaqueId(request.request_id.as_str().into());
+                desired.intent_digest = intent.digest.clone();
+                desired.source_root = self.journal.source_root.clone();
+                desired.template_profile = template.clone();
+                desired.requested_project_id = requested.clone();
+                desired.name = name.map(str::to_owned);
+                if let Some(expected) = &expected {
+                    if request.request_id == expected.request_id {
+                        return Err(F::InvalidInput);
+                    }
+                    if original.request_id.0 == expected.request_id.as_str()
+                        && revision == expected.revision
+                    {
+                        let files = self.journal.observe_files(&request.call).map_err(F::Port)?;
+                        if !matches!(
+                            files,
+                            InitializationFileRecipeObservation::NotRecorded { .. }
+                        ) {
+                            return Err(F::ReplacementNotAvailable {
+                                original: Box::new(files),
+                            });
+                        }
+                        replacement_of = Some((original, revision));
+                    } else {
+                        return Ok(self.journal.original(
+                            InitializationReservationObservation::Reserved { original, revision },
+                            &desired,
+                        ));
+                    }
+                } else {
+                    return Ok(self.journal.original(
+                        InitializationReservationObservation::Reserved { original, revision },
+                        &desired,
+                    ));
+                }
             }
-            InitializationReservationObservation::NotRecorded => {}
+            InitializationReservationObservation::NotRecorded if expected.is_none() => {}
+            InitializationReservationObservation::NotRecorded => return Err(F::InvalidInput),
             original => return Ok(InitializationReservationOutcome::Original(original)),
         }
         let project_id = if let Some(id) = &request.requested_project_id {
@@ -183,22 +231,26 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationReservationServic
         // A fresh proposal is not authority. A concurrent native selection wins
         // and is returned unchanged by the journal; do not allocate again.
         self.authorize(&request).await?;
-        self.journal
-            .reserve(
-                ProjectInitializationReservation {
-                    request_id: w::OpaqueId(request.request_id.as_str().into()),
-                    intent_digest: intent.digest,
-                    operation_id: w::OpaqueId(operation_id.as_str().into()),
-                    project_id: w::OpaqueId(project_id.as_str().into()),
-                    source_root: self.journal.source_root.clone(),
-                    host_authority,
-                    template_profile: template,
-                    requested_project_id: requested,
-                    name: name.map(str::to_owned),
-                },
-                &request.call,
-            )
-            .map_err(F::Port)
+        let proposed = ProjectInitializationReservation {
+            request_id: w::OpaqueId(request.request_id.as_str().into()),
+            intent_digest: intent.digest,
+            operation_id: w::OpaqueId(operation_id.as_str().into()),
+            project_id: w::OpaqueId(project_id.as_str().into()),
+            source_root: self.journal.source_root.clone(),
+            host_authority,
+            template_profile: template,
+            requested_project_id: requested,
+            name: name.map(str::to_owned),
+        };
+        if let Some((previous, revision)) = replacement_of {
+            self.journal
+                .supersede(previous, revision, proposed, &request.call)
+                .map_err(F::Port)
+        } else {
+            self.journal
+                .reserve(proposed, &request.call)
+                .map_err(F::Port)
+        }
     }
 }
 

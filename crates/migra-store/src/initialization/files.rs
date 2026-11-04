@@ -280,6 +280,18 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
             bound_operation_id.clone(),
             CatalogChanges {
                 request_digest: Some(meaning.digest),
+                // Supersession and source binding fence each other under the
+                // same runtime writer. A stale owner cannot publish sources.
+                checks: vec![CatalogReadCondition {
+                    key: CatalogKey::Operation {
+                        id: w::OpaqueId(
+                            bridge::child(&mapping.operation_id, "initialization-superseded")
+                                .as_str()
+                                .into(),
+                        ),
+                    },
+                    expected: ExpectedRevision::Absent {},
+                }],
                 store_result: Some(CatalogResultTemplate::Fixed {
                     result: Box::new(result.clone()),
                 }),

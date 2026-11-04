@@ -352,6 +352,7 @@ union!(StoreOperationResult {
 
 union!(StorageRequestDocument {
     ProjectInitialization { reservation: ProjectInitializationReservation },
+    ProjectInitializationSuperseded { supersession: ProjectInitializationSupersession },
     ProjectInitializationFiles { recipe: ProjectInitializationFileRecipe },
     ProjectInitializationResult { receipt: ProjectCreationReceipt },
     ProjectInitializationAdoption { adoption: ProjectInitializationAdoption },
@@ -387,6 +388,11 @@ record!(ProjectInitializationFileRecipe {
     reservation_revision: Revision,
     bound_meaning_digest: Digest,
     files: Vec<SourceFileWrite>
+});
+record!(ProjectInitializationSupersession {
+    previous: ProjectInitializationReservation,
+    previous_revision: Revision,
+    replacement: ProjectInitializationReservation
 });
 record!(ProjectInitializationAdoption {
     receipt: ArtifactRef,
