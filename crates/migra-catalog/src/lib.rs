@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod profile;
 pub mod results;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;

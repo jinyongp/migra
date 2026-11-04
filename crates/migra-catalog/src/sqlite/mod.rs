@@ -17,21 +17,13 @@ use std::cell::Cell;
 
 pub use transaction::SqliteTransaction;
 
-pub const ENGINE_VERSION: &str = "3.54.1";
-pub const ENGINE_SOURCE_ID: &str =
-    "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76";
+pub use crate::profile::{ENGINE_SOURCE_ID, ENGINE_VERSION};
 const APPLICATION_ID: i64 = 0x4d475241;
 const FORMAT: i64 = 1;
 const MAX_DOCUMENT: usize = 16 * 1024 * 1024;
 const MAX_KEY: usize = 64 * 1024;
 
-const DDL: &str = "
-CREATE TABLE catalog_meta (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT, WITHOUT ROWID;
-CREATE TABLE catalog_rows (key BLOB PRIMARY KEY, namespace TEXT NOT NULL, record BLOB NOT NULL) STRICT, WITHOUT ROWID;
-CREATE INDEX catalog_namespace ON catalog_rows(namespace,key);
-CREATE TABLE catalog_edges (owner BLOB NOT NULL, subject BLOB NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(owner,subject,kind)) STRICT, WITHOUT ROWID;
-CREATE INDEX catalog_subject ON catalog_edges(kind,subject,owner);
-";
+const DDL: &str = crate::profile::DDL;
 
 pub struct SqliteView {
     connection: Connection,

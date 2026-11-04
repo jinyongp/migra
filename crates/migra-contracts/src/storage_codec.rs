@@ -4,6 +4,23 @@ use std::sync::OnceLock;
 
 pub const STORED_CLOSURE_DOMAIN: &str = "migra/stored-closure/1/jcs-rfc8785-v1";
 
+/// The exact closed schema used by native catalog record admission. Exporting
+/// its bytes does not attest to a database, filesystem or a running build.
+pub fn catalog_record_schema() -> Result<crate::commands::CanonicalDocument, JsonBoundaryError> {
+    let source =
+        serde_json::from_str(include_str!("../schemas/storage-v1.schema.json")).map_err(|_| {
+            JsonBoundaryError {
+                code: crate::commands::CodecErrorCode::UnresolvedSchema,
+                line: 0,
+                column: 0,
+            }
+        })?;
+    codec::canonical_json(
+        "migra/schema/1/jcs-rfc8785-v1",
+        &codec::schema_slice(&source, "CatalogRecord")?,
+    )
+}
+
 /// Canonical portable closure identity only. The caller bounds/adopts the
 /// input; providers independently verify completeness, bytes and live pins.
 /// This owns no filesystem/catalog state and grants no availability proof.

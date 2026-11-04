@@ -8,7 +8,7 @@ description = "Owned catalog backend interfaces and transaction conformance cont
 
 [features]
 default = []
-sqlite = ["dep:rusqlite", "dep:serde", "dep:serde_json"]
+sqlite = ["dep:rusqlite", "dep:serde"]
 sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 
 [dependencies]
@@ -17,7 +17,7 @@ migra-contracts = { path = "../migra-contracts" }
 migra-platform = { path = "../migra-platform" }
 rusqlite = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

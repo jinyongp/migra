@@ -52,6 +52,9 @@ exec = ["cargo", "check", "-p", "migra-platform", "--test", "native_io", "--no-d
 [commands."test:catalog-policy"]
 exec = ["cargo", "test", "-p", "migra-catalog", "--lib", "--no-default-features", "--locked"]
 
+[commands."test:catalog-profile"]
+exec = ["cargo", "test", "-p", "migra-catalog", "--lib", "--no-default-features", "profile::tests", "--locked"]
+
 # Type-check the Rust binding without building/linking bundled SQLite C.
 [commands."check:catalog-sqlite"]
 exec = ["cargo", "check", "-p", "migra-catalog", "--lib", "--no-default-features", "--features", "sqlite", "--locked"]

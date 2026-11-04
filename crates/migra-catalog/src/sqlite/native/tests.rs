@@ -1,7 +1,6 @@
 //! Real native/SQLite/process integration; compiled now, executed only in the
 //! final group. The child test is invoked explicitly by the parent fixture.
 use super::*;
-use migra_contracts::{SchemaRef, UInt64Decimal};
 use migra_core::{ScalarSemantics, StandardScalars};
 use migra_platform::{NativePath, RootMode, RootOpen, unix::Directory};
 use std::{
@@ -40,26 +39,10 @@ impl Fixture {
         let root = CatalogDirectory::admit(directory, &ctx).unwrap_or_else(|_| {
             panic!("the final native runner requires a supported private local filesystem")
         });
-        let schema = SchemaRef {
-            id: "fixture.catalog".into(),
-            revision: 1,
-            digest: codec::sha256(b"schema"),
-        };
-        let profile = CatalogProfile {
-            id: OpaqueId("fixture.native.sqlite".into()),
-            format_revision: 1,
-            reader_schema: schema.clone(),
-            writer_schema: Some(schema),
-            engine_version: ENGINE_VERSION.into(),
-            engine_source_id: ENGINE_SOURCE_ID.into(),
-            build_provenance: ArtifactRef {
-                kind: "fixture.build".into(),
-                format_revision: 1,
-                digest: codec::sha256(b"build"),
-                byte_length: UInt64Decimal("5".into()),
-            },
-            fs_profile: OpaqueId(root.profile_id().into()),
-        };
+        let profile = crate::profile::BuiltinCatalogProfile::new(root.profile_id())
+            .unwrap()
+            .profile()
+            .clone();
         let catalog = SqliteCatalog::new([(OpaqueId("fixture-root".into()), root)]).unwrap();
         Self {
             path,
