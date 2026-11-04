@@ -18,6 +18,7 @@ use migra_platform::unix::source::SourceDirectory;
 
 pub enum InitialFilesAdmissionFailure {
     Port(PortError),
+    Protocol(w::codec::CodecFailure),
     InvalidInput,
     BudgetExceeded,
     Deadline,
@@ -103,7 +104,7 @@ fn confirmed(value: &BlobPublish, expected: &w::BlobRef) -> bool {
     value.blob == *expected
         && matches!(&value.durability,DurableCommitEvidence::Confirmed{evidence_refs,..} if !evidence_refs.is_empty())
 }
-async fn authorize(
+pub(crate) async fn authorize(
     context: &UseCaseContext,
     authorization: &dyn AuthorizationPort,
     scope: &AuthorizationScope,

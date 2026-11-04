@@ -536,3 +536,125 @@ fn reservation_authorizes_and_reuses_the_native_mapping_before_allocating_more_i
         assert_eq!(identities.0.load(Ordering::Relaxed), allocated);
     }
 }
+
+#[test]
+fn project_catalog_creation_uses_original_mapping_and_replays_only_its_own_native_creation() {
+    use migra_store::initialization::project_catalog::{
+        InitialCatalog, InitialCatalogRegistration,
+    };
+    let fixture = Fixture::new();
+    let (_files, mapping, _bound, context, authorization, _) = setup(&fixture, usize::MAX);
+    let root = directory(&fixture.path.join("initial-project-catalog"));
+    let fs_profile = root.profile_id().to_owned();
+    let factory =
+        SqliteCatalog::new([(wire::OpaqueId("initial-project-root".into()), root)]).unwrap();
+    let schema = wire::SchemaRef {
+        id: "fixture.catalog".into(),
+        revision: 1,
+        digest: codec::sha256(b"schema"),
+    };
+    let registration = InitialCatalogRegistration {
+        project_id: mapping.project_id.clone(),
+        location: CatalogLocation {
+            root_locator: wire::OpaqueId("initial-project-root".into()),
+            relative_name: "state.sqlite".into(),
+        },
+        profile: CatalogProfile {
+            id: wire::OpaqueId("fixture.sqlite".into()),
+            format_revision: 1,
+            reader_schema: schema.clone(),
+            writer_schema: Some(schema),
+            engine_version: ENGINE_VERSION.into(),
+            engine_source_id: ENGINE_SOURCE_ID.into(),
+            build_provenance: wire::ArtifactRef {
+                kind: "fixture.build".into(),
+                format_revision: 1,
+                digest: codec::sha256(b"build"),
+                byte_length: wire::UInt64Decimal("5".into()),
+            },
+            fs_profile: wire::OpaqueId(fs_profile),
+        },
+    };
+    let journal = InitializationJournal::new(
+        Arc::new(StoreCoordinator::new(
+            fixture.session.clone(),
+            Arc::new(Diagnostics),
+            mapping.host_authority.clone(),
+        )),
+        wire::OpaqueId(mapping.source_root.as_str().into()),
+    )
+    .unwrap();
+    let creator = InitialCatalog {
+        journal: &journal,
+        catalog: &factory,
+        authorization: &authorization,
+        registration: &registration,
+    };
+    let first = ready(creator.create(&context, &mapping))
+        .unwrap_or_else(|_| panic!("create local project metadata"));
+    let original_operation = first.operation_id;
+    let revision = match first.original {
+        CatalogCommitOutcome::Committed { value, revision } => {
+            let snapshot = value
+                .read(CatalogReadRequest {
+                    keys: vec![],
+                    at_generation: None,
+                    ctx: catalog_context("read-initial-project"),
+                })
+                .unwrap();
+            assert!(snapshot.records.is_empty());
+            // Close before opening the same SQLite file again in this process.
+            value.close().unwrap();
+            revision
+        }
+        _ => panic!("committed native creation"),
+    };
+    let replay = ready(creator.create(&context, &mapping))
+        .unwrap_or_else(|_| panic!("original catalog replay"));
+    assert_eq!(replay.operation_id, original_operation);
+    match replay.original {
+        CatalogCommitOutcome::Unchanged {
+            value,
+            revision: actual,
+        } => {
+            assert_eq!(actual, revision);
+            value.close().unwrap();
+        }
+        _ => panic!("original native catalog expected"),
+    };
+    let mut stale = restore_initial_mapping_for_fixture(&mapping);
+    stale.revision = StandardScalars.revision("foreign-revision".into()).unwrap();
+    assert!(matches!(
+        ready(creator.create(&context, &stale)),
+        Err(InitialFilesAdmissionFailure::MappingChanged(_))
+    ));
+    let denied = Authorization {
+        actor: context.actor.clone(),
+        allow: 0,
+        calls: AtomicUsize::new(0),
+    };
+    let denied_creator = InitialCatalog {
+        journal: &journal,
+        catalog: &factory,
+        authorization: &denied,
+        registration: &registration,
+    };
+    assert!(matches!(
+        ready(denied_creator.create(&context, &mapping)),
+        Err(InitialFilesAdmissionFailure::AuthorizationDenied { .. })
+    ));
+    assert!(!fixture.path.join("first.toml").exists());
+}
+
+fn restore_initial_mapping_for_fixture(mapping: &InitMapping) -> InitMapping {
+    InitMapping {
+        request_id: mapping.request_id.clone(),
+        intent_digest: mapping.intent_digest.clone(),
+        operation_id: mapping.operation_id.clone(),
+        project_id: mapping.project_id.clone(),
+        source_root: mapping.source_root.clone(),
+        host_authority: mapping.host_authority.clone(),
+        template_profile: mapping.template_profile.clone(),
+        revision: mapping.revision.clone(),
+    }
+}
