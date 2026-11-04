@@ -324,6 +324,7 @@ pub struct PgSession {
     trust: TlsTrust,
     limits: DriverLimits,
     facts: ServerSessionFacts,
+    guard_eligible: bool,
 }
 impl Drop for PgSession {
     fn drop(&mut self) {
@@ -392,6 +393,7 @@ impl PgSession {
                 backend_pid: 0,
                 max_identifier_bytes: 0,
             },
+            guard_eligible: true,
         };
         let fence = session.fence(deadline)?;
         let row = timeout_at(deadline.into(), session.client.query_one(
@@ -425,6 +427,15 @@ impl PgSession {
     pub fn facts(&self) -> ServerSessionFacts {
         self.facts
     }
+    pub(crate) fn admit_fresh_guard(&mut self) -> Result<(), DriverFailure> {
+        if !std::mem::replace(&mut self.guard_eligible, false) {
+            return Err(fail(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        Ok(())
+    }
     fn fence(&self, deadline: Instant) -> Result<AttemptFence, DriverFailure> {
         tokio::runtime::Handle::try_current()
             .map_err(|_| fail(DriverFailureCode::NoRuntime, DriverStage::BeforeRequest))?;
@@ -455,6 +466,7 @@ impl PgSession {
         types: &[Type],
         deadline: Instant,
     ) -> Result<PreparedStatement, DriverFailure> {
+        self.guard_eligible = false;
         if sql.len() > self.limits.statement_bytes || types.len() > self.limits.parameters {
             return Err(fail(
                 DriverFailureCode::BudgetExceeded,
@@ -536,6 +548,7 @@ impl PgSession {
         sql: &str,
         deadline: Instant,
     ) -> Result<OpaqueScriptReply, DriverFailure> {
+        self.guard_eligible = false;
         if sql.len() > self.limits.statement_bytes {
             return Err(fail(
                 DriverFailureCode::BudgetExceeded,

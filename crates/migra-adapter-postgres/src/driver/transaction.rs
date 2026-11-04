@@ -75,6 +75,7 @@ impl PgSession {
         mode: TransactionMode,
         deadline: Instant,
     ) -> Result<PgTransaction<'_>, DriverFailure> {
+        self.guard_eligible = false;
         mode.validate()?;
         let lifetime = self.fence(deadline)?;
         let isolation = match mode.isolation {
@@ -103,6 +104,11 @@ impl PgSession {
     }
 }
 impl PgTransaction<'_> {
+    pub(crate) fn invalidate(&self) {
+        if let Some(original) = &self.lifetime {
+            poison(&original.state, &original.abort);
+        }
+    }
     pub fn first_failure(&self) -> Option<&DriverFailure> {
         self.first_failure.as_ref()
     }
