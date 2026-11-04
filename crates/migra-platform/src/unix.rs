@@ -28,6 +28,8 @@ mod directory_stage;
 #[cfg(target_os = "linux")]
 pub mod executable;
 #[cfg(target_os = "linux")]
+pub mod flat_removal;
+#[cfg(target_os = "linux")]
 pub mod private_input;
 #[cfg(target_os = "linux")]
 pub mod process;

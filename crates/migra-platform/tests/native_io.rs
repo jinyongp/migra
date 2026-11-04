@@ -13,6 +13,336 @@ use std::{
 struct Fixture(PathBuf);
 
 #[cfg(target_os = "linux")]
+fn removal_root(fixture: &Fixture) -> migra_platform::unix::catalog::ManagedDirectory {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
+    migra_platform::unix::catalog::ManagedDirectory::admit(fixture.root(), &context(65536))
+        .unwrap_or_else(|_| panic!("managed removal root"))
+}
+#[cfg(target_os = "linux")]
+fn removal_tree(fixture: &Fixture, name: &str, payload: Option<&[u8]>) {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let path = fixture.0.join(name);
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(&path).unwrap();
+    if let Some(bytes) = payload {
+        fs::write(path.join("payload"), bytes).unwrap();
+        fs::set_permissions(path.join("payload"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::write(path.join("marker"), b"original-generation").unwrap();
+    fs::set_permissions(path.join("marker"), fs::Permissions::from_mode(0o600)).unwrap();
+}
+#[cfg(target_os = "linux")]
+fn removal_entries() -> Vec<migra_platform::unix::flat_removal::RemovalEntry> {
+    use migra_platform::unix::flat_removal::RemovalEntry;
+    vec![
+        RemovalEntry {
+            name: NativePath::Unix {
+                bytes: b"payload".to_vec(),
+            },
+            max_bytes: u64::MAX,
+        },
+        RemovalEntry {
+            name: NativePath::Unix {
+                bytes: b"marker".to_vec(),
+            },
+            max_bytes: 65536,
+        },
+    ]
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn flat_removal_keeps_the_original_guard_through_durable_completion_and_missing_reconciliation() {
+    use migra_platform::unix::flat_removal::RemovalAdmission;
+    let fixture = Fixture::new();
+    let root = removal_root(&fixture);
+    removal_tree(&fixture, "object", Some(&vec![7; 2 * 1024 * 1024]));
+    let key = "0".repeat(64);
+    let guard = root
+        .acquire_resource_writer(&key, &context(65536))
+        .unwrap_or_else(|_| panic!("guard"));
+    let plan = match root
+        .prepare_flat_removal(
+            relative(b"object"),
+            removal_entries(),
+            guard,
+            &key,
+            context(65536),
+        )
+        .unwrap_or_else(|_| panic!("admit"))
+    {
+        RemovalAdmission::Present(plan) => plan,
+        _ => panic!("present tree"),
+    };
+    // Large payload admission observes metadata; it does not consume a full
+    // payload hash/read budget merely to prepare garbage-byte deletion.
+    assert_eq!(
+        plan.file(b"payload")
+            .unwrap()
+            .observe()
+            .unwrap_or_else(|_| panic!("metadata"))
+            .byte_length,
+        2 * 1024 * 1024
+    );
+    assert_eq!(
+        plan.file(b"marker")
+            .unwrap()
+            .read_chunk(NativeReadRange {
+                offset: 0,
+                max_bytes: 64
+            })
+            .unwrap_or_else(|_| panic!("marker"))
+            .bytes,
+        b"original-generation"
+    );
+    assert!(root.acquire_resource_writer(&key, &context(65536)).is_err());
+    let completion = plan.remove();
+    assert!(matches!(
+        completion.outcome(),
+        FsMutation::Applied {
+            durability: NativeDurability::Confirmed { .. },
+            ..
+        }
+    ));
+    assert!(!fixture.0.join("object").exists());
+    assert!(root.acquire_resource_writer(&key, &context(65536)).is_err());
+    drop(completion);
+    let guard = root
+        .acquire_resource_writer(&key, &context(65536))
+        .unwrap_or_else(|_| panic!("released"));
+    let missing = match root
+        .prepare_flat_removal(
+            relative(b"object"),
+            removal_entries(),
+            guard,
+            &key,
+            context(65536),
+        )
+        .unwrap_or_else(|_| panic!("missing admission"))
+    {
+        RemovalAdmission::Missing(missing) => missing,
+        _ => panic!("confirmed missing name"),
+    };
+    assert!(matches!(
+        missing.durability(),
+        NativeDurability::Confirmed { .. }
+    ));
+    assert!(root.acquire_resource_writer(&key, &context(65536)).is_err());
+    drop(missing);
+    assert!(root.acquire_resource_writer(&key, &context(65536)).is_ok());
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn flat_removal_rejects_unregistered_files_links_and_foreign_guards_without_deleting_anything() {
+    use std::os::unix::fs::PermissionsExt;
+    let key = "0".repeat(64);
+    for case in 0..5 {
+        let fixture = Fixture::new();
+        let root = removal_root(&fixture);
+        removal_tree(&fixture, "object", Some(b"original"));
+        match case {
+            0 => {
+                fs::write(fixture.0.join("object/unregistered"), b"preserve").unwrap();
+            }
+            1 => {
+                fs::hard_link(
+                    fixture.0.join("object/payload"),
+                    fixture.0.join("other-link"),
+                )
+                .unwrap();
+            }
+            2 => {
+                fs::remove_file(fixture.0.join("object/payload")).unwrap();
+                fs::write(fixture.0.join("outside"), b"preserve").unwrap();
+                std::os::unix::fs::symlink(
+                    fixture.0.join("outside"),
+                    fixture.0.join("object/payload"),
+                )
+                .unwrap();
+            }
+            3 => {
+                fs::set_permissions(
+                    fixture.0.join("object/payload"),
+                    fs::Permissions::from_mode(0o644),
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+        let guard = root
+            .acquire_resource_writer(&key, &context(65536))
+            .unwrap_or_else(|_| panic!("guard"));
+        let expected_key = if case == 4 {
+            "1".repeat(64)
+        } else {
+            key.clone()
+        };
+        assert!(
+            root.prepare_flat_removal(
+                relative(b"object"),
+                removal_entries(),
+                guard,
+                &expected_key,
+                context(65536)
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(fixture.0.join("object/marker")).unwrap(),
+            b"original-generation"
+        );
+        assert!(fixture.0.join("object/payload").exists());
+    }
+    let first = Fixture::new();
+    let first_root = removal_root(&first);
+    removal_tree(&first, "object", Some(b"original"));
+    let other = Fixture::new();
+    let other_root = removal_root(&other);
+    let foreign = other_root
+        .acquire_resource_writer(&key, &context(65536))
+        .unwrap_or_else(|_| panic!("foreign guard"));
+    assert!(
+        first_root
+            .prepare_flat_removal(
+                relative(b"object"),
+                removal_entries(),
+                foreign,
+                &key,
+                context(65536)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(first.0.join("object/payload")).unwrap(),
+        b"original"
+    );
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn flat_removal_rechecks_replaced_files_or_directory_and_never_deletes_the_replacement() {
+    use migra_platform::unix::flat_removal::RemovalAdmission;
+    use std::os::unix::fs::PermissionsExt;
+    let key = "0".repeat(64);
+    for directory in [false, true] {
+        let fixture = Fixture::new();
+        let root = removal_root(&fixture);
+        removal_tree(&fixture, "object", Some(b"original"));
+        let guard = root
+            .acquire_resource_writer(&key, &context(65536))
+            .unwrap_or_else(|_| panic!("guard"));
+        let plan = match root
+            .prepare_flat_removal(
+                relative(b"object"),
+                removal_entries(),
+                guard,
+                &key,
+                context(65536),
+            )
+            .unwrap_or_else(|_| panic!("admit"))
+        {
+            RemovalAdmission::Present(plan) => plan,
+            _ => panic!("present"),
+        };
+        if directory {
+            fs::rename(fixture.0.join("object"), fixture.0.join("saved-object")).unwrap();
+            removal_tree(&fixture, "object", Some(b"replacement"));
+        } else {
+            fs::rename(
+                fixture.0.join("object/payload"),
+                fixture.0.join("saved-payload"),
+            )
+            .unwrap();
+            fs::write(fixture.0.join("object/payload"), b"replacement").unwrap();
+            fs::set_permissions(
+                fixture.0.join("object/payload"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        let completion = plan.remove();
+        assert!(matches!(
+            completion.outcome(),
+            FsMutation::Rejected {
+                error: PlatformError {
+                    code: PlatformErrorCode::IdentityChanged,
+                    ..
+                }
+            }
+        ));
+        assert_eq!(
+            fs::read(fixture.0.join("object/payload")).unwrap(),
+            b"replacement"
+        );
+        assert_eq!(
+            fs::read(fixture.0.join(if directory {
+                "saved-object/payload"
+            } else {
+                "saved-payload"
+            }))
+            .unwrap(),
+            b"original"
+        );
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn flat_removal_supports_explicit_remaining_entries_and_rejects_an_expired_attempt_before_unlink() {
+    use migra_platform::unix::flat_removal::RemovalAdmission;
+    let key = "0".repeat(64);
+    for empty in [false, true] {
+        let fixture = Fixture::new();
+        let root = removal_root(&fixture);
+        removal_tree(&fixture, "object", None);
+        if empty {
+            fs::remove_file(fixture.0.join("object/marker")).unwrap();
+        }
+        let guard = root
+            .acquire_resource_writer(&key, &context(65536))
+            .unwrap_or_else(|_| panic!("guard"));
+        let plan = match root
+            .prepare_flat_removal(
+                relative(b"object"),
+                removal_entries(),
+                guard,
+                &key,
+                context(65536),
+            )
+            .unwrap_or_else(|_| panic!("admit partial"))
+        {
+            RemovalAdmission::Present(plan) => plan,
+            _ => panic!("present partial"),
+        };
+        assert!(plan.file(b"payload").is_none());
+        assert!(matches!(
+            plan.remove().outcome(),
+            FsMutation::Applied { .. }
+        ));
+        assert!(!fixture.0.join("object").exists());
+    }
+    let fixture = Fixture::new();
+    let root = removal_root(&fixture);
+    removal_tree(&fixture, "object", Some(b"original"));
+    let guard = root
+        .acquire_resource_writer(&key, &context(65536))
+        .unwrap_or_else(|_| panic!("guard"));
+    let mut expired = context(65536);
+    expired.deadline_monotonic_ns = Some(0);
+    assert!(matches!(
+        root.prepare_flat_removal(relative(b"object"), removal_entries(), guard, &key, expired),
+        Err(PlatformError {
+            code: PlatformErrorCode::Deadline,
+            ..
+        })
+    ));
+    assert_eq!(
+        fs::read(fixture.0.join("object/payload")).unwrap(),
+        b"original"
+    );
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn native_descriptor_child() {
     let Some(root) = std::env::var_os("MIGRA_DESCRIPTOR_TEST_ROOT") else {

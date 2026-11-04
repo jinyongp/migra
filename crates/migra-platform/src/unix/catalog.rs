@@ -19,6 +19,7 @@ pub type CatalogDirectory = ManagedDirectory;
 pub struct ResourceWriterGuard {
     _file: File,
     _root: Arc<Directory>,
+    key: String,
 }
 impl RootMutationGuard for ResourceWriterGuard {}
 pub struct ResourceReaderGuard {
@@ -293,6 +294,35 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    /// Caller must obtain its authoritative deletion tombstone before remove;
+    /// admission may precede that catalog transition. Only the
+    /// supplied flat file names are eligible; no recursive deletion is exposed.
+    /// The original resource writer guard survives admission and completion.
+    pub fn prepare_flat_removal(
+        &self,
+        relative: RelativePath,
+        files: Vec<super::flat_removal::RemovalEntry>,
+        guard: ResourceWriterGuard,
+        guard_key: &str,
+        ctx: PlatformContext,
+    ) -> Result<super::flat_removal::RemovalAdmission, PlatformError> {
+        if !Arc::ptr_eq(&guard._root, &self.root) || guard.key != guard_key {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        super::flat_removal::RemovalPlan::prepare(
+            Arc::clone(&self.root),
+            self.profile,
+            relative,
+            files,
+            guard,
+            ctx,
+        )
+    }
     pub fn sync_metadata(&self, ctx: &PlatformContext) -> Result<NativeDurability, PlatformError> {
         root_current(&self.root, ctx)?;
         self.root.sync_metadata(ctx)?;
@@ -309,6 +339,7 @@ impl ManagedDirectory {
         Ok(ResourceWriterGuard {
             _file: self.resource_lock(subject_digest, true, ctx)?,
             _root: Arc::clone(&self.root),
+            key: subject_digest.into(),
         })
     }
     pub fn acquire_resource_reader(
