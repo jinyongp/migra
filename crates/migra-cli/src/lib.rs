@@ -10,6 +10,7 @@ pub mod discovery;
 pub mod inputs;
 pub mod output;
 pub mod parse;
+pub mod pipeline;
 pub mod text;
 pub mod views;
 

@@ -967,6 +967,16 @@ macro_rules! define_commands {
         /// Internal typed request alternatives. No extra wire discriminator.
         #[derive(Clone, Debug, PartialEq)]
         pub enum CommandInput { $($name(Box<CliRequest<$input>>),)* }
+        impl CommandInput {
+            pub fn header(&self) -> RequestHeader<'_> {
+                match self { $(Self::$name(request) => RequestHeader {
+                    api_version: request.api_version, command: &request.command, request_id: request.request_id.as_ref(),
+                },)* }
+            }
+            pub fn declared_path(&self) -> &'static [&'static str] {
+                match self { $(Self::$name(_) => &[$($path),+],)* }
+            }
+        }
         /// Internal data alternatives. The selected command determines the wire schema.
         #[derive(Clone, Debug, PartialEq)]
         pub enum CommandData { $($name(Box<$data>),)* }
@@ -993,5 +1003,12 @@ macro_rules! define_commands {
         }
         pub const COMMAND_PATHS: &[(CommandId, &[&str])] = &[$((CommandId::$name, &[$($path),+])),*];
     };
+}
+/// A borrowed transport view preserves the caller's request identity without
+/// serializing a body, generating a new identity or creating execution authority.
+pub struct RequestHeader<'a> {
+    pub api_version: u32,
+    pub command: &'a [String],
+    pub request_id: Option<&'a OpaqueId>,
 }
 crate::for_each_cli_command!(define_commands);
