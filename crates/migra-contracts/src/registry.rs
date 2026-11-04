@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,13 +46,16 @@ struct Bundle {
 
 /// The error publisher is composed with the invocation's actual diagnostic facts.
 /// Static metadata must not invent an invocation, dispatch or provider identity.
-pub struct BuiltinRegistry<E> {
+struct RegistryMetadata {
     specs: Vec<CommandSpec>,
     source: CommandRegistrySource,
     schemas: Vec<SchemaSource>,
     roots: [OnceLock<Result<Value, JsonBoundaryError>>; 4],
-    errors: E,
     output: crate::OutputPolicy,
+}
+pub struct BuiltinRegistry<E> {
+    metadata: Arc<RegistryMetadata>,
+    errors: E,
 }
 
 fn native(code: CodecErrorCode) -> JsonBoundaryError {
@@ -203,24 +206,35 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
             });
         }
         Ok(Self {
-            specs,
-            source: bundle.source,
-            schemas: bundle.schemas,
-            roots: std::array::from_fn(|_| OnceLock::new()),
+            metadata: Arc::new(RegistryMetadata {
+                specs,
+                source: bundle.source,
+                schemas: bundle.schemas,
+                roots: std::array::from_fn(|_| OnceLock::new()),
+                output: bundle.output,
+            }),
             errors,
-            output: bundle.output,
         })
     }
+    /// Share only immutable embedded metadata/schema roots. The new publisher
+    /// retains its own actual invocation/subject facts; none are cached here.
+    pub fn with_errors<F: Fn(CodecFailure) -> CodecError>(&self, errors: F) -> BuiltinRegistry<F> {
+        BuiltinRegistry {
+            metadata: Arc::clone(&self.metadata),
+            errors,
+        }
+    }
     pub fn output_policy(&self) -> &crate::OutputPolicy {
-        &self.output
+        &self.metadata.output
     }
 
     pub fn source(&self) -> &CommandRegistrySource {
-        &self.source
+        &self.metadata.source
     }
 
     pub fn schema_value(&self, reference: &SchemaRef) -> Result<Value, JsonBoundaryError> {
         let source = self
+            .metadata
             .schemas
             .iter()
             .find(|s| s.reference == *reference)
@@ -231,7 +245,7 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
             SchemaIndex::Installer => (2, include_str!("../schemas/installer-v1.schema.json")),
             SchemaIndex::Documents => (3, include_str!("../schemas/documents-v1.schema.json")),
         };
-        let root = self.roots[slot]
+        let root = self.metadata.roots[slot]
             .get_or_init(|| {
                 serde_json::from_str(bytes).map_err(|_| native(CodecErrorCode::InvalidJson))
             })
@@ -250,6 +264,7 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
     ) -> Result<SchemaDocument, JsonBoundaryError> {
         let schema = self.schema_value(reference)?;
         let source = self
+            .metadata
             .schemas
             .iter()
             .find(|s| s.reference == *reference)
@@ -273,7 +288,8 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
     }
 
     pub fn contract(&self, id: &ContractId) -> Result<&SchemaRef, JsonBoundaryError> {
-        self.schemas
+        self.metadata
+            .schemas
             .iter()
             .find(|s| s.reference.id == id.kind && s.reference.revision == id.revision)
             .map(|s| &s.reference)
@@ -286,16 +302,18 @@ impl<E: Fn(CodecFailure) -> CodecError> CommandRegistry for BuiltinRegistry<E> {
         if api_version != 1 {
             return Err(self.rejection(CodecErrorCode::UnsupportedContract));
         }
-        self.specs
+        self.metadata
+            .specs
             .iter()
             .find(|spec| spec.key == *key)
             .ok_or_else(|| self.rejection(CodecErrorCode::UnsupportedContract))
     }
     fn index(&self) -> &[CommandSpec] {
-        &self.specs
+        &self.metadata.specs
     }
     fn schemas(&self) -> Result<Vec<SchemaDocument>, CodecError> {
-        self.schemas
+        self.metadata
+            .schemas
             .iter()
             .map(|s| {
                 self.schema_document(&s.reference)

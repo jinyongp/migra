@@ -8,7 +8,14 @@ use std::{
 
 pub struct ProtocolCodec<'a, E> {
     registry: &'a BuiltinRegistry<E>,
-    validators: Mutex<BTreeMap<(String, u32, String), Arc<jsonschema::Validator>>>,
+    cache: ProtocolCache,
+}
+type Validators = BTreeMap<(String, u32, String), Arc<jsonschema::Validator>>;
+/// Bounded by the fixed registry's supported schema IDs. No values, decisions,
+/// diagnostics, authority facts or credentials are cached across invocations.
+#[derive(Clone, Default)]
+pub struct ProtocolCache {
+    validators: Arc<Mutex<Validators>>,
 }
 
 fn id(reference: &SchemaRef) -> ContractId {
@@ -142,22 +149,7 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
         limits: CodecLimits,
     ) -> Result<Decoded<ArtifactDocument>, CodecError> {
         let decoded = self.verify_artifact(artifact, bytes, limits.clone())?;
-        let schema = self
-            .registry
-            .schema_value(&decoded.contract)
-            .map_err(|error| self.reject(error.code))?;
-        let value = parse_json(bytes, &limits).map_err(|error| self.reject(error.code))?;
-        let references = crate::references::collect(
-            &schema,
-            &value,
-            limits
-                .max_items
-                .0
-                .parse()
-                .map_err(|_| self.reject(CodecErrorCode::ResourceLimit))?,
-            limits.max_depth,
-        )
-        .map_err(|error| self.reject(error.code))?;
+        let references = self.references_for(&decoded.contract, bytes, &limits)?;
         for reference in references {
             let present = match reference {
                 crate::storage::ResourceSubject::Artifact { artifact } => {
@@ -175,6 +167,40 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
             }
         }
         Ok(decoded)
+    }
+    /// Exact canonical/schema admission precedes reference introspection. This
+    /// returns declared metadata dependencies, not a retention/authority proof.
+    pub fn artifact_references(
+        &self,
+        artifact: &ArtifactRef,
+        bytes: &[u8],
+        limits: CodecLimits,
+    ) -> Result<Vec<crate::storage::ResourceSubject>, CodecError> {
+        let decoded = self.verify_artifact(artifact, bytes, limits.clone())?;
+        self.references_for(&decoded.contract, bytes, &limits)
+    }
+    fn references_for(
+        &self,
+        contract: &SchemaRef,
+        bytes: &[u8],
+        limits: &CodecLimits,
+    ) -> Result<Vec<crate::storage::ResourceSubject>, CodecError> {
+        let schema = self
+            .registry
+            .schema_value(contract)
+            .map_err(|error| self.reject(error.code))?;
+        let value = parse_json(bytes, limits).map_err(|error| self.reject(error.code))?;
+        crate::references::collect(
+            &schema,
+            &value,
+            limits
+                .max_items
+                .0
+                .parse()
+                .map_err(|_| self.reject(CodecErrorCode::ResourceLimit))?,
+            limits.max_depth,
+        )
+        .map_err(|error| self.reject(error.code))
     }
     /// Admit exact immutable artifact bytes: the semantic digest, format, byte
     /// length and canonical serialization all belong to the requested reference.
@@ -209,10 +235,10 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
         })
     }
     pub fn new(registry: &'a BuiltinRegistry<E>) -> Self {
-        Self {
-            registry,
-            validators: Mutex::new(BTreeMap::new()),
-        }
+        Self::with_cache(registry, ProtocolCache::default())
+    }
+    pub fn with_cache(registry: &'a BuiltinRegistry<E>, cache: ProtocolCache) -> Self {
+        Self { registry, cache }
     }
     /// One actual authority event for run/events JSONL. A final result envelope
     /// or synthetic stream-completion event is never substituted for this type.
@@ -257,6 +283,7 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
             reference.digest.0.clone(),
         );
         let cached = self
+            .cache
             .validators
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -271,7 +298,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
                     .map_err(|e| self.reject(e.code))?;
                 let validator =
                     Arc::new(offline_validator(&schema).map_err(|e| self.reject(e.code))?);
-                self.validators
+                self.cache
+                    .validators
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(key, validator.clone());
@@ -563,6 +591,65 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
 mod tests {
     use super::*;
     #[test]
+    fn composition_cache_shares_schemas_without_sharing_invocation_diagnostics() {
+        let publisher = |invocation: &'static str| {
+            move |cause: CodecFailure| {
+                let catalog = diagnostics::DiagnosticCatalog::builtin().unwrap();
+                catalog
+                    .codec_error(
+                        cause,
+                        diagnostics::CodecDiagnosticSubject::UserRequest,
+                        Phase::BeforeDispatch,
+                        catalog.input_facts(
+                            OpaqueId(invocation.into()),
+                            Program::Migra,
+                            vec!["version".into()],
+                        ),
+                    )
+                    .unwrap()
+            }
+        };
+        let registry = BuiltinRegistry::load(publisher("first")).unwrap();
+        let rebound = registry.with_errors(publisher("second"));
+        assert!(std::ptr::eq(
+            registry.index().as_ptr(),
+            rebound.index().as_ptr()
+        ));
+        let cache = ProtocolCache::default();
+        let first = ProtocolCodec::with_cache(&registry, cache.clone());
+        let second = ProtocolCodec::with_cache(&rebound, cache.clone());
+        let reference = registry
+            .index()
+            .iter()
+            .find(|s| s.key.path == ["version"])
+            .unwrap()
+            .input
+            .clone();
+        let invalid = br#"{"api_version":1,"command":["version"],"body":{"unexpected":true}}"#;
+        let request = |bytes| DecodeRequest {
+            contract: id(&reference),
+            bytes,
+            limits: limits(),
+        };
+        let a = first.decode_request(request(invalid)).unwrap_err();
+        assert!(
+            second
+                .decode_request(request(
+                    br#"{"api_version":1,"command":["version"],"body":{}}"#
+                ))
+                .is_ok()
+        );
+        let b = second.decode_request(request(invalid)).unwrap_err();
+        assert_eq!(b.code, a.code);
+        let a = serde_json::to_value(a.diagnostics).unwrap();
+        let b = serde_json::to_value(b.diagnostics).unwrap();
+        assert!(a.to_string().contains("first"));
+        assert!(!a.to_string().contains("second"));
+        assert!(b.to_string().contains("second"));
+        assert!(!b.to_string().contains("first"));
+        assert_eq!(cache.validators.lock().unwrap().len(), 1);
+    }
+    #[test]
     fn unselected_results_validate_real_invocation_diagnostics_without_echoing_a_command() {
         let registry = BuiltinRegistry::load(|cause| CodecError {
             code: cause.code,
@@ -701,6 +788,26 @@ mod tests {
         codec
             .verify_artifact_closure(&reference, &canonical.bytes, &closure, limits())
             .unwrap();
+        assert!(
+            codec
+                .artifact_references(&reference, &canonical.bytes, limits())
+                .unwrap()
+                .is_empty()
+        );
+        let mut wrong = reference.clone();
+        wrong.digest = sha256(b"wrong");
+        assert!(
+            codec
+                .artifact_references(&wrong, &canonical.bytes, limits())
+                .is_err()
+        );
+        let mut bounded = limits();
+        bounded.max_items = UInt64Decimal("0".into());
+        assert!(
+            codec
+                .artifact_references(&reference, &canonical.bytes, bounded)
+                .is_err()
+        );
         for rejected in [serde_json::json!(null), serde_json::json!(1.5)] {
             let canonical = canonical_json("migra/data/1/jcs-rfc8785-v1", &rejected).unwrap();
             let reference = ArtifactRef {
@@ -799,6 +906,14 @@ mod tests {
                 .unwrap_err()
                 .code,
             CodecErrorCode::InvalidValue
+        );
+        assert_eq!(
+            codec
+                .artifact_references(&reference, &document.bytes, limits())
+                .unwrap(),
+            vec![crate::storage::ResourceSubject::Artifact {
+                artifact: dependency.clone()
+            }]
         );
         closure.artifacts.push(dependency);
         assert!(
