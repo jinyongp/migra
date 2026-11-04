@@ -1,0 +1,48 @@
+use std::{env, process::Command};
+
+fn git(arguments: &[&str]) -> Option<String> {
+    let result = Command::new("git").args(arguments).output().ok()?;
+    result
+        .status
+        .success()
+        .then(|| String::from_utf8(result.stdout).ok())?
+        .map(|value| value.trim().to_owned())
+}
+fn main() {
+    println!("cargo::rerun-if-env-changed=MIGRA_SOURCE_COMMIT");
+    println!(
+        "cargo::rustc-env=MIGRA_BUILD_TARGET={}",
+        env::var("TARGET").expect("Cargo target")
+    );
+    println!(
+        "cargo::rustc-env=MIGRA_BUILD_PROFILE={}",
+        env::var("PROFILE").expect("Cargo profile")
+    );
+    let commit = env::var("MIGRA_SOURCE_COMMIT")
+        .ok()
+        .or_else(|| git(&["rev-parse", "--verify", "HEAD"]));
+    let commit = commit.filter(|value| {
+        matches!(value.len(), 40 | 64)
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    });
+    println!(
+        "cargo::rustc-env=MIGRA_BUILD_COMMIT={}",
+        commit.as_deref().unwrap_or("unavailable")
+    );
+    // This records a base commit, not a clean/source-tree attestation. Git
+    // identity can change without a Rust edit (e.g. an empty commit).
+    if let Some(directory) = git(&["rev-parse", "--absolute-git-dir"]) {
+        println!("cargo::rerun-if-changed={directory}/HEAD");
+        println!("cargo::rerun-if-changed={directory}/packed-refs");
+        if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+            if let Some(path) = git(&["rev-parse", "--git-path", &reference]) {
+                println!("cargo::rerun-if-changed={path}");
+            }
+        }
+    }
+    println!("cargo::rerun-if-changed=src");
+    println!("cargo::rerun-if-changed=Cargo.toml");
+    println!("cargo::rerun-if-changed=../../Cargo.lock");
+}

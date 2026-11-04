@@ -15,6 +15,7 @@ pub mod parse;
 pub mod pipeline;
 pub mod session;
 pub mod text;
+pub mod version;
 pub mod views;
 
 use migra_contracts::CommandDiagnostic;

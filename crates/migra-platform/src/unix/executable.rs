@@ -3,6 +3,110 @@
 use super::*;
 use std::os::fd::AsRawFd;
 
+/// Hash the running Linux image through its kernel-owned handle, including
+/// after unlink/rename. Reopening current_exe's display path could hash a newer
+/// installation instead. This is byte identity, never release authenticity.
+pub fn running_image_digest(ctx: &PlatformContext) -> Result<Sha256Bytes, PlatformError> {
+    use std::io::Read;
+    live(ctx, PlatformPhase::BeforeOpen)?;
+    if ctx.max_read_bytes == 0 {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::BudgetExceeded,
+            PlatformPhase::BeforeOpen,
+            false,
+        ));
+    }
+    let fd = fs::open(
+        "/proc/self/exe",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|source| native_error(ctx, source, PlatformPhase::BeforeOpen, false))?;
+    let mut file = File::from(fd);
+    let before = file
+        .metadata()
+        .map_err(|source| io_error(ctx, source, PlatformPhase::Opened, false))?;
+    if !before.is_file() || before.len() > ctx.max_read_bytes {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::BudgetExceeded,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    let mut digest = Sha256::new();
+    let mut bytes = [0; 65536];
+    let mut total = 0u64;
+    loop {
+        live(ctx, PlatformPhase::Opened)?;
+        let count = match file.read(&mut bytes) {
+            Err(source) if source.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other.map_err(|source| io_error(ctx, source, PlatformPhase::Opened, false))?,
+        };
+        if count == 0 {
+            break;
+        }
+        total = total.checked_add(count as u64).ok_or_else(|| {
+            error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            )
+        })?;
+        if total > ctx.max_read_bytes {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        digest.update(&bytes[..count]);
+    }
+    let after = file
+        .metadata()
+        .map_err(|source| io_error(ctx, source, PlatformPhase::Opened, false))?;
+    if total != before.len()
+        || before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::IdentityChanged,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    live(ctx, PlatformPhase::Opened)?;
+    Ok(digest.finalize().into())
+}
+
+#[cfg(test)]
+mod running_image_tests {
+    use super::*;
+    #[test]
+    fn actual_running_image_matches_independently_read_kernel_image_and_obeys_budget() {
+        let bytes = std::fs::read("/proc/self/exe").unwrap();
+        let mut ctx = PlatformContext {
+            operation_id: NativeOperationId(b"observe-running-image".to_vec()),
+            deadline_monotonic_ns: Some(monotonic_ns() + 5_000_000_000),
+            max_read_bytes: bytes.len() as u64,
+            max_write_bytes: 0, max_entries: 0, max_processes: 0,
+        };
+        let expected: Sha256Bytes = Sha256::digest(&bytes).into();
+        assert_eq!(running_image_digest(&ctx).unwrap_or_else(|_| panic!("running image observation failed")), expected);
+        ctx.max_read_bytes -= 1;
+        let failure = running_image_digest(&ctx).unwrap_err();
+        assert_eq!(failure.code, PlatformErrorCode::BudgetExceeded);
+        assert!(!failure.may_have_mutated);
+    }
+}
+
 pub struct SealedExecutable {
     file: File,
     digest: Sha256Bytes,
