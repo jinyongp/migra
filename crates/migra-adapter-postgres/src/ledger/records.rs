@@ -1,0 +1,555 @@
+//! Fixed record CAS and original-result journal. Payload semantics belong to the
+//! authenticated record codec; no opaque bytes are promoted to validated reports.
+use super::*;
+use crate::sql::GeneratedStatement;
+use migra_app::execution::{EffectId, RunId};
+
+const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
+const READ_JOURNAL: &str = "SELECT namespace, id_left, id_right, expected_record_revision, expected_authority_revision, meaning_domain, meaning_sha256, record, result_record_revision, result_authority_revision FROM \"_migra\".\"journal\" WHERE request_id = $1";
+const INSERT_RECORD: &str = "INSERT INTO \"_migra\".\"records\" (namespace, id_left, id_right, revision, record) VALUES ($1, $2, $3, 1, $4)";
+const UPDATE_RECORD: &str = "UPDATE \"_migra\".\"records\" SET revision = revision + 1, record = $4 WHERE namespace = $1 AND id_left = $2 AND id_right = $3 AND revision = $5";
+const ADVANCE: &str = "UPDATE \"_migra\".\"authority\" SET revision = revision + 1 WHERE singleton AND revision = $1 AND physical_target_id = $2 AND target_incarnation = $3";
+const JOURNAL: &str = "INSERT INTO \"_migra\".\"journal\" (request_id, namespace, id_left, id_right, expected_record_revision, expected_authority_revision, meaning_domain, meaning_sha256, record, result_record_revision, result_authority_revision) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct AuthorityIdentity {
+    pub physical_target_id: PhysicalTargetId,
+    pub target_incarnation: IncarnationId,
+}
+#[derive(Clone, Eq, PartialEq)]
+pub enum LedgerRecordKey {
+    Admission { request_id: RequestId },
+    Reservation { request_id: RequestId },
+    Run { run_id: RunId },
+    Effect { run_id: RunId, effect_id: EffectId },
+}
+impl LedgerRecordKey {
+    fn parts(&self) -> (&'static str, &str, &str) {
+        match self {
+            Self::Admission { request_id } => ("admission", request_id.as_str(), ""),
+            Self::Reservation { request_id } => ("reservation", request_id.as_str(), ""),
+            Self::Run { run_id } => ("run", run_id.as_str(), ""),
+            Self::Effect { run_id, effect_id } => ("effect", run_id.as_str(), effect_id.as_str()),
+        }
+    }
+}
+#[derive(Clone, Eq, PartialEq)]
+pub struct LedgerMutation {
+    pub request_id: RequestId,
+    pub meaning_digest: Digest,
+    pub authority: AuthorityIdentity,
+    pub expected_authority_revision: i64,
+    pub key: LedgerRecordKey,
+    /// None means absent, never any/current revision.
+    pub expected_record_revision: Option<i64>,
+    pub record: Vec<u8>,
+}
+impl LedgerMutation {
+    fn validate(&self) -> Result<(), DriverFailure> {
+        let (_, left, right) = self.key.parts();
+        if self.request_id.as_str().len() > 1024
+            || left.len() > 1024
+            || right.len() > 1024
+            || self.authority.physical_target_id.as_str().len() > 1024
+            || self.authority.target_incarnation.as_str().len() > 1024
+            || !(1..i64::MAX).contains(&self.expected_authority_revision)
+            || self
+                .expected_record_revision
+                .is_some_and(|r| !(1..i64::MAX).contains(&r))
+            || self.meaning_digest.domain().as_str().len() > 4096
+            || self.record.is_empty()
+            || self.record.len() > RECORD_LIMIT
+        {
+            return Err(failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        Ok(())
+    }
+}
+pub struct LedgerRecordReceipt {
+    pub key: LedgerRecordKey,
+    pub record_revision: i64,
+    pub authority_revision: i64,
+    pub record: Vec<u8>,
+}
+pub enum LedgerPreparation<'a> {
+    Original(LedgerRecordReceipt),
+    Conflict,
+    Ready(PreparedLedgerMutation<'a>),
+}
+/// The original transaction/meaning and proposed result are privately retained.
+/// Generated schema effects and the exact result journal commit together. This
+/// is storage/exclusion only; current authorization/profile admission is external.
+pub struct PreparedLedgerMutation<'a> {
+    transaction: GuardedTransaction<'a>,
+    original: LedgerMutation,
+    execution_failure: Option<DriverFailure>,
+}
+pub enum LedgerWriteOutcome {
+    Committed(LedgerRecordReceipt),
+    Unknown {
+        original: LedgerMutation,
+        failure: BootstrapFailure,
+    },
+}
+struct Journal {
+    namespace: String,
+    left: String,
+    right: String,
+    expected_record: i64,
+    expected_authority: i64,
+    domain: String,
+    hash: Vec<u8>,
+    record: Vec<u8>,
+    result_record: i64,
+    result_authority: i64,
+}
+impl Journal {
+    fn decode(rows: Vec<Vec<QueryValue>>) -> Result<Option<Self>, DriverFailure> {
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        if rows.len() != 1 {
+            return Err(invalid());
+        }
+        let mut row = rows.into_iter().next().expect("one row").into_iter();
+        fn text(value: Option<QueryValue>) -> Result<String, DriverFailure> {
+            match value {
+                Some(QueryValue::Text(value)) => Ok(value),
+                _ => Err(invalid()),
+            }
+        }
+        fn int(value: Option<QueryValue>) -> Result<i64, DriverFailure> {
+            match value {
+                Some(QueryValue::Int64(value)) => Ok(value),
+                _ => Err(invalid()),
+            }
+        }
+        fn bytes(value: Option<QueryValue>) -> Result<Vec<u8>, DriverFailure> {
+            match value {
+                Some(QueryValue::Bytes(value)) => Ok(value),
+                _ => Err(invalid()),
+            }
+        }
+        let value = Self {
+            namespace: text(row.next())?,
+            left: text(row.next())?,
+            right: text(row.next())?,
+            expected_record: int(row.next())?,
+            expected_authority: int(row.next())?,
+            domain: text(row.next())?,
+            hash: bytes(row.next())?,
+            record: bytes(row.next())?,
+            result_record: int(row.next())?,
+            result_authority: int(row.next())?,
+        };
+        if row.next().is_some()
+            || value.hash.len() != 32
+            || value.expected_record < 0
+            || value.expected_record == i64::MAX
+            || value.expected_authority <= 0
+            || value.expected_authority == i64::MAX
+            || value.result_record != value.expected_record + 1
+            || value.result_authority != value.expected_authority + 1
+            || value.record.is_empty()
+            || value.record.len() > RECORD_LIMIT
+            || !matches!(
+                value.namespace.as_str(),
+                "admission" | "reservation" | "run" | "effect"
+            )
+            || value.left.is_empty()
+            || value.left.len() > 1024
+            || value.right.len() > 1024
+            || value.left.chars().any(char::is_control)
+            || value.right.chars().any(char::is_control)
+            || (value.namespace == "effect") != !value.right.is_empty()
+            || value.domain.is_empty()
+            || value.domain.len() > 4096
+            || value.domain.contains('\0')
+        {
+            return Err(invalid());
+        }
+        Ok(Some(value))
+    }
+    fn matches(&self, request: &LedgerMutation) -> bool {
+        let (namespace, left, right) = request.key.parts();
+        self.namespace == namespace
+            && self.left == left
+            && self.right == right
+            && self.expected_record == request.expected_record_revision.unwrap_or(0)
+            && self.expected_authority == request.expected_authority_revision
+            && self.domain == request.meaning_digest.domain().as_str()
+            && self.hash == request.meaning_digest.bytes()
+            && self.record == request.record
+    }
+}
+fn current_record(rows: Vec<Vec<QueryValue>>) -> Result<Option<(i64, Vec<u8>)>, DriverFailure> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    if rows.len() != 1 {
+        return Err(invalid());
+    }
+    let mut row = rows.into_iter().next().expect("one row").into_iter();
+    match (row.next(), row.next(), row.next()) {
+        (Some(QueryValue::Int64(revision)), Some(QueryValue::Bytes(record)), None)
+            if revision > 0 && !record.is_empty() && record.len() <= RECORD_LIMIT =>
+        {
+            Ok(Some((revision, record)))
+        }
+        _ => Err(invalid()),
+    }
+}
+impl DatabaseGuard {
+    pub async fn prepare_ledger_mutation(
+        &mut self,
+        original: LedgerMutation,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        original.validate()?;
+        let mut transaction = self.transaction(mode(false), deadline).await?;
+        let AuthorityMetadataObservation::Found(metadata) =
+            transaction.observe_metadata(deadline).await?
+        else {
+            return Err(invalid());
+        };
+        if metadata.bootstrap.physical_target_id != original.authority.physical_target_id
+            || metadata.bootstrap.target_incarnation != original.authority.target_incarnation
+        {
+            return Ok(LedgerPreparation::Conflict);
+        }
+        let statement = transaction
+            .transaction
+            .prepare(READ_JOURNAL, &[Type::TEXT], deadline)
+            .await?;
+        let request_id = original.request_id.as_str();
+        let reply = transaction
+            .transaction
+            .query(&statement, &[&request_id], READ_LIMITS, deadline)
+            .await?;
+        if let Some(journal) = Journal::decode(reply.into_rows())? {
+            if !journal.matches(&original) {
+                return Ok(LedgerPreparation::Conflict);
+            }
+            // Replays use the retained result before current revision checks.
+            // A later writer cannot replace this original result with its row.
+            let receipt = LedgerRecordReceipt {
+                key: original.key,
+                record_revision: journal.result_record,
+                authority_revision: journal.result_authority,
+                record: journal.record,
+            };
+            transaction
+                .commit(deadline)
+                .await
+                .map_err(|error| match error {
+                    TransactionEndFailure::NotSent { failure, .. }
+                    | TransactionEndFailure::Rejected { failure, .. }
+                    | TransactionEndFailure::Unknown { failure, .. } => failure,
+                })?;
+            return Ok(LedgerPreparation::Original(receipt));
+        }
+        if metadata.revision != original.expected_authority_revision {
+            return Ok(LedgerPreparation::Conflict);
+        }
+        let statement = transaction
+            .transaction
+            .prepare(READ_RECORD, &[Type::TEXT, Type::TEXT, Type::TEXT], deadline)
+            .await?;
+        let (namespace, left, right) = original.key.parts();
+        let reply = transaction
+            .transaction
+            .query(
+                &statement,
+                &[&namespace, &left, &right],
+                READ_LIMITS,
+                deadline,
+            )
+            .await?;
+        let current = current_record(reply.into_rows())?;
+        if current.as_ref().map(|(revision, _)| *revision) != original.expected_record_revision {
+            return Ok(LedgerPreparation::Conflict);
+        }
+        Ok(LedgerPreparation::Ready(PreparedLedgerMutation {
+            transaction,
+            original,
+            execution_failure: None,
+        }))
+    }
+}
+impl PreparedLedgerMutation<'_> {
+    pub fn original(&self) -> &LedgerMutation {
+        &self.original
+    }
+    pub async fn execute_schema(
+        &mut self,
+        statement: &GeneratedStatement,
+        deadline: Instant,
+    ) -> Result<StatementReply, DriverFailure> {
+        if let Some(failure) = &self.execution_failure {
+            return Err(failure.clone());
+        }
+        let result = self.transaction.execute_schema(statement, deadline).await;
+        if let Err(failure) = &result {
+            self.execution_failure = Some(failure.clone());
+        }
+        result
+    }
+    async fn write(&mut self, deadline: Instant) -> Result<(), DriverFailure> {
+        let request = &self.original;
+        let (namespace, left, right) = request.key.parts();
+        let record = request.record.as_slice();
+        let expected_record = request.expected_record_revision.unwrap_or(0);
+        let statement = self
+            .transaction
+            .transaction
+            .prepare(
+                if expected_record == 0 {
+                    INSERT_RECORD
+                } else {
+                    UPDATE_RECORD
+                },
+                if expected_record == 0 {
+                    &[Type::TEXT, Type::TEXT, Type::TEXT, Type::BYTEA]
+                } else {
+                    &[Type::TEXT, Type::TEXT, Type::TEXT, Type::BYTEA, Type::INT8]
+                },
+                deadline,
+            )
+            .await?;
+        let mut parameters: Vec<&(dyn ToSql + Sync)> = vec![&namespace, &left, &right, &record];
+        if expected_record != 0 {
+            parameters.push(&expected_record);
+        }
+        if self
+            .transaction
+            .transaction
+            .execute(&statement, &parameters, deadline)
+            .await?
+            .affected_rows
+            != 1
+        {
+            return Err(invalid());
+        }
+        let statement = self
+            .transaction
+            .transaction
+            .prepare(ADVANCE, &[Type::INT8, Type::TEXT, Type::TEXT], deadline)
+            .await?;
+        let physical = request.authority.physical_target_id.as_str();
+        let incarnation = request.authority.target_incarnation.as_str();
+        if self
+            .transaction
+            .transaction
+            .execute(
+                &statement,
+                &[
+                    &request.expected_authority_revision,
+                    &physical,
+                    &incarnation,
+                ],
+                deadline,
+            )
+            .await?
+            .affected_rows
+            != 1
+        {
+            return Err(invalid());
+        }
+        let statement = self
+            .transaction
+            .transaction
+            .prepare(
+                JOURNAL,
+                &[
+                    Type::TEXT,
+                    Type::TEXT,
+                    Type::TEXT,
+                    Type::TEXT,
+                    Type::INT8,
+                    Type::INT8,
+                    Type::TEXT,
+                    Type::BYTEA,
+                    Type::BYTEA,
+                    Type::INT8,
+                    Type::INT8,
+                ],
+                deadline,
+            )
+            .await?;
+        let request_id = request.request_id.as_str();
+        let domain = request.meaning_digest.domain().as_str();
+        let hash: &[u8] = request.meaning_digest.bytes();
+        let result_record = expected_record + 1;
+        let result_authority = request.expected_authority_revision + 1;
+        if self
+            .transaction
+            .transaction
+            .execute(
+                &statement,
+                &[
+                    &request_id,
+                    &namespace,
+                    &left,
+                    &right,
+                    &expected_record,
+                    &request.expected_authority_revision,
+                    &domain,
+                    &hash,
+                    &record,
+                    &result_record,
+                    &result_authority,
+                ],
+                deadline,
+            )
+            .await?
+            .affected_rows
+            != 1
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    pub async fn commit(mut self, deadline: Instant) -> LedgerWriteOutcome {
+        if let Some(error) = self.execution_failure.take() {
+            return LedgerWriteOutcome::Unknown {
+                original: self.original,
+                failure: BootstrapFailure::Driver(error),
+            };
+        }
+        if let Err(error) = self.write(deadline).await {
+            return LedgerWriteOutcome::Unknown {
+                original: self.original,
+                failure: BootstrapFailure::Driver(error),
+            };
+        }
+        match self.transaction.commit(deadline).await {
+            Ok(_) => LedgerWriteOutcome::Committed(LedgerRecordReceipt {
+                key: self.original.key,
+                record_revision: self.original.expected_record_revision.unwrap_or(0) + 1,
+                authority_revision: self.original.expected_authority_revision + 1,
+                record: self.original.record,
+            }),
+            Err(error) => LedgerWriteOutcome::Unknown {
+                original: self.original,
+                failure: BootstrapFailure::Finalization(error),
+            },
+        }
+    }
+    pub async fn rollback(
+        self,
+        deadline: Instant,
+    ) -> Result<TransactionEndReply, TransactionEndFailure> {
+        self.transaction.rollback(deadline).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request() -> LedgerMutation {
+        let scalar = StandardScalars;
+        LedgerMutation {
+            request_id: scalar.identity("original".into()).unwrap(),
+            meaning_digest: scalar
+                .digest(
+                    scalar.name("exact-meaning".into()).unwrap(),
+                    DigestAlgorithm::Sha256,
+                    [7; 32],
+                )
+                .unwrap(),
+            authority: AuthorityIdentity {
+                physical_target_id: scalar.identity("physical".into()).unwrap(),
+                target_incarnation: scalar.identity("incarnation".into()).unwrap(),
+            },
+            expected_authority_revision: 9,
+            key: LedgerRecordKey::Effect {
+                run_id: scalar.identity("run".into()).unwrap(),
+                effect_id: scalar.identity("effect".into()).unwrap(),
+            },
+            expected_record_revision: Some(3),
+            record: vec![1, 2, 3],
+        }
+    }
+    fn row() -> Vec<QueryValue> {
+        vec![
+            QueryValue::Text("effect".into()),
+            QueryValue::Text("run".into()),
+            QueryValue::Text("effect".into()),
+            QueryValue::Int64(3),
+            QueryValue::Int64(9),
+            QueryValue::Text("exact-meaning".into()),
+            QueryValue::Bytes(vec![7; 32]),
+            QueryValue::Bytes(vec![1, 2, 3]),
+            QueryValue::Int64(4),
+            QueryValue::Int64(10),
+        ]
+    }
+    #[test]
+    fn original_result_replay_compares_the_complete_frozen_request() {
+        let journal = Journal::decode(vec![row()]).unwrap().unwrap();
+        let original = request();
+        assert!(journal.matches(&original));
+        let mut changed = original.clone();
+        changed.record.push(4);
+        assert!(!journal.matches(&changed));
+        let mut changed = original.clone();
+        changed.expected_record_revision = None;
+        assert!(!journal.matches(&changed));
+        let mut changed = original.clone();
+        changed.expected_authority_revision += 1;
+        assert!(!journal.matches(&changed));
+        let mut changed = original.clone();
+        changed.key = LedgerRecordKey::Run {
+            run_id: StandardScalars.identity("run".into()).unwrap(),
+        };
+        assert!(!journal.matches(&changed));
+        let mut changed = original;
+        changed.meaning_digest = StandardScalars
+            .digest(
+                StandardScalars.name("other-domain".into()).unwrap(),
+                DigestAlgorithm::Sha256,
+                [7; 32],
+            )
+            .unwrap();
+        assert!(!journal.matches(&changed));
+        assert_eq!(journal.result_record, 4);
+        assert_eq!(journal.result_authority, 10);
+    }
+    #[test]
+    fn invalid_receipts_do_not_become_missing_original_requests() {
+        assert!(Journal::decode(vec![]).unwrap().is_none());
+        for (index, value) in [
+            (3, QueryValue::Int64(-1)),
+            (4, QueryValue::Int64(i64::MAX)),
+            (6, QueryValue::Bytes(vec![7; 31])),
+            (7, QueryValue::Bytes(vec![])),
+            (8, QueryValue::Int64(5)),
+            (9, QueryValue::Int64(11)),
+        ] {
+            let mut values = row();
+            values[index] = value;
+            assert!(Journal::decode(vec![values]).is_err());
+        }
+        assert!(Journal::decode(vec![row(), row()]).is_err());
+        assert!(
+            current_record(vec![vec![QueryValue::Int64(0), QueryValue::Bytes(vec![1])]]).is_err()
+        );
+    }
+    #[test]
+    fn exhausted_revisions_and_empty_outputs_are_rejected_before_preparation() {
+        let original = request();
+        original.validate().unwrap();
+        let mut changed = original.clone();
+        changed.expected_authority_revision = i64::MAX;
+        assert!(changed.validate().is_err());
+        let mut changed = original.clone();
+        changed.expected_record_revision = Some(0);
+        assert!(changed.validate().is_err());
+        let mut changed = original;
+        changed.record.clear();
+        assert!(changed.validate().is_err());
+    }
+}

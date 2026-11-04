@@ -11,6 +11,8 @@ use migra_app::execution::{
 };
 use std::time::Instant;
 use tokio_postgres::types::{ToSql, Type};
+mod records;
+pub use records::*;
 
 const RECORD_LIMIT: usize = 1024 * 1024;
 const READ_LIMITS: QueryLimits = QueryLimits {
@@ -25,6 +27,9 @@ const CREATE: &[&str] = &[
     "REVOKE ALL ON SCHEMA \"_migra\" FROM PUBLIC",
     "CREATE TABLE \"_migra\".\"authority\" (singleton pg_catalog.bool PRIMARY KEY CHECK (singleton), format_revision pg_catalog.int4 NOT NULL CHECK (format_revision = 1), revision pg_catalog.int8 NOT NULL CHECK (revision > 0), physical_target_id pg_catalog.text NOT NULL CHECK (pg_catalog.octet_length(physical_target_id) BETWEEN 1 AND 1024), target_incarnation pg_catalog.text NOT NULL CHECK (pg_catalog.octet_length(target_incarnation) BETWEEN 1 AND 1024), bootstrap_request pg_catalog.text NOT NULL UNIQUE CHECK (pg_catalog.octet_length(bootstrap_request) BETWEEN 1 AND 1024), meaning_domain pg_catalog.text NOT NULL CHECK (pg_catalog.octet_length(meaning_domain) BETWEEN 1 AND 4096), meaning_sha256 pg_catalog.bytea NOT NULL CHECK (pg_catalog.octet_length(meaning_sha256) = 32), bootstrap_record pg_catalog.bytea NOT NULL CHECK (pg_catalog.octet_length(bootstrap_record) BETWEEN 1 AND 1048576))",
     "REVOKE ALL ON TABLE \"_migra\".\"authority\" FROM PUBLIC",
+    "CREATE TABLE \"_migra\".\"records\" (namespace pg_catalog.text NOT NULL CHECK (namespace IN ('admission', 'reservation', 'run', 'effect')), id_left pg_catalog.text NOT NULL, id_right pg_catalog.text NOT NULL, revision pg_catalog.int8 NOT NULL CHECK (revision > 0), record pg_catalog.bytea NOT NULL CHECK (pg_catalog.octet_length(record) BETWEEN 1 AND 1048576), PRIMARY KEY (namespace, id_left, id_right))",
+    "CREATE TABLE \"_migra\".\"journal\" (request_id pg_catalog.text PRIMARY KEY, namespace pg_catalog.text NOT NULL, id_left pg_catalog.text NOT NULL, id_right pg_catalog.text NOT NULL, expected_record_revision pg_catalog.int8 NOT NULL CHECK (expected_record_revision >= 0), expected_authority_revision pg_catalog.int8 NOT NULL CHECK (expected_authority_revision > 0), meaning_domain pg_catalog.text NOT NULL, meaning_sha256 pg_catalog.bytea NOT NULL CHECK (pg_catalog.octet_length(meaning_sha256) = 32), record pg_catalog.bytea NOT NULL CHECK (pg_catalog.octet_length(record) BETWEEN 1 AND 1048576), result_record_revision pg_catalog.int8 NOT NULL CHECK (result_record_revision > 0), result_authority_revision pg_catalog.int8 NOT NULL CHECK (result_authority_revision > 0))",
+    "REVOKE ALL ON TABLE \"_migra\".\"records\", \"_migra\".\"journal\" FROM PUBLIC",
 ];
 const INSERT: &str = "INSERT INTO \"_migra\".\"authority\" (singleton, format_revision, revision, physical_target_id, target_incarnation, bootstrap_request, meaning_domain, meaning_sha256, bootstrap_record) VALUES (true, 1, 1, $1, $2, $3, $4, $5, $6)";
 
