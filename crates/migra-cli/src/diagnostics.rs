@@ -20,7 +20,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[path = "diagnostics_tests.rs"]
 mod tests;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmissionBoundary {
     CommandSelection,
     Arguments,

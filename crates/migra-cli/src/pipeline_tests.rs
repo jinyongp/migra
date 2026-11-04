@@ -53,6 +53,58 @@ fn no_version() -> Result<VersionData, CodecError> {
     panic!("an unrelated command initialized version/runtime services")
 }
 #[test]
+fn actual_admission_failure_reaches_its_selected_or_ambiguous_format_without_another_input_read() {
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    for (words, mode) in [
+        (vec!["unknown", "--output=json"], OutputMode::Json),
+        (
+            vec!["schema", "--input=-", "--output=json", "--output=json"],
+            OutputMode::Text,
+        ),
+        (
+            vec!["schema", "--input=-", "--output=jsonl"],
+            OutputMode::Jsonl,
+        ),
+    ] {
+        let failure = parse::admit(
+            &registry,
+            &codec,
+            &NoInputs,
+            &words.iter().map(OsString::from).collect::<Vec<_>>(),
+            CodecLimits {
+                max_bytes: UInt64Decimal("4096".into()),
+                max_depth: 32,
+                max_items: UInt64Decimal("256".into()),
+            },
+        )
+        .err()
+        .unwrap();
+        let rejected = reject_admission(
+            &registry,
+            &codec,
+            OpaqueId("invocation-original".into()),
+            &failure,
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(rejected.directive.mode, mode);
+        assert_eq!(rejected.exit.code, 2);
+        if mode == OutputMode::Jsonl {
+            assert!(rejected.output.stdout.is_empty());
+        } else if mode == OutputMode::Json {
+            let value: serde_json::Value = serde_json::from_slice(&rejected.output.stdout).unwrap();
+            assert_eq!(value["command"], serde_json::json!([]));
+        } else {
+            assert_eq!(
+                rejected.directive.final_envelope,
+                EnvelopeDisposition::Never
+            );
+            assert!(!rejected.output.stdout.starts_with(b"{"));
+        }
+    }
+}
+#[test]
 fn unknown_command_selection_uses_the_common_error_envelope_and_no_raw_argument_identity() {
     let registry = registry();
     let codec = ProtocolCodec::new(&registry);

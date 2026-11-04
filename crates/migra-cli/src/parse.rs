@@ -1,7 +1,7 @@
 //! Exact command selection and request admission. Services are never opened here.
 use crate::{ParsedInvocation, argv};
 use migra_contracts::{
-    CommandDiagnostic, Program,
+    CommandDiagnostic, FormatSelection, Program,
     codec::{CodecFailure, parse_json},
     commands::*,
 };
@@ -83,6 +83,53 @@ pub trait InvocationInputs {
 pub struct Selection<'a> {
     pub spec: &'a CommandSpec,
     pub arguments: Vec<OsString>,
+}
+#[derive(Debug)]
+pub struct AdmissionFailure<'a> {
+    pub command: Option<&'a CommandSpec>,
+    pub format: FormatSelection,
+    pub boundary: crate::diagnostics::AdmissionBoundary,
+    pub error: ParseFailure,
+}
+fn arguments_bounded(arguments: &[OsString]) -> bool {
+    arguments.len() <= 4096
+        && arguments
+            .iter()
+            .try_fold(0usize, |sum, value| sum.checked_add(value.len()))
+            .is_some_and(|n| n <= 1_048_576)
+}
+/// Presentation selection only, before command or request admission. Values
+/// after `--` and the contents of input files are never interpreted as flags.
+/// Duplicate, invalid, incomplete or unbounded selections cannot select JSON.
+pub fn output_selection(arguments: &[OsString]) -> FormatSelection {
+    if !arguments_bounded(arguments) {
+        return FormatSelection::Ambiguous;
+    }
+    let mut selected = None;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let bytes = argument.as_encoded_bytes();
+        if bytes == b"--" {
+            break;
+        }
+        let value = if bytes == b"--output" {
+            arguments.next().map(|value| value.as_encoded_bytes())
+        } else if let Some(value) = bytes.strip_prefix(b"--output=") {
+            Some(value)
+        } else {
+            continue;
+        };
+        if selected.is_some() {
+            return FormatSelection::Ambiguous;
+        }
+        selected = Some(match value {
+            Some(b"text") => FormatSelection::Text,
+            Some(b"json") => FormatSelection::Json,
+            Some(b"jsonl") => FormatSelection::Jsonl,
+            _ => return FormatSelection::Ambiguous,
+        });
+    }
+    selected.unwrap_or(FormatSelection::Default)
 }
 fn global(parameter: &ParameterSpec) -> bool {
     parameter.field_path.starts_with("/options/")
@@ -232,7 +279,59 @@ pub fn parse(
     arguments: &[OsString],
     limits: CodecLimits,
 ) -> Result<ParsedInvocation, ParseFailure> {
-    let selected = select(registry, arguments)?;
+    admit(registry, codec, inputs, arguments, limits).map_err(|failure| failure.error)
+}
+/// Selection and input are each admitted once. Failure carries the actual
+/// selected command, safe format decision and boundary for error rendering.
+pub fn admit<'a>(
+    registry: &'a impl CommandRegistry,
+    codec: &impl ContractCodec,
+    inputs: &impl InvocationInputs,
+    arguments: &[OsString],
+    limits: CodecLimits,
+) -> Result<ParsedInvocation, AdmissionFailure<'a>> {
+    use crate::diagnostics::AdmissionBoundary as Boundary;
+    let format = output_selection(arguments);
+    if !arguments_bounded(arguments) {
+        return Err(AdmissionFailure {
+            command: None,
+            format,
+            boundary: Boundary::Arguments,
+            error: invalid(CodecErrorCode::ResourceLimit),
+        });
+    }
+    if format == FormatSelection::Ambiguous {
+        return Err(AdmissionFailure {
+            command: None,
+            format,
+            boundary: Boundary::Arguments,
+            error: invalid(CodecErrorCode::InvalidValue),
+        });
+    }
+    let selected = select(registry, arguments).map_err(|error| AdmissionFailure {
+        command: None,
+        format,
+        boundary: Boundary::CommandSelection,
+        error,
+    })?;
+    let command = selected.spec;
+    let mut boundary = Boundary::Arguments;
+    parse_selected(codec, inputs, selected, limits, &mut boundary).map_err(|error| {
+        AdmissionFailure {
+            command: Some(command),
+            format,
+            boundary,
+            error,
+        }
+    })
+}
+fn parse_selected(
+    codec: &impl ContractCodec,
+    inputs: &impl InvocationInputs,
+    selected: Selection<'_>,
+    limits: CodecLimits,
+    boundary: &mut crate::diagnostics::AdmissionBoundary,
+) -> Result<ParsedInvocation, ParseFailure> {
     let spec = selected.spec;
     let supplied = argv::scan(spec, &selected.arguments)?;
     if let Some((_, mode)) = supplied
@@ -261,6 +360,7 @@ pub fn parse(
     }
     let structured = input_path
         .map(|path| -> Result<Value, ParseFailure> {
+            *boundary = crate::diagnostics::AdmissionBoundary::RequestDocument;
             let bytes = inputs.request(path, &limits)?;
             let value = parse_json(&bytes, &limits).map_err(CodecFailure::from)?;
             // Transport/presentation options belong to argv. Removing unknown
@@ -277,6 +377,7 @@ pub fn parse(
             Ok(value)
         })
         .transpose()?;
+    *boundary = crate::diagnostics::AdmissionBoundary::Arguments;
     let mut targets = BTreeMap::new();
     for (index, value) in &supplied {
         if matches!(
@@ -304,9 +405,12 @@ pub fn parse(
             if path == "-" {
                 return Err(invalid(CodecErrorCode::InvalidValue));
             }
+            *boundary = crate::diagnostics::AdmissionBoundary::RequestDocument;
             targets.insert(path.into(), inputs.targets(path, &limits)?);
+            *boundary = crate::diagnostics::AdmissionBoundary::Arguments;
         }
     }
+    let from_document = structured.is_some();
     let bound = argv::bind(spec, &selected.arguments, structured, &targets)?;
     if !spec.output_modes.contains(&bound.options.output) {
         return Err(invalid(CodecErrorCode::InvalidValue));
@@ -316,6 +420,9 @@ pub fn parse(
     }
     let bytes =
         serde_json::to_vec(&bound.request).map_err(|_| invalid(CodecErrorCode::InvalidValue))?;
+    if from_document {
+        *boundary = crate::diagnostics::AdmissionBoundary::RequestDocument;
+    }
     let request = codec
         .decode_request(DecodeRequest {
             contract: ContractId {

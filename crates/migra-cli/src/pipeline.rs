@@ -53,6 +53,7 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
         boundary,
         options,
         context,
+        selected_format(options.output),
     )
 }
 /// Failed command selection retains no unrecognized argv as a command identity.
@@ -73,6 +74,54 @@ pub fn reject_unselected<E: Fn(CodecFailure) -> CodecError>(
         crate::diagnostics::AdmissionBoundary::CommandSelection,
         options,
         context,
+        selected_format(options.output),
+    )
+}
+fn selected_format(mode: OutputMode) -> FormatSelection {
+    match mode {
+        OutputMode::Text => FormatSelection::Text,
+        OutputMode::Json => FormatSelection::Json,
+        OutputMode::Jsonl => FormatSelection::Jsonl,
+    }
+}
+/// Render the original admission failure without reparsing argv or rereading a
+/// request. An ambiguous format gets the policy's explicit text fallback.
+pub fn reject_admission<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    invocation_id: OpaqueId,
+    failure: &crate::parse::AdmissionFailure<'_>,
+    context: &TextPresentationContext,
+) -> Result<StaticResult, ParseFailure> {
+    if let Some(spec) = failure.command {
+        if registry.lookup(&spec.key, 1)? != spec {
+            return Err(invalid(CodecErrorCode::InvalidValue));
+        }
+    }
+    let options = cli::InvocationOptions {
+        output: match failure.format {
+            FormatSelection::Json => OutputMode::Json,
+            FormatSelection::Jsonl => OutputMode::Jsonl,
+            _ => OutputMode::Text,
+        },
+        color: cli::ColorMode::Never,
+        no_input: true,
+        interactive: false,
+        quiet: false,
+        wait_timeout: None,
+        project: None,
+        config: None,
+    };
+    prepare_rejection(
+        registry,
+        codec,
+        failure.command,
+        invocation_id,
+        &failure.error,
+        failure.boundary,
+        &options,
+        context,
+        failure.format,
     )
 }
 fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
@@ -84,6 +133,7 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
     boundary: crate::diagnostics::AdmissionBoundary,
     options: &cli::InvocationOptions,
     context: &TextPresentationContext,
+    selection: FormatSelection,
 ) -> Result<StaticResult, ParseFailure> {
     let assessment = crate::admission::assess(
         &classifier::AssessmentEngine::builtin()?,
@@ -104,11 +154,7 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
         .map_err(|_| classifier::AssessmentError::InvalidFacts("Invalid admission diagnostic."))?;
     let directive = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?
         .assess(&OutputFacts {
-            selection: match options.output {
-                OutputMode::Text => FormatSelection::Text,
-                OutputMode::Json => FormatSelection::Json,
-                OutputMode::Jsonl => FormatSelection::Jsonl,
-            },
+            selection,
             command: if spec.is_some_and(|spec| spec.key.path == ["run", "events"]) {
                 OutputCommandSupport::RunEvents
             } else {

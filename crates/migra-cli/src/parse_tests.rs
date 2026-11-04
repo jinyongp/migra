@@ -34,6 +34,108 @@ fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 #[test]
+fn output_preflight_is_bounded_and_does_not_read_positional_values_or_allow_duplicate_winners() {
+    for (words, expected) in [
+        (vec![], FormatSelection::Default),
+        (vec!["unknown", "--output", "json"], FormatSelection::Json),
+        (vec!["--output=jsonl"], FormatSelection::Jsonl),
+        (vec!["--output=text"], FormatSelection::Text),
+        (vec!["--", "--output=json"], FormatSelection::Default),
+        (vec!["--config=--output=json"], FormatSelection::Default),
+        (
+            vec!["--output=json", "--output=json"],
+            FormatSelection::Ambiguous,
+        ),
+        (
+            vec!["--output=json", "--output=text"],
+            FormatSelection::Ambiguous,
+        ),
+        (vec!["--output"], FormatSelection::Ambiguous),
+        (vec!["--output", "--"], FormatSelection::Ambiguous),
+        (vec!["--output=yaml"], FormatSelection::Ambiguous),
+    ] {
+        assert_eq!(output_selection(&args(&words)), expected);
+    }
+    assert_eq!(
+        output_selection(&vec![OsString::from("x"); 4097]),
+        FormatSelection::Ambiguous
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            output_selection(&[OsString::from_vec(b"--output=\xff".to_vec())]),
+            FormatSelection::Ambiguous
+        );
+    }
+}
+#[test]
+fn admission_retains_the_actual_format_selection_command_and_read_boundary_once() {
+    use crate::diagnostics::AdmissionBoundary as Boundary;
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    let inputs = Inputs {
+        reads: Cell::new(0),
+        bytes: b"{".to_vec(),
+    };
+    let unknown = admit(
+        &registry,
+        &codec,
+        &inputs,
+        &args(&["unknown", "--output=json"]),
+        limits(),
+    )
+    .err()
+    .unwrap();
+    assert!(unknown.command.is_none());
+    assert_eq!(unknown.format, FormatSelection::Json);
+    assert_eq!(unknown.boundary, Boundary::CommandSelection);
+    let ambiguous = admit(
+        &registry,
+        &codec,
+        &inputs,
+        &args(&["schema", "--input=-", "--output=json", "--output=text"]),
+        limits(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(ambiguous.format, FormatSelection::Ambiguous);
+    assert_eq!(ambiguous.boundary, Boundary::Arguments);
+    assert_eq!(inputs.reads.get(), 0);
+    let invalid = admit(
+        &registry,
+        &codec,
+        &inputs,
+        &args(&["schema", "--document=project", "--input=-", "--output=json"]),
+        limits(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(invalid.command.unwrap().key.path, ["schema"]);
+    assert_eq!(invalid.format, FormatSelection::Json);
+    assert_eq!(invalid.boundary, Boundary::RequestDocument);
+    assert_eq!(
+        invalid.error.cause.codec().unwrap().code,
+        CodecErrorCode::InvalidJson
+    );
+    assert_eq!(inputs.reads.get(), 1);
+    let oversized = admit(
+        &registry,
+        &codec,
+        &inputs,
+        &vec![OsString::from("x"); 4097],
+        limits(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(oversized.format, FormatSelection::Ambiguous);
+    assert_eq!(
+        oversized.error.cause.codec().unwrap().code,
+        CodecErrorCode::ResourceLimit
+    );
+    assert_eq!(inputs.reads.get(), 1);
+}
+#[test]
 fn bare_group_and_leaf_help_are_static_and_do_not_read_inputs() {
     let registry = registry();
     let codec = ProtocolCodec::new(&registry);
