@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod driver;
+pub mod sql;
 
 use migra_app::execution::{AdapterDescriptor, StaticWriter, TargetAdapter};
 
