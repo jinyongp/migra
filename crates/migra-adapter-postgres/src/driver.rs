@@ -199,13 +199,15 @@ pub struct Endpoint {
     pub connect_timeout: Duration,
 }
 impl Endpoint {
-    fn config(&self, password: &Password) -> Result<Config, DriverFailure> {
+    pub(crate) fn validate(&self) -> Result<(), DriverFailure> {
         let text = |value: &str| {
             !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
         };
         if self.port == 0
             || !text(&self.database)
             || !text(&self.user)
+            || self.database.len() > 63
+            || self.user.len() > 63
             || !text(&self.application_name)
             || self.server_name.len() > 253
             || ServerName::try_from(self.server_name.clone()).is_err()
@@ -217,6 +219,10 @@ impl Endpoint {
                 DriverStage::BeforeRequest,
             ));
         }
+        Ok(())
+    }
+    fn config(&self, password: &Password) -> Result<Config, DriverFailure> {
+        self.validate()?;
         let mut config = Config::new();
         config
             .host(&self.server_name)
@@ -239,7 +245,7 @@ pub struct ServerRequirement {
     pub minimum_version_num: u32,
 }
 impl ServerRequirement {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         [17, 18].contains(&self.major) && self.minimum_version_num / 10000 == u32::from(self.major)
     }
     fn accepts(self, version: u32) -> bool {
@@ -259,7 +265,7 @@ pub struct DriverLimits {
     pub response_bytes: u64,
 }
 impl DriverLimits {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (1..=1024 * 1024).contains(&self.statement_bytes)
             && self.parameters <= 1024
             && self.columns <= 64
@@ -654,6 +660,24 @@ mod tests {
             application_name: "migra".into(),
             connect_timeout: Duration::from_secs(3),
         }
+    }
+    #[test]
+    fn startup_database_and_role_identifiers_cannot_exceed_the_fixed_byte_profile() {
+        let mut configured = endpoint();
+        configured.database = "界".repeat(21);
+        configured.user = "a".repeat(63);
+        configured.validate().unwrap();
+        configured.database.push('a');
+        assert_eq!(
+            configured.validate().unwrap_err().code,
+            DriverFailureCode::InvalidConfiguration
+        );
+        configured.database = "db".into();
+        configured.user.push('a');
+        assert_eq!(
+            configured.validate().unwrap_err().stage,
+            DriverStage::BeforeRequest
+        );
     }
     #[test]
     fn abandoned_attempt_poisoning_precedes_abort_and_confirmed_reply_keeps_the_session_usable() {
