@@ -5,7 +5,7 @@ use migra_app::storage::{ArtifactStorePort, StoreOperationObservation};
 use migra_contracts::domain::{ProjectRequestRecord as Request, ProjectRequestState as State};
 use std::io::Write;
 
-fn prepared_bytes(
+pub(super) fn prepared_bytes(
     document: &Request,
     call: &CallContext,
 ) -> Option<wire::commands::CanonicalDocument> {
@@ -85,7 +85,7 @@ fn prepared_matches(request: &ProjectRecordWrite, document: &Request) -> bool {
         })
         && matches!(request.expected, core::ExpectedRevision::Absent)
 }
-fn same_meaning(original: &Request, requested: &Request) -> bool {
+pub(super) fn same_meaning(original: &Request, requested: &Request) -> bool {
     original.request_id == requested.request_id
         && original.meaning_digest == requested.meaning_digest
         && original.workflow == requested.workflow

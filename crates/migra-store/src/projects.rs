@@ -1,6 +1,7 @@
 //! Project records commit in one catalog transaction while their runtime
 //! retention rows remain fenced in a separate, already opened runtime catalog.
 mod admission;
+mod provider;
 mod queries;
 mod requests;
 use crate::{
@@ -16,6 +17,7 @@ use migra_app::{
 use migra_catalog::CatalogView;
 use migra_contracts::{self as wire, storage::*, storage_codec};
 use migra_core as core;
+pub use provider::LocalProjects;
 use std::{collections::HashSet, sync::Arc};
 
 pub struct ProjectRecords<P, R, E> {

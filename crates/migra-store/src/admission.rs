@@ -109,6 +109,17 @@ pub trait ArtifactAdmission: Send + Sync {
         call: &CallContext,
     ) -> Result<(), PortError>;
 }
+impl<A: ArtifactAdmission + ?Sized> ArtifactAdmission for std::sync::Arc<A> {
+    fn verify(
+        &self,
+        artifact: &ArtifactRef,
+        bytes: &[u8],
+        closure: &migra_contracts::storage::StoredClosure,
+        call: &CallContext,
+    ) -> Result<(), PortError> {
+        self.as_ref().verify(artifact, bytes, closure, call)
+    }
+}
 pub struct ProtocolArtifactAdmission<'a, F, M> {
     pub codec: &'a ProtocolCodec<'a, F>,
     /// Invocation-owned conversion preserves the original codec diagnostic.

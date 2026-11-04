@@ -34,6 +34,183 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn complete_project_port_reserves_retained_requests_and_replays_original_mapping() {
+    use migra_app::{
+        planning::*,
+        project_requests::ProjectRequestCodec,
+        storage::{ProjectRequestReserve, ProjectStorePort},
+    };
+    use migra_store::{
+        admission::ContextualArtifactAdmission,
+        pins::CatalogPins,
+        projects::{LocalProjects, ProjectRecords},
+    };
+    let fixture = Fixture::new();
+    let registry = wire::registry::BuiltinRegistry::load(|_| {
+        panic!("construction publisher is not a runtime publisher")
+    })
+    .unwrap();
+    let admission = Arc::new(ContextualArtifactAdmission {
+        registry,
+        cache: Default::default(),
+        errors: |_: wire::codec::CodecFailure, _: &core::ArtifactRef, _: &CallContext| PortError {
+            code: core::ErrorCode::IntegrityFailed,
+            diagnostics: vec![],
+            retry: core::Retry::Never,
+            phase: core::Phase::BeforeDispatch,
+        },
+    });
+    let artifacts = Arc::new(LocalArtifacts::new(
+        fixture.blobs.clone(),
+        admission.clone(),
+    ));
+    let data = codec::canonical_json(
+        "migra/data/1/jcs-rfc8785-v1",
+        &serde_json::json!({"input":"original"}),
+    )
+    .unwrap();
+    let data_ref = wire::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: data.digest,
+        byte_length: wire::UInt64Decimal(data.bytes.len().to_string()),
+    };
+    let core_data = wire::raw_core::artifact(&data_ref).unwrap();
+    let mut upload = fixture.begin("project-input-bytes", &data.bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: data.bytes.clone(),
+    }))
+    .unwrap();
+    let (backing, _) = finish(upload);
+    assert!(matches!(
+        ready(
+            artifacts.publish(ArtifactPublishRequest {
+                operation_id: operation("project-input-artifact"),
+                artifact: core_data.clone(),
+                content: blob(&data.bytes),
+                closure: closure::seal(StoredClosure {
+                    root: data_ref.clone(),
+                    artifacts: vec![],
+                    blobs: vec![backing.blob],
+                    runtimes: vec![],
+                    protected_dependencies: vec![],
+                    digest: codec::sha256(b"")
+                })
+                .unwrap(),
+                expected: core::ExpectedRevision::Absent,
+                ctx: call(),
+            })
+        ),
+        MutationOutcome::Committed { .. }
+    ));
+    let project_id = StandardScalars.identity("project".into()).unwrap();
+    let records = ProjectRecords::new(
+        Arc::new(StoreCoordinator::new(
+            fixture.project_catalog(),
+            Arc::new(Diagnostics),
+            core_data.clone(),
+        )),
+        Arc::new(StoreCoordinator::new(
+            fixture.session.clone(),
+            Arc::new(Diagnostics),
+            core_data.clone(),
+        )),
+        project_id.clone(),
+    )
+    .unwrap();
+    let pins = Arc::new(CatalogPins::new(
+        fixture.session.clone(),
+        Arc::new(Diagnostics),
+        core_data.clone(),
+    ));
+    let meaning_domain = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+    let port = LocalProjects::new(
+        records,
+        artifacts,
+        pins,
+        admission,
+        ProjectRequestCodec::new(
+            StandardScalars.name(meaning_domain.into()).unwrap(),
+            StandardScalars
+                .name("migra/coverage/1/jcs-rfc8785-v1".into())
+                .unwrap(),
+        ),
+        Arc::new(wire::diagnostic_archive::DiagnosticArchive::new(
+            128,
+            1024 * 1024,
+        )),
+        PinOwner::ProjectLock {
+            project_id: wire::OpaqueId("project".into()),
+            worktree_id: wire::OpaqueId("worktree-with-independent-name".into()),
+            lock_digest: codec::sha256(b"locked"),
+        },
+        &call(),
+    )
+    .unwrap();
+    let request = |operation_id: &str, meaning: &[u8]| ProjectRequestReserve {
+        project_id: project_id.clone(),
+        record: ProjectRequestRecord {
+            request_id: StandardScalars
+                .identity("request-full-port".into())
+                .unwrap(),
+            meaning_digest: wire::raw_core::digest(&codec::sha256(meaning), meaning_domain)
+                .unwrap(),
+            workflow: ProjectRequestWorkflow::Management {
+                command_id: StandardScalars.name("env.create".into()).unwrap(),
+            },
+            state: ProjectRequestState::Prepared {
+                operation_id: operation(operation_id),
+                closure: core_data.clone(),
+                compile_attempt: None,
+            },
+        },
+        ctx: call(),
+    };
+    let original_revision =
+        match ready(port.reserve_request(request("original-request-operation", b"meaning"))) {
+            MutationOutcome::Committed { value, revision } => {
+                assert_eq!(value.revision, revision);
+                revision
+            }
+            _ => panic!("full project request must commit"),
+        };
+    match ready(port.reserve_request(request("replacement-operation-must-not-run", b"meaning"))) {
+        MutationOutcome::Unchanged { value, revision } => {
+            assert_eq!(revision, original_revision);
+            assert!(
+                matches!(value.record.state, ProjectRequestState::Prepared { operation_id, .. } if operation_id.as_str() == "original-request-operation")
+            );
+        }
+        _ => panic!("same request must retain its original mapping"),
+    }
+    assert!(
+        matches!(ready(port.reserve_request(request("foreign-meaning-operation", b"different"))), MutationOutcome::Rejected { error } if error.code == core::ErrorCode::Conflict)
+    );
+    let original = ready(
+        port.lookup_request(
+            project_id.clone(),
+            StandardScalars
+                .identity("request-full-port".into())
+                .unwrap(),
+            call(),
+        ),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(original.revision, original_revision);
+    assert!(
+        matches!(original.record.state, ProjectRequestState::Prepared { operation_id, .. } if operation_id.as_str() == "original-request-operation")
+    );
+    let mut foreign = request("foreign-project-operation", b"meaning");
+    foreign.project_id = StandardScalars.identity("other-project".into()).unwrap();
+    assert!(matches!(
+        ready(port.reserve_request(foreign)),
+        MutationOutcome::Rejected { .. }
+    ));
+}
+
+#[test]
 fn source_writes_preserve_beforeimages_replay_receipts_and_reject_stale_revisions() {
     use migra_app::storage::{
         SourceSnapshotPort, SourceSnapshotRequest, SourceWritePort, SourceWriteRequest,
