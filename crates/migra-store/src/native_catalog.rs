@@ -57,6 +57,16 @@ pub enum NativeCatalogOutcome {
     },
 }
 impl OpenedNativeCatalog {
+    /// Read an original operation in this already opened native view. This
+    /// neither creates an operation nor asserts the caller's business authority.
+    pub fn observe_operation(
+        &self,
+        operation: OperationId,
+        call: &CallContext,
+    ) -> Result<migra_contracts::storage::CatalogOperationObservation, CatalogError> {
+        self.session
+            .lookup(operation.clone(), catalog::context(operation, call))
+    }
     pub fn session(&self) -> &Arc<CatalogSession<SqliteView>> {
         &self.session
     }

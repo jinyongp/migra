@@ -5,6 +5,10 @@ use super::{
     InitializationJournal, InitializationReservationObservation, reservation::restore_mapping,
 };
 use crate::{bridge, catalog};
+/// Stable original creator address, without a creation or current-scope grant.
+pub fn creation_operation(parent: &migra_core::OperationId) -> migra_core::OperationId {
+    bridge::child(parent, "initial-project-catalog")
+}
 use migra_app::{
     execution::AuthorizationPort, foundation::UseCaseContext, management::InitMapping,
 };
@@ -71,7 +75,7 @@ impl<C: CatalogOpen, V: CatalogView + Send, E: crate::diagnostics::StoreDiagnost
             original => return Err(F::MappingChanged(original)),
         }
         authorize(context, self.authorization, self.journal.scope()).await?;
-        let operation_id = bridge::child(&mapping.operation_id, "initial-project-catalog");
+        let operation_id = creation_operation(&mapping.operation_id);
         let original = self.catalog.create_new(CatalogCreateRequest {
             open: CatalogOpenRequest {
                 location: self.registration.location.clone(),

@@ -67,7 +67,7 @@ pub struct LocalInitializationHost<S, P> {
     call: CallContext,
     read_only: bool,
 }
-fn native(call: &CallContext) -> PlatformContext {
+pub(crate) fn native(call: &CallContext) -> PlatformContext {
     let limit = |name: &str| {
         call.budget
             .limits

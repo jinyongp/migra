@@ -215,6 +215,21 @@ fn history_factory_reads_original_without_creation_authority_or_new_state() {
         migra_store::initialization::reservation::InitializationReservationFailure::AuthorizationDenied {..}))));
     assert!(!fixture.0.join("tree-a/migra.toml").exists());
     assert!(!fixture.0.join("state/objects").exists());
+    drop(journal);
+    drop(history);
+    let incomplete = ready(migra_cli::local_project::LocalProjectReader::open(
+        native(&fixture.0.join("tree-a")),
+        native(&fixture.0.join("state")),
+        call("incomplete-project-reader"),
+        source_error,
+        policy_error,
+        |_: &ArtifactRef, _: &CallContext| Ok(Arc::new(UnexpectedDiagnostics)),
+    ));
+    assert!(matches!(
+        incomplete,
+        Err(migra_cli::local_project::LocalProjectReadFailure::Incomplete(_))
+    ));
+    assert!(!fixture.0.join("state/objects").exists());
 }
 
 #[test]
@@ -310,6 +325,47 @@ fn complete_workflow_restores_original_without_rewriting_edited_sources() {
         workflow::InitializationStop::ReservationUnconfirmed
     ));
     assert!(stopped.progress.prepared.is_none());
+    drop(stopped);
+    drop(host);
+    let project = ready(migra_cli::local_project::LocalProjectReader::open(
+        native(&fixture.0.join("tree-a")),
+        native(&fixture.0.join("state")),
+        call("project-reader"),
+        source_error,
+        policy_error,
+        |_: &ArtifactRef, _: &CallContext| Ok(Arc::new(UnexpectedDiagnostics)),
+    ))
+    .unwrap_or_else(|_| panic!("real read-only project owner"));
+    assert!(project.project().creation().is_none());
+    assert_eq!(
+        project.creation().artifact().digest.0,
+        migra_contracts::semantic_json::artifact_ref(&original)
+            .unwrap()
+            .digest
+            .0
+    );
+    let context =
+        ready(project.authorize()).unwrap_or_else(|_| panic!("actual project read authority"));
+    assert!(matches!(
+        ready(project.authorization().revalidate(AuthorizationRecheck {
+            ctx: &context.call,
+            handle: &context.auth,
+            scope: AuthorizationScope::Project {
+                project_id: project.project_id().clone()
+            },
+            actions: vec![
+                AuthorizationAction::Read,
+                AuthorizationAction::Management {
+                    operation: ManagementAction::ManageEnvironment
+                }
+            ],
+        }))
+        .unwrap(),
+        AuthorizationDecision::Denied { .. }
+    ));
+    let objects = ready(project.objects(Arc::new(UnexpectedDiagnostics)))
+        .unwrap_or_else(|_| panic!("existing object owner"));
+    drop(objects);
 }
 
 #[test]

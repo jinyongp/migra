@@ -12,6 +12,23 @@ pub const LOCK_REFERENCE: &str = "migra.lock";
 pub const CATALOG_REFERENCE: &str = "migra.catalog";
 pub const CREATION_REFERENCE: &str = "migra.creation";
 
+/// Host-local placement only. Opaque project IDs are never interpreted as paths.
+pub fn project_catalog_location(
+    project_id: &OpaqueId,
+) -> Result<crate::storage::CatalogLocation, JsonBoundaryError> {
+    if !identity(&project_id.0) {
+        return Err(invalid());
+    }
+    let filename = codec::canonical_json(
+        "migra/local-project-catalog/1/jcs-rfc8785-v1",
+        &serde_json::json!({"project_id":project_id}),
+    )?;
+    Ok(crate::storage::CatalogLocation {
+        root_locator: OpaqueId("local-state".into()),
+        relative_name: format!("project-{}.sqlite", &filename.digest.0[7..]),
+    })
+}
+
 /// Stable subordinate operation addressing only; no publication/authority proof.
 pub fn publication_operation(
     parent: &OpaqueId,
@@ -233,6 +250,19 @@ pub fn same_intent(
 mod tests {
     use super::*;
     use crate::{ArtifactRef, UInt64Decimal, storage_codec};
+    #[test]
+    fn project_catalog_placement_preserves_existing_addresses_and_never_uses_id_as_path() {
+        let location = project_catalog_location(&OpaqueId("project-A".into())).unwrap();
+        assert_eq!(location.root_locator.0, "local-state");
+        assert_eq!(
+            location.relative_name,
+            "project-3970890049e668472fc65cb7b739bc8ec276d894d46e811525cd323ee7017653.sqlite"
+        );
+        let unusual = project_catalog_location(&OpaqueId("../../고객/project".into())).unwrap();
+        assert!(!unusual.relative_name.contains('/'));
+        assert_eq!(unusual.relative_name.len(), 79);
+        assert!(project_catalog_location(&OpaqueId("bad\0id".into())).is_err());
+    }
     #[test]
     fn local_worktree_context_identity_is_stable_distinct_and_not_an_authority_claim() {
         let source = OpaqueId("registered-native-source".into());

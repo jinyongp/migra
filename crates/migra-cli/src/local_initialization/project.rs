@@ -141,17 +141,12 @@ where
         // Hash the opaque ID rather than interpreting its bytes as a filename.
         // The common private catalog namespace claims an explicitly requested
         // ProjectId before source effects in any worktree.
-        let filename = codec::canonical_json(
-            "migra/local-project-catalog/1/jcs-rfc8785-v1",
-            &serde_json::json!({"project_id": mapping.project_id.as_str()}),
-        )
-        .map_err(F::Boundary)?;
         let registration = InitialCatalogRegistration {
             project_id: mapping.project_id.clone(),
-            location: CatalogLocation {
-                root_locator: OpaqueId("local-state".into()),
-                relative_name: format!("project-{}.sqlite", &filename.digest.0[7..]),
-            },
+            location: rules::project_catalog_location(&OpaqueId(
+                mapping.project_id.as_str().into(),
+            ))
+            .map_err(F::Boundary)?,
             profile: self.runtime.profile().clone(),
         };
         let catalog = SqliteCatalog::from_shared_roots([(
