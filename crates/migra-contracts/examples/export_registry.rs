@@ -151,6 +151,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             &artifacts,
         ),
         ("migra.operation", "Operation", "artifact", &artifacts),
+        (
+            "migra.project_catalog",
+            "ProjectCatalogDescriptor",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.project_creation",
+            "ProjectCreationReceipt",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.ir", "RecipeIr", "artifact", &artifacts),
         (
             "migra.candidate",

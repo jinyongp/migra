@@ -162,6 +162,9 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "initialization_journ
 [commands."test:init-reservation"]
 exec = ["cargo", "test", "-p", "migra-store", "--lib", "initialization::reservation::tests", "--locked"]
 
+[commands."test:project-creation"]
+exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "project_creation::tests", "--locked"]
+
 [commands."test:initial-project"]
 exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "initialization::tests", "--locked"]
 

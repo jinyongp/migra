@@ -124,6 +124,8 @@ artifacts! {
     ProjectRequest,"migra.project_request",crate::domain::ProjectRequestRecord;
     ManagementResult,"migra.management_result",crate::management_result::ManagementResultRecord;
     StorageEvidence,"migra.storage_evidence",crate::storage::StorageEvidence;
+    ProjectCatalog,"migra.project_catalog",crate::storage::ProjectCatalogDescriptor;
+    ProjectCreation,"migra.project_creation",crate::storage::ProjectCreationReceipt;
     Operation,"migra.operation",crate::domain::Operation;
     Ir,"migra.ir",crate::domain::RecipeIr;
     Candidate,"migra.candidate",crate::domain::CandidateManifest;

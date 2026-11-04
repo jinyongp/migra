@@ -3251,6 +3251,26 @@
       "source": "artifact"
     },
     {
+      "definition": "ProjectCatalogDescriptor",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:dfd8de86c0ae221dccc2e8c84900c4376ab1375c71a0e01cd5e04fee52d2e6ed",
+        "id": "migra.project_catalog",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "ProjectCreationReceipt",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:d563b6a056d33f908d40117a16abd58ea8e6b6c9131118006781b22c4e3cc4bc",
+        "id": "migra.project_creation",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "RecipeIr",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

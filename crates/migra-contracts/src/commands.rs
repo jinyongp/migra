@@ -449,6 +449,8 @@ pub enum ArtifactDocument {
     ProjectRequest(Box<crate::domain::ProjectRequestRecord>),
     ManagementResult(Box<crate::management_result::ManagementResultRecord>),
     StorageEvidence(Box<crate::storage::StorageEvidence>),
+    ProjectCatalog(Box<crate::storage::ProjectCatalogDescriptor>),
+    ProjectCreation(Box<crate::storage::ProjectCreationReceipt>),
     Operation(Box<crate::domain::Operation>),
     Ir(Box<crate::domain::RecipeIr>),
     Candidate(Box<crate::domain::CandidateManifest>),

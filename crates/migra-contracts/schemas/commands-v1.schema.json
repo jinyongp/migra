@@ -364,6 +364,12 @@
           "$ref": "#/$defs/StorageEvidence"
         },
         {
+          "$ref": "#/$defs/ProjectCatalogDescriptor"
+        },
+        {
+          "$ref": "#/$defs/ProjectCreationReceipt"
+        },
+        {
           "$ref": "#/$defs/Operation"
         },
         {
@@ -2050,6 +2056,81 @@
         "static_declaration_and_fixed_manifest_requirements"
       ],
       "type": "string"
+    },
+    "CatalogLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "relative_name": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "pattern": "^[^/\\\\\\u0000:]+$",
+          "type": "string"
+        },
+        "root_locator": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "root_locator",
+        "relative_name"
+      ],
+      "type": "object"
+    },
+    "CatalogProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "build_provenance": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "engine_source_id": {
+          "type": "string"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "fs_profile": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "reader_schema": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "writer_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchemaRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "format_revision",
+        "reader_schema",
+        "engine_version",
+        "engine_source_id",
+        "build_provenance",
+        "fs_profile"
+      ],
+      "type": "object"
     },
     "CatalogViewKind": {
       "oneOf": [
@@ -13833,6 +13914,63 @@
       ],
       "type": "string"
     },
+    "ProjectCatalogDescriptor": {
+      "additionalProperties": false,
+      "properties": {
+        "creation_operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "creation_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "host_authority": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "host_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectCatalogDescriptorKind"
+        },
+        "location": {
+          "$ref": "#/$defs/CatalogLocation"
+        },
+        "profile": {
+          "$ref": "#/$defs/CatalogProfile"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "schemas": {
+          "$ref": "#/$defs/SchemaClosure"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "project_id",
+        "host_id",
+        "host_authority",
+        "location",
+        "profile",
+        "schemas",
+        "creation_operation_id",
+        "creation_revision"
+      ],
+      "type": "object"
+    },
+    "ProjectCatalogDescriptorKind": {
+      "enum": [
+        "migra.project_catalog"
+      ],
+      "type": "string"
+    },
     "ProjectConfigPins": {
       "additionalProperties": false,
       "properties": {
@@ -13847,6 +13985,154 @@
       "required": [
         "schema_ref",
         "normalizer_ref"
+      ],
+      "type": "object"
+    },
+    "ProjectCreatedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "path",
+        "blob",
+        "source_revision"
+      ],
+      "type": "object"
+    },
+    "ProjectCreationReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "bound_meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "catalog": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "completed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "execution_eligible": {
+          "type": "boolean"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ProjectCreatedFile"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectCreationReceiptKind"
+        },
+        "lock": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "missing_pins": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reservation": {
+          "$ref": "#/$defs/ProjectInitializationReservation"
+        },
+        "reservation_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "reservation",
+        "reservation_revision",
+        "bound_meaning_digest",
+        "catalog",
+        "lock",
+        "files",
+        "execution_eligible",
+        "missing_pins",
+        "completed_at"
+      ],
+      "type": "object"
+    },
+    "ProjectCreationReceiptKind": {
+      "enum": [
+        "migra.project_creation"
+      ],
+      "type": "string"
+    },
+    "ProjectInitializationReservation": {
+      "additionalProperties": false,
+      "properties": {
+        "host_authority": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "name": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "requested_project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "source_root": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "template_profile": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "request_id",
+        "intent_digest",
+        "operation_id",
+        "project_id",
+        "source_root",
+        "host_authority",
+        "template_profile"
       ],
       "type": "object"
     },

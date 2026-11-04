@@ -385,6 +385,52 @@ record!(ProjectInitializationFileRecipe {
     bound_meaning_digest: Digest,
     files: Vec<SourceFileWrite>
 });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ProjectCatalogDescriptorKind {
+    #[serde(rename = "migra.project_catalog")]
+    ProjectCatalog,
+}
+record!(ProjectCatalogDescriptor {
+    kind: ProjectCatalogDescriptorKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_version: u32,
+    project_id: OpaqueId,
+    host_id: OpaqueId,
+    host_authority: ArtifactRef,
+    location: CatalogLocation,
+    profile: CatalogProfile,
+    schemas: crate::domain::SchemaClosure,
+    creation_operation_id: OpaqueId,
+    creation_revision: Revision
+});
+record!(ProjectCreatedFile {
+    path: SourcePath,
+    blob: BlobRef,
+    source_revision: Revision
+});
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ProjectCreationReceiptKind {
+    #[serde(rename = "migra.project_creation")]
+    ProjectCreation,
+}
+record!(ProjectCreationReceipt {
+    kind: ProjectCreationReceiptKind,
+    #[cfg_attr(feature="schema",schemars(range(min=1,max=1)))]
+    format_version: u32,
+    reservation: ProjectInitializationReservation,
+    reservation_revision: Revision,
+    bound_meaning_digest: Digest,
+    catalog: ArtifactRef,
+    lock: ArtifactRef,
+    #[cfg_attr(feature="schema",schemars(length(min=1)))]
+    files: Vec<ProjectCreatedFile>,
+    execution_eligible: bool,
+    #[cfg_attr(feature="schema",schemars(extend("uniqueItems"=true),inner(length(min=1))))]
+    missing_pins: Vec<String>,
+    completed_at: crate::foundation::Timestamp
+});
 record!(SourceBeforeimage {
     blob: BlobRef,
     source_revision: Revision,
