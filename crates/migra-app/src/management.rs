@@ -1,4 +1,5 @@
-//! Management, initialization and user-scenario boundaries. Declarations only.
+//! Management, initialization and user-scenario boundaries.
+pub mod journal;
 use crate::execution::{ActorScope, AuthHandle};
 use crate::foundation::*;
 use crate::{authoring, execution, planning, storage};
