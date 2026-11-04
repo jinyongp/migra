@@ -34,6 +34,111 @@ use std::{
 struct Diagnostics;
 
 #[test]
+fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposition() {
+    use migra_store::initialization::{
+        InitializationJournal, InitializationReservationObservation as Observation,
+        InitializationReservationOutcome as Outcome,
+    };
+    let fixture = Fixture::new();
+    let source = migra_platform::unix::source::SourceDirectory::admit(
+        Directory::open(RootOpen {
+            path: NativePath::Unix {
+                bytes: fixture.path.as_os_str().as_bytes().to_vec(),
+            },
+            mode: RootMode::ExistingReadOnly,
+            ctx: native_context(),
+        })
+        .unwrap_or_else(|_| panic!("open source")),
+        &native_context(),
+    )
+    .unwrap_or_else(|_| panic!("observe source identity"));
+    let source_root = wire::OpaqueId(
+        source
+            .root_identity()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    );
+    let bytes = codec::canonical_json(
+        "migra/data/1/jcs-rfc8785-v1",
+        &serde_json::json!({"profile":"native-init-journal-fixture"}),
+    )
+    .unwrap();
+    let profile = wire::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: bytes.digest,
+        byte_length: wire::UInt64Decimal(bytes.bytes.len().to_string()),
+    };
+    let runtime = Arc::new(StoreCoordinator::new(
+        fixture.session.clone(),
+        Arc::new(Diagnostics),
+        wire::raw_core::artifact(&profile).unwrap(),
+    ));
+    let journal =
+        Arc::new(InitializationJournal::new(runtime.clone(), source_root.clone()).unwrap());
+    assert!(matches!(
+        journal.observe(&call()).unwrap(),
+        Observation::NotRecorded
+    ));
+    let proposed = ProjectInitializationReservation {
+        request_id: wire::OpaqueId("original-init-request".into()),
+        intent_digest: codec::sha256(b"complete-fixed-original-init-intent"),
+        operation_id: wire::OpaqueId("candidate-operation-a".into()),
+        project_id: wire::OpaqueId("candidate-project-a".into()),
+        source_root: source_root.clone(),
+        host_authority: profile.clone(),
+        template_profile: profile,
+        requested_project_id: None,
+        name: Some("custom/고객 A".into()),
+    };
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|index| {
+            let journal = journal.clone();
+            let barrier = barrier.clone();
+            let mut next = proposed.clone();
+            next.project_id = wire::OpaqueId(format!("candidate-project-{index}"));
+            next.operation_id = wire::OpaqueId(format!("candidate-operation-{index}"));
+            std::thread::spawn(move || {
+                barrier.wait();
+                journal.reserve(next, &call()).unwrap()
+            })
+        })
+        .collect();
+    let mut selected = None;
+    let mut submitted = 0;
+    for handle in handles {
+        let (original, revision) = match handle.join().unwrap() {
+            Outcome::Submitted(MutationOutcome::Committed { value, revision }) => {
+                submitted += 1;
+                (value, revision)
+            }
+            Outcome::Original(Observation::Reserved { original, revision }) => (original, revision),
+            _ => panic!("original reservation or selected original expected"),
+        };
+        if let Some((expected, expected_revision)) = &selected {
+            assert_eq!(&original, expected);
+            assert_eq!(&revision, expected_revision);
+        } else {
+            selected = Some((original, revision));
+        }
+    }
+    assert_eq!(submitted, 1);
+    drop(journal);
+    let reopened = InitializationJournal::new(runtime, source_root).unwrap();
+    let (original, revision) = selected.unwrap();
+    assert!(
+        matches!(reopened.observe(&call()).unwrap(),Observation::Reserved{original:observed,revision:observed_revision} if observed==original && observed_revision==revision)
+    );
+    let mut different = proposed;
+    different.request_id = wire::OpaqueId("different-request".into());
+    assert!(
+        matches!(reopened.reserve(different,&call()).unwrap(),Outcome::Conflict{original:observed,revision:observed_revision} if observed==original && observed_revision==revision)
+    );
+}
+
+#[test]
 fn ordinary_prune_rechecks_after_evidence_and_replays_without_deleting_new_bytes() {
     use migra_app::storage::{PruneApply, PrunePort, PrunePrepare};
     use migra_store::{prune::LocalPrune, retention::RetentionLimits};

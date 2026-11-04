@@ -4155,6 +4155,64 @@
       ],
       "type": "object"
     },
+    "ProjectInitializationReservation": {
+      "additionalProperties": false,
+      "properties": {
+        "host_authority": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "name": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "requested_project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "source_root": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "template_profile": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "request_id",
+        "intent_digest",
+        "operation_id",
+        "project_id",
+        "source_root",
+        "host_authority",
+        "template_profile"
+      ],
+      "type": "object"
+    },
     "ProjectNameLookup": {
       "oneOf": [
         {
@@ -6153,6 +6211,23 @@
     },
     "StorageRequestDocument": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "project_initialization",
+              "type": "string"
+            },
+            "reservation": {
+              "$ref": "#/$defs/ProjectInitializationReservation"
+            }
+          },
+          "required": [
+            "kind",
+            "reservation"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {

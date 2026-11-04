@@ -351,6 +351,7 @@ union!(StoreOperationResult {
 });
 
 union!(StorageRequestDocument {
+    ProjectInitialization { reservation: ProjectInitializationReservation },
     SourceWrite { operation_id: OpaqueId, project_id: OpaqueId, worktree_id: OpaqueId, root_locator: OpaqueId, root_identity: Digest, before_limit: UInt64Decimal,
         files: Vec<SourceFileWrite>, #[serde(skip_serializing_if = "Option::is_none")] view: Option<SourceViewCondition>, runtime_pin_ids: Vec<OpaqueId> },
     SourceFilePrepared { operation_id: OpaqueId, path: SourcePath, content: BlobRef, preparation: SourceFilePreparation },
@@ -361,6 +362,21 @@ union!(StorageRequestDocument {
     ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision },
     Prune { operation_id: OpaqueId, proposal: PruneProposal, expected_generation: Revision },
     PruneEvidence { operation_id: OpaqueId, candidates: Vec<PruneCandidate>, document: StorageEvidence }
+});
+// Stored inline in the host runtime's original operation journal. Proposed IDs
+// become authoritative only when this exact reservation is durably selected.
+record!(ProjectInitializationReservation {
+    request_id: OpaqueId,
+    intent_digest: Digest,
+    operation_id: OpaqueId,
+    project_id: OpaqueId,
+    source_root: OpaqueId,
+    host_authority: ArtifactRef,
+    template_profile: ArtifactRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_project_id: Option<OpaqueId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>
 });
 record!(SourceBeforeimage {
     blob: BlobRef,

@@ -24,6 +24,7 @@ pub mod execution;
 pub mod execution_record_codec;
 pub mod failure_scenarios;
 pub mod foundation;
+pub mod initialization_journal;
 pub mod installer;
 pub mod management_result;
 pub mod output;

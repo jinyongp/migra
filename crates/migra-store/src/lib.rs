@@ -14,6 +14,7 @@ pub mod closure;
 pub mod coordinator;
 pub mod diagnostics;
 pub mod errors;
+pub mod initialization;
 #[cfg(target_os = "linux")]
 pub mod management;
 #[cfg(target_os = "linux")]

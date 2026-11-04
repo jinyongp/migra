@@ -96,6 +96,11 @@ pub fn validate_catalog_record(value: &serde_json::Value) -> Result<(), JsonBoun
     validate(value, "CatalogRecord", &VALIDATOR)
 }
 
+pub fn validate_storage_request(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
+    validate(value, "StorageRequestDocument", &VALIDATOR)
+}
+
 pub fn validate_materialization_marker(value: &serde_json::Value) -> Result<(), JsonBoundaryError> {
     static VALIDATOR: OnceLock<Result<jsonschema::Validator, JsonBoundaryError>> = OnceLock::new();
     validate(value, "MaterializationMarker", &VALIDATOR)
