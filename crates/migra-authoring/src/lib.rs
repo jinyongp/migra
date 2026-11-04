@@ -5,6 +5,7 @@ pub mod backend;
 pub mod compiler;
 pub mod format;
 pub mod frontend;
+pub mod initialization;
 pub mod lowering;
 pub mod project;
 pub mod schema;
