@@ -6,6 +6,48 @@ use crate::{
     commands::CodecErrorCode,
     storage::{CatalogViewKind, ProjectInitializationReservation, StorageRequestDocument},
 };
+pub const INTENT_DOMAIN: &str = "migra/project-init-intent/1/jcs-rfc8785-v1";
+pub const FILES_DOMAIN: &str = "migra/project-init-files/1/jcs-rfc8785-v1";
+
+/// Bind the selected original mapping/revision and ordered, absent-only file
+/// recipe. Blob identities bind exact raw bytes, including comments. This is
+/// canonical meaning only; native journal selection remains a separate effect.
+pub fn files_meaning(
+    reservation: &ProjectInitializationReservation,
+    revision: &crate::Revision,
+    files: &[crate::storage::SourceFileWrite],
+) -> Result<crate::commands::CanonicalDocument, JsonBoundaryError> {
+    validate(reservation)?;
+    if !identity(&revision.0) || files.is_empty() || files.len() > 32 {
+        return Err(invalid());
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    for file in files {
+        if !matches!(file.expected, crate::storage::ExpectedRevision::Absent {})
+            || file.path.segments.is_empty()
+            || file.path.segments.len() > 32
+            || file.path.segments.iter().any(|part| part.len() > 255)
+            || file.content.digest.0.len() != 71
+            || file.content.byte_length.0.len() > 20
+            || !paths.insert(&file.path.segments)
+        {
+            return Err(invalid());
+        }
+        crate::storage_codec::validate_source_file_write(
+            &serde_json::to_value(file).map_err(|_| invalid())?,
+        )?;
+    }
+    let value = serde_json::json!({"reservation":reservation,"reservation_revision":revision,"files":files});
+    let document = codec::canonical_json(FILES_DOMAIN, &value)?;
+    if document.bytes.len() > 1_048_576 {
+        return Err(JsonBoundaryError {
+            code: CodecErrorCode::ResourceLimit,
+            line: 0,
+            column: 0,
+        });
+    }
+    Ok(document)
+}
 
 fn invalid() -> JsonBoundaryError {
     JsonBoundaryError {
@@ -218,5 +260,86 @@ mod tests {
         value["reservation"]["grant_create_project"] = serde_json::json!(true);
         assert!(storage_codec::validate_storage_request(&value).is_err());
         assert!(serde_json::from_value::<StorageRequestDocument>(value).is_err());
+    }
+
+    fn files() -> Vec<crate::storage::SourceFileWrite> {
+        ["migra.toml", "notes.txt"]
+            .into_iter()
+            .map(|name| crate::storage::SourceFileWrite {
+                path: crate::storage::SourcePath {
+                    segments: vec![name.into()],
+                },
+                content: crate::BlobRef {
+                    digest: codec::sha256(name.as_bytes()),
+                    byte_length: UInt64Decimal(name.len().to_string()),
+                },
+                expected: crate::storage::ExpectedRevision::Absent {},
+            })
+            .collect()
+    }
+    #[test]
+    fn file_recipe_binds_original_mapping_revision_order_and_exact_raw_content() {
+        let original = proposal();
+        let revision = crate::Revision("original-revision".into());
+        let files = files();
+        let expected = files_meaning(&original, &revision, &files).unwrap().digest;
+        assert_eq!(
+            expected,
+            files_meaning(&original, &revision, &files).unwrap().digest
+        );
+        assert_ne!(
+            expected,
+            files_meaning(
+                &original,
+                &crate::Revision("changed-revision".into()),
+                &files
+            )
+            .unwrap()
+            .digest
+        );
+        let mut changed = files.clone();
+        changed.reverse();
+        assert_ne!(
+            expected,
+            files_meaning(&original, &revision, &changed)
+                .unwrap()
+                .digest
+        );
+        let mut changed = files.clone();
+        changed[0].content.digest = codec::sha256(b"# changed comment\n");
+        assert_ne!(
+            expected,
+            files_meaning(&original, &revision, &changed)
+                .unwrap()
+                .digest
+        );
+        let mut mapping = original;
+        mapping.operation_id = OpaqueId("another-selected-operation".into());
+        assert_ne!(
+            expected,
+            files_meaning(&mapping, &revision, &files).unwrap().digest
+        );
+    }
+    #[test]
+    fn file_recipe_refuses_overwrite_duplicate_or_unsafe_paths_and_excessive_width() {
+        let original = proposal();
+        let revision = crate::Revision("original-revision".into());
+        let valid = files();
+        let mut changed = valid.clone();
+        changed[0].expected = crate::storage::ExpectedRevision::Exact {
+            revision: revision.clone(),
+        };
+        assert!(files_meaning(&original, &revision, &changed).is_err());
+        let mut changed = valid.clone();
+        changed[1].path = changed[0].path.clone();
+        assert!(files_meaning(&original, &revision, &changed).is_err());
+        let mut changed = valid.clone();
+        changed[0].path.segments = vec!["..".into(), "outside".into()];
+        assert!(files_meaning(&original, &revision, &changed).is_err());
+        let mut changed = valid.clone();
+        changed[0].path.segments = vec!["x".repeat(256)];
+        assert!(files_meaning(&original, &revision, &changed).is_err());
+        assert!(files_meaning(&original, &revision, &[]).is_err());
+        assert!(files_meaning(&original, &revision, &vec![valid[0].clone(); 33]).is_err());
     }
 }

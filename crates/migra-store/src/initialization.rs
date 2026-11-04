@@ -15,6 +15,9 @@ use migra_contracts::{self as w, initialization_journal as rules, storage::*};
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+pub mod files;
+
 pub enum InitializationReservationObservation {
     NotRecorded,
     Reserved {

@@ -33,6 +33,9 @@ use std::{
 
 struct Diagnostics;
 
+#[path = "blob_lifecycle/initialization_files.rs"]
+mod initialization_files;
+
 #[test]
 fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposition() {
     use migra_store::initialization::{
