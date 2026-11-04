@@ -10,6 +10,25 @@ pub struct ProtocolCodec<'a, E> {
     registry: &'a BuiltinRegistry<E>,
     cache: ProtocolCache,
 }
+
+/// Exact schema/hash/canonical byte admission only. Business semantics,
+/// authority, publication and live retention remain separate obligations.
+pub struct FrozenProtocolArtifact {
+    artifact: ArtifactRef,
+    bytes: Vec<u8>,
+    schema: SchemaRef,
+}
+impl FrozenProtocolArtifact {
+    pub fn artifact(&self) -> &ArtifactRef {
+        &self.artifact
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+}
 type Validators = BTreeMap<(String, u32, String), Arc<jsonschema::Validator>>;
 /// Bounded by the fixed registry's supported schema IDs. No values, decisions,
 /// diagnostics, authority facts or credentials are cached across invocations.
@@ -237,6 +256,42 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
             value,
             contract,
             canonical_digest: canonical.digest,
+        })
+    }
+    /// Bound and verify borrowed bytes before retaining an owned publication
+    /// payload. This does not turn a schema-valid record into a business proof.
+    pub fn freeze_artifact(
+        &self,
+        artifact: &ArtifactRef,
+        bytes: &[u8],
+        limits: CodecLimits,
+    ) -> Result<FrozenProtocolArtifact, CodecError> {
+        let max = limits
+            .max_bytes
+            .0
+            .parse::<u64>()
+            .ok()
+            .filter(|max| (1..=16_777_216).contains(max))
+            .ok_or_else(|| self.reject(CodecErrorCode::ResourceLimit))?;
+        if bytes.len() as u64 > max
+            || artifact.kind.len() > 4096
+            || artifact.digest.0.len() != 71
+            || artifact.byte_length.0.len() > 20
+            || !(1..=64).contains(&limits.max_depth)
+            || limits
+                .max_items
+                .0
+                .parse::<u64>()
+                .ok()
+                .is_none_or(|items| items == 0 || items > 65_536)
+        {
+            return Err(self.reject(CodecErrorCode::ResourceLimit));
+        }
+        let admitted = self.verify_artifact(artifact, bytes, limits)?;
+        Ok(FrozenProtocolArtifact {
+            artifact: artifact.clone(),
+            bytes: bytes.to_vec(),
+            schema: admitted.contract,
         })
     }
     pub fn new(registry: &'a BuiltinRegistry<E>) -> Self {
@@ -1195,5 +1250,61 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn frozen_publication_bytes_require_exact_schema_hash_length_and_canonical_form() {
+        let registry = BuiltinRegistry::load(|failure: CodecFailure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let document = canonical_json(
+            "migra/data/1/jcs-rfc8785-v1",
+            &serde_json::json!({"source":"actual fixed bytes"}),
+        )
+        .unwrap();
+        let reference = ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: document.digest,
+            byte_length: UInt64Decimal(document.bytes.len().to_string()),
+        };
+        let frozen = codec
+            .freeze_artifact(&reference, &document.bytes, limits())
+            .unwrap();
+        assert_eq!(frozen.bytes(), document.bytes);
+        assert_eq!(frozen.artifact(), &reference);
+        assert_eq!(frozen.schema().id, "migra.data");
+        let mut wrong = reference.clone();
+        wrong.digest = sha256(b"other bytes");
+        assert!(
+            codec
+                .freeze_artifact(&wrong, &document.bytes, limits())
+                .is_err()
+        );
+        let mut pretty = document.bytes.clone();
+        pretty.push(b'\n');
+        wrong = reference.clone();
+        wrong.byte_length = UInt64Decimal(pretty.len().to_string());
+        assert!(codec.freeze_artifact(&wrong, &pretty, limits()).is_err());
+        let mut tiny = limits();
+        tiny.max_bytes = UInt64Decimal("1".into());
+        assert_eq!(
+            codec
+                .freeze_artifact(&reference, &document.bytes, tiny)
+                .err()
+                .unwrap()
+                .code,
+            CodecErrorCode::ResourceLimit
+        );
+        let mut wrong = reference;
+        wrong.format_revision = 2;
+        assert!(
+            codec
+                .freeze_artifact(&wrong, &document.bytes, limits())
+                .is_err()
+        );
     }
 }

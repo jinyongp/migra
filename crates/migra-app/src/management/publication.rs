@@ -29,6 +29,7 @@ mod sealed {
     impl Frozen for migra_contracts::management_result::FrozenManagementResult {}
     impl Frozen for migra_contracts::management_result::FrozenManagementCompletion {}
     impl Frozen for migra_contracts::project_creation::FrozenProjectCreation {}
+    impl Frozen for migra_contracts::protocol::FrozenProtocolArtifact {}
 }
 /// Only fixed-schema, codec-frozen management payloads enter this publisher.
 /// Exact immutable bytes still require native publication and live retention.
@@ -46,7 +47,8 @@ frozen_record!(
     FrozenEnvironmentRecord,
     FrozenManagementResult,
     FrozenManagementCompletion,
-    migra_contracts::project_creation::FrozenProjectCreation
+    migra_contracts::project_creation::FrozenProjectCreation,
+    migra_contracts::protocol::FrozenProtocolArtifact
 );
 
 pub struct RecordPublicationPlan<'a> {
