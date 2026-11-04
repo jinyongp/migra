@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
 pub mod authorization;
+pub mod clock;
 #[cfg(target_os = "linux")]
 pub mod credential_files;
 #[cfg(target_os = "linux")]
 pub mod identities;
+#[cfg(target_os = "linux")]
+pub mod local_authorization;
 pub mod protected;
 pub mod secrets;
 

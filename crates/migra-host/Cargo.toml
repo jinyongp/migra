@@ -10,6 +10,8 @@ description = "Explicit host authorization, identity, process and materializatio
 migra-app = { path = "../migra-app" }
 migra-core = { path = "../migra-core" }
 migra-platform = { path = "../migra-platform" }
+migra-contracts = { path = "../migra-contracts" }
+serde_json.workspace = true
 zeroize.workspace = true
 
 [lints]

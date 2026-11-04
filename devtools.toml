@@ -162,6 +162,15 @@ exec = ["cargo", "check", "-p", "migra-app", "--tests", "--locked"]
 [commands."test:host-identity"]
 exec = ["cargo", "test", "-p", "migra-host", "--lib", "identities::tests", "--locked"]
 
+[commands."test:host-clock"]
+exec = ["cargo", "test", "-p", "migra-host", "--lib", "clock::tests", "--locked"]
+
+[commands."test:host-local-policy"]
+exec = ["cargo", "test", "-p", "migra-host", "--lib", "local_authorization::tests", "--locked"]
+
+[commands."test:host-native-authorization"]
+exec = ["cargo", "test", "-p", "migra-host", "--test", "local_authorization", "--locked"]
+
 [commands."test:host-authorization"]
 exec = ["cargo", "test", "-p", "migra-host", "--lib", "authorization::tests", "--locked"]
 

@@ -14,6 +14,18 @@ pub struct ManagedDirectory {
 
 pub type CatalogDirectory = ManagedDirectory;
 
+/// Current native identity for an admitted owner-only directory. This is not
+/// application permission, a durable policy record or a same-UID sandbox.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OwnerObservation {
+    pub effective_uid: u32,
+    pub effective_gid: u32,
+    pub directory: NativeObjectKey,
+    pub writable_handle: bool,
+    pub owner_permissions: u32,
+    pub filesystem_profile: &'static str,
+}
+
 /// Held for the entire original content producer and publication, including
 /// catalog confirmation. Another process may reconcile only after acquiring it.
 pub struct ResourceWriterGuard {
@@ -294,6 +306,94 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    pub fn observe_owner(&self, ctx: &PlatformContext) -> Result<OwnerObservation, PlatformError> {
+        live(ctx, PlatformPhase::Opened)?;
+        root_current(&self.root, ctx)?;
+        let filesystem_profile = local_profile(&self.root, ctx)?;
+        if filesystem_profile != self.profile {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        if rustix::process::getuid() != rustix::process::geteuid()
+            || rustix::process::getgid() != rustix::process::getegid()
+        {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let required = fs::StatxFlags::UID
+            | fs::StatxFlags::GID
+            | fs::StatxFlags::MODE
+            | fs::StatxFlags::INO
+            | fs::StatxFlags::BTIME;
+        let stat = fs::statx(
+            &self.root.fd,
+            "",
+            fs::AtFlags::EMPTY_PATH | fs::AtFlags::SYMLINK_NOFOLLOW,
+            required,
+        )
+        .map_err(|cause| native_error(ctx, cause, PlatformPhase::Opened, false))?;
+        if stat.stx_mask & required.bits() != required.bits() {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let uid = rustix::process::geteuid().as_raw();
+        let gid = rustix::process::getegid().as_raw();
+        if stat.stx_uid != uid {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let birthtime_ns = u64::try_from(stat.stx_btime.tv_sec)
+            .ok()
+            .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+            .and_then(|seconds| seconds.checked_add(u64::from(stat.stx_btime.tv_nsec)))
+            .ok_or_else(|| {
+                error(
+                    ctx,
+                    PlatformErrorCode::Unsupported,
+                    PlatformPhase::Opened,
+                    false,
+                )
+            })?;
+        let value = OwnerObservation {
+            effective_uid: uid,
+            effective_gid: gid,
+            directory: NativeObjectKey::Posix {
+                device: fs::makedev(stat.stx_dev_major, stat.stx_dev_minor),
+                inode: stat.stx_ino,
+                birthtime_ns: Some(birthtime_ns),
+            },
+            writable_handle: self.root.writable,
+            owner_permissions: u32::from(stat.stx_mode) & 0o700,
+            filesystem_profile,
+        };
+        root_current(&self.root, ctx)?;
+        if uid != rustix::process::geteuid().as_raw() || gid != rustix::process::getegid().as_raw()
+        {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(value)
+    }
     /// Caller must obtain its authoritative deletion tombstone before remove;
     /// admission may precede that catalog transition. Only the
     /// supplied flat file names are eligible; no recursive deletion is exposed.

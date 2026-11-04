@@ -897,8 +897,10 @@ name = "migra-host"
 version = "0.0.0"
 dependencies = [
  "migra-app",
+ "migra-contracts",
  "migra-core",
  "migra-platform",
+ "serde_json",
  "zeroize",
 ]
 
