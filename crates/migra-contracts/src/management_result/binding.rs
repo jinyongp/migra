@@ -14,6 +14,33 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+/// Canonical completion payload to publish before the atomic business batch.
+/// Publication and current retention are the caller's responsibility.
+pub struct FrozenManagementCompletion {
+    record: ProjectRequestRecord,
+    artifact: crate::ArtifactRef,
+    schema: crate::SchemaRef,
+    bytes: Vec<u8>,
+    references: Vec<crate::storage::ResourceSubject>,
+}
+impl FrozenManagementCompletion {
+    pub fn record(&self) -> &ProjectRequestRecord {
+        &self.record
+    }
+    pub fn artifact(&self) -> &crate::ArtifactRef {
+        &self.artifact
+    }
+    pub fn schema(&self) -> &crate::SchemaRef {
+        &self.schema
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn references(&self) -> &[crate::storage::ResourceSubject] {
+        &self.references
+    }
+}
+
 /// Independent trusted original-reservation facts. Do not derive these expected
 /// fields from the result template being checked. Native source authentication
 /// and scoped commit lookup remain the application/provider's responsibility.
@@ -140,6 +167,41 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
     Ok(())
 }
 impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
+    pub fn completion(
+        &self,
+        frozen: &FrozenManagementResult,
+        expected: &ExpectedManagementResult<'_>,
+        observed_at: &migra_core::Timestamp,
+    ) -> Result<FrozenManagementCompletion, CodecError> {
+        self.validate_original(frozen, expected)?;
+        let record = ProjectRequestRecord {
+            kind: crate::domain::ProjectRequestKind::MigraProjectRequest,
+            format_version: 1,
+            request_id: frozen.record.request_id.clone(),
+            meaning_digest: frozen.record.meaning_digest.clone(),
+            workflow: ProjectRequestWorkflow::Management {
+                command_id: crate::domain::Name(frozen.record.command.id().into()),
+            },
+            state: ProjectRequestState::Completed {
+                result: Box::new(ProjectRequestResult::Management {
+                    result: frozen.artifact().clone(),
+                }),
+                observed_at: crate::domain::Timestamp(observed_at.as_str().into()),
+            },
+        };
+        let (artifact, schema, bytes) =
+            self.document("migra.project_request", &record, frozen.limits.clone())?;
+        let references =
+            self.codec
+                .artifact_references(&artifact, &bytes, frozen.limits.clone())?;
+        Ok(FrozenManagementCompletion {
+            record,
+            artifact,
+            schema,
+            bytes,
+            references,
+        })
+    }
     /// Check frozen input identity before publication/CAS as well as during
     /// result recovery. This does not revalidate current permissions or pins.
     pub fn validate_original(

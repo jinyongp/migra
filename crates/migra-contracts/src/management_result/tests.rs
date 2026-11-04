@@ -245,6 +245,46 @@ fn commit_generated_revision_is_resolved_from_the_original_batch_and_round_trips
         Nullable::Value(frozen.artifact().clone())
     );
 }
+
+#[test]
+fn completion_payload_is_frozen_from_original_identity_and_observed_time() {
+    let registry = registry();
+    let codec = ManagementResultCodec::new(&registry, name(MEANING)).unwrap();
+    let frozen = codec.freeze(&record(&registry), limits()).unwrap();
+    let original = Original::new();
+    let observed = StandardScalars
+        .timestamp("2026-11-04T00:00:00Z".into())
+        .unwrap();
+    let completion = codec
+        .completion(
+            &frozen,
+            &original.expected(ManagementResultCommand::EnvCreate),
+            &observed,
+        )
+        .unwrap();
+    assert_eq!(completion.record(), &completed(&frozen));
+    let receipt = batch(&codec, &frozen, completion.record());
+    let row = receipt.records.last().unwrap();
+    assert_eq!(completion.artifact(), &row.payload);
+    assert_eq!(completion.schema(), &row.schema);
+    assert_eq!(completion.references(), row.references);
+    assert_eq!(
+        completion.bytes(),
+        codec
+            .document("migra.project_request", completion.record(), limits())
+            .unwrap()
+            .2
+    );
+    assert!(
+        codec
+            .completion(
+                &frozen,
+                &original.expected(ManagementResultCommand::EnvRemove),
+                &observed
+            )
+            .is_err()
+    );
+}
 #[test]
 fn changed_receipts_missing_completion_and_foreign_original_context_reject_without_current_row_fallback()
  {
