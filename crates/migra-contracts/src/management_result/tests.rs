@@ -177,12 +177,13 @@ fn batch<E: Fn(codec::CodecFailure) -> CodecError>(
         .record
         .writes
         .iter()
-        .map(|declared| ProjectRecord {
+        .enumerate()
+        .map(|(index, declared)| ProjectRecord {
             key: declared.key.native(),
             schema: declared.schema.clone(),
             payload: declared.payload.clone(),
             references: declared.references.clone(),
-            revision: revision.clone(),
+            revision: Revision(format!("catalog-932:r:{}", index + 1)),
         })
         .collect();
     let (payload, schema, bytes) = codec
@@ -198,7 +199,7 @@ fn batch<E: Fn(codec::CodecFailure) -> CodecError>(
             .artifact_references(&payload, &bytes, limits())
             .unwrap(),
         payload,
-        revision: revision.clone(),
+        revision: Revision("catalog-932:r:request".into()),
     });
     ProjectBatchResult { records, revision }
 }
@@ -234,10 +235,10 @@ fn commit_generated_revision_is_resolved_from_the_original_batch_and_round_trips
     };
     assert_eq!(
         value.revision,
-        Nullable::Value(Revision("catalog-932".into()))
+        Nullable::Value(Revision("catalog-932:r:1".into()))
     );
     assert!(
-        matches!(value.resource, Nullable::Value(EnvironmentView { revision, name, .. }) if revision.0 == "catalog-932" && name == "customer/Preview")
+        matches!(value.resource, Nullable::Value(EnvironmentView { revision, name, .. }) if revision.0 == "catalog-932:r:1" && name == "customer/Preview")
     );
     assert!(value.replayed);
     assert_eq!(
@@ -297,7 +298,7 @@ fn changed_receipts_missing_completion_and_foreign_original_context_reject_witho
         let mut observed = batch(&codec, &frozen, &completed);
         match mutation {
             0 => observed.records[0].payload.digest = codec::sha256(b"different"),
-            1 => observed.records[0].revision.0 = "foreign-generation".into(),
+            1 => observed.records[0].revision.0.clear(),
             2 => {
                 observed.records.pop();
             }

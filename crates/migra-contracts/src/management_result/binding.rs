@@ -252,11 +252,14 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
         raw_core::revision(&batch.revision)
             .map_err(|cause| self.registry.rejection_detail(cause))?;
         for (declared, observed) in record.writes.iter().zip(&batch.records) {
+            // Native providers assign a revision to each row independently of
+            // the commit generation. Preserve the authenticated original row.
+            raw_core::revision(&observed.revision)
+                .map_err(|cause| self.registry.rejection_detail(cause))?;
             if declared.key.native() != observed.key
                 || declared.schema != observed.schema
                 || declared.payload != observed.payload
                 || declared.references != observed.references
-                || observed.revision != batch.revision
             {
                 return Err(fail());
             }
@@ -264,6 +267,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
         let (request_ref, request_schema, request_bytes) =
             self.document("migra.project_request", completed, frozen.limits.clone())?;
         let row = batch.records.last().ok_or_else(fail)?;
+        raw_core::revision(&row.revision).map_err(|cause| self.registry.rejection_detail(cause))?;
         let references =
             self.codec
                 .artifact_references(&request_ref, &request_bytes, frozen.limits.clone())?;
@@ -274,7 +278,6 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             || row.payload != request_ref
             || row.schema != request_schema
             || row.references != references
-            || row.revision != batch.revision
         {
             return Err(fail());
         }
