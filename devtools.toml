@@ -156,6 +156,9 @@ exec = ["cargo", "test", "-p", "migra-app", "--lib", "management::commit::tests"
 [commands."test:store-closure"]
 exec = ["cargo", "test", "-p", "migra-store", "--lib", "closure::tests", "--locked"]
 
+[commands."test:store-diagnostics"]
+exec = ["cargo", "test", "-p", "migra-store", "--lib", "diagnostics::publisher::tests", "--locked"]
+
 [commands."check:app-fixtures"]
 exec = ["cargo", "check", "-p", "migra-app", "--tests", "--locked"]
 

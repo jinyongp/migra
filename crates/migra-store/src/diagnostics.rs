@@ -7,6 +7,12 @@ use migra_contracts::storage::{CatalogError, ResourceSubject};
 use migra_core::{OperationId, Phase};
 use migra_platform::PlatformError;
 
+mod publisher;
+pub use publisher::{
+    PublishedStoreDiagnostics, StorePublicationFailure, StorePublicationReason,
+    UnpublishedStoreDiagnostics,
+};
+
 pub enum StoreFailureSource {
     Native(PlatformError),
     Catalog(CatalogError),

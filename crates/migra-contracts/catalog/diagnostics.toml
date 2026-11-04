@@ -994,6 +994,56 @@ summary = "Required pinned artifact or blob bytes are absent"
 template = "Required pinned bytes are missing."
 parameters = {}
 
+[diagnostics."migra.storage.transition_conflict"]
+group = "conflict"
+owner = "migra-store"
+summary = "A conditional storage transition conflicts with current state"
+template = "The storage transition conflicts with current state."
+parameters = {}
+
+[diagnostics."migra.storage.request_invalid"]
+group = "input"
+owner = "migra-store"
+context = "artifact"
+evidence = "artifact"
+phases = ["before_dispatch", "materialization", "observation", "reporting"]
+summary = "A storage request violates its scoped input contract"
+template = "The storage request {request} does not satisfy its contract."
+parameters = { request = "label" }
+
+[diagnostics."migra.storage.budget_exceeded"]
+group = "input"
+owner = "migra-store"
+context = "artifact"
+evidence = "artifact"
+phases = ["before_dispatch", "materialization", "observation", "reporting"]
+summary = "A storage operation exceeded a declared budget at its actual boundary"
+template = "The storage operation reached the declared {budget} budget."
+parameters = { budget = "label" }
+
+[diagnostics."migra.storage.record_inconsistent"]
+group = "storage"
+retry_policy = "stop_and_inspect"
+summary = "A storage descriptor, marker or source snapshot is inconsistent"
+template = "The storage observation does not match its required content or identity."
+parameters = {}
+
+[diagnostics."migra.storage.protection_not_live"]
+group = "storage"
+summary = "Required live resource protection is unavailable"
+template = "Required live storage protection is unavailable."
+parameters = {}
+
+[diagnostics."migra.storage.native_mutation_unresolved"]
+group = "unknown"
+owner = "migra-store"
+context = "artifact"
+evidence = "artifact"
+phases = ["before_dispatch", "materialization", "observation", "reporting"]
+summary = "A native storage call may have changed state without a complete result"
+template = "The original native storage change needs reconciliation."
+parameters = {}
+
 [diagnostics."migra.storage.integrity_mismatch"]
 group = "storage"
 retry_policy = "stop_and_inspect"
