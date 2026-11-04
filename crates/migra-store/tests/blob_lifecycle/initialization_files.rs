@@ -379,3 +379,160 @@ fn current_authorization_loss_preserves_published_blobs_and_prior_files() {
         assert!(!fixture.path.join("third.toml").exists());
     }
 }
+
+#[test]
+fn reservation_authorizes_and_reuses_the_native_mapping_before_allocating_more_ids() {
+    use migra_app::management::{
+        AllocatedIdentity, ExpectedAbsent, IdentityPurpose, IdentitySourcePort,
+        ProjectInitReservation,
+    };
+    use migra_store::initialization::{
+        InitializationReservationObservation as Observation,
+        reservation::{
+            InitializationReservationFailure, InitializationReservationService, restore_mapping,
+        },
+    };
+    struct Identities(AtomicUsize);
+    impl IdentitySourcePort for Identities {
+        fn allocate(
+            &self,
+            _: &CallContext,
+            purpose: IdentityPurpose,
+        ) -> Result<AllocatedIdentity, PortError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(match purpose {
+                IdentityPurpose::Project => AllocatedIdentity::Project(id("auto-project-proposal")),
+                IdentityPurpose::Operation => {
+                    AllocatedIdentity::Operation(operation("operation-proposal"))
+                }
+                _ => panic!("unexpected purpose"),
+            })
+        }
+    }
+    for requested in [None, Some("explicit-project")] {
+        let fixture = Fixture::new();
+        let directory = migra_platform::unix::source::SourceDirectory::admit(
+            Directory::open(RootOpen {
+                path: NativePath::Unix {
+                    bytes: fixture.path.as_os_str().as_bytes().to_vec(),
+                },
+                mode: RootMode::ExistingReadWrite,
+                ctx: native_context(),
+            })
+            .unwrap_or_else(|_| panic!("open source")),
+            &native_context(),
+        )
+        .unwrap_or_else(|_| panic!("source identity"));
+        let source_root = wire::OpaqueId(
+            directory
+                .root_identity()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        );
+        let profile = wire::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: codec::sha256(b"reservation-profile"),
+            byte_length: wire::UInt64Decimal("19".into()),
+        };
+        let core_profile = wire::raw_core::artifact(&profile).unwrap();
+        let journal = InitializationJournal::new(
+            Arc::new(StoreCoordinator::new(
+                fixture.session.clone(),
+                Arc::new(Diagnostics),
+                core_profile.clone(),
+            )),
+            source_root.clone(),
+        )
+        .unwrap();
+        let actor = ActorScope {
+            actor: id("actor"),
+            principal: id("principal"),
+            issuer: id("issuer"),
+            audience: "fixture".into(),
+            policy: core_profile.clone(),
+            policy_revision: StandardScalars.revision("policy-current".into()).unwrap(),
+        };
+        let authorization = Authorization {
+            actor: actor.clone(),
+            allow: usize::MAX,
+            calls: AtomicUsize::new(0),
+        };
+        let identities = Identities(AtomicUsize::new(0));
+        let request = |request_id: &str| {
+            let meaning = wire::initialization_journal::intent(
+                fixture.session.scope(),
+                &source_root,
+                &wire::OpaqueId(request_id.into()),
+                requested.map(|value| wire::OpaqueId(value.into())).as_ref(),
+                Some("project name"),
+                &profile,
+            )
+            .unwrap();
+            ProjectInitReservation {
+                call: call(),
+                auth: HandleIssuer::create().issue_authorization(()),
+                actor: actor.clone(),
+                request_id: id(request_id),
+                intent_digest: wire::raw_core::digest(
+                    &meaning.digest,
+                    wire::initialization_journal::INTENT_DOMAIN,
+                )
+                .unwrap(),
+                source_root: id(&source_root.0),
+                requested_project_id: requested.map(id),
+                name: Some(StandardScalars.name("project name".into()).unwrap()),
+                template_profile: core_profile.clone(),
+                expected: ExpectedAbsent::Absent,
+            }
+        };
+        let service = InitializationReservationService {
+            journal: &journal,
+            authorization: &authorization,
+            identities: &identities,
+            template: &core_profile,
+            host_authority: &core_profile,
+        };
+        let (original, revision) = match ready(service.reserve(request("request-original")))
+            .unwrap_or_else(|_| panic!("reserve"))
+        {
+            InitializationReservationOutcome::Submitted(MutationOutcome::Committed {
+                value,
+                revision,
+            }) => (value, revision),
+            _ => panic!("committed original"),
+        };
+        assert_eq!(
+            original.project_id.0,
+            requested.unwrap_or("auto-project-proposal")
+        );
+        let mapping = restore_mapping(&original, &revision).unwrap();
+        assert_eq!(mapping.operation_id.as_str(), "operation-proposal");
+        let allocated = if requested.is_some() { 1 } else { 2 };
+        assert_eq!(identities.0.load(Ordering::Relaxed), allocated);
+        assert!(
+            matches!(ready(service.reserve(request("request-original"))).unwrap_or_else(|_|panic!("replay")),InitializationReservationOutcome::Original(Observation::Reserved{original:observed,revision:observed_revision}) if observed==original && observed_revision==revision)
+        );
+        assert!(
+            matches!(ready(service.reserve(request("request-different"))).unwrap_or_else(|_|panic!("conflict")),InitializationReservationOutcome::Conflict{original:observed,revision:observed_revision} if observed==original && observed_revision==revision)
+        );
+        let denied = Authorization {
+            actor: actor.clone(),
+            allow: 0,
+            calls: AtomicUsize::new(0),
+        };
+        let denied_service = InitializationReservationService {
+            journal: &journal,
+            authorization: &denied,
+            identities: &identities,
+            template: &core_profile,
+            host_authority: &core_profile,
+        };
+        assert!(matches!(
+            ready(denied_service.reserve(request("request-original"))),
+            Err(InitializationReservationFailure::AuthorizationDenied { .. })
+        ));
+        assert_eq!(identities.0.load(Ordering::Relaxed), allocated);
+    }
+}

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 pub mod files;
+pub mod reservation;
 
 pub enum InitializationReservationObservation {
     NotRecorded,

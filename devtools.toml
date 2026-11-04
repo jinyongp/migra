@@ -159,6 +159,9 @@ exec = ["cargo", "test", "-p", "migra-app", "--lib", "management::environment_re
 [commands."test:init-journal-contract"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "initialization_journal::tests", "--locked"]
 
+[commands."test:init-reservation"]
+exec = ["cargo", "test", "-p", "migra-store", "--lib", "initialization::reservation::tests", "--locked"]
+
 [commands."test:initial-project"]
 exec = ["cargo", "test", "-p", "migra-authoring", "--lib", "initialization::tests", "--locked"]
 

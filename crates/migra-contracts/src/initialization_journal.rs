@@ -9,6 +9,33 @@ use crate::{
 pub const INTENT_DOMAIN: &str = "migra/project-init-intent/1/jcs-rfc8785-v1";
 pub const FILES_DOMAIN: &str = "migra/project-init-files/1/jcs-rfc8785-v1";
 
+/// Complete pre-allocation intent. Session/clock/output preferences and proposed
+/// project/operation IDs do not participate; the registered host/source do.
+pub fn intent(
+    runtime: &CatalogViewKind,
+    source_root: &OpaqueId,
+    request_id: &OpaqueId,
+    requested_project_id: Option<&OpaqueId>,
+    name: Option<&str>,
+    template_profile: &crate::ArtifactRef,
+) -> Result<crate::commands::CanonicalDocument, JsonBoundaryError> {
+    source_slot(runtime, source_root)?;
+    if !identity(&request_id.0)
+        || requested_project_id.is_some_and(|id| !identity(&id.0))
+        || name.is_some_and(|value| value.is_empty() || value.len() > 4096 || value.contains('\0'))
+        || template_profile.kind.len() > 4096
+        || template_profile.digest.0.len() != 71
+        || template_profile.byte_length.0.len() > 20
+    {
+        return Err(invalid());
+    }
+    crate::raw_core::artifact(template_profile).map_err(|_| invalid())?;
+    codec::canonical_json(
+        INTENT_DOMAIN,
+        &serde_json::json!({"command":"init","runtime":runtime,"source_root":source_root,"request_id":request_id,"requested_project_id":requested_project_id,"name":name,"template_profile":template_profile}),
+    )
+}
+
 /// Bind the selected original mapping/revision and ordered, absent-only file
 /// recipe. Blob identities bind exact raw bytes, including comments. This is
 /// canonical meaning only; native journal selection remains a separate effect.
@@ -386,5 +413,109 @@ mod tests {
         ));
         huge[0].content.byte_length = UInt64Decimal("18446744073709551616".into());
         assert!(files_meaning(&recipe.reservation, &recipe.reservation_revision, &huge).is_err());
+    }
+    #[test]
+    fn preallocation_intent_covers_every_stable_root_request_argument() {
+        let runtime = CatalogViewKind::Runtime {
+            owner: OpaqueId("host".into()),
+        };
+        let original = proposal();
+        let digest = intent(
+            &runtime,
+            &original.source_root,
+            &original.request_id,
+            None,
+            original.name.as_deref(),
+            &original.template_profile,
+        )
+        .unwrap()
+        .digest;
+        assert_eq!(
+            digest,
+            intent(
+                &runtime,
+                &original.source_root,
+                &original.request_id,
+                None,
+                original.name.as_deref(),
+                &original.template_profile
+            )
+            .unwrap()
+            .digest
+        );
+        for changed in [
+            intent(
+                &CatalogViewKind::Runtime {
+                    owner: OpaqueId("other-host".into()),
+                },
+                &original.source_root,
+                &original.request_id,
+                None,
+                original.name.as_deref(),
+                &original.template_profile,
+            ),
+            intent(
+                &runtime,
+                &OpaqueId("other-root".into()),
+                &original.request_id,
+                None,
+                original.name.as_deref(),
+                &original.template_profile,
+            ),
+            intent(
+                &runtime,
+                &original.source_root,
+                &OpaqueId("other-request".into()),
+                None,
+                original.name.as_deref(),
+                &original.template_profile,
+            ),
+            intent(
+                &runtime,
+                &original.source_root,
+                &original.request_id,
+                Some(&OpaqueId("requested-project".into())),
+                original.name.as_deref(),
+                &original.template_profile,
+            ),
+            intent(
+                &runtime,
+                &original.source_root,
+                &original.request_id,
+                None,
+                Some("other-name"),
+                &original.template_profile,
+            ),
+        ] {
+            assert_ne!(digest, changed.unwrap().digest);
+        }
+        let mut template = original.template_profile.clone();
+        template.digest = codec::sha256(b"other-template");
+        assert_ne!(
+            digest,
+            intent(
+                &runtime,
+                &original.source_root,
+                &original.request_id,
+                None,
+                original.name.as_deref(),
+                &template
+            )
+            .unwrap()
+            .digest
+        );
+        let encoded = intent(
+            &runtime,
+            &original.source_root,
+            &original.request_id,
+            None,
+            None,
+            &template,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&encoded.bytes).unwrap();
+        assert!(value.get("operation_id").is_none());
+        assert!(value.get("project_id").is_none());
+        assert!(value.get("invocation_id").is_none());
     }
 }
