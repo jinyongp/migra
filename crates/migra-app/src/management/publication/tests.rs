@@ -108,7 +108,7 @@ fn record_named(name: &str) -> FrozenEnvironmentRecord {
         )
         .unwrap()
 }
-fn plan(record: &FrozenEnvironmentRecord) -> RecordPublicationPlan<'_> {
+fn plan(record: &dyn FrozenRecord) -> RecordPublicationPlan<'_> {
     let blob = migra_contracts::BlobRef {
         digest: codec::sha256(record.bytes()),
         byte_length: record.artifact().byte_length.clone(),
@@ -330,6 +330,89 @@ fn fresh_fixed_bytes_reach_blob_and_artifact_publication_under_original_operatio
             "publish"
         ]
     );
+}
+
+#[test]
+fn result_and_completion_use_the_same_exact_bytes_and_original_operation_publication_path() {
+    use migra_contracts::management_result::*;
+    let registry = BuiltinRegistry::load(|cause| CodecError {
+        code: cause.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let domain = StandardScalars.name("fixture/meaning/1".into()).unwrap();
+    let codec = ManagementResultCodec::new(&registry, domain.clone()).unwrap();
+    let meaning = codec::domain_digest(domain.as_str(), b"original").unwrap();
+    let input = reference();
+    let record: ManagementResultRecord = serde_json::from_value(serde_json::json!({
+        "kind":"migra.management_result", "format_revision":1,
+        "project_id":"project", "request_id":"request", "operation_id":"operation",
+        "commit_operation_id":commit_operation(&OpaqueId("operation".into())).unwrap(),
+        "meaning_digest":meaning, "command":"env_update", "input_closure":input,
+        "request_revision":"request-r1", "writes":[],
+        "read_conditions":[{"key":{"kind":"environment","id":"env"},"expected":{"kind":"exact","revision":"env-r7"}}],
+        "revision":{"kind":"observed","key":{"kind":"environment","id":"env"},"revision":"env-r7"},
+        "resource":null
+    })).unwrap();
+    let frozen = codec
+        .freeze(
+            &record,
+            CodecLimits {
+                max_bytes: UInt64Decimal("1048576".into()),
+                max_depth: 64,
+                max_items: UInt64Decimal("65536".into()),
+            },
+        )
+        .unwrap();
+    let project = identity("project");
+    let request = identity("request");
+    let operation = identity("operation");
+    let meaning = raw_core::digest(&meaning, domain.as_str()).unwrap();
+    let input_core = raw_core::artifact(&input).unwrap();
+    let completion = codec
+        .completion(
+            &frozen,
+            &ExpectedManagementResult {
+                project_id: &project,
+                request_id: &request,
+                operation_id: &operation,
+                meaning_digest: &meaning,
+                command: ManagementResultCommand::EnvUpdate,
+                input_closure: &input_core,
+            },
+            &StandardScalars
+                .timestamp("2026-11-04T00:00:00Z".into())
+                .unwrap(),
+        )
+        .unwrap();
+    for (document, dependency) in [
+        (&frozen as &dyn FrozenRecord, input),
+        (&completion as &dyn FrozenRecord, frozen.artifact().clone()),
+    ] {
+        let mut plan = plan(document);
+        plan.closure.artifacts.push(dependency);
+        plan.closure = storage_codec::seal_stored_closure(plan.closure).unwrap();
+        let store = MemoryArtifacts::new(Scenario::Fresh, &plan);
+        assert!(matches!(
+            ready(plan.execute(&store, &call())),
+            RecordPublicationOutcome::ArtifactSubmitted {
+                original: MutationOutcome::Committed { .. },
+                ..
+            }
+        ));
+        assert_eq!(*store.bytes.lock().unwrap(), document.bytes());
+        assert_eq!(
+            *store.log.lock().unwrap(),
+            [
+                "lookup-artifact",
+                "lookup-blob",
+                "begin",
+                "append",
+                "finish",
+                "publish"
+            ]
+        );
+    }
 }
 #[test]
 fn original_artifact_precedes_new_write_budgets_and_original_blob_is_not_resent() {

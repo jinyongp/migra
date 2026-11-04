@@ -13,6 +13,7 @@ use migra_contracts::{
     codec::{self, CodecFailure},
     commands::CodecErrorCode,
     environment_records::FrozenEnvironmentRecord,
+    management_result::{FrozenManagementCompletion, FrozenManagementResult},
     raw_core,
     storage::{
         ArtifactPublication, BlobPublish, DurableCommitEvidence, StoreOperationResult,
@@ -22,10 +23,34 @@ use migra_contracts::{
 };
 use migra_core::OperationId;
 
+mod sealed {
+    pub trait Frozen {}
+    impl Frozen for migra_contracts::environment_records::FrozenEnvironmentRecord {}
+    impl Frozen for migra_contracts::management_result::FrozenManagementResult {}
+    impl Frozen for migra_contracts::management_result::FrozenManagementCompletion {}
+}
+/// Only fixed-schema, codec-frozen management payloads enter this publisher.
+/// Exact immutable bytes still require native publication and live retention.
+pub trait FrozenRecord: sealed::Frozen + Send + Sync {
+    fn artifact(&self) -> &migra_contracts::ArtifactRef;
+    fn bytes(&self) -> &[u8];
+}
+macro_rules! frozen_record {
+    ($($ty:ty),+ $(,)?) => { $(impl FrozenRecord for $ty {
+        fn artifact(&self) -> &migra_contracts::ArtifactRef { <$ty>::artifact(self) }
+        fn bytes(&self) -> &[u8] { <$ty>::bytes(self) }
+    })+ };
+}
+frozen_record!(
+    FrozenEnvironmentRecord,
+    FrozenManagementResult,
+    FrozenManagementCompletion
+);
+
 pub struct RecordPublicationPlan<'a> {
     pub upload_operation: OperationId,
     pub publication_operation: OperationId,
-    pub record: &'a FrozenEnvironmentRecord,
+    pub record: &'a dyn FrozenRecord,
     /// Complete fixed closure selected by the original workflow, not a claim
     /// that all dependencies are currently present or protected.
     pub closure: StoredClosure,
