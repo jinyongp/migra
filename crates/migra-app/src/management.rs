@@ -509,12 +509,14 @@ pub trait AppServicesFactory: Send + Sync {
 
 /// A statically registered command determines both input and output types.
 /// There is no string action/JSON dispatch escape hatch or default handler.
+/// Once entered, every rejection, failure or uncertain effect is an assessed
+/// outcome. A bare PortError here would discard whether dispatch occurred.
 pub trait CommandUseCase<C: commands::CommandContract>: Send + Sync {
     fn execute<'a>(
         &'a self,
         context: CommandEntryContext,
         input: C::Input,
-    ) -> PortFuture<'a, Result<UseCaseResult<C::Data>, PortError>>;
+    ) -> PortFuture<'a, UseCaseResult<C::Data>>;
 }
 pub trait Application:
     authoring::AuthoringUseCases + planning::PlanningUseCases + execution::ExecutionUseCases

@@ -664,7 +664,7 @@ fn registered_use_cases_keep_transport_request_identity_until_reservation() {
     fn consumer<T: CommandUseCase<EnvCreate> + ?Sized>() {
         type Input = <EnvCreate as CommandContract>::Input;
         type Data = <EnvCreate as CommandContract>::Data;
-        type Outcome<'a> = PortFuture<'a, Result<UseCaseResult<Data>, PortError>>;
+        type Outcome<'a> = PortFuture<'a, UseCaseResult<Data>>;
         let _: for<'a> fn(&'a T, CommandEntryContext, Input) -> Outcome<'a> = T::execute;
     }
     consumer::<dyn CommandUseCase<EnvCreate>>();

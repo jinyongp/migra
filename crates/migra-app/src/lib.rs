@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authoring;
+pub mod commands;
 pub mod execution;
 pub mod foundation;
 pub mod management;
