@@ -580,11 +580,13 @@ pub trait SecretLease: Send {
         &'a mut self,
         req: SecretDeliveryRequest<'a>,
     ) -> PortFuture<'a, Result<SecretDeliveryReceipt, PortError>>;
-    fn with_builtin_consumer(
-        &mut self,
-        req: BuiltinSecretUse<'_>,
-        consumer: &mut dyn BuiltinSecretConsumer,
-    ) -> Result<SecretUseReceipt, PortError>;
+    /// Authorization may await current policy before `accept`. The byte borrow
+    /// itself remains synchronous and never survives an await or the callback.
+    fn with_builtin_consumer<'a>(
+        &'a mut self,
+        req: BuiltinSecretUse<'a>,
+        consumer: &'a mut dyn BuiltinSecretConsumer,
+    ) -> PortFuture<'a, Result<SecretUseReceipt, PortError>>;
     fn refresh<'a>(
         &'a mut self,
         req: SecretRefreshRequest<'a>,
