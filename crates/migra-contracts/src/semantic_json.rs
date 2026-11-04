@@ -65,6 +65,29 @@ pub fn public_value(value: &c::PublicValue) -> Value {
 pub fn operation(value: &c::Operation) -> Result<crate::domain::Operation, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn bootstrap_record(
+    value: &c::BootstrapRecord,
+    meaning_domain: &str,
+) -> Result<crate::execution::BootstrapRecord, SemanticBridgeError> {
+    digest(&value.binding.meaning_digest, meaning_domain)?;
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn admission_record(
+    value: &c::AdmissionRecord,
+    meaning_domain: &str,
+) -> Result<crate::execution::AdmissionRecord, SemanticBridgeError> {
+    digest(&value.binding.meaning_digest, meaning_domain)?;
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
+pub fn effect_ticket(
+    value: &c::EffectTicket,
+    meaning_domain: &str,
+    unit_domain: &str,
+) -> Result<crate::execution::EffectTicket, SemanticBridgeError> {
+    digest(&value.admission.binding.meaning_digest, meaning_domain)?;
+    digest(&value.unit_digest, unit_domain)?;
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn resolved_value(
     value: &c::ResolvedValue,
 ) -> Result<crate::domain::ResolvedValue, SemanticBridgeError> {
@@ -438,6 +461,15 @@ records! {
     ResourceBudget { limits }
     SchemaBoundPayload { schema,template,bindings }
     RuntimeProfileRef { adapter_id,descriptor,profile_id,runtime_manifest }
+    TargetBinding { binding,binding_revision,identity,resource_name,profile }
+    InspectionTarget { registered_target_id,binding,binding_revision,profile,expected_identity,requested_scope }
+    ExecutionBinding { target,candidate,plan,request_id,meaning_digest }
+    AttemptRef { run_id,activation_id,effect_id,attempt_id,session_generation }
+    BootstrapContext { project_id,scope_id,graph_id }
+    BootstrapBinding { target,observed_physical_target_id,intended_incarnation,context,candidate,plan,request_id,meaning_digest }
+    BootstrapRecord { binding,physical_target_id,target_incarnation,run_id,creation_receipt,authority_revision,created_at }
+    AdmissionRecord { binding,run_id,activation_id,admission_revision,receipt,accepted_at }
+    EffectTicket { admission,target,attempt,qualified_step,unit_digest,expected_effect_revision,authority_proof }
     InputDecl { name,r#type,phase,required,default }
     ResourceDecl { name,kind,adapter }
     SecretDecl { name,r#type,purpose }
@@ -521,6 +553,20 @@ tagged_enum!(BindingIdentity {
     DatabaseScope=>"database_scope" { physical_target_id,incarnation,project_id,scope_id,scope_revision,graphs },
     Storage=>"storage" { authority,namespace,revision },Resource=>"resource" { identity_schema,identity,authority,revision }
 });
+labels!(AuthorityPresence { Present=>"present",Absent=>"absent",Unknown=>"unknown" });
+tagged_enum!(ObservedTargetIdentity {
+    Database=>"database" { physical_target_id,target_incarnation,authority_presence },
+    Storage=>"storage" { authority,namespace,revision },
+    Resource=>"resource" { identity_schema,identity,authority,revision }
+});
+impl SemanticJson for c::ExpectedRevision {
+    fn json(&self) -> Value {
+        match self {
+            Self::Absent => tagged("absent", record([])),
+            Self::Exact { revision } => tagged("exact", record([("revision", revision.json())])),
+        }
+    }
+}
 tagged_enum!(ArtifactSelector { Exact=>"exact" { artifact },Registered=>"registered" { id,expected_revision } });
 tagged_enum!(GoalSelection { Artifact=>"artifact" { selector },BindingGoal=>"binding_goal" { binding_id } });
 tagged_enum!(PlanSelection { Single=>"single" { target },Resources=>"resources" { bindings },ExplicitSet=>"explicit_set" { targets_document },Storage=>"storage" { store,expected_catalog_revision },ScopeTransition=>"scope_transition" { registered_target_id,project_id,scope_id,environment } });

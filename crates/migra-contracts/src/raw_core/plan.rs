@@ -4,6 +4,11 @@ use super::*;
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
+fn charge_reference(value: &w::ArtifactRef, budget: &mut ValueBudget) -> Result<()> {
+    budget.text(&value.kind)?;
+    budget.text(&value.digest.0)?;
+    budget.text(&value.byte_length.0)
+}
 
 pub fn binding_identity(
     value: &w::BindingIdentity,
@@ -15,17 +20,30 @@ pub fn binding_identity(
             history,
             scope_revision,
             graph_revision,
-        } => c::BindingIdentity::DatabaseGraph {
-            history: c::HistoryKey {
-                physical_target_id: identity(&history.physical_target_id)?,
-                target_incarnation: identity(&history.target_incarnation)?,
-                project_id: identity(&history.project_id)?,
-                scope_id: identity(&history.scope_id)?,
-                graph_id: identity(&history.graph_id)?,
-            },
-            scope_revision: revision(scope_revision)?,
-            graph_revision: revision(graph_revision)?,
-        },
+        } => {
+            for value in [
+                &history.physical_target_id.0,
+                &history.target_incarnation.0,
+                &history.project_id.0,
+                &history.scope_id.0,
+                &history.graph_id.0,
+                &scope_revision.0,
+                &graph_revision.0,
+            ] {
+                budget.text(value)?;
+            }
+            c::BindingIdentity::DatabaseGraph {
+                history: c::HistoryKey {
+                    physical_target_id: identity(&history.physical_target_id)?,
+                    target_incarnation: identity(&history.target_incarnation)?,
+                    project_id: identity(&history.project_id)?,
+                    scope_id: identity(&history.scope_id)?,
+                    graph_id: identity(&history.graph_id)?,
+                },
+                scope_revision: revision(scope_revision)?,
+                graph_revision: revision(graph_revision)?,
+            }
+        }
         w::BindingIdentity::DatabaseScope {
             physical_target_id,
             incarnation,
@@ -34,10 +52,21 @@ pub fn binding_identity(
             scope_revision,
             graphs,
         } => {
+            for value in [
+                &physical_target_id.0,
+                &incarnation.0,
+                &project_id.0,
+                &scope_id.0,
+                &scope_revision.0,
+            ] {
+                budget.text(value)?;
+            }
             let mut decoded = Vec::new();
             let mut ids = BTreeSet::new();
             for graph in graphs {
                 budget.node(0)?;
+                budget.text(&graph.graph_id.0)?;
+                budget.text(&graph.graph_revision.0)?;
                 let id = identity(&graph.graph_id)?;
                 if !ids.insert(id.clone()) {
                     return Err(invalid(()));
@@ -62,6 +91,8 @@ pub fn binding_identity(
             revision: value,
         } => {
             budget.text(namespace)?;
+            budget.text(&value.0)?;
+            charge_reference(authority, budget)?;
             c::BindingIdentity::Storage {
                 authority: artifact(authority)?,
                 namespace: StandardScalars.name(namespace.clone()).map_err(invalid)?,
@@ -73,12 +104,19 @@ pub fn binding_identity(
             identity: value,
             authority,
             revision: version,
-        } => c::BindingIdentity::Resource {
-            identity_schema: schema(identity_schema)?,
-            identity: artifact(value)?,
-            authority: artifact(authority)?,
-            revision: revision(version)?,
-        },
+        } => {
+            budget.text(&identity_schema.id)?;
+            budget.text(&identity_schema.digest.0)?;
+            charge_reference(value, budget)?;
+            charge_reference(authority, budget)?;
+            budget.text(&version.0)?;
+            c::BindingIdentity::Resource {
+                identity_schema: schema(identity_schema)?,
+                identity: artifact(value)?,
+                authority: artifact(authority)?,
+                revision: revision(version)?,
+            }
+        }
     })
 }
 pub fn evidence(value: &d::Evidence, budget: &mut ValueBudget) -> Result<c::Evidence> {

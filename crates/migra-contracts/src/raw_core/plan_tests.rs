@@ -127,6 +127,15 @@ fn all_binding_identity_namespaces_restore_without_becoming_target_authority() {
     ] {
         let mut plan = fixture();
         plan.bindings[0].identity = serde_json::from_value(value).unwrap();
+        let mut exhausted = budget();
+        exhausted.string_bytes = 0;
+        assert_eq!(
+            binding_identity(&plan.bindings[0].identity, &mut exhausted)
+                .err()
+                .unwrap()
+                .code,
+            CodecErrorCode::ResourceLimit
+        );
         let decoded = bound_plan(&plan, &mut budget(), &mut |_| Ok(vec![])).unwrap();
         assert_eq!(
             semantic_json::bound_plan(&decoded, &|_| Ok(vec![])).unwrap(),

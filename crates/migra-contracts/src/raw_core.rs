@@ -10,6 +10,9 @@ type Result<T> = std::result::Result<T, CodecFailure>;
 #[path = "raw_core/execution.rs"]
 mod execution;
 pub use execution::{operation, step};
+#[path = "raw_core/execution_records.rs"]
+pub(crate) mod execution_records;
+pub use execution_records::{admission_record, bootstrap_record, effect_ticket};
 #[path = "raw_core/recipe.rs"]
 mod recipe;
 pub use recipe::{plan_intent, plan_selection, recipe, source};

@@ -20,6 +20,7 @@ pub mod documents;
 pub mod domain;
 pub mod error_mapping;
 pub mod execution;
+pub mod execution_record_codec;
 pub mod failure_scenarios;
 pub mod foundation;
 pub mod installer;
