@@ -611,6 +611,31 @@ fn missing_environment_detail_does_not_scan_or_read_artifacts() {
 }
 
 #[test]
+fn malformed_user_name_is_distinct_from_corrupt_stored_bytes_and_reads_no_storage() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    for name in ["", "embedded\0name"] {
+        assert!(matches!(
+            ready(reader.lookup_view(&context, &id("project"), name.into())),
+            Err(EnvironmentReadFailure::InvalidSelector)
+        ));
+    }
+    assert_eq!(store.reads.load(Ordering::Relaxed), 0);
+    assert_eq!(store.closes.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn literal_unicode_name_reads_exact_documents_without_mutation() {
     let registry = registry();
     let store = Store::default();

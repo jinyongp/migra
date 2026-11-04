@@ -37,7 +37,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
     inputs: &ExplicitInputs<R>,
-    invocation: ParsedInvocation,
+    mut invocation: ParsedInvocation,
     invocation_id: OpaqueId,
     catalog: Arc<DiagnosticCatalog>,
     presentation: &TextPresentationContext,
@@ -55,6 +55,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 None,
             ),
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
+            CommandInput::EnvCreate(_)
+            | CommandInput::EnvUpdate(_)
+            | CommandInput::EnvRemove(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
         if invocation.options.config.is_some() {
@@ -130,28 +133,45 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
     };
     publications.error_phase = Phase::Observation;
+    let mutation = crate::environment_mutation::is_mutation(&invocation.request);
+    let mut progress = crate::environment_mutation::Progress::default();
     let source_errors = publications.clone();
     let policy_errors = publications.clone();
     let diagnostic_factory = publications.clone();
     let result = async {
-        let host = LocalProjectReader::open(
-            native(&source),
-            native(&state),
-            call.clone(),
-            move |fault: LocalAuthorizationFault, _: &CallContext| {
-                source_errors.error(
-                    crate::local_errors::policy(&fault),
-                    "local.environment-owner",
-                )
-            },
-            move |fault: AuthorizationFault, _: &CallContext| {
-                policy_errors.error(fault.code, "local.environment-policy")
-            },
-            move |authority: &c::ArtifactRef, call: &CallContext| {
-                diagnostic_factory.store(authority, call)
-            },
-        )
-        .await
+        let source_callback = move |fault: LocalAuthorizationFault, _: &CallContext| {
+            source_errors.error(
+                crate::local_errors::policy(&fault),
+                "local.environment-owner",
+            )
+        };
+        let policy_callback = move |fault: AuthorizationFault, _: &CallContext| {
+            policy_errors.error(fault.code, "local.environment-policy")
+        };
+        let diagnostic_callback = move |authority: &c::ArtifactRef, call: &CallContext| {
+            diagnostic_factory.store(authority, call)
+        };
+        let host = if mutation {
+            LocalProjectReader::open_management(
+                native(&source),
+                native(&state),
+                call.clone(),
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+            )
+            .await
+        } else {
+            LocalProjectReader::open(
+                native(&source),
+                native(&state),
+                call.clone(),
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+            )
+            .await
+        }
         .map_err(|failure| {
             publications.error(project_failure(&failure), "local.project-read-owner")
         })?;
@@ -197,6 +217,19 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .map_err(|failure| {
                 publications.error(project_failure(&failure), "local.project-read-store")
             })?;
+        if mutation {
+            publications.error_phase = Phase::Materialization;
+            return crate::environment_mutation::run(
+                registry,
+                &host,
+                &context,
+                &stores,
+                &mut invocation,
+                &mut publications,
+                &mut progress,
+            )
+            .await;
+        }
         let reader = EnvironmentReader {
             project: stores.projects.as_ref(),
             artifacts: stores.artifacts.as_ref(),
@@ -244,6 +277,17 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     }
     .await;
     let failure = result.as_ref().err().map(|error| error.code);
+    let failure_fact = result.as_ref().err().map(|error| {
+        (
+            error.code,
+            match error.phase {
+                c::Phase::BeforeDispatch => Phase::BeforeDispatch,
+                c::Phase::Observation => Phase::Observation,
+                c::Phase::Materialization => Phase::Materialization,
+                c::Phase::Reporting => Phase::Reporting,
+            },
+        )
+    });
     let (data, diagnostics) = match result {
         Ok(data) => (Some(data), vec![]),
         Err(error) => (None, publications.wire(&error)),
@@ -254,61 +298,24 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     } else {
         diagnostics
     };
-    let mut failures = vec![];
-    if let Some(code) = failure {
-        let (basis, category) = match code {
-            c::ErrorCode::Denied => (FailureBasis::AuthorityDenied, FailureCategory::Authority),
-            c::ErrorCode::Conflict => (FailureBasis::StateConflict, FailureCategory::Conflict),
-            c::ErrorCode::Unsupported => (FailureBasis::Unsupported, FailureCategory::Unsupported),
-            c::ErrorCode::InvalidInput => (FailureBasis::InvalidInput, FailureCategory::Input),
-            c::ErrorCode::Internal => (FailureBasis::InternalFailure, FailureCategory::Internal),
-            _ => (
-                FailureBasis::UnavailableDependency,
-                FailureCategory::Dependency,
-            ),
-        };
-        failures.push(TypedFailureFact {
-            basis,
-            category,
-            phase: Phase::Observation,
-            causal_rank: 0,
-            obligation: FailureObligation::Contract,
-        });
-    }
-    if reporting_failed {
-        failures.push(TypedFailureFact {
-            basis: FailureBasis::ReportingFailure,
-            category: FailureCategory::Internal,
-            phase: Phase::Reporting,
-            causal_rank: 1,
-            obligation: FailureObligation::Contract,
-        });
-    }
-    let facts = TypedFailureFacts {
-        contract: CompletionContract::Query,
-        completion: if data.is_some() {
-            CompletionFact::Met
-        } else {
-            CompletionFact::NotReached
-        },
-        dispatch: DispatchStage::NotApplicable,
-        effect: EffectStatus::None,
-        effect_resolution: EffectResolution::NotApplicable,
-        condition: ConditionStatus::NotChecked,
-        output: OutputKnowledge::Available,
-        required_effect: false,
-        required_condition: false,
-        required_completion: false,
-        same_request_verified: false,
-        reporting_failed,
-        failures,
-        queried_subject_effect: None,
-    };
+    let facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
     let messages = diagnostics
         .iter()
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
-    let consequences = match &data {
+    let mut consequences = match &data {
+        Some(CommandData::EnvCreate(value)) | Some(CommandData::EnvUpdate(value)) => {
+            vec![if value.replayed {
+                "Original environment result restored.".into()
+            } else {
+                "Environment saved.".into()
+            }]
+        }
+        Some(CommandData::EnvRemove(value)) => vec![if value.replayed {
+            "Original removal result restored.".into()
+        } else {
+            "Environment removed.".into()
+        }],
         Some(CommandData::EnvShow(view)) => vec![
             view.name.clone(),
             format!("{} bindings", view.bindings.len()),
@@ -336,30 +343,65 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         _ => vec![],
     };
+    if mutation && data.is_none() {
+        match progress.effect {
+            Some(EffectStatus::Unknown) => {
+                consequences.push("The outcome is unresolved. Keep the original request ID.".into())
+            }
+            Some(EffectStatus::Partial) => consequences
+                .push("Preparation was saved. The environment change did not complete.".into()),
+            _ => {}
+        }
+    }
+    let action = if mutation && data.is_none() && progress.effect.is_some() {
+        invocation
+            .request
+            .header()
+            .request_id
+            .map(|id| text::Action {
+                message: "Keep this request ID when repeating the same command.".into(),
+                argv: vec![],
+                original_reference: Some(id.0.clone()),
+            })
+    } else {
+        None
+    };
     let transcript = text::summary(
         &text::Summary {
             status: if data.is_some() {
                 w::text::TextStatus::Ok
+            } else if progress.effect == Some(EffectStatus::Unknown) {
+                w::text::TextStatus::Unknown
+            } else if progress.effect == Some(EffectStatus::Partial) {
+                w::text::TextStatus::Incomplete
             } else {
                 w::text::TextStatus::Failed
             },
-            headline: if data.is_some() {
-                "Environments"
+            headline: if let Some(data) = &data {
+                match data {
+                    CommandData::EnvCreate(_) => "Environment created",
+                    CommandData::EnvUpdate(_) => "Environment saved",
+                    CommandData::EnvRemove(_) => "Environment removed",
+                    CommandData::EnvShow(_) => "Environment",
+                    _ => "Environments",
+                }
             } else if failure == Some(c::ErrorCode::NotFound) {
                 "Environment not found"
+            } else if mutation {
+                "Environment change incomplete"
             } else {
                 "Environment query unavailable"
             },
             context: None,
             consequences: &consequences,
             diagnostics: &messages,
-            action: None,
+            action: action.as_ref(),
         },
         &invocation.options,
         presentation,
     );
     let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
-        .expect("read-only environment observation facts");
+        .expect("environment command responsibility facts");
     pipeline::prepare_application(
         registry,
         codec,
@@ -373,9 +415,15 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     )
     .map_err(RuntimeFailure::Reporting)
 }
-fn read_failure(publications: &Publications, failure: EnvironmentReadFailure) -> PortError {
+pub(crate) fn read_failure(
+    publications: &Publications,
+    failure: EnvironmentReadFailure,
+) -> PortError {
     match failure {
         EnvironmentReadFailure::Port(error) => error,
+        EnvironmentReadFailure::InvalidSelector => {
+            publications.error(c::ErrorCode::InvalidInput, "environment.selector")
+        }
         EnvironmentReadFailure::AuthorizationDenied { .. }
         | EnvironmentReadFailure::InvalidAuthorization { .. } => {
             publications.error(c::ErrorCode::Denied, "environment.read")
@@ -392,7 +440,7 @@ fn read_failure(publications: &Publications, failure: EnvironmentReadFailure) ->
         _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.record"),
     }
 }
-fn project_failure(failure: &LocalProjectReadFailure) -> c::ErrorCode {
+pub(crate) fn project_failure(failure: &LocalProjectReadFailure) -> c::ErrorCode {
     match failure {
         LocalProjectReadFailure::Host(failure) => crate::local_errors::host(failure),
         LocalProjectReadFailure::Source(failure) => crate::local_errors::policy(failure),

@@ -1,0 +1,845 @@
+//! Environment mutations over current native owners and original request facts.
+use crate::{
+    ParsedInvocation, initialization_command::Publications, local_project::LocalProjectOwner,
+};
+use migra_app::{
+    foundation::{CallContext, ManagementContext, MutationOutcome, PortError, UseCaseContext},
+    management::{
+        AllocatedIdentity, IdentityPurpose, IdentitySourcePort,
+        commit::{ManagementCommitFailure, ManagementCommitOutcome},
+        environment_plan::{EnvironmentChangePlan, EnvironmentPlanFailure},
+        environment_read::{EnvironmentLookup, EnvironmentReader, EnvironmentSelector},
+        environments::{self, EnvironmentChangeFailure, EnvironmentLimits, NameObservation},
+        journal::{
+            ManagementIntentReservation, ManagementJournal, ManagementReservation,
+            ManagementReservationFailure,
+        },
+        publication::{RecordPublicationOutcome, RecordPublicationPlan},
+    },
+    planning::ProjectRequestState,
+};
+use migra_contracts::{
+    self as w,
+    cli::*,
+    codec::CodecFailure,
+    commands::{CodecError, CodecLimits},
+    management_result::*,
+    protocol::ProtocolCodec,
+    registry::BuiltinRegistry,
+    storage::*,
+};
+use migra_core::{self as c, ScalarSemantics, StandardScalars};
+use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
+use migra_store::management::{LocalManagementStore, preparation::*};
+
+const MEANING: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+pub(crate) use crate::environment_outcome::Progress;
+fn link(
+    publications: &mut Publications,
+    request: &c::RequestId,
+    operation: Option<&c::OperationId>,
+    revision: Option<w::Revision>,
+) {
+    let request = w::OpaqueId(request.as_str().into());
+    let operation = operation.map(|id| w::OpaqueId(id.as_str().into()));
+    publications.facts.request = Some(w::RequestLink {
+        request_id: request.clone(),
+        operation_id: operation.clone(),
+        run_id: None,
+        effect_ids: vec![],
+        attempt_id: None,
+        session_generation: None,
+        expected_revision: None,
+        observed_revision: revision.clone(),
+    });
+    for (slot, value) in [
+        (w::catalog::ContextSlot::Request, Some(request)),
+        (w::catalog::ContextSlot::Operation, operation),
+    ] {
+        if let Some(value) = value {
+            publications.facts.context_slots.insert(
+                slot,
+                w::ContextSlotValue::Observed {
+                    value: Box::new(w::ContextObservedValue::Identity {
+                        namespace: slot,
+                        value,
+                    }),
+                },
+            );
+        }
+    }
+    if let Some(value) = revision {
+        publications.facts.context_slots.insert(
+            w::catalog::ContextSlot::ObservedRevision,
+            w::ContextSlotValue::Observed {
+                value: Box::new(w::ContextObservedValue::Revision { value }),
+            },
+        );
+    }
+}
+pub(crate) fn is_mutation(input: &CommandInput) -> bool {
+    matches!(
+        input,
+        CommandInput::EnvCreate(_) | CommandInput::EnvUpdate(_) | CommandInput::EnvRemove(_)
+    )
+}
+fn bounds() -> CodecLimits {
+    CodecLimits {
+        max_bytes: w::UInt64Decimal("1048576".into()),
+        max_depth: 64,
+        max_items: w::UInt64Decimal("10000".into()),
+    }
+}
+fn preparation_error(publications: &Publications, failure: PreparationFailure) -> PortError {
+    match failure {
+        PreparationFailure::Port(error) => error,
+        PreparationFailure::WrongAuthority
+        | PreparationFailure::Denied { .. }
+        | PreparationFailure::InvalidAuthorization { .. } => {
+            publications.error(c::ErrorCode::Denied, "environment.management")
+        }
+        PreparationFailure::Deadline => {
+            publications.error(c::ErrorCode::Unavailable, "environment.deadline")
+        }
+        _ => publications.error(
+            c::ErrorCode::IntegrityFailed,
+            "environment.original-preparation",
+        ),
+    }
+}
+fn finish<E: Fn(CodecFailure) -> CodecError>(
+    report: ManagementExecutionReport,
+    expected: ExpectedManagementResult<'_>,
+    codec: &ManagementResultCodec<'_, E>,
+    publications: &Publications,
+    progress: &mut Progress,
+    prior: Option<w::EffectStatus>,
+) -> Result<CommandData, PortError> {
+    match report.output(codec, expected) {
+        Ok(Some(data)) => {
+            let replayed = match &data {
+                CommandData::EnvCreate(value) | CommandData::EnvUpdate(value) => value.replayed,
+                CommandData::EnvRemove(value) => value.replayed,
+                _ => false,
+            };
+            progress.completed = true;
+            progress.replayed = replayed;
+            progress.effect = Some(
+                if replayed && prior.is_none() && report.publications.is_empty() {
+                    w::EffectStatus::None
+                } else {
+                    w::EffectStatus::Complete
+                },
+            );
+            return Ok(data);
+        }
+        Err(_) => {
+            // A mismatching receipt cannot establish the requested completion,
+            // even if a native catalog reports that some batch committed.
+            progress.effect = Some(w::EffectStatus::Unknown);
+            return Err(
+                publications.error(c::ErrorCode::IntegrityFailed, "environment.original-output")
+            );
+        }
+        Ok(None) => {}
+    }
+    if let Some(ManagementExecutionStop::Authority(failure)) = report.stop {
+        progress.effect = if report.publications.is_empty() {
+            prior
+        } else {
+            Some(w::EffectStatus::Partial)
+        };
+        return Err(preparation_error(publications, failure));
+    }
+    if let Some(ManagementExecutionStop::PublicationObservation { error, .. }) = report.stop {
+        progress.effect = if report.publications.is_empty() {
+            prior
+        } else {
+            Some(w::EffectStatus::Partial)
+        };
+        return Err(error);
+    }
+    if let Some(Ok(ManagementCommitOutcome::Submitted(MutationOutcome::Rejected { error }))) =
+        &report.commit
+    {
+        progress.effect = Some(if error.retry == c::Retry::ReconcileFirst {
+            w::EffectStatus::Unknown
+        } else {
+            w::EffectStatus::Partial
+        });
+        return Err(error.clone());
+    }
+    if let Some(Err(failure)) = report.commit {
+        progress.effect = Some(w::EffectStatus::Partial);
+        return Err(match failure {
+            ManagementCommitFailure::Port(error) => error,
+            ManagementCommitFailure::AuthorizationDenied { .. }
+            | ManagementCommitFailure::InvalidAuthorization { .. } => {
+                publications.error(c::ErrorCode::Denied, "environment.commit")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.commit"),
+        });
+    }
+    if matches!(
+        report.commit,
+        Some(Ok(ManagementCommitOutcome::RequestChanged(_)))
+    ) {
+        progress.effect = Some(w::EffectStatus::Partial);
+        return Err(publications.error(c::ErrorCode::Conflict, "environment.request-changed"));
+    }
+    if let Some(Err(error)) = report.observed_pin {
+        return Err(error);
+    }
+    Err(publications.error(c::ErrorCode::Unavailable, "environment.original-operation"))
+}
+pub(crate) async fn run<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    host: &LocalProjectOwner<S, P>,
+    context: &UseCaseContext,
+    stores: &LocalManagementStore,
+    invocation: &mut ParsedInvocation,
+    publications: &mut Publications,
+    progress: &mut Progress,
+) -> Result<CommandData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let id_errors = publications.clone();
+    let identities = migra_host::identities::RandomIdentities {
+        diagnostics: move |fault: migra_platform::PlatformError, _: &CallContext| {
+            id_errors.error(crate::local_errors::native(&fault.code), "local.identities")
+        },
+    };
+    let request_slot = match &mut invocation.request {
+        CommandInput::EnvCreate(request) => &mut request.request_id,
+        CommandInput::EnvUpdate(request) => &mut request.request_id,
+        CommandInput::EnvRemove(request) => &mut request.request_id,
+        _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
+    };
+    if request_slot.is_none() {
+        let AllocatedIdentity::Request(id) =
+            identities.allocate(&context.call, IdentityPurpose::Request)?
+        else {
+            return Err(publications.error(c::ErrorCode::Internal, "local.request-identity"));
+        };
+        *request_slot = Some(w::OpaqueId(id.as_str().into()));
+    }
+    let request_id: c::RequestId =
+        w::raw_core::identity(request_slot.as_ref().expect("selected request"))
+            .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.request"))?;
+    link(publications, &request_id, None, None);
+    let (command, body) = match &invocation.request {
+        CommandInput::EnvCreate(request) => (
+            ManagementResultCommand::EnvCreate,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::EnvUpdate(request) => (
+            ManagementResultCommand::EnvUpdate,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::EnvRemove(request) => (
+            ManagementResultCommand::EnvRemove,
+            serde_json::to_value(&request.body),
+        ),
+        _ => unreachable!("admitted mutation"),
+    };
+    let body =
+        body.map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input"))?;
+    let input = serde_json::json!({"api_version":invocation.request.header().api_version,"command":invocation.request.header().command,"project_id":host.project_id().as_str(),"body":body});
+    let canonical = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &input)
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input"))?;
+    let meaning = w::codec::canonical_json(MEANING, &input)
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.meaning"))?;
+    let meaning = w::raw_core::digest(&meaning.digest, MEANING)
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.meaning"))?;
+    let reference = w::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: canonical.digest,
+        byte_length: w::UInt64Decimal(canonical.bytes.len().to_string()),
+    };
+    let input_ref = w::raw_core::artifact(&reference)
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input"))?;
+    let codec = ManagementResultCodec::new(
+        registry,
+        StandardScalars.name(MEANING.into()).expect("fixed domain"),
+    )
+    .map_err(|_| publications.error(c::ErrorCode::Internal, "fixed.management-reader"))?;
+    let diagnostics = publications.store(&context.actor.policy, &context.call)?;
+    let journal = host.preparations(diagnostics).await.map_err(|failure| {
+        publications.error(
+            crate::environment_command::project_failure(&failure),
+            "environment.preparation-owner",
+        )
+    })?;
+    match journal
+        .recover(&request_id, &codec, bounds(), &context.call)
+        .map_err(|failure| preparation_error(publications, failure))?
+    {
+        PreparationRecovery::Prepared { original, .. } => {
+            let expected = original.expected();
+            link(
+                publications,
+                &request_id,
+                Some(expected.operation_id),
+                Some(
+                    original
+                        .prepared()
+                        .result()
+                        .record()
+                        .request_revision
+                        .clone(),
+                ),
+            );
+            if expected.command != command
+                || expected.meaning_digest != &meaning
+                || expected.input_closure != &input_ref
+            {
+                return Err(
+                    publications.error(c::ErrorCode::Conflict, "environment.original-meaning")
+                );
+            }
+            let prior = progress.effect;
+            progress.effect = Some(w::EffectStatus::Unknown);
+            let execution = match journal
+                .execute_prepared(
+                    context,
+                    host.authorization(),
+                    &expected,
+                    &codec,
+                    registry,
+                    stores,
+                    bounds(),
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(failure) => {
+                    progress.effect = prior;
+                    return Err(preparation_error(publications, failure));
+                }
+            };
+            return match execution {
+                ManagementExecution::Started(report) => {
+                    finish(*report, expected, &codec, publications, progress, prior)
+                }
+                ManagementExecution::Unprepared(_) => Err(publications.error(
+                    c::ErrorCode::Unavailable,
+                    "environment.original-preparation",
+                )),
+            };
+        }
+        PreparationRecovery::NotRecorded { .. } => {}
+        PreparationRecovery::Rejected { error } => return Err(error),
+        PreparationRecovery::Unknown { .. } => {
+            progress.effect = Some(w::EffectStatus::Unknown);
+            return Err(publications.error(
+                c::ErrorCode::Unavailable,
+                "environment.original-preparation",
+            ));
+        }
+    }
+    let reader = EnvironmentReader {
+        project: stores.projects.as_ref(),
+        artifacts: stores.artifacts.as_ref(),
+        authorization: host.authorization(),
+        registry,
+    };
+    let existing = stores
+        .projects
+        .lookup_request(
+            host.project_id().clone(),
+            request_id.clone(),
+            context.call.clone(),
+        )
+        .await?;
+    let entry = if let Some(entry) = existing {
+        if entry.record.meaning_digest != meaning
+            || !matches!(&entry.record.workflow, migra_app::planning::ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == command.id())
+        {
+            return Err(publications.error(c::ErrorCode::Conflict, "environment.original-meaning"));
+        }
+        if !matches!(&entry.record.state, ProjectRequestState::Prepared { closure, compile_attempt: None, .. } if closure == &input_ref)
+        {
+            return Err(publications.error(c::ErrorCode::Unavailable, "environment.original-state"));
+        }
+        entry
+    } else {
+        // Preflight the name/revision before reserving a new request. Final
+        // business CAS still fences the independently observed exact rows.
+        preflight(
+            &reader,
+            context,
+            host.project_id(),
+            &invocation.request,
+            publications,
+        )
+        .await?;
+        let protocol = ProtocolCodec::new(registry);
+        let record = protocol
+            .freeze_artifact(&reference, &canonical.bytes, bounds())
+            .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input"))?;
+        let address = |phase| -> Result<c::OperationId, PortError> {
+            let value = w::codec::canonical_json("migra/management-input/1/jcs-rfc8785-v1", &serde_json::json!({"project_id":host.project_id().as_str(),"request_id":request_id.as_str(),"input":reference,"phase":phase})).map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input-operation"))?;
+            w::raw_core::identity(&w::OpaqueId(format!(
+                "management-input:{}",
+                &value.digest.0[7..]
+            )))
+            .map_err(|_| publications.error(c::ErrorCode::Internal, "environment.input-operation"))
+        };
+        let closure = w::storage_codec::seal_stored_closure(StoredClosure {
+            root: reference.clone(),
+            artifacts: vec![],
+            blobs: vec![w::BlobRef {
+                digest: w::codec::sha256(&canonical.bytes),
+                byte_length: reference.byte_length.clone(),
+            }],
+            runtimes: vec![],
+            protected_dependencies: vec![],
+            digest: w::codec::sha256(b""),
+        })
+        .map_err(|_| publications.error(c::ErrorCode::Internal, "environment.input-closure"))?;
+        let plan = RecordPublicationPlan {
+            upload_operation: address("upload")?,
+            publication_operation: address("publish")?,
+            record: &record,
+            closure: closure.clone(),
+        };
+        let expected_resource = stores.publication_expected(&closure, &context.call)?;
+        progress.effect = Some(w::EffectStatus::Unknown);
+        let publication = plan
+            .execute_expected(stores.artifacts.as_ref(), &context.call, expected_resource)
+            .await;
+        if !confirmed(&publication, &reference, &closure) {
+            return Err(publications.error(c::ErrorCode::Unavailable, "environment.original-input"));
+        }
+        progress.effect = Some(w::EffectStatus::Partial);
+        let intent = ManagementIntentReservation {
+            project_id: host.project_id().clone(),
+            request_id: request_id.clone(),
+            meaning_digest: meaning.clone(),
+            command_id: StandardScalars
+                .name(command.id().into())
+                .expect("fixed command"),
+            action: c::ManagementAction::ManageEnvironment,
+            closure: input_ref.clone(),
+        };
+        progress.effect = Some(w::EffectStatus::Unknown);
+        match (ManagementJournal {
+            project: stores.projects.as_ref(),
+            authorization: host.authorization(),
+            identities: &identities,
+        })
+        .reserve(context, intent)
+        .await
+        {
+            Ok(ManagementReservation::Existing(entry)) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                entry
+            }
+            Ok(ManagementReservation::Submitted {
+                outcome:
+                    MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. },
+                ..
+            }) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                value
+            }
+            Ok(ManagementReservation::Submitted {
+                outcome: MutationOutcome::Rejected { error },
+                ..
+            }) => {
+                progress.effect = Some(if error.retry == c::Retry::ReconcileFirst {
+                    w::EffectStatus::Unknown
+                } else {
+                    w::EffectStatus::Partial
+                });
+                return Err(error);
+            }
+            Ok(ManagementReservation::Submitted {
+                outcome: MutationOutcome::Unknown { operation_id, .. },
+                ..
+            }) => {
+                link(publications, &request_id, Some(&operation_id), None);
+                return Err(publications.error(
+                    c::ErrorCode::Unavailable,
+                    "environment.original-reservation",
+                ));
+            }
+            Err(ManagementReservationFailure::Port(error)) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                return Err(error);
+            }
+            Err(ManagementReservationFailure::Conflict { .. }) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                return Err(
+                    publications.error(c::ErrorCode::Conflict, "environment.original-request")
+                );
+            }
+            Err(
+                ManagementReservationFailure::AuthorizationDenied { .. }
+                | ManagementReservationFailure::InvalidAuthorization { .. },
+            ) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                return Err(publications.error(c::ErrorCode::Denied, "environment.reservation"));
+            }
+            Err(ManagementReservationFailure::Deadline) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                return Err(publications.error(c::ErrorCode::Unavailable, "environment.deadline"));
+            }
+            Err(ManagementReservationFailure::InvalidIdentity { .. }) => {
+                progress.effect = Some(w::EffectStatus::Partial);
+                return Err(publications.error(c::ErrorCode::Internal, "local.operation-identity"));
+            }
+        }
+    };
+    let ProjectRequestState::Prepared {
+        operation_id,
+        closure,
+        compile_attempt: None,
+    } = &entry.record.state
+    else {
+        return Err(publications.error(c::ErrorCode::Unavailable, "environment.original-state"));
+    };
+    if entry.record.meaning_digest != meaning || closure != &input_ref {
+        return Err(publications.error(c::ErrorCode::Conflict, "environment.original-meaning"));
+    }
+    link(
+        publications,
+        &request_id,
+        Some(operation_id),
+        Some(w::Revision(entry.revision.as_str().into())),
+    );
+    let management = ManagementContext {
+        use_case: host.authorize().await.map_err(|failure| {
+            publications.error(
+                crate::environment_command::project_failure(&failure),
+                "environment.management",
+            )
+        })?,
+        request_id: request_id.clone(),
+        meaning_digest: meaning.clone(),
+        operation_id: operation_id.clone(),
+    };
+    let change = change(
+        &reader,
+        context,
+        host.project_id(),
+        &invocation.request,
+        &management,
+        &input_ref,
+        &identities,
+        publications,
+    )
+    .await?;
+    let expected = ExpectedManagementResult {
+        project_id: host.project_id(),
+        request_id: &request_id,
+        operation_id,
+        meaning_digest: &meaning,
+        command,
+        input_closure: &input_ref,
+    };
+    let plan =
+        EnvironmentChangePlan::prepare(registry, &codec, &expected, &entry, change, &context.call)
+            .map_err(|failure| match failure {
+                EnvironmentPlanFailure::BudgetExceeded => {
+                    publications.error(c::ErrorCode::BudgetExceeded, "environment.preparation")
+                }
+                _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.preparation"),
+            })?;
+    let stamp = migra_host::clock::observe()
+        .map_err(|_| publications.error(c::ErrorCode::Unavailable, "local.clock"))?;
+    let timestamp = StandardScalars
+        .timestamp(stamp.utc.as_str().into())
+        .map_err(|_| publications.error(c::ErrorCode::Internal, "local.clock"))?;
+    let proposed = codec
+        .prepare(
+            plan.result(),
+            plan.documents(),
+            &expected,
+            &timestamp,
+            bounds(),
+        )
+        .map_err(|_| {
+            publications.error(c::ErrorCode::IntegrityFailed, "environment.preparation")
+        })?;
+    let before_binding = progress.effect;
+    progress.effect = Some(w::EffectStatus::Unknown);
+    let binding = match journal
+        .bind(
+            context,
+            host.authorization(),
+            &expected,
+            &codec,
+            proposed,
+            bounds(),
+        )
+        .await
+    {
+        Ok(value) => value,
+        Err(failure) => {
+            progress.effect = before_binding;
+            return Err(preparation_error(publications, failure));
+        }
+    };
+    if binding.selected().is_none() {
+        match &binding {
+            PreparationBinding::Original(PreparationObservation::Rejected { error }) => {
+                progress.effect = before_binding;
+                return Err(error.clone());
+            }
+            PreparationBinding::Submitted {
+                original: CatalogCommitOutcome::Rejected { error },
+                observed: Some(Ok(PreparationObservation::NotRecorded { operation_id })),
+                ..
+            } => {
+                // Native rollback plus the scoped original lookup confirmed
+                // no preparation commit; retain the actual catalog error.
+                progress.effect = before_binding;
+                let publisher = publications.store(&context.actor.policy, &context.call)?;
+                return Err(migra_store::diagnostics::StoreDiagnostics::issue(
+                    publisher.as_ref(),
+                    migra_store::diagnostics::StoreDiagnosticRequest {
+                        source: migra_store::diagnostics::StoreFailureSource::Catalog(
+                            error.clone(),
+                        ),
+                        scope: migra_store::diagnostics::StoreDiagnosticScope::Catalog,
+                        phase: c::Phase::Materialization,
+                        operation_id: Some(operation_id.clone()),
+                        subject: None,
+                        call: context.call.clone(),
+                    },
+                ));
+            }
+            PreparationBinding::Original(PreparationObservation::Unknown { operation_id }) => {
+                link(publications, &request_id, Some(operation_id), None);
+            }
+            _ => {}
+        }
+        return Err(publications.error(
+            c::ErrorCode::Unavailable,
+            "environment.original-preparation",
+        ));
+    }
+    progress.effect = Some(w::EffectStatus::Partial);
+    let prior = progress.effect;
+    progress.effect = Some(w::EffectStatus::Unknown);
+    let execution = match journal
+        .execute_prepared(
+            context,
+            host.authorization(),
+            &expected,
+            &codec,
+            registry,
+            stores,
+            bounds(),
+        )
+        .await
+    {
+        Ok(value) => value,
+        Err(failure) => {
+            progress.effect = prior;
+            return Err(preparation_error(publications, failure));
+        }
+    };
+    match execution {
+        ManagementExecution::Started(report) => {
+            finish(*report, expected, &codec, publications, progress, prior)
+        }
+        ManagementExecution::Unprepared(_) => Err(publications.error(
+            c::ErrorCode::Unavailable,
+            "environment.original-preparation",
+        )),
+    }
+}
+fn confirmed(
+    outcome: &RecordPublicationOutcome,
+    artifact: &w::ArtifactRef,
+    closure: &StoredClosure,
+) -> bool {
+    match outcome {
+        RecordPublicationOutcome::Original(
+            migra_app::storage::StoreOperationObservation::Committed {
+                result: StoreOperationResult::ArtifactPublished { publication },
+                revision,
+            },
+        ) => {
+            publication.artifact == *artifact
+                && publication.closure == *closure
+                && publication.catalog_revision.0 == revision.as_str()
+        }
+        RecordPublicationOutcome::ArtifactSubmitted {
+            original:
+                MutationOutcome::Committed { value, revision }
+                | MutationOutcome::Unchanged { value, revision },
+            ..
+        } => {
+            value.artifact == *artifact
+                && value.closure == *closure
+                && value.catalog_revision.0 == revision.as_str()
+        }
+        _ => false,
+    }
+}
+async fn lookup<E: Fn(CodecFailure) -> CodecError>(
+    reader: &EnvironmentReader<'_, E>,
+    context: &UseCaseContext,
+    project: &c::ProjectId,
+    name: &str,
+    publications: &Publications,
+) -> Result<EnvironmentLookup, PortError> {
+    reader
+        .lookup(context, project, EnvironmentSelector::Name(name.into()))
+        .await
+        .map_err(|failure| crate::environment_command::read_failure(publications, failure))
+}
+fn available(
+    found: EnvironmentLookup,
+    publications: &Publications,
+) -> Result<Option<NameObservation>, PortError> {
+    match found {
+        EnvironmentLookup::Missing { .. } => Ok(None),
+        EnvironmentLookup::Released { original, .. } => Ok(Some(original)),
+        _ => Err(publications.error(c::ErrorCode::Conflict, "environment.name-in-use")),
+    }
+}
+async fn preflight<E: Fn(CodecFailure) -> CodecError>(
+    reader: &EnvironmentReader<'_, E>,
+    context: &UseCaseContext,
+    project: &c::ProjectId,
+    input: &CommandInput,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    match input {
+        CommandInput::EnvCreate(request) => {
+            available(
+                lookup(reader, context, project, &request.body.name, publications).await?,
+                publications,
+            )?;
+        }
+        CommandInput::EnvUpdate(request) => {
+            let EnvironmentLookup::Found { original, .. } =
+                lookup(reader, context, project, &request.body.env, publications).await?
+            else {
+                return Err(publications.error(c::ErrorCode::NotFound, "environment.name"));
+            };
+            if original.revision != request.body.if_revision {
+                return Err(publications.error(c::ErrorCode::Conflict, "environment.revision"));
+            }
+            if request.body.env != request.body.name {
+                available(
+                    lookup(reader, context, project, &request.body.name, publications).await?,
+                    publications,
+                )?;
+            }
+        }
+        CommandInput::EnvRemove(request) => {
+            let EnvironmentLookup::Found { original, .. } =
+                lookup(reader, context, project, &request.body.env, publications).await?
+            else {
+                return Err(publications.error(c::ErrorCode::NotFound, "environment.name"));
+            };
+            if original.revision != request.body.if_revision
+                || !matches!(&original.record.state, EnvironmentState::Active { binding_ids, .. } if binding_ids.is_empty())
+            {
+                return Err(
+                    publications.error(c::ErrorCode::Conflict, "environment.revision-or-bindings")
+                );
+            }
+        }
+        _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
+    }
+    Ok(())
+}
+async fn change<E: Fn(CodecFailure) -> CodecError>(
+    reader: &EnvironmentReader<'_, E>,
+    context: &UseCaseContext,
+    project: &c::ProjectId,
+    input: &CommandInput,
+    management: &ManagementContext,
+    input_ref: &c::ArtifactRef,
+    identities: &dyn IdentitySourcePort,
+    publications: &Publications,
+) -> Result<environments::EnvironmentChange, PortError> {
+    let limits = EnvironmentLimits {
+        max_name_bytes: 1_048_576,
+        max_bindings: 4096,
+    };
+    let changed = match input {
+        CommandInput::EnvCreate(request) => {
+            let observed = available(
+                lookup(reader, context, project, &request.body.name, publications).await?,
+                publications,
+            )?;
+            let AllocatedIdentity::Environment(id) =
+                identities.allocate(&context.call, IdentityPurpose::Environment)?
+            else {
+                return Err(
+                    publications.error(c::ErrorCode::Internal, "local.environment-identity")
+                );
+            };
+            environments::create(id, request.body.name.clone(), observed, &limits)
+        }
+        CommandInput::EnvUpdate(request) => {
+            let EnvironmentLookup::Found { original, .. } =
+                lookup(reader, context, project, &request.body.env, publications).await?
+            else {
+                return Err(publications.error(c::ErrorCode::NotFound, "environment.name"));
+            };
+            let observed = if request.body.env == request.body.name {
+                None
+            } else {
+                available(
+                    lookup(reader, context, project, &request.body.name, publications).await?,
+                    publications,
+                )?
+            };
+            environments::rename(
+                original,
+                request.body.if_revision.clone(),
+                request.body.name.clone(),
+                observed,
+                management,
+                &limits,
+            )
+        }
+        CommandInput::EnvRemove(request) => {
+            let EnvironmentLookup::Found { original, .. } =
+                lookup(reader, context, project, &request.body.env, publications).await?
+            else {
+                return Err(publications.error(c::ErrorCode::NotFound, "environment.name"));
+            };
+            let removal = RemovalPayload {
+                previous: original.payload.clone(),
+                request_id: w::OpaqueId(management.request_id.as_str().into()),
+                operation_id: w::OpaqueId(management.operation_id.as_str().into()),
+                evidence_refs: vec![w::semantic_json::artifact_ref(input_ref).map_err(|_| {
+                    publications.error(c::ErrorCode::Internal, "environment.removal-evidence")
+                })?],
+            };
+            environments::remove(
+                original,
+                request.body.if_revision.clone(),
+                removal,
+                management,
+                &limits,
+            )
+        }
+        _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
+    };
+    changed.map_err(|failure| match failure {
+        EnvironmentChangeFailure::InvalidName | EnvironmentChangeFailure::InvalidRemoval => {
+            publications.error(c::ErrorCode::InvalidInput, "environment.input")
+        }
+        EnvironmentChangeFailure::BudgetExceeded => {
+            publications.error(c::ErrorCode::BudgetExceeded, "environment.input")
+        }
+        EnvironmentChangeFailure::InvalidObservation => {
+            publications.error(c::ErrorCode::IntegrityFailed, "environment.observation")
+        }
+        _ => publications.error(c::ErrorCode::Conflict, "environment.change"),
+    })
+}

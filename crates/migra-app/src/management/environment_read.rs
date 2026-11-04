@@ -19,7 +19,7 @@ use migra_contracts::{
         PersistentBinding,
     },
     codec::CodecFailure,
-    commands::{ArtifactDocument, CodecError, CodecErrorCode, CodecLimits},
+    commands::{ArtifactDocument, CodecError, CodecLimits},
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
     storage::{
@@ -82,6 +82,7 @@ pub enum EnvironmentReadFailure {
     Deadline,
     BudgetExceeded,
     InvalidObservation,
+    InvalidSelector,
     ObservationChanged,
     CloseAfterFailure {
         original: Box<Self>,
@@ -690,9 +691,11 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
             }
         };
         if name.is_empty() || name.contains('\0') {
-            return Err(F::Codec(
-                self.registry.rejection(CodecErrorCode::InvalidValue),
-            ));
+            return Err(if selected.is_some() {
+                F::InvalidObservation
+            } else {
+                F::InvalidSelector
+            });
         }
         if name.len() as u64 > budget(&context.call, "store.artifact_bytes").min(1_048_576) {
             return Err(F::BudgetExceeded);

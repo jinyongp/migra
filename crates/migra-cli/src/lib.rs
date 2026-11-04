@@ -11,6 +11,9 @@ pub mod discovery;
 pub mod documents;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod environment_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod environment_mutation;
+mod environment_outcome;
 pub mod event_stream;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod initialization_command;

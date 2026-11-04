@@ -202,6 +202,9 @@ exec = ["cargo", "test", "-p", "migra-store", "--lib", "initialization::superses
 [commands."test:init-output"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "initialization_outcome::tests", "--locked"]
 
+[commands."test:environment-output"]
+exec = ["cargo", "test", "-p", "migra-cli", "--lib", "environment_outcome::tests", "--locked"]
+
 [commands."test:local-errors"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "local_errors::tests", "--locked"]
 

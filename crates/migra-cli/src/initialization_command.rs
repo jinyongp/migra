@@ -234,6 +234,9 @@ impl Publications {
         let memory: StoreFacts = Box::new(move |request| {
             let mut current = facts.clone();
             if let Some(operation) = &request.operation_id {
+                if let Some(link) = &mut current.request {
+                    link.operation_id = Some(OpaqueId(operation.as_str().into()));
+                }
                 current.context_slots.insert(
                     w::catalog::ContextSlot::Operation,
                     ContextSlotValue::Observed {

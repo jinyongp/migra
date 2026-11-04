@@ -302,6 +302,22 @@ fn request_show_reads_original_after_edits_and_never_bootstraps_a_missing_store(
     assert_ne!(absent.status.code(), Some(0));
     assert!(!home.join(".migra").exists());
     assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
+    let absent_write = run_with_home(
+        &source,
+        &[
+            "env",
+            "create",
+            "arbitrary/고객",
+            "--request-id",
+            "missing-environment-owner",
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    assert_ne!(absent_write.status.code(), Some(0));
+    assert!(!home.join(".migra").exists());
+    assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
     let initialized = run_with_home(
         &source,
         &[
@@ -426,6 +442,126 @@ fn environment_list_uses_real_project_snapshot_and_never_initializes_missing_sta
     assert_eq!(fs::read(source.join("migra.toml")).unwrap(), config);
     assert_eq!(fs::read(source.join("migra.lock.json")).unwrap(), lock);
 }
+#[cfg(feature = "native-local")]
+#[test]
+fn environment_crud_preserves_arbitrary_names_cas_history_and_original_results() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    let source = fixture.0.join("source");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&source).unwrap();
+    let invoke = |arguments: &[&str]| {
+        let mut arguments = arguments.to_vec();
+        arguments.extend(["--output", "json"]);
+        let output = run_with_home(&source, &arguments, Some(&home));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
+        (output, json)
+    };
+    let (output, _) = invoke(&["init", "--request-id", "environment-crud-init"]);
+    assert_eq!(output.status.code(), Some(0));
+    let config = fs::read(source.join("migra.toml")).unwrap();
+    let lock = fs::read(source.join("migra.lock.json")).unwrap();
+    let name = "客户/서유럽 α";
+    let renamed = "tenant/preview review";
+    let (output, created) = invoke(&["env", "create", name]);
+    assert_eq!(output.status.code(), Some(0), "{created}");
+    let original_request = created["request_id"].as_str().unwrap().to_owned();
+    let first_revision = created["data"]["revision"].as_str().unwrap().to_owned();
+    let first_id = created["data"]["resource"]["id"].clone();
+    assert_eq!(created["data"]["resource"]["name"], name);
+    assert_eq!(
+        created["data"]["resource"]["bindings"],
+        serde_json::json!([])
+    );
+    let (output, duplicate) = invoke(&["env", "create", name, "--request-id", "duplicate-name"]);
+    assert_eq!(output.status.code(), Some(4), "{duplicate}");
+    assert_eq!(duplicate["effect_status"], "none");
+    let (output, changed_meaning) = invoke(&[
+        "env",
+        "create",
+        "foreign-name",
+        "--request-id",
+        &original_request,
+    ]);
+    assert_eq!(output.status.code(), Some(4), "{changed_meaning}");
+    assert_eq!(changed_meaning["effect_status"], "none");
+    let (output, updated) = invoke(&[
+        "env",
+        "update",
+        name,
+        "--name",
+        renamed,
+        "--if-revision",
+        &first_revision,
+        "--request-id",
+        "rename-environment",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{updated}");
+    let renamed_revision = updated["data"]["revision"].as_str().unwrap().to_owned();
+    assert_ne!(renamed_revision, first_revision);
+    let (output, stale) = invoke(&[
+        "env",
+        "remove",
+        renamed,
+        "--if-revision",
+        &first_revision,
+        "--request-id",
+        "stale-removal",
+    ]);
+    assert_eq!(output.status.code(), Some(4), "{stale}");
+    assert_eq!(stale["effect_status"], "none");
+    let (output, restored_name) = invoke(&[
+        "env",
+        "update",
+        renamed,
+        "--name",
+        name,
+        "--if-revision",
+        &renamed_revision,
+        "--request-id",
+        "rename-back",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{restored_name}");
+    let restored_revision = restored_name["data"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (output, removed) = invoke(&[
+        "env",
+        "remove",
+        name,
+        "--if-revision",
+        &restored_revision,
+        "--request-id",
+        "remove-environment",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{removed}");
+    let (output, empty) = invoke(&["env", "list"]);
+    assert_eq!(output.status.code(), Some(0), "{empty}");
+    assert_eq!(empty["data"]["items"], serde_json::json!([]));
+    let (output, recreated) = invoke(&[
+        "env",
+        "create",
+        name,
+        "--request-id",
+        "recreate-environment",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{recreated}");
+    assert_ne!(recreated["data"]["resource"]["id"], first_id);
+    let (output, replayed) = invoke(&["env", "create", name, "--request-id", &original_request]);
+    assert_eq!(output.status.code(), Some(0), "{replayed}");
+    assert_eq!(replayed["data"]["resource"], created["data"]["resource"]);
+    assert_eq!(replayed["data"]["revision"], first_revision);
+    assert_eq!(replayed["data"]["replayed"], true);
+    assert_eq!(replayed["effect_status"], "none");
+    let (output, current) = invoke(&["env", "show", name]);
+    assert_eq!(output.status.code(), Some(0), "{current}");
+    assert_eq!(current["data"]["id"], recreated["data"]["resource"]["id"]);
+    assert_eq!(fs::read(source.join("migra.toml")).unwrap(), config);
+    assert_eq!(fs::read(source.join("migra.lock.json")).unwrap(), lock);
+}
+
 #[test]
 fn document_check_reads_real_file_reports_common_json_and_preserves_source_bytes() {
     let project = Project::new();
