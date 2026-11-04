@@ -143,6 +143,8 @@ impl Publications {
                 ("migra.platform.unsupported_guarantee", Some("guarantee"))
             }
             c::ErrorCode::Internal => ("migra.internal.unexpected", None),
+            c::ErrorCode::IntegrityFailed => ("migra.storage.record_inconsistent", None),
+            c::ErrorCode::BudgetExceeded => ("migra.storage.budget_exceeded", Some("budget")),
             _ => ("migra.dependency.unavailable", Some("dependency")),
         };
         issued(
@@ -389,8 +391,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             native(&state),
             call.clone(),
             None,
-            move |_: LocalAuthorizationFault, _: &CallContext| {
-                source_publications.error(c::ErrorCode::Denied, "local.owner-policy")
+            move |fault: LocalAuthorizationFault, _: &CallContext| {
+                source_publications.error(crate::local_errors::policy(&fault), "local.owner-policy")
             },
             move |cause: AuthorizationFault, _: &CallContext| {
                 policy_publications.error(cause.code, "local.initialization-policy")
@@ -399,32 +401,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .await
         .map_err(|failure| {
             no_effects = !failure.state_creation_attempted;
-            let code = match &failure.original {
-                crate::local_initialization::InitializationHostCause::Roots(failure) => {
-                    match &failure.original {
-                        migra_host::local_roots::LocalRootCause::Native(error) => {
-                            match error.code {
-                                migra_platform::PlatformErrorCode::InvalidPath => {
-                                    c::ErrorCode::InvalidInput
-                                }
-                                migra_platform::PlatformErrorCode::PermissionDenied => {
-                                    c::ErrorCode::Denied
-                                }
-                                migra_platform::PlatformErrorCode::Unsupported => {
-                                    c::ErrorCode::Unsupported
-                                }
-                                _ => c::ErrorCode::Unavailable,
-                            }
-                        }
-                        _ => c::ErrorCode::Internal,
-                    }
-                }
-                crate::local_initialization::InitializationHostCause::Denied { .. } => {
-                    c::ErrorCode::Denied
-                }
-                crate::local_initialization::InitializationHostCause::Port(error) => error.code,
-                _ => c::ErrorCode::Unavailable,
-            };
+            let code = crate::local_errors::host(&failure);
             let mut publisher = publications.clone();
             if no_effects {
                 publisher.facts.effect = EffectKnowledge::None {};
@@ -434,7 +411,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         let context = host
             .authorize()
             .await
-            .map_err(|_| publications.error(c::ErrorCode::Denied, "local.initialization"))?;
+            .map_err(|failure| publications.error(crate::local_errors::host(&failure), "local.initialization"))?;
         let authority = w::semantic_json::artifact_ref(&context.actor.policy)
             .map_err(|_| publications.error(c::ErrorCode::Internal, "local.policy-reference"))?;
         let mut store_facts = publications.facts.clone();
@@ -486,8 +463,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         let _reporting = StoreReporting {publisher:diagnostics.as_ref(),failed:publications.failed.as_ref()};
         let identity_publications = publications.clone();
         let identities = migra_host::identities::RandomIdentities {
-            diagnostics: move |_: migra_platform::PlatformError, _: &CallContext| {
-                identity_publications.error(c::ErrorCode::Unavailable, "local.identity")
+            diagnostics: move |fault: migra_platform::PlatformError, _: &CallContext| {
+                identity_publications.error(crate::local_errors::native(&fault.code), "local.identity")
             },
         };
         let CommandInput::Init(request) = &mut invocation.request else {

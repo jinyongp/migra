@@ -120,10 +120,10 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let policy_publications = publications.clone();
     let result=async {
         let host=LocalInitializationHost::open_history(native(&source),native(&state),call.clone(),None,
-            move |_:LocalAuthorizationFault,_:&CallContext|source_publications.error(c::ErrorCode::Denied,"local.history-owner"),
+            move |fault:LocalAuthorizationFault,_:&CallContext|source_publications.error(crate::local_errors::policy(&fault),"local.history-owner"),
             move |fault:AuthorizationFault,_:&CallContext|policy_publications.error(fault.code,"local.history-policy"),
-        ).await.map_err(|_|publications.error(c::ErrorCode::Unavailable,"local.existing-history"))?;
-        let context=host.authorize().await.map_err(|_|publications.error(c::ErrorCode::Denied,"local.history-read"))?;
+        ).await.map_err(|failure|publications.error(crate::local_errors::host(&failure),"local.existing-history"))?;
+        let context=host.authorize().await.map_err(|failure|publications.error(crate::local_errors::host(&failure),"local.history-read"))?;
         let authority=w::semantic_json::artifact_ref(&context.actor.policy)
             .map_err(|_|publications.error(c::ErrorCode::Internal,"local.history-authority"))?;
         let mut scoped=publications.facts.clone();

@@ -14,6 +14,9 @@ pub mod event_stream;
 pub mod initialization_command;
 mod initialization_outcome;
 pub mod inputs;
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "native-local"), allow(dead_code))]
+mod local_errors;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod local_initialization;
 pub mod output;
