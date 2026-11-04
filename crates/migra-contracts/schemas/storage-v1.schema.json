@@ -4155,6 +4155,96 @@
       ],
       "type": "object"
     },
+    "ProjectCreatedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "path": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "path",
+        "blob",
+        "source_revision"
+      ],
+      "type": "object"
+    },
+    "ProjectCreationReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "bound_meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "catalog": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "completed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "execution_eligible": {
+          "type": "boolean"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ProjectCreatedFile"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "format_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectCreationReceiptKind"
+        },
+        "lock": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "missing_pins": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reservation": {
+          "$ref": "#/$defs/ProjectInitializationReservation"
+        },
+        "reservation_revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "reservation",
+        "reservation_revision",
+        "bound_meaning_digest",
+        "catalog",
+        "lock",
+        "files",
+        "execution_eligible",
+        "missing_pins",
+        "completed_at"
+      ],
+      "type": "object"
+    },
+    "ProjectCreationReceiptKind": {
+      "enum": [
+        "migra.project_creation"
+      ],
+      "type": "string"
+    },
     "ProjectInitializationFileRecipe": {
       "additionalProperties": false,
       "properties": {
@@ -6275,6 +6365,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "const": "project_initialization_result",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ProjectCreationReceipt"
+            }
+          },
+          "required": [
+            "kind",
+            "receipt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "before_limit": {
               "$ref": "#/$defs/UInt64Decimal"
             },
@@ -6933,6 +7040,11 @@
       "enum": [
         "migra.target_name"
       ],
+      "type": "string"
+    },
+    "Timestamp": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z$",
       "type": "string"
     },
     "TombstoneCommand": {

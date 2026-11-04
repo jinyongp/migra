@@ -20,6 +20,8 @@ pub mod files;
 #[cfg(target_os = "linux")]
 pub mod project_catalog;
 pub mod reservation;
+#[cfg(target_os = "linux")]
+pub mod result;
 pub mod sources;
 
 pub enum InitializationReservationObservation {

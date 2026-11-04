@@ -285,6 +285,85 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
             migra_app::storage::StoreOperationObservation::Committed { .. }
         )
     )));
+    let migra_store::initialization::sources::InitialSourcesObservation::Observed(source_receipts) =
+        reservation
+            .journal()
+            .observe_sources(&call("invocation-b"))
+            .unwrap()
+    else {
+        panic!("original source receipts")
+    };
+    let receipt = migra_contracts::storage::ProjectCreationReceipt {
+        kind: migra_contracts::storage::ProjectCreationReceiptKind::ProjectCreation,
+        format_version: 1,
+        reservation: original.clone(),
+        reservation_revision: migra_contracts::Revision(original_revision.as_str().into()),
+        bound_meaning_digest: source_receipts.recipe().bound_meaning_digest.clone(),
+        catalog: batch.catalog().clone(),
+        lock: batch.lock().clone(),
+        files: source_receipts.completed_files().unwrap(),
+        execution_eligible: false,
+        missing_pins: vec!["cli.release".into()],
+        completed_at: migra_contracts::foundation::Timestamp(
+            migra_host::clock::observe().unwrap().utc.as_str().into(),
+        ),
+    };
+    let registry = migra_contracts::registry::BuiltinRegistry::load(
+        |cause: migra_contracts::codec::CodecFailure| migra_contracts::commands::CodecError {
+            code: cause.code,
+            diagnostics: vec![],
+        },
+    )
+    .unwrap();
+    let codec = migra_contracts::project_creation::ProjectCreationCodec::new(&registry);
+    let limits = || migra_contracts::commands::CodecLimits {
+        max_bytes: migra_contracts::UInt64Decimal("1048576".into()),
+        max_depth: 64,
+        max_items: migra_contracts::UInt64Decimal("65536".into()),
+    };
+    let context = ready(host.authorize()).unwrap_or_else(|_| panic!("current result authority"));
+    let first = ready(reservation.journal().bind_result(
+        &context,
+        host.authorization(),
+        codec.receipt(&receipt, limits()).unwrap(),
+    ))
+    .unwrap_or_else(|_| panic!("bind original result"));
+    let selected = first.selected().expect("native result preparation");
+    let original_receipt = selected.artifact().clone();
+    let original_bytes = selected.bytes().to_vec();
+    let mut next = receipt.clone();
+    next.completed_at = migra_contracts::foundation::Timestamp("2026-11-05T01:02:03Z".into());
+    let again = ready(reservation.journal().bind_result(
+        &context,
+        host.authorization(),
+        codec.receipt(&next, limits()).unwrap(),
+    ))
+    .unwrap_or_else(|_| panic!("original timestamp replay"));
+    assert_eq!(again.selected().unwrap().artifact(), &original_receipt);
+    assert_eq!(again.selected().unwrap().bytes(), original_bytes);
+    next.lock.digest = migra_contracts::codec::sha256(b"different locked result");
+    let conflicting = ready(reservation.journal().bind_result(
+        &context,
+        host.authorization(),
+        codec.receipt(&next, limits()).unwrap(),
+    ))
+    .unwrap_or_else(|_| panic!("original result conflict"));
+    assert!(matches!(
+        conflicting,
+        migra_store::initialization::result::InitialResultBinding::Conflict { .. }
+    ));
+    assert!(conflicting.selected().is_none());
+    let migra_store::initialization::result::InitialResultObservation::Bound {
+        original: cold, ..
+    } = reservation
+        .journal()
+        .observe_result(&context.call)
+        .unwrap_or_else(|_| panic!("cold native result"))
+    else {
+        panic!("bound original native result")
+    };
+    assert_eq!(cold.artifact(), &original_receipt);
+    assert_eq!(cold.bytes(), original_bytes);
     drop(artifacts);
     drop(materialized); // Close project SQLite before original creation replay.
     fs::write(

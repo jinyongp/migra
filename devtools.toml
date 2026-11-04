@@ -178,6 +178,9 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "protocol::tests::fro
 [commands."test:init-sources"]
 exec = ["cargo", "test", "-p", "migra-store", "--lib", "initialization::sources::tests", "--locked"]
 
+[commands."test:init-result"]
+exec = ["cargo", "test", "-p", "migra-store", "--lib", "initialization::result::tests", "--locked"]
+
 [commands."test:local-roots"]
 exec = ["cargo", "test", "-p", "migra-host", "--lib", "local_roots::tests", "--locked"]
 

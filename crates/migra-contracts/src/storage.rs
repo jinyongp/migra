@@ -353,6 +353,7 @@ union!(StoreOperationResult {
 union!(StorageRequestDocument {
     ProjectInitialization { reservation: ProjectInitializationReservation },
     ProjectInitializationFiles { recipe: ProjectInitializationFileRecipe },
+    ProjectInitializationResult { receipt: ProjectCreationReceipt },
     SourceWrite { operation_id: OpaqueId, project_id: OpaqueId, worktree_id: OpaqueId, root_locator: OpaqueId, root_identity: Digest, before_limit: UInt64Decimal,
         files: Vec<SourceFileWrite>, #[serde(skip_serializing_if = "Option::is_none")] view: Option<SourceViewCondition>, runtime_pin_ids: Vec<OpaqueId> },
     SourceFilePrepared { operation_id: OpaqueId, path: SourcePath, content: BlobRef, preparation: SourceFilePreparation },
