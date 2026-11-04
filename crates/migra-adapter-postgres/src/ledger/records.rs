@@ -5,6 +5,7 @@ use crate::sql::GeneratedStatement;
 use migra_app::execution::{EffectId, RunId};
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
+const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
 const READ_JOURNAL: &str = "SELECT namespace, id_left, id_right, expected_record_revision, expected_authority_revision, meaning_domain, meaning_sha256, record, result_record_revision, result_authority_revision FROM \"_migra\".\"journal\" WHERE request_id = $1";
 const INSERT_RECORD: &str = "INSERT INTO \"_migra\".\"records\" (namespace, id_left, id_right, revision, record) VALUES ($1, $2, $3, 1, $4)";
 const UPDATE_RECORD: &str = "UPDATE \"_migra\".\"records\" SET revision = revision + 1, record = $4 WHERE namespace = $1 AND id_left = $2 AND id_right = $3 AND revision = $5";
@@ -24,6 +25,16 @@ pub enum LedgerRecordKey {
     Effect { run_id: RunId, effect_id: EffectId },
 }
 impl LedgerRecordKey {
+    fn validate(&self) -> Result<(), DriverFailure> {
+        let (_, left, right) = self.parts();
+        if left.len() > 1024 || right.len() > 1024 {
+            return Err(failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        Ok(())
+    }
     fn parts(&self) -> (&'static str, &str, &str) {
         match self {
             Self::Admission { request_id } => ("admission", request_id.as_str(), ""),
@@ -93,6 +104,86 @@ pub enum LedgerWriteOutcome {
         original: LedgerMutation,
         failure: BootstrapFailure,
     },
+}
+pub enum LedgerRecordObservation {
+    AuthorityMissing,
+    OccupiedNamespace,
+    DifferentAuthority,
+    Found {
+        record_revision: i64,
+        observed_authority_revision: i64,
+        record: Vec<u8>,
+    },
+    /// Current retained index only; never proof that a past effect did not run.
+    AbsentCurrentIndex {
+        observed_authority_revision: i64,
+    },
+}
+impl PgSession {
+    pub async fn read_ledger_record(
+        &mut self,
+        identity: &AuthorityIdentity,
+        key: &LedgerRecordKey,
+        deadline: Instant,
+    ) -> Result<LedgerRecordObservation, BootstrapFailure> {
+        key.validate().map_err(BootstrapFailure::Driver)?;
+        let mut transaction = self
+            .transaction(mode(true), deadline)
+            .await
+            .map_err(BootstrapFailure::Driver)?;
+        let observation = match observe_metadata(&mut transaction, deadline)
+            .await
+            .map_err(BootstrapFailure::Driver)?
+        {
+            AuthorityMetadataObservation::AbsentNamespace => {
+                LedgerRecordObservation::AuthorityMissing
+            }
+            AuthorityMetadataObservation::OccupiedNamespace => {
+                LedgerRecordObservation::OccupiedNamespace
+            }
+            AuthorityMetadataObservation::Found(metadata) => {
+                if metadata.bootstrap.physical_target_id != identity.physical_target_id
+                    || metadata.bootstrap.target_incarnation != identity.target_incarnation
+                {
+                    LedgerRecordObservation::DifferentAuthority
+                } else {
+                    let statement = transaction
+                        .prepare(
+                            OBSERVE_RECORD,
+                            &[Type::TEXT, Type::TEXT, Type::TEXT],
+                            deadline,
+                        )
+                        .await
+                        .map_err(BootstrapFailure::Driver)?;
+                    let (namespace, left, right) = key.parts();
+                    let reply = transaction
+                        .query(
+                            &statement,
+                            &[&namespace, &left, &right],
+                            READ_LIMITS,
+                            deadline,
+                        )
+                        .await
+                        .map_err(BootstrapFailure::Driver)?;
+                    match current_record(reply.into_rows()).map_err(BootstrapFailure::Driver)? {
+                        Some((record_revision, record)) => LedgerRecordObservation::Found {
+                            record_revision,
+                            observed_authority_revision: metadata.revision,
+                            record,
+                        },
+                        None => LedgerRecordObservation::AbsentCurrentIndex {
+                            observed_authority_revision: metadata.revision,
+                        },
+                    }
+                }
+            }
+        };
+        transaction
+            .commit(deadline)
+            .await
+            .map_err(BootstrapFailure::Finalization)?;
+        Ok(observation)
+    }
 }
 struct Journal {
     namespace: String,

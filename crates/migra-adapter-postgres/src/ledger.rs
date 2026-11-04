@@ -175,26 +175,7 @@ impl GuardedTransaction<'_> {
         &mut self,
         deadline: Instant,
     ) -> Result<AuthorityMetadataObservation, DriverFailure> {
-        let statement = self.transaction.prepare(PRESENCE, &[], deadline).await?;
-        let reply = self
-            .transaction
-            .query(&statement, &[], READ_LIMITS, deadline)
-            .await?;
-        match presence(reply.rows())? {
-            (false, false) => Ok(AuthorityMetadataObservation::AbsentNamespace),
-            (true, false) => Ok(AuthorityMetadataObservation::OccupiedNamespace),
-            (true, true) => {
-                let statement = self.transaction.prepare(READ, &[], deadline).await?;
-                let reply = self
-                    .transaction
-                    .query(&statement, &[], READ_LIMITS, deadline)
-                    .await?;
-                Ok(AuthorityMetadataObservation::Found(decode(
-                    reply.into_rows(),
-                )?))
-            }
-            _ => Err(invalid()),
-        }
+        observe_metadata(&mut self.transaction, deadline).await
     }
     async fn create_metadata(
         &mut self,
@@ -245,6 +226,50 @@ impl GuardedTransaction<'_> {
             }
             _ => Err(invalid()),
         }
+    }
+}
+async fn observe_metadata(
+    transaction: &mut PgTransaction<'_>,
+    deadline: Instant,
+) -> Result<AuthorityMetadataObservation, DriverFailure> {
+    let statement = transaction.prepare(PRESENCE, &[], deadline).await?;
+    let reply = transaction
+        .query(&statement, &[], READ_LIMITS, deadline)
+        .await?;
+    match presence(reply.rows())? {
+        (false, false) => Ok(AuthorityMetadataObservation::AbsentNamespace),
+        (true, false) => Ok(AuthorityMetadataObservation::OccupiedNamespace),
+        (true, true) => {
+            let statement = transaction.prepare(READ, &[], deadline).await?;
+            let reply = transaction
+                .query(&statement, &[], READ_LIMITS, deadline)
+                .await?;
+            Ok(AuthorityMetadataObservation::Found(decode(
+                reply.into_rows(),
+            )?))
+        }
+        _ => Err(invalid()),
+    }
+}
+impl PgSession {
+    /// Independent read-only snapshot; it does not acquire/release the writer
+    /// lock, so observing an active original run does not wait for its guard.
+    pub async fn read_authority_metadata(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<AuthorityMetadataObservation, BootstrapFailure> {
+        let mut transaction = self
+            .transaction(mode(true), deadline)
+            .await
+            .map_err(BootstrapFailure::Driver)?;
+        let observed = observe_metadata(&mut transaction, deadline)
+            .await
+            .map_err(BootstrapFailure::Driver)?;
+        transaction
+            .commit(deadline)
+            .await
+            .map_err(BootstrapFailure::Finalization)?;
+        Ok(observed)
     }
 }
 impl DatabaseGuard {
