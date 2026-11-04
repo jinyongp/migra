@@ -527,6 +527,26 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         assert_eq!(&row.payload, payload);
     }
     drop(records);
+    let completed = ready(host.complete_initial(&reservation, &referenced))
+        .unwrap_or_else(|_| panic!("authoritative original initialization completion"));
+    assert!(completed.is_confirmed());
+    let completed_again = ready(host.complete_initial(&reservation, &referenced))
+        .unwrap_or_else(|_| panic!("original completion replay"));
+    assert!(completed_again.is_confirmed());
+    let migra_store::initialization::completion::InitialCompletionObservation::Completed {
+        receipt: completed_receipt,
+        ..
+    } = ready(host.lookup_initial(&reservation))
+        .unwrap_or_else(|_| panic!("cold completed lookup"))
+    else {
+        panic!("actual historical completed receipt")
+    };
+    assert_eq!(completed_receipt.artifact(), &original_receipt);
+    let restored =
+        migra_store::initialization::completion::restore_project(&completed_receipt).unwrap();
+    assert_eq!(restored.project_id.as_str(), original.project_id.0);
+    assert_eq!(restored.files.len(), 2);
+    assert!(!restored.execution_eligible);
     drop(artifacts);
     drop(referenced); // Close project SQLite before original creation replay.
     fs::write(
@@ -534,6 +554,16 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         b"# user's later edit\n",
     )
     .unwrap();
+    let migra_store::initialization::completion::InitialCompletionObservation::Completed {
+        receipt: after_edit,
+        ..
+    } = ready(host.lookup_initial(&replayed))
+        .unwrap_or_else(|_| panic!("completed history after user edit"))
+    else {
+        panic!("original completion survives changed source")
+    };
+    assert_eq!(after_edit.artifact(), &original_receipt);
+    assert_eq!(after_edit.bytes(), original_bytes);
     let prepared = ready(host.prepare_project(&replayed, &template, "local"))
         .unwrap_or_else(|_| panic!("original project replay"));
     assert!(matches!(

@@ -4269,6 +4269,30 @@
       ],
       "type": "object"
     },
+    "ProjectInitializationCompletion": {
+      "additionalProperties": false,
+      "properties": {
+        "adoption_operation": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "project_operation": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "project_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "receipt",
+        "adoption_operation",
+        "project_operation",
+        "project_revision"
+      ],
+      "type": "object"
+    },
     "ProjectInitializationFileRecipe": {
       "additionalProperties": false,
       "properties": {
@@ -6417,6 +6441,23 @@
           "required": [
             "kind",
             "adoption"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "completion": {
+              "$ref": "#/$defs/ProjectInitializationCompletion"
+            },
+            "kind": {
+              "const": "project_initialization_completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "completion"
           ],
           "type": "object"
         },

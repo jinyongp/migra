@@ -12,6 +12,35 @@ pub const LOCK_REFERENCE: &str = "migra.lock";
 pub const CATALOG_REFERENCE: &str = "migra.catalog";
 pub const CREATION_REFERENCE: &str = "migra.creation";
 
+/// Stable subordinate operation addressing only; no publication/authority proof.
+pub fn publication_operation(
+    parent: &OpaqueId,
+    artifact: &crate::ArtifactRef,
+    phase: &str,
+) -> Result<OpaqueId, JsonBoundaryError> {
+    if !identity(&parent.0)
+        || !matches!(
+            phase,
+            "upload"
+                | "publication"
+                | "creation-upload"
+                | "creation-publication"
+                | "project-references"
+        )
+        || artifact.kind.len() > 4096
+        || artifact.byte_length.0.len() > 20
+        || artifact.digest.0.len() != 71
+    {
+        return Err(invalid());
+    }
+    crate::raw_core::artifact(artifact).map_err(|_| invalid())?;
+    let document = codec::canonical_json(
+        "migra/init-asset-operation/1/jcs-rfc8785-v1",
+        &serde_json::json!({"operation_id":parent,"artifact":artifact,"phase":phase}),
+    )?;
+    Ok(OpaqueId(format!("init-asset:{}", &document.digest.0[7..])))
+}
+
 /// Identifier derivation only; the host must register the actual native source
 /// incarnation. Possessing either opaque string grants no worktree authority.
 pub fn local_worktree_id(

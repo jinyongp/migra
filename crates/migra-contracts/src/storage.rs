@@ -355,6 +355,7 @@ union!(StorageRequestDocument {
     ProjectInitializationFiles { recipe: ProjectInitializationFileRecipe },
     ProjectInitializationResult { receipt: ProjectCreationReceipt },
     ProjectInitializationAdoption { adoption: ProjectInitializationAdoption },
+    ProjectInitializationCompleted { completion: ProjectInitializationCompletion },
     SourceWrite { operation_id: OpaqueId, project_id: OpaqueId, worktree_id: OpaqueId, root_locator: OpaqueId, root_identity: Digest, before_limit: UInt64Decimal,
         files: Vec<SourceFileWrite>, #[serde(skip_serializing_if = "Option::is_none")] view: Option<SourceViewCondition>, runtime_pin_ids: Vec<OpaqueId> },
     SourceFilePrepared { operation_id: OpaqueId, path: SourcePath, content: BlobRef, preparation: SourceFilePreparation },
@@ -392,6 +393,12 @@ record!(ProjectInitializationAdoption {
     lock_pin: OpaqueId,
     receipt_pin: OpaqueId,
     owner: PinOwner
+});
+record!(ProjectInitializationCompletion {
+    receipt: ArtifactRef,
+    adoption_operation: OpaqueId,
+    project_operation: OpaqueId,
+    project_revision: Revision
 });
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

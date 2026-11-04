@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 pub mod adoption;
 pub mod assets;
+pub mod completion;
 pub mod project;
 pub mod protection;
 pub mod receipt;

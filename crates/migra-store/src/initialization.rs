@@ -18,6 +18,8 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 pub mod adoption;
 #[cfg(target_os = "linux")]
+pub mod completion;
+#[cfg(target_os = "linux")]
 pub mod files;
 #[cfg(target_os = "linux")]
 pub mod project_catalog;

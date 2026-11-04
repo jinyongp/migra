@@ -109,12 +109,13 @@ pub(super) fn operation(
     artifact: &w::ArtifactRef,
     phase: &str,
 ) -> Result<OperationId, codec::CodecFailure> {
-    let document = codec::canonical_json(
-        "migra/init-asset-operation/1/jcs-rfc8785-v1",
-        &serde_json::json!({"operation_id":parent.as_str(),"artifact":artifact,"phase":phase}),
+    let id = w::initialization_journal::publication_operation(
+        &OpaqueId(parent.as_str().into()),
+        artifact,
+        phase,
     )
     .map_err(|cause| codec::CodecFailure::from(cause.code))?;
-    raw_core::identity(&OpaqueId(format!("init-asset:{}", &document.digest.0[7..])))
+    raw_core::identity(&id)
 }
 pub(super) fn confirmed_publication(
     outcome: &RecordPublicationOutcome,
