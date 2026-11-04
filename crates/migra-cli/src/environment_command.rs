@@ -55,6 +55,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ),
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
             CommandInput::TargetShow(_) => (0, None, None),
+            CommandInput::ContextShow(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_) => (0, None, None),
@@ -165,6 +166,19 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &mut progress,
             )
             .await;
+        }
+        if matches!(invocation.request, CommandInput::ContextShow(_)) {
+            let reader = migra_app::management::context_read::ContextReader {
+                project: stores.projects.as_ref(),
+                artifacts: stores.artifacts.as_ref(),
+                authorization: host.authorization(),
+                registry,
+            };
+            return reader
+                .show(&context, host.project_id(), &host.roots().worktree_id())
+                .await
+                .map(|value| CommandData::ContextShow(Box::new(value)))
+                .map_err(|failure| read_failure(&publications, failure));
         }
         if matches!(
             invocation.request,
@@ -287,6 +301,26 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::ContextShow(view)) => {
+            let mut lines = Vec::new();
+            if let Some(env) = &view.selection.env {
+                lines.push(format!("Environment · {env}"));
+            }
+            for (label, value) in [
+                ("Target", &view.selection.target),
+                ("Scope", &view.selection.scope),
+                ("Graph", &view.selection.graph),
+                ("Binding", &view.selection.binding),
+            ] {
+                if let Some(value) = value {
+                    lines.push(format!("{label} · {}", value.0));
+                }
+            }
+            if lines.is_empty() {
+                lines.push("No saved selection for this worktree.".into());
+            }
+            lines
+        }
         Some(CommandData::TargetShow(view)) => vec![
             view.name.clone(),
             format!("{} · {} scopes", view.adapter_id, view.scope_refs.len()),
@@ -400,6 +434,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::EnvShow(_) => "Environment",
                     CommandData::TargetShow(_) => "Target",
                     CommandData::TargetList(_) => "Targets",
+                    CommandData::ContextShow(_) => "Worktree context",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {

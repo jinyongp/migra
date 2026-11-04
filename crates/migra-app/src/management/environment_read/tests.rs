@@ -424,6 +424,128 @@ fn target_fixture_ref() -> w::ArtifactRef {
         byte_length: w::UInt64Decimal("6".into()),
     }
 }
+
+#[test]
+fn context_selection_is_worktree_scoped_and_never_fabricates_defaults() {
+    use crate::management::context_read::ContextReader;
+    for scenario in [
+        "set",
+        "absent",
+        "foreign-worktree",
+        "foreign-project",
+        "denied",
+        "invalid-selection",
+    ] {
+        let registry = registry();
+        let store = Store::default();
+        let context = context();
+        let auth = Auth {
+            actor: context.actor.clone(),
+            deny: scenario == "denied",
+        };
+        let selection = SelectionInput {
+            env: Some(
+                if scenario == "invalid-selection" {
+                    ""
+                } else {
+                    "客户/preview β"
+                }
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let record = ContextRecord {
+            kind: ContextRecordKind::ContextRecord,
+            format_revision: FormatRevisionOne(1),
+            project_id: w::OpaqueId(
+                if scenario == "foreign-project" {
+                    "foreign"
+                } else {
+                    "project"
+                }
+                .into(),
+            ),
+            worktree_id: w::OpaqueId(
+                if scenario == "foreign-worktree" {
+                    "other-worktree"
+                } else {
+                    "worktree"
+                }
+                .into(),
+            ),
+            state: ContextState::Set {
+                selection: selection.clone(),
+            },
+        };
+        let row = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::Context {
+                id: w::OpaqueId("context".into()),
+            },
+            &serde_json::to_value(record).unwrap(),
+            "migra.context_record",
+        );
+        let index = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::ContextForWorktree {
+                worktree_id: w::OpaqueId("worktree".into()),
+            },
+            &serde_json::to_value(w::storage::ContextForWorktreeIndexRecord {
+                kind: w::storage::WorktreeContextKind::WorktreeContext,
+                format_version: 1,
+                worktree_id: w::OpaqueId("worktree".into()),
+                context_id: w::OpaqueId("context".into()),
+                state: UniqueIndexState::Bound {},
+            })
+            .unwrap(),
+            "migra.worktree_context",
+        );
+        *store.lookup.lock().unwrap() = Some(if scenario == "absent" {
+            ProjectNameLookup::Absent { generation: rev() }
+        } else {
+            ProjectNameLookup::Bound {
+                index,
+                record: Box::new(row),
+                generation: rev(),
+            }
+        });
+        let reader = ContextReader {
+            project: &store,
+            artifacts: &store,
+            authorization: &auth,
+            registry: &registry,
+        };
+        let result = ready(reader.show(&context, &id("project"), &id("worktree")));
+        match scenario {
+            "set" => {
+                let view = result.unwrap_or_else(|_| panic!("valid selection"));
+                assert_eq!(view.selection, selection);
+                assert_eq!(view.origin, ContextOrigin::Worktree);
+                assert_eq!(view.revision, w::Nullable::Value(rev()));
+            }
+            "absent" => {
+                let view = result.unwrap_or_else(|_| panic!("absent selection"));
+                assert_eq!(view.origin, ContextOrigin::Absent);
+                assert_eq!(view.selection, SelectionInput::default());
+                assert_eq!(view.revision, w::Nullable::Null);
+                assert_eq!(store.closes.load(Ordering::Relaxed), 0);
+            }
+            "denied" => {
+                assert!(matches!(
+                    result,
+                    Err(EnvironmentReadFailure::AuthorizationDenied { .. })
+                ));
+                assert_eq!(store.reads.load(Ordering::Relaxed), 0);
+            }
+            _ => assert!(matches!(
+                result,
+                Err(EnvironmentReadFailure::InvalidObservation)
+            )),
+        }
+    }
+}
 fn registry() -> BuiltinRegistry<impl Fn(CodecFailure) -> CodecError> {
     BuiltinRegistry::load(|cause| CodecError {
         code: cause.code,

@@ -442,6 +442,27 @@ fn environment_list_uses_real_project_snapshot_and_never_initializes_missing_sta
         original["data"]["project_id"]
     );
     assert_eq!(targets["data"]["consistency"]["type"], "snapshot");
+    let context = run_with_home(
+        &source,
+        &["context", "show", "--output", "json"],
+        Some(&home),
+    );
+    assert_eq!(
+        context.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&context.stdout)
+    );
+    let context: serde_json::Value = serde_json::from_slice(&context.stdout).unwrap();
+    assert_eq!(context["effect_status"], "none");
+    assert_eq!(context["data"]["origin"], "absent");
+    assert_eq!(context["data"]["selection"], serde_json::json!({}));
+    assert!(context["data"]["revision"].is_null());
+    assert!(
+        context["data"]["worktree_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
     let target = run_with_home(
         &source,
         &["target", "show", "missing-target", "--output", "json"],
