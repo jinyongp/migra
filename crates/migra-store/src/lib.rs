@@ -15,6 +15,8 @@ pub mod coordinator;
 pub mod diagnostics;
 pub mod errors;
 #[cfg(target_os = "linux")]
+pub mod management;
+#[cfg(target_os = "linux")]
 pub mod objects;
 #[cfg(target_os = "linux")]
 pub mod outputs;

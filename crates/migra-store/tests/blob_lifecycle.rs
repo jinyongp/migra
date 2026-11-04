@@ -493,14 +493,11 @@ fn prune_preserves_racing_pins_and_foreign_files_and_observes_original_missing_b
 #[test]
 fn complete_project_port_reserves_retained_requests_and_replays_original_mapping() {
     use migra_app::{
-        planning::*,
-        project_requests::ProjectRequestCodec,
-        storage::{ProjectRequestReserve, ProjectStorePort},
+        planning::*, project_requests::ProjectRequestCodec, storage::ProjectRequestReserve,
     };
     use migra_store::{
         admission::ContextualArtifactAdmission,
-        pins::CatalogPins,
-        projects::{LocalProjects, ProjectRecords},
+        management::{LocalManagementStore, ManagementStoreRegistration},
     };
     let fixture = Fixture::new();
     let registry = wire::registry::BuiltinRegistry::load(|_| {
@@ -562,49 +559,36 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
         MutationOutcome::Committed { .. }
     ));
     let project_id = StandardScalars.identity("project".into()).unwrap();
-    let records = ProjectRecords::new(
-        Arc::new(StoreCoordinator::new(
-            fixture.project_catalog(),
-            Arc::new(Diagnostics),
-            core_data.clone(),
-        )),
-        Arc::new(StoreCoordinator::new(
-            fixture.session.clone(),
-            Arc::new(Diagnostics),
-            core_data.clone(),
-        )),
-        project_id.clone(),
-    )
-    .unwrap();
-    let pins = Arc::new(CatalogPins::new(
-        fixture.session.clone(),
-        Arc::new(Diagnostics),
-        core_data.clone(),
-    ));
     let meaning_domain = "migra/project_request_meaning/1/jcs-rfc8785-v1";
-    let port = LocalProjects::new(
-        records,
-        artifacts,
-        pins,
-        admission,
-        ProjectRequestCodec::new(
-            StandardScalars.name(meaning_domain.into()).unwrap(),
-            StandardScalars
-                .name("migra/coverage/1/jcs-rfc8785-v1".into())
-                .unwrap(),
-        ),
-        Arc::new(wire::diagnostic_archive::DiagnosticArchive::new(
-            128,
-            1024 * 1024,
-        )),
-        PinOwner::ProjectLock {
-            project_id: wire::OpaqueId("project".into()),
-            worktree_id: wire::OpaqueId("worktree-with-independent-name".into()),
-            lock_digest: codec::sha256(b"locked"),
+    let store = LocalManagementStore::compose(
+        ManagementStoreRegistration {
+            project: fixture.project_catalog(),
+            runtime: fixture.session.clone(),
+            project_id: project_id.clone(),
+            objects: fixture.objects.clone(),
+            diagnostics: Arc::new(Diagnostics),
+            authority: core_data.clone(),
+            admission,
+            request_codec: ProjectRequestCodec::new(
+                StandardScalars.name(meaning_domain.into()).unwrap(),
+                StandardScalars
+                    .name("migra/coverage/1/jcs-rfc8785-v1".into())
+                    .unwrap(),
+            ),
+            archive: Arc::new(wire::diagnostic_archive::DiagnosticArchive::new(
+                128,
+                1024 * 1024,
+            )),
+            owner: PinOwner::ProjectLock {
+                project_id: wire::OpaqueId("project".into()),
+                worktree_id: wire::OpaqueId("worktree-with-independent-name".into()),
+                lock_digest: codec::sha256(b"locked"),
+            },
         },
         &call(),
     )
-    .unwrap();
+    .unwrap_or_else(|_| panic!("compose local management store"));
+    let port = store.projects;
     let request = |operation_id: &str, meaning: &[u8]| ProjectRequestReserve {
         project_id: project_id.clone(),
         record: ProjectRequestRecord {
