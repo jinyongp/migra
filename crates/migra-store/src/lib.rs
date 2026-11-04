@@ -2,6 +2,9 @@
 //! artifacts until their catalog/pin transaction is confirmed.
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_os = "linux", feature = "sqlite"))]
+pub mod native_catalog;
+
 pub mod admission;
 #[cfg(target_os = "linux")]
 pub mod artifacts;

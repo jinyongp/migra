@@ -36,6 +36,9 @@ struct Diagnostics;
 #[path = "blob_lifecycle/initialization_files.rs"]
 mod initialization_files;
 
+#[path = "blob_lifecycle/native_catalog_composition.rs"]
+mod native_catalog_composition;
+
 #[test]
 fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposition() {
     use migra_store::initialization::{

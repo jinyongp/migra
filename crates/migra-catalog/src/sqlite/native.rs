@@ -11,9 +11,10 @@ use migra_platform::{
         catalog::{CatalogDirectory, CatalogFile},
     },
 };
+use std::sync::Arc;
 
 pub struct SqliteCatalog {
-    roots: BTreeMap<OpaqueId, CatalogDirectory>,
+    roots: BTreeMap<OpaqueId, Arc<CatalogDirectory>>,
 }
 
 fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError> {
@@ -118,9 +119,18 @@ impl SqliteCatalog {
     pub fn new(
         roots: impl IntoIterator<Item = (OpaqueId, CatalogDirectory)>,
     ) -> Result<Self, CatalogError> {
+        Self::from_shared_roots(roots.into_iter().map(|(id, root)| (id, Arc::new(root))))
+    }
+
+    /// Share the actual host-admitted root owner; paths are not reopened and
+    /// aliases cannot register repository-controlled filesystem locations.
+    pub fn from_shared_roots(
+        roots: impl IntoIterator<Item = (OpaqueId, Arc<CatalogDirectory>)>,
+    ) -> Result<Self, CatalogError> {
         let mut registered = BTreeMap::new();
         for (id, root) in roots {
             if id.0.is_empty()
+                || id.0.len() > 4096
                 || id.0.chars().any(char::is_control)
                 || registered.insert(id, root).is_some()
             {
@@ -138,6 +148,7 @@ impl SqliteCatalog {
         let root = self
             .roots
             .get(&request.location.root_locator)
+            .map(Arc::as_ref)
             .ok_or_else(|| {
                 failure(
                     CatalogErrorCode::Inaccessible,
