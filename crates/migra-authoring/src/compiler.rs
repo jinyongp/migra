@@ -82,6 +82,25 @@ where
     D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError> + Send + Sync,
     E: Fn(CompileFailure) -> PortError + Send + Sync,
 {
+    fn source_budget(&self, budget: &c::ResourceBudget) -> c::ResourceBudget {
+        c::ResourceBudget {
+            limits: ["source.files", "source.bytes", "source.file_bytes"]
+                .into_iter()
+                .map(|key| {
+                    let name = schema::name(key);
+                    let limit = budget.limits.get(&name).copied().unwrap_or(0).min(
+                        self.policy
+                            .source_budget
+                            .limits
+                            .get(&name)
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                    (name, limit)
+                })
+                .collect(),
+        }
+    }
     /// Check a change entry using only its supplied frozen closure. Unlocked
     /// syntax/schema checks do not pretend to prove locked operation semantics;
     /// no writer, native runtime or live target is contacted by this method.
@@ -123,30 +142,7 @@ where
             source_budget: self.policy.source_budget.clone(),
         };
         let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(&domain)?;
-        let source_budget = c::ResourceBudget {
-            limits: ["source.files", "source.bytes", "source.file_bytes"]
-                .into_iter()
-                .map(|key| {
-                    let name = schema::name(key);
-                    let limit = request
-                        .context
-                        .budget
-                        .limits
-                        .get(&name)
-                        .copied()
-                        .unwrap_or(0)
-                        .min(
-                            self.policy
-                                .source_budget
-                                .limits
-                                .get(&name)
-                                .copied()
-                                .unwrap_or(0),
-                        );
-                    (name, limit)
-                })
-                .collect(),
-        };
+        let source_budget = self.source_budget(&request.context.budget);
         let source = semantics
             .validate_source(request.snapshot, source_budget)
             .map_err(&domain)?
@@ -330,7 +326,10 @@ where
         };
         let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(&domain)?;
         semantics
-            .validate_source(snapshot.source.clone(), self.policy.source_budget.clone())
+            .validate_source(
+                snapshot.source.clone(),
+                self.source_budget(&request.context.budget),
+            )
             .map_err(&domain)?;
         let projected = self
             .backend

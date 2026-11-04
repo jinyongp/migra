@@ -598,6 +598,45 @@ fn actual_toml_entry_compiles_through_lowering_proofs_and_candidate_assembly() {
     let mut missing = check_request(Some(snapshot.graph_id.clone()));
     missing.lock = None;
     assert!(compiler.check(missing).is_err());
+    let mut with_asset = snapshot.clone();
+    let asset_bytes = vec![42; 1024];
+    let domain = with_asset.source.files[0].digest.domain().clone();
+    with_asset.source.files.push(c::SourceFile {
+        path: StandardScalars.virtual_path("extra.bin".into()).unwrap(),
+        role: c::SourceRole::Dataset,
+        digest: backend.digest_bytes(&domain, &asset_bytes).unwrap(),
+        bytes: asset_bytes,
+    });
+    with_asset.source.source_digest = backend
+        .project(c::FixedProjection::SourceClosure(&with_asset.source))
+        .unwrap()
+        .0
+        .digest;
+    with_asset.snapshot_digest = backend
+        .project(c::FixedProjection::Compilation(&with_asset))
+        .unwrap()
+        .0
+        .digest;
+    assert!(matches!(
+        compiler.compile(request(with_asset.clone())),
+        CompileOutcome::Compiled { .. }
+    ));
+    let entry_bytes = snapshot
+        .source
+        .files
+        .iter()
+        .map(|file| file.bytes.len() as u64)
+        .sum::<u64>();
+    let mut limited = request(with_asset);
+    limited
+        .context
+        .budget
+        .limits
+        .insert(schema::name("source.bytes"), entry_bytes + 1);
+    assert!(
+        matches!(compiler.compile(limited), CompileOutcome::Rejected { error }
+        if error.diagnostics.iter().any(|d| d.code.as_str() == "migra.input.budget_exceeded"))
+    );
     assert_eq!(
         bundle.manifest.compiler,
         crate::compiler::builtin_descriptor().0
