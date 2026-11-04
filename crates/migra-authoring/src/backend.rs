@@ -258,6 +258,21 @@ impl<D> FixedBackend<D> {
     pub fn validator(&self) -> &c::PinnedComponent {
         self.validator.descriptor()
     }
+    /// Attest the exact operation envelope and check its available fixed
+    /// template/types. Dynamic bindings still require resolved payload checks
+    /// before dispatch. This schema proof grants no runtime/profile capability.
+    pub fn attest_operation(
+        &self,
+        operation: &c::Operation,
+    ) -> Result<(c::ArtifactRef, c::ValidationProof), c::DomainViolation>
+    where
+        D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError>,
+    {
+        self.operation(operation)?;
+        let (reference, _) = self.project(c::FixedProjection::Operation(operation))?;
+        let proof = self.attest(&operation.schema, &reference)?;
+        Ok((reference, proof))
+    }
     /// Includes supplied objects as well as derived projections/reports. Reading
     /// this list does not attest that anything has been durably published.
     pub fn fixed_bytes(&self) -> Vec<SchemaValidationBytes> {
@@ -545,6 +560,10 @@ impl<D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeErro
             c::FixedProjection::Recipe(value) => self.encode(
                 "migra.ir",
                 json(semantic_json::recipe(value).map_err(bridge_error)?)?,
+            ),
+            c::FixedProjection::Operation(value) => self.encode(
+                "migra.operation",
+                json(semantic_json::operation(value).map_err(bridge_error)?)?,
             ),
             c::FixedProjection::Candidate(value) => self.encode(
                 "migra.candidate",

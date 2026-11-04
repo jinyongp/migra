@@ -3231,6 +3231,16 @@
       "source": "artifact"
     },
     {
+      "definition": "Operation",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:d578b9ab5438bd346b1f5a2e54a4178d60bd86445e955397a40f2786f600cf1d",
+        "id": "migra.operation",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "RecipeIr",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

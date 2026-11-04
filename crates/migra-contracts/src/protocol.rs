@@ -123,6 +123,7 @@ artifacts! {
     SourceSnapshot,"migra.source_snapshot",crate::storage::SourceSnapshotManifest;
     ProjectRequest,"migra.project_request",crate::domain::ProjectRequestRecord;
     StorageEvidence,"migra.storage_evidence",crate::storage::StorageEvidence;
+    Operation,"migra.operation",crate::domain::Operation;
     Ir,"migra.ir",crate::domain::RecipeIr;
     Candidate,"migra.candidate",crate::domain::CandidateManifest;
     Plan,"migra.plan",crate::domain::BoundPlanManifest;
@@ -944,6 +945,71 @@ mod tests {
                 "{mutation}"
             );
         }
+    }
+    #[test]
+    fn operation_artifacts_bind_their_template_without_guessing_inline_data_references() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let schema =
+            serde_json::json!({"id":"fixture.schema","revision":1,"digest":sha256(b"schema")});
+        let template = ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: sha256(b"template"),
+            byte_length: UInt64Decimal("8".into()),
+        };
+        let literal = ArtifactRef {
+            digest: sha256(b"ordinary-literal"),
+            ..template.clone()
+        };
+        let value = serde_json::json!({"type":"fixture.sql.bound","version":1,"schema":schema,"resource":"arbitrary-resource",
+            "payload":{"schema":schema,"template":template,"bindings":{"/value":{"kind":"literal","value":literal}}},
+            "effects":[],"transaction":"required","completion":"effect_receipt","recovery":{"kind":"none"},"required_capabilities":[]});
+        let document = canonical_json(migra_core::OPERATION_DIGEST_DOMAIN, &value).unwrap();
+        let reference = ArtifactRef {
+            kind: "migra.operation".into(),
+            format_revision: 1,
+            digest: document.digest,
+            byte_length: UInt64Decimal(document.bytes.len().to_string()),
+        };
+        assert!(matches!(
+            codec
+                .verify_artifact(&reference, &document.bytes, limits())
+                .unwrap()
+                .value,
+            ArtifactDocument::Operation(_)
+        ));
+        assert_eq!(
+            codec
+                .artifact_references(&reference, &document.bytes, limits())
+                .unwrap(),
+            vec![crate::storage::ResourceSubject::Artifact {
+                artifact: template.clone()
+            }]
+        );
+        let mut closure = crate::storage::StoredClosure {
+            root: reference.clone(),
+            artifacts: vec![],
+            blobs: vec![],
+            runtimes: vec![],
+            protected_dependencies: vec![],
+            digest: sha256(b"closure"),
+        };
+        assert!(
+            codec
+                .verify_artifact_closure(&reference, &document.bytes, &closure, limits())
+                .is_err()
+        );
+        closure.artifacts.push(template);
+        assert!(
+            codec
+                .verify_artifact_closure(&reference, &document.bytes, &closure, limits())
+                .is_ok()
+        );
     }
     #[test]
     fn artifact_closure_cannot_omit_a_typed_required_reference() {

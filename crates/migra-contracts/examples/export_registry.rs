@@ -144,6 +144,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "artifact",
             &artifacts,
         ),
+        ("migra.operation", "Operation", "artifact", &artifacts),
         ("migra.ir", "RecipeIr", "artifact", &artifacts),
         (
             "migra.candidate",

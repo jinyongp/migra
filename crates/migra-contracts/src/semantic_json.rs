@@ -61,6 +61,10 @@ pub fn provenance(
 pub fn public_value(value: &c::PublicValue) -> Value {
     value.json()
 }
+/// Export raw operation data. Schema/evidence validation remains separate.
+pub fn operation(value: &c::Operation) -> Result<crate::domain::Operation, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn resolved_value(
     value: &c::ResolvedValue,
 ) -> Result<crate::domain::ResolvedValue, SemanticBridgeError> {

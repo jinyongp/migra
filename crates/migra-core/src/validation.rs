@@ -9,6 +9,7 @@ pub enum FixedProjection<'a> {
     Compilation(&'a CompilationSnapshot),
     Lock(&'a LockSnapshot),
     Recipe(&'a RecipeIr),
+    Operation(&'a Operation),
     Candidate(&'a CandidateManifest),
     Metadata(&'a MetadataCandidateInput),
     Plan(&'a BoundPlanCore),

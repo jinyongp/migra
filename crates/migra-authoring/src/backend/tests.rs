@@ -1,6 +1,111 @@
 use super::*;
 use c::DomainSemantics;
 type Export = fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError>;
+
+#[test]
+fn operation_projection_uses_exact_canonical_bytes_and_real_offline_schema_attestation() {
+    let (original, _, _, _, _, _) = fixture();
+    let envelope_schema = original
+        .schemas
+        .roots
+        .iter()
+        .find(|s| s.id.as_str() == "migra.operation")
+        .unwrap()
+        .clone();
+    let payload_document = fixed(
+        "migra.schema",
+        serde_json::json!({"type":"object","properties":{"sql":{"type":"string"}},"required":["sql"],"additionalProperties":false}),
+    );
+    let payload_schema = c::SchemaRef {
+        id: schema::name("fixture.bound-sql"),
+        revision: StandardScalars.positive_int(1).unwrap(),
+        digest: payload_document.reference.digest.clone(),
+    };
+    let template = fixed("migra.data", serde_json::json!({"sql":"SELECT $1"}));
+    let mut closure = original.schemas.clone();
+    closure.roots.push(payload_schema.clone());
+    closure.documents.push(c::ArtifactEntry {
+        name: schema::name("bound-sql.schema"),
+        artifact: payload_document.reference.clone(),
+    });
+    let mut objects = original.fixed_bytes();
+    objects.push(payload_document);
+    objects.push(SchemaValidationBytes {
+        reference: template.reference.clone(),
+        bytes: template.bytes.clone(),
+    });
+    let backend = FixedBackend::new(
+        original.reader.clone(),
+        closure,
+        objects,
+        budget(),
+        export as Export,
+    )
+    .unwrap();
+    let operation = c::Operation {
+        r#type: schema::name("fixture.sql.bound"),
+        version: StandardScalars.positive_int(1).unwrap(),
+        schema: envelope_schema.clone(),
+        resource: schema::name("arbitrary-resource"),
+        payload: c::SchemaBoundPayload {
+            schema: payload_schema,
+            template: template.reference.clone(),
+            bindings: BTreeMap::new(),
+        },
+        effects: vec![],
+        transaction: c::TransactionRequirement::Required,
+        completion: c::CompletionRequirement::EffectReceipt,
+        recovery: c::RecoveryContract::None,
+        output: None,
+        required_capabilities: Default::default(),
+    };
+    let (reference, proof) = backend.attest_operation(&operation).unwrap();
+    assert_eq!(reference.kind.as_str(), "migra.operation");
+    assert_eq!(
+        reference.digest.domain().as_str(),
+        c::OPERATION_DIGEST_DOMAIN
+    );
+    let claims = proof.claims();
+    assert_eq!(claims.subject, &reference);
+    assert_eq!(claims.schema, &envelope_schema);
+    assert_eq!(claims.validator, backend.validator());
+    assert!(
+        backend
+            .fixed_bytes()
+            .iter()
+            .any(|v| &v.reference == claims.report)
+    );
+    let bytes = backend.read(&reference).unwrap();
+    let canonical = codec::canonical_json(
+        c::OPERATION_DIGEST_DOMAIN,
+        &serde_json::to_value(semantic_json::operation(&operation).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bytes.as_slice(), canonical.bytes);
+    assert_eq!(
+        reference.digest,
+        schema::digest(&canonical.digest, c::OPERATION_DIGEST_DOMAIN)
+    );
+    let mut invalid = operation.clone();
+    invalid.payload.bindings.insert(
+        StandardScalars.pointer("/sql".into()).unwrap(),
+        c::ValueExpr::Literal {
+            value: c::PublicValue::Integer(StandardScalars.safe_int(7).unwrap()),
+        },
+    );
+    assert!(backend.attest_operation(&invalid).is_err());
+    let mut missing = operation.clone();
+    missing.payload.template = fixed(
+        "migra.data",
+        serde_json::json!({"sql":"not in fixed closure"}),
+    )
+    .reference;
+    assert_eq!(
+        backend.attest_operation(&missing).err().unwrap().code,
+        c::DomainViolationCode::MissingFixedBytes
+    );
+    assert_eq!(backend.read(&reference).unwrap(), bytes);
+}
 fn export(diagnostics: &c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError> {
     if diagnostics.is_empty() {
         Ok(vec![])
@@ -66,7 +171,12 @@ fn fixture() -> (
     let mut schemas = frontend.schemas().clone();
     let mut objects = frontend.fixed_bytes();
     let mut policies = vec![];
-    for kind in ["migra.lock", "migra.ir", "migra.candidate"] {
+    for kind in [
+        "migra.lock",
+        "migra.ir",
+        "migra.candidate",
+        "migra.operation",
+    ] {
         let reference = registry
             .contract(&ContractId {
                 kind: kind.into(),

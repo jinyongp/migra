@@ -361,6 +361,9 @@
           "$ref": "#/$defs/StorageEvidence"
         },
         {
+          "$ref": "#/$defs/Operation"
+        },
+        {
           "$ref": "#/$defs/RecipeIr"
         },
         {
