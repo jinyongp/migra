@@ -2,6 +2,7 @@
 
 pub mod driver;
 pub mod guard;
+pub mod ledger;
 pub mod sql;
 
 use migra_app::execution::{AdapterDescriptor, StaticWriter, TargetAdapter};

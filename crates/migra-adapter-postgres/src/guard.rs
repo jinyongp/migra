@@ -170,7 +170,7 @@ async fn check(
 /// No raw statement API: managed schema commands retain the original guard
 /// borrow. Abandonment poisons its session through the owned transaction fence.
 pub struct GuardedTransaction<'a> {
-    transaction: PgTransaction<'a>,
+    pub(crate) transaction: PgTransaction<'a>,
     backend_pid: i32,
 }
 impl GuardedTransaction<'_> {

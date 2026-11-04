@@ -190,6 +190,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
         "migra-adapter-postgres" => &[
             "tokio",
             "tokio-postgres",
+            "futures-core",
             "rustls",
             "tokio-postgres-rustls",
             "zeroize",
