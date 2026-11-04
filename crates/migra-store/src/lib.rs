@@ -20,6 +20,7 @@ pub mod objects;
 pub mod outputs;
 pub mod pins;
 pub mod projects;
+pub mod retention;
 #[cfg(target_os = "linux")]
 pub mod snapshots;
 #[cfg(target_os = "linux")]
