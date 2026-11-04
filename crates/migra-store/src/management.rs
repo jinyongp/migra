@@ -1,6 +1,7 @@
 //! Local management ports share the same opened catalog sessions, byte owner,
 //! fixed admission profile and diagnostic archive. Opening/creating roots and
 //! granting current authorization remain responsibilities of trusted host setup.
+pub mod preparation;
 use crate::{
     admission::ContextualArtifactAdmission,
     artifacts::LocalArtifacts,

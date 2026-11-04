@@ -357,6 +357,7 @@ union!(StorageRequestDocument {
     ProjectInitializationResult { receipt: ProjectCreationReceipt },
     ProjectInitializationAdoption { adoption: ProjectInitializationAdoption },
     ProjectInitializationCompleted { completion: ProjectInitializationCompletion },
+    ManagementPrepared { preparation: ManagementPreparation },
     SourceWrite { operation_id: OpaqueId, project_id: OpaqueId, worktree_id: OpaqueId, root_locator: OpaqueId, root_identity: Digest, before_limit: UInt64Decimal,
         files: Vec<SourceFileWrite>, #[serde(skip_serializing_if = "Option::is_none")] view: Option<SourceViewCondition>, runtime_pin_ids: Vec<OpaqueId> },
     SourceFilePrepared { operation_id: OpaqueId, path: SourcePath, content: BlobRef, preparation: SourceFilePreparation },
@@ -367,6 +368,23 @@ union!(StorageRequestDocument {
     ArtifactPublication { operation_id: OpaqueId, artifact: ArtifactRef, content: BlobRef, closure: StoredClosure, expected: ExpectedRevision },
     Prune { operation_id: OpaqueId, proposal: PruneProposal, expected_generation: Revision },
     PruneEvidence { operation_id: OpaqueId, candidates: Vec<PruneCandidate>, document: StorageEvidence }
+});
+// Exact first-selected bytes are retained inline before publication. They must
+// be admitted through the fixed codecs on recovery; these carriers are no grant.
+record!(ManagementPreparedDocument {
+    key: ProjectRecordKey,
+    schema: SchemaRef,
+    artifact: ArtifactRef,
+    #[cfg_attr(feature = "schema", schemars(length(max = 1048576)))]
+    bytes: Vec<u8>
+});
+record!(ManagementPreparation {
+    result: ArtifactRef,
+    #[cfg_attr(feature = "schema", schemars(length(max = 1048576)))]
+    result_bytes: Vec<u8>,
+    #[cfg_attr(feature = "schema", schemars(length(max = 3)))]
+    documents: Vec<ManagementPreparedDocument>,
+    completed_at: crate::foundation::Timestamp
 });
 // Stored inline in the host runtime's original operation journal. Proposed IDs
 // become authoritative only when this exact reservation is durably selected.

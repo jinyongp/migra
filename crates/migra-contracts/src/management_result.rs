@@ -136,8 +136,10 @@ pub struct ManagementResultRecord {
 
 mod binding;
 mod codec;
+mod preparation;
 pub use binding::{ExpectedManagementResult, FrozenManagementCompletion};
 pub use codec::{FrozenManagementResult, ManagementResultCodec};
+pub use preparation::FrozenManagementPreparation;
 
 #[cfg(test)]
 mod tests;

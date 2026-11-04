@@ -3556,6 +3556,72 @@
         }
       ]
     },
+    "ManagementPreparation": {
+      "additionalProperties": false,
+      "properties": {
+        "completed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "documents": {
+          "items": {
+            "$ref": "#/$defs/ManagementPreparedDocument"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        "result": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "result_bytes": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 1048576,
+          "type": "array"
+        }
+      },
+      "required": [
+        "result",
+        "result_bytes",
+        "documents",
+        "completed_at"
+      ],
+      "type": "object"
+    },
+    "ManagementPreparedDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "bytes": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 1048576,
+          "type": "array"
+        },
+        "key": {
+          "$ref": "#/$defs/ProjectRecordKey"
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        }
+      },
+      "required": [
+        "key",
+        "schema",
+        "artifact",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "MaterializationMarker": {
       "additionalProperties": false,
       "properties": {
@@ -6495,6 +6561,23 @@
           "required": [
             "kind",
             "completion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "management_prepared",
+              "type": "string"
+            },
+            "preparation": {
+              "$ref": "#/$defs/ManagementPreparation"
+            }
+          },
+          "required": [
+            "kind",
+            "preparation"
           ],
           "type": "object"
         },

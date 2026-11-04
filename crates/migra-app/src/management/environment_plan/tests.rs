@@ -136,6 +136,48 @@ fn creation_freezes_exact_records_and_original_request_without_predicting_revisi
     assert!(
         matches!(&result.resource, w::Nullable::Value(ManagementResourceSnapshot::Environment {name, bindings,..}) if name == "customer/고객 ✨" && bindings.is_empty())
     );
+    let at = StandardScalars
+        .timestamp("2026-11-05T00:00:00Z".into())
+        .unwrap();
+    let bounds = || CodecLimits {
+        max_bytes: w::UInt64Decimal("1048576".into()),
+        max_depth: 64,
+        max_items: w::UInt64Decimal("65536".into()),
+    };
+    let original = fixture.original(ManagementResultCommand::EnvCreate);
+    let prepared = codec
+        .prepare(plan.result(), plan.documents(), &original, &at, bounds())
+        .unwrap();
+    let restored = codec
+        .restore_preparation(prepared.value(), &original, bounds())
+        .unwrap();
+    assert_eq!(restored.result().bytes(), plan.result().bytes());
+    assert_eq!(restored.completion().bytes(), prepared.completion().bytes());
+    assert_eq!(restored.value().completed_at.0, "2026-11-05T00:00:00Z");
+    for scenario in ["body", "key", "result", "missing", "time", "order"] {
+        let mut corrupt = prepared.value().clone();
+        match scenario {
+            "body" => corrupt.documents[0].bytes.push(b'\n'),
+            "key" => {
+                corrupt.documents[0].key = ProjectRecordKey::Environment {
+                    id: w::OpaqueId("foreign".into()),
+                }
+            }
+            "result" => corrupt.result_bytes.push(b'\n'),
+            "missing" => {
+                corrupt.documents.pop();
+            }
+            "time" => corrupt.completed_at.0 = "not-a-timestamp".into(),
+            "order" => corrupt.documents.reverse(),
+            _ => unreachable!(),
+        }
+        assert!(
+            codec
+                .restore_preparation(&corrupt, &original, bounds())
+                .is_err(),
+            "{scenario}"
+        );
+    }
 }
 #[test]
 fn foreign_or_unresolved_original_and_exhausted_budgets_cannot_prepare_publications() {

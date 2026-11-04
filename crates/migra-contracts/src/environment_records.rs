@@ -46,6 +46,45 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             codec: ProtocolCodec::new(registry),
         }
     }
+    /// Restore only exact canonical bytes with their fixed schema, key and
+    /// artifact identity. A serialized prepared carrier is unchecked input.
+    pub fn restore(
+        &self,
+        value: &crate::storage::ManagementPreparedDocument,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        let maximum = limits
+            .max_bytes
+            .0
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=1_048_576).contains(limit))
+            .ok_or_else(|| self.invalid(CodecErrorCode::ResourceLimit))?;
+        if value.bytes.len() > maximum {
+            return Err(self.invalid(CodecErrorCode::ResourceLimit));
+        }
+        let admitted = self.codec.decode_artifact(DecodeRequest {
+            contract: ContractId {
+                kind: value.artifact.kind.clone(),
+                revision: value.artifact.format_revision,
+            },
+            bytes: &value.bytes,
+            limits: limits.clone(),
+        })?;
+        let frozen = match admitted.value {
+            ArtifactDocument::EnvironmentRecord(record) => self.environment(&record, limits)?,
+            ArtifactDocument::EnvironmentName(record) => self.name(&record, limits)?,
+            _ => return Err(self.invalid(CodecErrorCode::InvalidType)),
+        };
+        if frozen.key != value.key
+            || frozen.schema != value.schema
+            || frozen.artifact != value.artifact
+            || frozen.bytes != value.bytes
+        {
+            return Err(self.invalid(CodecErrorCode::NoncanonicalValue));
+        }
+        Ok(frozen)
+    }
     fn invalid(&self, code: CodecErrorCode) -> CodecError {
         self.registry.rejection(code)
     }

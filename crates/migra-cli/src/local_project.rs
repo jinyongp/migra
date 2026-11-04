@@ -443,4 +443,32 @@ where
         )
         .map_err(LocalProjectReadFailure::Store)
     }
+    /// Share the exact project session with the first-result journal. Read
+    /// frontends cannot obtain this management writer by calling this method.
+    pub async fn preparations<E: StoreDiagnostics>(
+        &self,
+        diagnostics: Arc<E>,
+    ) -> Result<
+        migra_store::management::preparation::ManagementPreparationJournal<
+            migra_catalog::sqlite::SqliteView,
+            E,
+        >,
+        LocalProjectReadFailure,
+    > {
+        if !matches!(self.access, ProjectAccess::ManageEnvironment) {
+            return Err(LocalProjectReadFailure::WrongScope);
+        }
+        let context = self.authorize().await?;
+        migra_store::management::preparation::ManagementPreparationJournal::new(
+            Arc::new(migra_store::coordinator::StoreCoordinator::new(
+                self.project.session().clone(),
+                diagnostics,
+                context.actor.policy,
+            )),
+            self.project_id.clone(),
+        )
+        .map_err(|error| {
+            LocalProjectReadFailure::Catalog(Box::new(NativeCatalogOutcome::Rejected { error }))
+        })
+    }
 }

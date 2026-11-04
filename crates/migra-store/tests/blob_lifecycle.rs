@@ -39,6 +39,9 @@ mod initialization_files;
 #[path = "blob_lifecycle/native_catalog_composition.rs"]
 mod native_catalog_composition;
 
+#[path = "blob_lifecycle/management_preparation.rs"]
+mod management_preparation;
+
 #[test]
 fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposition() {
     use migra_store::initialization::{
@@ -712,7 +715,7 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
             meaning_digest: wire::raw_core::digest(&codec::sha256(meaning), meaning_domain)
                 .unwrap(),
             workflow: ProjectRequestWorkflow::Management {
-                command_id: StandardScalars.name("env.create".into()).unwrap(),
+                command_id: StandardScalars.name("env_create".into()).unwrap(),
             },
             state: ProjectRequestState::Prepared {
                 operation_id: operation(operation_id),
@@ -755,7 +758,14 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     .unwrap();
     assert_eq!(original.revision, original_revision);
     assert!(
-        matches!(original.record.state, ProjectRequestState::Prepared { operation_id, .. } if operation_id.as_str() == "original-request-operation")
+        matches!(&original.record.state, ProjectRequestState::Prepared { operation_id, .. } if operation_id.as_str() == "original-request-operation")
+    );
+    management_preparation::verify_original_preparation(
+        &project_catalog,
+        &project_id,
+        &original,
+        &core_data,
+        &admission.registry,
     );
     let mut foreign = request("foreign-project-operation", b"meaning");
     foreign.project_id = StandardScalars.identity("other-project".into()).unwrap();
