@@ -1,4 +1,5 @@
 //! Management, initialization and user-scenario boundaries.
+pub mod environments;
 pub mod journal;
 use crate::execution::{ActorScope, AuthHandle};
 use crate::foundation::*;
