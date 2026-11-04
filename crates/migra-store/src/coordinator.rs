@@ -16,6 +16,23 @@ pub struct StoreCoordinator<V, E> {
     pub(crate) diagnostics: Arc<E>,
     pub(crate) authority: core::ArtifactRef,
 }
+/// Single-entity CAS consumers need the entity's own revision. Batch and
+/// publication receipts retain the native catalog generation as their revision.
+fn outcome_revision(
+    result: &StoreOperationResult,
+    generation: &wire::Revision,
+) -> Option<core::Revision> {
+    let generation = StandardScalars.revision(generation.0.clone()).ok()?;
+    match result {
+        StoreOperationResult::ProjectWritten { record } => {
+            StandardScalars.revision(record.revision.0.clone()).ok()
+        }
+        StoreOperationResult::PinChanged { pin } => {
+            StandardScalars.revision(pin.revision.0.clone()).ok()
+        }
+        _ => Some(generation),
+    }
+}
 impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
     /// Reuse exact diagnostics/authority with another explicitly opened owner.
     /// Construction performs no IO or grant; consumers validate role/scope.
@@ -203,12 +220,16 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
             }
             CatalogCommitOutcome::Unknown { .. } => return self.unknown(operation_id, &meaning),
         };
-        let value = commit.store_result.and_then(extract);
-        match (value, StandardScalars.revision(revision.0)) {
-            (Some(value), Ok(revision)) if unchanged => {
+        let Some(result) = commit.store_result else {
+            return self.unknown(operation_id, &meaning);
+        };
+        let revision = outcome_revision(&result, &revision);
+        let value = extract(result);
+        match (value, revision) {
+            (Some(value), Some(revision)) if unchanged => {
                 MutationOutcome::Unchanged { value, revision }
             }
-            (Some(value), Ok(revision)) => MutationOutcome::Committed { value, revision },
+            (Some(value), Some(revision)) => MutationOutcome::Committed { value, revision },
             _ => self.unknown(operation_id, &meaning),
         }
     }
@@ -262,9 +283,9 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
         };
         Ok(match self.lookup(operation.clone(), call)? {
             CatalogOperationObservation::Committed { commit, .. } => match commit.store_result {
-                Some(result) => match StandardScalars.revision(commit.generation.0) {
-                    Ok(revision) => StoreOperationObservation::Committed { result, revision },
-                    Err(_) => unknown(),
+                Some(result) => match outcome_revision(&result, &commit.generation) {
+                    Some(revision) => StoreOperationObservation::Committed { result, revision },
+                    None => unknown(),
                 },
                 None => unknown(),
             },
@@ -283,5 +304,115 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
             }
             _ => unknown(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn artifact() -> wire::ArtifactRef {
+        wire::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: wire::codec::sha256(b"fixture"),
+            byte_length: wire::UInt64Decimal("7".into()),
+        }
+    }
+    #[test]
+    fn entity_cas_revisions_and_batch_generations_are_distinct() {
+        let generation = wire::Revision("catalog:4".into());
+        let record = ProjectRecord {
+            key: ProjectRecordKey::Environment {
+                id: wire::OpaqueId("env".into()),
+            },
+            schema: wire::SchemaRef {
+                id: "migra.environment_record".into(),
+                revision: 1,
+                digest: wire::codec::sha256(b"controlled-schema-fixture"),
+            },
+            payload: artifact(),
+            references: vec![],
+            revision: wire::Revision("catalog:4:r:1".into()),
+        };
+        let pin = PinRecord {
+            id: wire::OpaqueId("pin".into()),
+            subject: ResourceSubject::Artifact {
+                artifact: artifact(),
+            },
+            owner: PinOwner::UserHold {
+                hold_id: wire::OpaqueId("hold".into()),
+            },
+            state: PinState::Pending {
+                operation_id: wire::OpaqueId("acquire".into()),
+            },
+            revision: wire::Revision("catalog:4:r:2".into()),
+            transition_operation_id: wire::OpaqueId("acquire".into()),
+            evidence_refs: vec![],
+        };
+        assert_eq!(
+            outcome_revision(
+                &StoreOperationResult::ProjectWritten {
+                    record: record.clone()
+                },
+                &generation
+            )
+            .unwrap()
+            .as_str(),
+            "catalog:4:r:1"
+        );
+        assert_eq!(
+            outcome_revision(&StoreOperationResult::PinChanged { pin }, &generation)
+                .unwrap()
+                .as_str(),
+            "catalog:4:r:2"
+        );
+        assert_eq!(
+            outcome_revision(
+                &StoreOperationResult::ProjectBatchWritten {
+                    batch: ProjectBatchResult {
+                        records: vec![record],
+                        revision: generation.clone()
+                    }
+                },
+                &generation
+            )
+            .unwrap()
+            .as_str(),
+            "catalog:4"
+        );
+    }
+    #[test]
+    fn malformed_entity_or_catalog_revisions_never_become_confirmed_outcomes() {
+        let generation = wire::Revision("catalog:4".into());
+        let mut record = ProjectRecord {
+            key: ProjectRecordKey::Environment {
+                id: wire::OpaqueId("env".into()),
+            },
+            schema: wire::SchemaRef {
+                id: "migra.environment_record".into(),
+                revision: 1,
+                digest: wire::codec::sha256(b"controlled-schema-fixture"),
+            },
+            payload: artifact(),
+            references: vec![],
+            revision: wire::Revision(String::new()),
+        };
+        assert!(
+            outcome_revision(
+                &StoreOperationResult::ProjectWritten {
+                    record: record.clone()
+                },
+                &generation
+            )
+            .is_none()
+        );
+        record.revision = wire::Revision("valid-row".into());
+        assert!(
+            outcome_revision(
+                &StoreOperationResult::ProjectWritten { record },
+                &wire::Revision(String::new())
+            )
+            .is_none()
+        );
     }
 }

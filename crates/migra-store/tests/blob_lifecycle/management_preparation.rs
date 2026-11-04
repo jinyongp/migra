@@ -317,6 +317,11 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
     };
     assert!(report.stop.is_none());
     assert_eq!(report.publications.len(), 4);
+    for outcome in [&report.acquisition, &report.activation] {
+        assert!(
+            matches!(outcome, Some(MutationOutcome::Committed { value, revision } | MutationOutcome::Unchanged { value, revision }) if value.revision.0 == revision.as_str())
+        );
+    }
     let Some(Ok(migra_app::management::commit::ManagementCommitOutcome::Submitted(
         MutationOutcome::Committed { value: batch, .. },
     ))) = report.commit.as_ref()

@@ -94,7 +94,10 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> CatalogPins<V, E> {
             });
         // The transaction may have committed. Missing/invalid receipt data must
         // never be reported as a rejection or retried under a fresh identity.
-        let (Some(value), Ok(revision)) = (value, StandardScalars.revision(revision.0)) else {
+        let (Some(value), Ok(_)) = (value, StandardScalars.revision(revision.0)) else {
+            return self.unknown(operation_id, &meaning);
+        };
+        let Ok(revision) = StandardScalars.revision(value.revision.0.clone()) else {
             return self.unknown(operation_id, &meaning);
         };
         if unchanged {
