@@ -7,7 +7,7 @@ use crate::{
 use migra_app::{
     foundation::*,
     storage::{
-        ArtifactPublishRequest, ArtifactReadRequest, ArtifactStorePort, BlobReadRequest, ReadRange,
+        ArtifactPublishRequest, ArtifactReadRequest, ArtifactStorePort, BlobReadRequest,
         SourceSnapshotPort, SourceSnapshotRequest, StoreOperationObservation, UploadBegin,
         UploadChunk,
     },
@@ -25,6 +25,7 @@ use std::{
 };
 
 const CAPTURE_DOMAIN: &str = "migra/source-capture/1/jcs-rfc8785-v1";
+mod reads;
 const MANIFEST_DOMAIN: &str = "migra/source_snapshot/1/jcs-rfc8785-v1";
 const CLOSURE_DOMAIN: &str = "migra/source-closure/1/jcs-rfc8785-v1";
 pub struct SourceRootBinding {
@@ -364,30 +365,17 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
         if expected.byte_length > limit(call, "source.manifest_bytes") {
             return Err(self.error(Error::BudgetExceeded, None, call));
         }
-        let mut reader = self
+        let reader = self
             .artifacts
             .open_blob(BlobReadRequest {
                 blob: expected.clone(),
                 ctx: call.clone(),
             })
             .await?;
-        let mut bytes = Vec::new();
-        while (bytes.len() as u64) < expected.byte_length {
-            let chunk = reader
-                .read(ReadRange {
-                    offset: bytes.len() as u64,
-                    max_bytes: (expected.byte_length - bytes.len() as u64).min(65536),
-                })
-                .await?;
-            if chunk.offset != bytes.len() as u64
-                || chunk.bytes.is_empty()
-                || chunk.bytes.len() as u64 > expected.byte_length - bytes.len() as u64
-            {
-                return Err(self.error(Error::PreparedManifestMismatch, None, call));
-            }
-            bytes.extend_from_slice(&chunk.bytes);
-        }
-        reader.close().await?;
+        let bytes = reads::exact(reader, expected.byte_length, || {
+            self.error(Error::PreparedManifestMismatch, None, call)
+        })
+        .await?;
         if codec::sha256(&bytes) != blob.digest {
             return Err(self.error(Error::SnapshotDigestMismatch, None, call));
         }
@@ -1134,30 +1122,17 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
             if reference.byte_length > limit(&ctx, "source.manifest_bytes") {
                 return Err(self.error(Error::BudgetExceeded, None, &ctx));
             }
-            let mut reader = self
+            let reader = self
                 .artifacts
                 .open_artifact(ArtifactReadRequest {
                     artifact: reference.clone(),
                     ctx: ctx.clone(),
                 })
                 .await?;
-            let mut bytes = Vec::new();
-            while (bytes.len() as u64) < reference.byte_length {
-                let chunk = reader
-                    .read(ReadRange {
-                        offset: bytes.len() as u64,
-                        max_bytes: (reference.byte_length - bytes.len() as u64).min(65536),
-                    })
-                    .await?;
-                if chunk.offset != bytes.len() as u64
-                    || chunk.bytes.is_empty()
-                    || chunk.bytes.len() as u64 > reference.byte_length - bytes.len() as u64
-                {
-                    return Err(self.error(Error::SnapshotReferenceMismatch, None, &ctx));
-                }
-                bytes.extend_from_slice(&chunk.bytes);
-            }
-            reader.close().await?;
+            let bytes = reads::exact(reader, reference.byte_length, || {
+                self.error(Error::SnapshotReferenceMismatch, None, &ctx)
+            })
+            .await?;
             let manifest = self
                 .decode(&bytes, &ctx)
                 .map_err(|reason| self.error(reason, None, &ctx))?;

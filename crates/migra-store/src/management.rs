@@ -16,7 +16,7 @@ use crate::{
 use migra_app::{
     foundation::{CallContext, PortError},
     project_requests::ProjectRequestCodec,
-    storage::{ArtifactStorePort, ProjectStorePort, RuntimePinPort},
+    storage::{ArtifactStorePort, ProjectStorePort, RuntimePinPort, SourceSnapshotPort},
 };
 use migra_catalog::CatalogView;
 use migra_contracts::{
@@ -65,6 +65,7 @@ pub struct LocalManagementStore {
     pub artifacts: Arc<dyn ArtifactStorePort>,
     pub projects: Arc<dyn ProjectStorePort>,
     pub pins: Arc<dyn RuntimePinPort>,
+    pub sources: Option<Arc<dyn SourceSnapshotPort>>,
 }
 type PublicationRevision = dyn Fn(
         &migra_contracts::storage::StoredClosure,
@@ -96,6 +97,23 @@ impl LocalManagementStore {
     /// operation subsequently follows the existing durable provider path.
     pub fn compose<P, R, E, F, M>(
         registration: ManagementStoreRegistration<P, R, E, F, M>,
+        call: &CallContext,
+    ) -> Result<Self, ManagementStoreFailure>
+    where
+        P: CatalogView + Send + 'static,
+        R: CatalogView + Send + 'static,
+        E: StoreDiagnostics + 'static,
+        F: Fn(CodecFailure) -> CodecError + Send + Sync + 'static,
+        M: Fn(CodecFailure, &ArtifactRef, &CallContext) -> PortError + Send + Sync + 'static,
+    {
+        Self::compose_with_sources(registration, vec![], call)
+    }
+    pub fn compose_with_sources<P, R, E, F, M>(
+        registration: ManagementStoreRegistration<P, R, E, F, M>,
+        roots: Vec<(
+            migra_core::SourceRootId,
+            crate::snapshots::SourceRootBinding,
+        )>,
         call: &CallContext,
     ) -> Result<Self, ManagementStoreFailure>
     where
@@ -168,7 +186,21 @@ impl LocalManagementStore {
                     )
                 })
         });
-        let artifacts = Arc::new(LocalArtifacts::new(blobs, Arc::clone(&admission)));
+        if roots.iter().any(|(_, root)| root.project_id != project_id) {
+            return Err(ManagementStoreFailure::Catalog(crate::catalog::failure(
+                migra_contracts::storage::CatalogErrorCode::Invalid,
+                "Source roots must belong to the registered project.",
+            )));
+        }
+        let artifacts = Arc::new(LocalArtifacts::new(blobs.clone(), Arc::clone(&admission)));
+        let sources: Option<Arc<dyn SourceSnapshotPort>> = if roots.is_empty() {
+            None
+        } else {
+            Some(Arc::new(
+                crate::snapshots::SourceSnapshots::new(blobs, artifacts.clone(), roots)
+                    .map_err(ManagementStoreFailure::Catalog)?,
+            ))
+        };
         let pins = Arc::new(CatalogPins::new(runtime, diagnostics, authority.clone()));
         let owner = match &project_access {
             ProjectPortAccess::ReadOnly => None,
@@ -206,6 +238,7 @@ impl LocalManagementStore {
             artifacts,
             projects,
             pins,
+            sources,
         })
     }
 }

@@ -319,6 +319,7 @@ pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
                 ("store.document_items", 10000),
                 ("store.document_depth", 64),
                 ("source.entries", 128),
+                ("source.manifest_bytes", 1024 * 1024),
                 ("source.read_bytes", 16 * 1024 * 1024),
                 ("source.write_bytes", 16 * 1024 * 1024),
                 ("output.read_bytes", 16 * 1024 * 1024),

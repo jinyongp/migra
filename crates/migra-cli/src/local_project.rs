@@ -460,7 +460,7 @@ where
     {
         let context = self.authorize().await?;
         let objects = self.objects(diagnostics.clone()).await?;
-        migra_store::management::LocalManagementStore::compose(
+        migra_store::management::LocalManagementStore::compose_with_sources(
             migra_store::management::ManagementStoreRegistration {
                 project: self.project.session().clone(),
                 runtime: self.runtime().session().clone(),
@@ -490,6 +490,14 @@ where
                     }
                 },
             },
+            vec![(
+                self.roots().source_id().clone(),
+                migra_store::snapshots::SourceRootBinding {
+                    project_id: self.project_id.clone(),
+                    worktree_id: self.roots().worktree_id(),
+                    directory: self.roots().source().clone(),
+                },
+            )],
             &context.call,
         )
         .map_err(LocalProjectReadFailure::Store)
