@@ -64,15 +64,13 @@ pub type LocalProjectReader<S, P> = LocalProjectOwner<S, P>;
 #[derive(Clone, Copy)]
 enum ProjectAccess {
     Read,
-    ManageEnvironment,
+    Manage(ManagementAction),
 }
 impl ProjectAccess {
     fn actions(self) -> Vec<AuthorizationAction> {
         let mut actions = vec![AuthorizationAction::Read];
-        if matches!(self, Self::ManageEnvironment) {
-            actions.push(AuthorizationAction::Management {
-                operation: ManagementAction::ManageEnvironment,
-            });
+        if let Self::Manage(operation) = self {
+            actions.push(AuthorizationAction::Management { operation });
         }
         actions
     }
@@ -128,7 +126,30 @@ where
             source_errors,
             policy_errors,
             diagnostics,
-            ProjectAccess::ManageEnvironment,
+            ProjectAccess::Manage(ManagementAction::ManageEnvironment),
+        )
+        .await
+    }
+    pub async fn open_context_management<E, D>(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        source_errors: S,
+        policy_errors: P,
+        diagnostics: D,
+    ) -> Result<Self, LocalProjectReadFailure>
+    where
+        E: StoreDiagnostics,
+        D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
+    {
+        Self::open_access(
+            source_path,
+            state_path,
+            call,
+            source_errors,
+            policy_errors,
+            diagnostics,
+            ProjectAccess::Manage(ManagementAction::ManageContext),
         )
         .await
     }
@@ -158,7 +179,7 @@ where
                 )
                 .await
             }
-            ProjectAccess::ManageEnvironment => {
+            ProjectAccess::Manage(_) => {
                 LocalInitializationHost::open_existing(
                     source_path,
                     state_path,
@@ -207,8 +228,8 @@ where
                     root: bootstrap.roots().state().clone(),
                     management: match access {
                         ProjectAccess::Read => vec![],
-                        ProjectAccess::ManageEnvironment => {
-                            vec![ManagementAction::ManageEnvironment]
+                        ProjectAccess::Manage(operation) => {
+                            vec![operation]
                         }
                     },
                     max_observations: 256,
@@ -258,7 +279,7 @@ where
         .open(
             match access {
                 ProjectAccess::Read => NativeCatalogMode::ExistingReadOnly,
-                ProjectAccess::ManageEnvironment => NativeCatalogMode::ExistingReadWrite,
+                ProjectAccess::Manage(_) => NativeCatalogMode::ExistingReadWrite,
             },
             &call,
         ) {
@@ -415,7 +436,7 @@ where
                 "objects",
                 match self.access {
                     ProjectAccess::Read => RootMode::ExistingReadOnly,
-                    ProjectAccess::ManageEnvironment => RootMode::ExistingReadWrite,
+                    ProjectAccess::Manage(_) => RootMode::ExistingReadWrite,
                 },
                 &crate::local_initialization::native(&context.call),
             )
@@ -452,7 +473,7 @@ where
                 archive,
                 project_access: match self.access {
                     ProjectAccess::Read => migra_store::management::ProjectPortAccess::ReadOnly,
-                    ProjectAccess::ManageEnvironment => {
+                    ProjectAccess::Manage(_) => {
                         let ArtifactDocument::ProjectCreation(receipt) = self.original.document()
                         else {
                             return Err(LocalProjectReadFailure::WrongScope);
@@ -485,7 +506,7 @@ where
         >,
         LocalProjectReadFailure,
     > {
-        if !matches!(self.access, ProjectAccess::ManageEnvironment) {
+        if !matches!(self.access, ProjectAccess::Manage(_)) {
             return Err(LocalProjectReadFailure::WrongScope);
         }
         self.preparation_history(diagnostics).await

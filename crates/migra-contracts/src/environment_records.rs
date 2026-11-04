@@ -74,6 +74,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
         let frozen = match admitted.value {
             ArtifactDocument::EnvironmentRecord(record) => self.environment(&record, limits)?,
             ArtifactDocument::EnvironmentName(record) => self.name(&record, limits)?,
+            ArtifactDocument::ContextRecord(record) => self.context(&value.key, &record, limits)?,
+            ArtifactDocument::WorktreeContext(record) => self.worktree_context(&record, limits)?,
             _ => return Err(self.invalid(CodecErrorCode::InvalidType)),
         };
         if frozen.key != value.key
@@ -171,7 +173,11 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             ) | (
                 ArtifactDocument::EnvironmentName(_),
                 "migra.environment_name"
-            )
+            ) | (ArtifactDocument::ContextRecord(_), "migra.context_record")
+                | (
+                    ArtifactDocument::WorktreeContext(_),
+                    "migra.worktree_context"
+                )
         ) || admitted.canonical_digest != canonical.digest
             || self
                 .registry
@@ -219,6 +225,31 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             record,
             || ProjectRecordKey::EnvironmentName {
                 name: record.name.clone(),
+            },
+            limits,
+        )
+    }
+    pub fn context(
+        &self,
+        key: &ProjectRecordKey,
+        record: &crate::cli::ContextRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        if !matches!(key, ProjectRecordKey::Context { .. }) {
+            return Err(self.invalid(CodecErrorCode::InvalidValue));
+        }
+        self.freeze("migra.context_record", record, || key.clone(), limits)
+    }
+    pub fn worktree_context(
+        &self,
+        record: &crate::storage::ContextForWorktreeIndexRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        self.freeze(
+            "migra.worktree_context",
+            record,
+            || ProjectRecordKey::ContextForWorktree {
+                worktree_id: record.worktree_id.clone(),
             },
             limits,
         )

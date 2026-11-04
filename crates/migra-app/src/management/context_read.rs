@@ -22,6 +22,12 @@ pub struct ContextReader<'a, E> {
     pub authorization: &'a dyn AuthorizationPort,
     pub registry: &'a BuiltinRegistry<E>,
 }
+pub struct ContextObservation {
+    pub view: ContextView,
+    pub index: Option<w::storage::ProjectRecord>,
+    pub record: Option<w::storage::ProjectRecord>,
+    pub cleared: bool,
+}
 impl<E: Fn(CodecFailure) -> CodecError> ContextReader<'_, E> {
     pub async fn show(
         &self,
@@ -29,6 +35,16 @@ impl<E: Fn(CodecFailure) -> CodecError> ContextReader<'_, E> {
         project: &ProjectId,
         worktree: &WorktreeId,
     ) -> Result<ContextView, F> {
+        self.observe(context, project, worktree)
+            .await
+            .map(|observed| observed.view)
+    }
+    pub async fn observe(
+        &self,
+        context: &UseCaseContext,
+        project: &ProjectId,
+        worktree: &WorktreeId,
+    ) -> Result<ContextObservation, F> {
         record_read::authorize(self.authorization, context, project).await?;
         if budget(&context.call, "store.entries") < 2 {
             return Err(F::BudgetExceeded);
@@ -55,7 +71,12 @@ impl<E: Fn(CodecFailure) -> CodecError> ContextReader<'_, E> {
         let (index, record, generation) = match lookup {
             ProjectNameLookup::Absent { generation } => {
                 w::raw_core::revision(&generation).map_err(F::Scalar)?;
-                return Ok(absent());
+                return Ok(ContextObservation {
+                    view: absent(),
+                    index: None,
+                    record: None,
+                    cleared: false,
+                });
             }
             ProjectNameLookup::Available { index, generation } => (index, None, generation),
             ProjectNameLookup::Bound {
@@ -89,7 +110,9 @@ impl<E: Fn(CodecFailure) -> CodecError> ContextReader<'_, E> {
             if !matches!(claim.state, UniqueIndexState::Released { .. }) {
                 return Err(F::InvalidObservation);
             }
-            return Ok(absent());
+            // Current context contracts retain a bound cleared record and its
+            // revision. A released index is not proof of an absent preference.
+            return Err(F::InvalidObservation);
         };
         if !matches!(claim.state, UniqueIndexState::Bound {})
             || record.key
@@ -113,8 +136,9 @@ impl<E: Fn(CodecFailure) -> CodecError> ContextReader<'_, E> {
         if value.worktree_id != worktree_id || value.project_id.0 != project.as_str() {
             return Err(F::InvalidObservation);
         }
-        let ContextState::Set { selection } = value.state else {
-            return Err(F::InvalidObservation);
+        let (selection, cleared) = match value.state {
+            ContextState::Set { selection } => (selection, false),
+            ContextState::Cleared { .. } => (SelectionInput::default(), true),
         };
         // Validate stored selectors without resolving defaults or probing targets.
         if selection
@@ -136,11 +160,16 @@ impl<E: Fn(CodecFailure) -> CodecError> ContextReader<'_, E> {
             w::raw_core::identity::<migra_core::identity::RegisteredTarget>(id)
                 .map_err(F::Scalar)?;
         }
-        Ok(ContextView {
-            worktree_id,
-            selection,
-            revision: w::Nullable::Value(record.revision),
-            origin: ContextOrigin::Worktree,
+        Ok(ContextObservation {
+            view: ContextView {
+                worktree_id,
+                selection,
+                revision: w::Nullable::Value(record.revision.clone()),
+                origin: ContextOrigin::Worktree,
+            },
+            index: Some(index),
+            record: Some(*record),
+            cleared,
         })
     }
 }

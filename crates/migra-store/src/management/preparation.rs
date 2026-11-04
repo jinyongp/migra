@@ -323,6 +323,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         &self,
         context: &UseCaseContext,
         authorization: &dyn AuthorizationPort,
+        command: w::management_result::ManagementResultCommand,
     ) -> Result<(), PreparationFailure> {
         use PreparationFailure as F;
         if context.actor.policy != self.project.authority {
@@ -341,7 +342,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         let actions = vec![
             c::AuthorizationAction::Read,
             c::AuthorizationAction::Management {
-                operation: c::ManagementAction::ManageEnvironment,
+                operation: command.action(),
             },
         ];
         match authorization
@@ -382,7 +383,8 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         limits: CodecLimits,
     ) -> Result<PreparationBinding, PreparationFailure> {
         use PreparationFailure as F;
-        self.authorize(context, authorization).await?;
+        self.authorize(context, authorization, expected.command)
+            .await?;
         if expected.project_id != &self.project_id {
             return Err(F::WrongProject);
         }
@@ -401,7 +403,8 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         )
         .map_err(|cause| F::Scalar(cause.code.into()))?
         .digest;
-        self.authorize(context, authorization).await?;
+        self.authorize(context, authorization, expected.command)
+            .await?;
         let original = self.project.catalog.execute(
             operation_id,
             CatalogChanges {

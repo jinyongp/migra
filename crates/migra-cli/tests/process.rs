@@ -640,6 +640,96 @@ fn environment_crud_preserves_arbitrary_names_cas_history_and_original_results()
     assert_eq!(fs::read(source.join("migra.lock.json")).unwrap(), lock);
 }
 
+#[cfg(feature = "native-local")]
+#[test]
+fn worktree_context_changes_retain_clear_revision_and_original_request_results() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    let source = fixture.0.join("source");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&source).unwrap();
+    let invoke = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        let output = run_with_home(&source, &args, Some(&home));
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, value)
+    };
+    let (output, _) = invoke(&["init", "--request-id", "context-init"]);
+    assert_eq!(output.status.code(), Some(0));
+    let args = [
+        "context",
+        "set",
+        "--env",
+        "tenant/고객 α",
+        "--request-id",
+        "context-original",
+    ];
+    let (output, first) = invoke(&args);
+    assert_eq!(output.status.code(), Some(0), "{first}");
+    let revision = first["data"]["revision"].as_str().unwrap();
+    assert_eq!(
+        first["data"]["resource"]["selection"]["env"],
+        "tenant/고객 α"
+    );
+    let (output, conflict) = invoke(&[
+        "context",
+        "set",
+        "--env",
+        "other",
+        "--request-id",
+        "context-no-revision",
+    ]);
+    assert_eq!(output.status.code(), Some(4), "{conflict}");
+    assert_eq!(conflict["effect_status"], "none");
+    let (output, cleared) = invoke(&[
+        "context",
+        "clear",
+        "--if-revision",
+        revision,
+        "--request-id",
+        "context-clear",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{cleared}");
+    let (output, view) = invoke(&["context", "show"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(view["data"]["selection"], serde_json::json!({}));
+    assert_eq!(view["data"]["revision"], cleared["data"]["revision"]);
+    let (output, conflict) = invoke(&[
+        "context",
+        "set",
+        "--env",
+        "new",
+        "--request-id",
+        "context-cleared-no-revision",
+    ]);
+    assert_eq!(output.status.code(), Some(4), "{conflict}");
+    assert_eq!(conflict["effect_status"], "none");
+    let (output, replay) = invoke(&args);
+    assert_eq!(output.status.code(), Some(0), "{replay}");
+    assert_eq!(replay["data"]["replayed"], true);
+    assert_eq!(replay["effect_status"], "none");
+    assert_eq!(replay["data"]["resource"], first["data"]["resource"]);
+    let (_, current) = invoke(&["context", "show"]);
+    assert_eq!(current["data"], view["data"]);
+    let (output, history) = invoke(&["request", "show", "context-original"]);
+    assert_eq!(output.status.code(), Some(0), "{history}");
+    assert_eq!(history["effect_status"], "none");
+    let cleared_revision = cleared["data"]["revision"].as_str().unwrap();
+    let (output, restored) = invoke(&[
+        "context",
+        "set",
+        "--env",
+        "new",
+        "--if-revision",
+        cleared_revision,
+        "--request-id",
+        "context-new",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{restored}");
+    assert_eq!(restored["data"]["resource"]["selection"]["env"], "new");
+}
+
 #[test]
 fn document_check_reads_real_file_reports_common_json_and_preserves_source_bytes() {
     let project = Project::new();

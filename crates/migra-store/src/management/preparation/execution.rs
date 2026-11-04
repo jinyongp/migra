@@ -192,7 +192,8 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         limits: CodecLimits,
     ) -> Result<ManagementExecution, PreparationFailure> {
         use PreparationFailure as F;
-        self.authorize(context, authorization).await?;
+        self.authorize(context, authorization, expected.command)
+            .await?;
         if stores.project_id() != &self.project_id {
             return Err(F::WrongProject);
         }
@@ -307,7 +308,10 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         let mut publications = Vec::new();
         let mut stop = None;
         for (index, plan) in plans.iter().enumerate() {
-            if let Err(cause) = self.authorize(context, authorization).await {
+            if let Err(cause) = self
+                .authorize(context, authorization, expected.command)
+                .await
+            {
                 stop = Some(ManagementExecutionStop::Authority(cause));
                 break;
             }
@@ -347,7 +351,10 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         if report.stop.is_some() {
             return Ok(ManagementExecution::Started(Box::new(report)));
         }
-        if let Err(cause) = self.authorize(context, authorization).await {
+        if let Err(cause) = self
+            .authorize(context, authorization, expected.command)
+            .await
+        {
             report.stop = Some(ManagementExecutionStop::Authority(cause));
             return Ok(ManagementExecution::Started(Box::new(report)));
         }
@@ -400,7 +407,10 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
             return Ok(ManagementExecution::Started(Box::new(report)));
         }
         if let Some(revision) = pending {
-            if let Err(cause) = self.authorize(context, authorization).await {
+            if let Err(cause) = self
+                .authorize(context, authorization, expected.command)
+                .await
+            {
                 report.stop = Some(ManagementExecutionStop::Authority(cause));
                 return Ok(ManagementExecution::Started(Box::new(report)));
             }

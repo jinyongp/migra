@@ -19,8 +19,8 @@ use migra_contracts::{
 };
 
 pub struct EnvironmentChangePlan {
-    documents: Vec<FrozenEnvironmentRecord>,
-    result: FrozenManagementResult,
+    pub(crate) documents: Vec<FrozenEnvironmentRecord>,
+    pub(crate) result: FrozenManagementResult,
 }
 pub enum EnvironmentPlanFailure {
     Codec(CodecError),
@@ -30,7 +30,7 @@ pub enum EnvironmentPlanFailure {
     BudgetExceeded,
     Deadline,
 }
-fn limit(call: &CallContext, name: &str) -> u64 {
+pub(crate) fn limit(call: &CallContext, name: &str) -> u64 {
     call.budget
         .limits
         .iter()

@@ -58,7 +58,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::ContextShow(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
-            | CommandInput::EnvRemove(_) => (0, None, None),
+            | CommandInput::EnvRemove(_)
+            | CommandInput::ContextSet(_)
+            | CommandInput::ContextClear(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
         if invocation.options.config.is_some() {
@@ -148,7 +150,14 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             call.clone(),
             &publications,
             if mutation {
-                Access::ManageEnvironment
+                if matches!(
+                    invocation.request,
+                    CommandInput::ContextSet(_) | CommandInput::ContextClear(_)
+                ) {
+                    Access::ManageContext
+                } else {
+                    Access::ManageEnvironment
+                }
             } else {
                 Access::Read
             },
@@ -301,6 +310,16 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::ContextSet(value)) => vec![if value.replayed {
+            "Original worktree selection restored.".into()
+        } else {
+            "Worktree selection saved.".into()
+        }],
+        Some(CommandData::ContextClear(value)) => vec![if value.replayed {
+            "Original context removal restored.".into()
+        } else {
+            "Worktree selection cleared.".into()
+        }],
         Some(CommandData::ContextShow(view)) => {
             let mut lines = Vec::new();
             if let Some(env) = &view.selection.env {
@@ -398,7 +417,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 consequences.push("The outcome is unresolved. Keep the original request ID.".into())
             }
             Some(EffectStatus::Partial) => consequences
-                .push("Preparation was saved. The environment change did not complete.".into()),
+                .push("Preparation was saved. The requested change did not complete.".into()),
             _ => {}
         }
     }
@@ -435,12 +454,14 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::TargetShow(_) => "Target",
                     CommandData::TargetList(_) => "Targets",
                     CommandData::ContextShow(_) => "Worktree context",
+                    CommandData::ContextSet(_) => "Worktree selection saved",
+                    CommandData::ContextClear(_) => "Worktree selection cleared",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {
                 "Requested record not found"
             } else if mutation {
-                "Environment change incomplete"
+                "Project change incomplete"
             } else {
                 "Project query unavailable"
             },

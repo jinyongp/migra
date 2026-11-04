@@ -430,6 +430,7 @@ fn context_selection_is_worktree_scoped_and_never_fabricates_defaults() {
     use crate::management::context_read::ContextReader;
     for scenario in [
         "set",
+        "cleared",
         "absent",
         "foreign-worktree",
         "foreign-project",
@@ -473,8 +474,19 @@ fn context_selection_is_worktree_scoped_and_never_fabricates_defaults() {
                 }
                 .into(),
             ),
-            state: ContextState::Set {
-                selection: selection.clone(),
+            state: if scenario == "cleared" {
+                ContextState::Cleared {
+                    removal: RemovalPayload {
+                        previous: target_fixture_ref(),
+                        request_id: w::OpaqueId("request".into()),
+                        operation_id: w::OpaqueId("operation".into()),
+                        evidence_refs: vec![target_fixture_ref()],
+                    },
+                }
+            } else {
+                ContextState::Set {
+                    selection: selection.clone(),
+                }
             },
         };
         let row = fixed_record(
@@ -519,6 +531,12 @@ fn context_selection_is_worktree_scoped_and_never_fabricates_defaults() {
         };
         let result = ready(reader.show(&context, &id("project"), &id("worktree")));
         match scenario {
+            "cleared" => {
+                let view = result.unwrap_or_else(|_| panic!("retained cleared context"));
+                assert_eq!(view.selection, SelectionInput::default());
+                assert_eq!(view.origin, ContextOrigin::Worktree);
+                assert_eq!(view.revision, w::Nullable::Value(rev()));
+            }
             "set" => {
                 let view = result.unwrap_or_else(|_| panic!("valid selection"));
                 assert_eq!(view.selection, selection);

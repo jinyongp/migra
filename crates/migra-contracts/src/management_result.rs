@@ -21,13 +21,25 @@ pub enum ManagementResultCommand {
     EnvCreate,
     EnvUpdate,
     EnvRemove,
+    ContextSet,
+    ContextClear,
 }
 impl ManagementResultCommand {
+    pub fn action(self) -> migra_core::ManagementAction {
+        match self {
+            Self::EnvCreate | Self::EnvUpdate | Self::EnvRemove => {
+                migra_core::ManagementAction::ManageEnvironment
+            }
+            Self::ContextSet | Self::ContextClear => migra_core::ManagementAction::ManageContext,
+        }
+    }
     pub fn id(self) -> &'static str {
         match self {
             Self::EnvCreate => "env_create",
             Self::EnvUpdate => "env_update",
             Self::EnvRemove => "env_remove",
+            Self::ContextSet => "context_set",
+            Self::ContextClear => "context_clear",
         }
     }
 }
@@ -48,6 +60,8 @@ pub enum ManagementRecordKey {
     Environment { id: OpaqueId },
     EnvironmentName { name: String },
     Binding { id: OpaqueId },
+    Context { id: OpaqueId },
+    ContextForWorktree { worktree_id: OpaqueId },
 }
 impl ManagementRecordKey {
     pub fn native(&self) -> crate::storage::ProjectRecordKey {
@@ -56,6 +70,10 @@ impl ManagementRecordKey {
             Self::Environment { id } => K::Environment { id: id.clone() },
             Self::EnvironmentName { name } => K::EnvironmentName { name: name.clone() },
             Self::Binding { id } => K::Binding { id: id.clone() },
+            Self::Context { id } => K::Context { id: id.clone() },
+            Self::ContextForWorktree { worktree_id } => K::ContextForWorktree {
+                worktree_id: worktree_id.clone(),
+            },
         }
     }
 }
@@ -99,6 +117,11 @@ pub enum ManagementRevisionSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ManagementResourceSnapshot {
+    Context {
+        id: OpaqueId,
+        worktree_id: OpaqueId,
+        selection: crate::cli::SelectionInput,
+    },
     Environment {
         id: OpaqueId,
         name: String,
@@ -157,4 +180,19 @@ pub fn commit_operation(parent: &OpaqueId) -> Result<OpaqueId, crate::codec::Cod
     .map_err(|cause| crate::codec::CodecFailure::from(cause.code))?
     .digest;
     Ok(OpaqueId(format!("management:{}", &digest.0[7..])))
+}
+
+/// Stable record identity for a newly reserved worktree preference. This is
+/// address derivation, never worktree registration or execution authority.
+pub fn context_identity(
+    project: &OpaqueId,
+    worktree: &OpaqueId,
+    operation: &OpaqueId,
+) -> Result<OpaqueId, crate::codec::CodecFailure> {
+    for value in [project, worktree, operation] {
+        crate::raw_core::identity::<migra_core::identity::Operation>(value)?;
+    }
+    let digest = crate::codec::canonical_json("migra/worktree-context-id/1/jcs-rfc8785-v1", &serde_json::json!({"project_id": project, "worktree_id": worktree, "operation_id": operation}))
+        .map_err(|cause| crate::codec::CodecFailure::from(cause.code))?.digest;
+    Ok(OpaqueId(format!("context:{}", &digest.0[7..])))
 }

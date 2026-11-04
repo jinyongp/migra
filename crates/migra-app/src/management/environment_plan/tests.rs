@@ -4,6 +4,235 @@ use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use w::{cli::*, storage::*};
 
 const DOMAIN: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+
+#[test]
+fn worktree_context_preparation_preserves_original_bytes_and_requires_exact_updates() {
+    use crate::management::{
+        context_plan::{ContextChange, ContextPlanFailure},
+        context_read::ContextObservation,
+    };
+    let fixture = Fixture::new();
+    let registry = registry();
+    let codec = ManagementResultCodec::new(&registry, StandardScalars.name(DOMAIN.into()).unwrap())
+        .unwrap();
+    let absent = || ContextObservation {
+        view: ContextView {
+            worktree_id: w::OpaqueId("worktree".into()),
+            selection: SelectionInput::default(),
+            revision: w::Nullable::Null,
+            origin: ContextOrigin::Absent,
+        },
+        index: None,
+        record: None,
+        cleared: false,
+    };
+    let selection = SelectionInput {
+        env: Some("tenant/고객 β".into()),
+        ..Default::default()
+    };
+    let original = fixture.original(ManagementResultCommand::ContextSet);
+    let plan = EnvironmentChangePlan::prepare_context(
+        &registry,
+        &codec,
+        &original,
+        &fixture.entry(original.command),
+        absent(),
+        ContextChange::Set {
+            selection: selection.clone(),
+            if_revision: None,
+        },
+        &fixture.call,
+    )
+    .unwrap_or_else(|_| panic!("valid context creation"));
+    assert_eq!(plan.documents().len(), 2);
+    assert_eq!(plan.result().record().writes.len(), 2);
+    assert_eq!(
+        original.command.action(),
+        c::ManagementAction::ManageContext
+    );
+    let bounds = || CodecLimits {
+        max_bytes: w::UInt64Decimal("1048576".into()),
+        max_depth: 64,
+        max_items: w::UInt64Decimal("65536".into()),
+    };
+    let at = StandardScalars
+        .timestamp("2026-11-05T00:00:00Z".into())
+        .unwrap();
+    let frozen = codec
+        .prepare(plan.result(), plan.documents(), &original, &at, bounds())
+        .unwrap();
+    let restored = codec
+        .restore_preparation(frozen.value(), &original, bounds())
+        .unwrap();
+    assert_eq!(restored.result().bytes(), plan.result().bytes());
+    let protocol = ProtocolCodec::new(&registry);
+    let rows = plan
+        .documents()
+        .iter()
+        .enumerate()
+        .map(|(ordinal, document)| ProjectRecord {
+            key: document.key().clone(),
+            schema: document.schema().clone(),
+            payload: document.artifact().clone(),
+            references: protocol
+                .artifact_references(document.artifact(), document.bytes(), bounds())
+                .unwrap(),
+            revision: w::Revision(format!("entity-r{ordinal}")),
+        })
+        .collect::<Vec<_>>();
+    let observed = || ContextObservation {
+        view: ContextView {
+            worktree_id: w::OpaqueId("worktree".into()),
+            selection: selection.clone(),
+            revision: w::Nullable::Value(rows[0].revision.clone()),
+            origin: ContextOrigin::Worktree,
+        },
+        record: Some(rows[0].clone()),
+        index: Some(rows[1].clone()),
+        cleared: false,
+    };
+    let mut committed = rows.clone();
+    committed.push(ProjectRecord {
+        key: ProjectRecordKey::RequestReceipt {
+            id: w::OpaqueId(fixture.request.as_str().into()),
+        },
+        schema: frozen.completion().schema().clone(),
+        payload: frozen.completion().artifact().clone(),
+        references: frozen.completion().references().to_vec(),
+        revision: w::Revision("request-completed-r3".into()),
+    });
+    let output = codec
+        .bind(
+            plan.result(),
+            fixture.original(ManagementResultCommand::ContextSet),
+            frozen.completion().record(),
+            &ProjectBatchResult {
+                records: committed,
+                revision: w::Revision("batch-generation".into()),
+            },
+            true,
+        )
+        .unwrap();
+    let CommandData::ContextSet(output) = output else {
+        panic!("typed context result")
+    };
+    assert!(output.replayed);
+    assert_eq!(
+        output.revision,
+        w::Nullable::Value(rows[0].revision.clone())
+    );
+    let unchanged = EnvironmentChangePlan::prepare_context(
+        &registry,
+        &codec,
+        &original,
+        &fixture.entry(original.command),
+        observed(),
+        ContextChange::Set {
+            selection: selection.clone(),
+            if_revision: Some(rows[0].revision.clone()),
+        },
+        &fixture.call,
+    )
+    .unwrap_or_else(|_| panic!("unchanged context"));
+    assert!(unchanged.documents().is_empty());
+    assert!(
+        matches!(&unchanged.result().record().revision, ManagementRevisionSource::Observed { revision, .. } if revision == &rows[0].revision)
+    );
+    assert!(matches!(
+        EnvironmentChangePlan::prepare_context(
+            &registry,
+            &codec,
+            &original,
+            &fixture.entry(original.command),
+            observed(),
+            ContextChange::Set {
+                selection: selection.clone(),
+                if_revision: None
+            },
+            &fixture.call
+        ),
+        Err(ContextPlanFailure::Conflict)
+    ));
+    let clear = fixture.original(ManagementResultCommand::ContextClear);
+    let cleared = EnvironmentChangePlan::prepare_context(
+        &registry,
+        &codec,
+        &clear,
+        &fixture.entry(clear.command),
+        observed(),
+        ContextChange::Clear {
+            if_revision: rows[0].revision.clone(),
+        },
+        &fixture.call,
+    )
+    .unwrap_or_else(|_| panic!("clear exact context"));
+    assert_eq!(cleared.documents().len(), 2);
+    let prepared = codec
+        .prepare(cleared.result(), cleared.documents(), &clear, &at, bounds())
+        .unwrap();
+    codec
+        .restore_preparation(prepared.value(), &clear, bounds())
+        .unwrap();
+    let mut cleared_observation = observed();
+    cleared_observation.cleared = true;
+    cleared_observation.view.selection = SelectionInput::default();
+    assert!(matches!(
+        EnvironmentChangePlan::prepare_context(
+            &registry,
+            &codec,
+            &original,
+            &fixture.entry(original.command),
+            cleared_observation,
+            ContextChange::Set {
+                selection: SelectionInput::default(),
+                if_revision: None
+            },
+            &fixture.call
+        ),
+        Err(ContextPlanFailure::Conflict)
+    ));
+    assert!(
+        cleared.result().record().writes[0]
+            .references
+            .contains(&ResourceSubject::Artifact {
+                artifact: rows[0].payload.clone()
+            })
+    );
+    assert!(matches!(
+        EnvironmentChangePlan::prepare_context(
+            &registry,
+            &codec,
+            &clear,
+            &fixture.entry(clear.command),
+            absent(),
+            ContextChange::Clear {
+                if_revision: rows[0].revision.clone()
+            },
+            &fixture.call
+        ),
+        Err(ContextPlanFailure::NotFound)
+    ));
+    let mut foreign = fixture.entry(original.command);
+    foreign.record.request_id = id("foreign-request");
+    assert!(matches!(
+        EnvironmentChangePlan::prepare_context(
+            &registry,
+            &codec,
+            &original,
+            &foreign,
+            absent(),
+            ContextChange::Set {
+                selection,
+                if_revision: None
+            },
+            &fixture.call
+        ),
+        Err(ContextPlanFailure::Preparation(
+            EnvironmentPlanFailure::InvalidOriginal
+        ))
+    ));
+}
+
 fn id<T>(value: &str) -> c::Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }

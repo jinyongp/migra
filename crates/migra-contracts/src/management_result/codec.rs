@@ -183,6 +183,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'a, E> {
             let kind = match write.key {
                 ManagementRecordKey::Environment { .. } => "migra.environment_record",
                 ManagementRecordKey::EnvironmentName { .. } => "migra.environment_name",
+                ManagementRecordKey::Context { .. } => "migra.context_record",
+                ManagementRecordKey::ContextForWorktree { .. } => "migra.worktree_context",
                 ManagementRecordKey::Binding { .. } => {
                     return Err(self.registry.rejection(CodecErrorCode::InvalidValue));
                 }

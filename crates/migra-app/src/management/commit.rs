@@ -104,7 +104,7 @@ impl ManagementCommit<'_> {
         let actions = vec![
             AuthorizationAction::Read,
             AuthorizationAction::Management {
-                operation: ManagementAction::ManageEnvironment,
+                operation: original.command.action(),
             },
         ];
         match self

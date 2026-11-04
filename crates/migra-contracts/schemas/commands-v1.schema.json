@@ -11270,11 +11270,70 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "context",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "context_for_worktree",
+              "type": "string"
+            },
+            "worktree_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "worktree_id"
+          ],
+          "type": "object"
         }
       ]
     },
     "ManagementResourceSnapshot": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "context",
+              "type": "string"
+            },
+            "selection": {
+              "$ref": "#/$defs/SelectionInput"
+            },
+            "worktree_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "worktree_id",
+            "selection"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -11326,7 +11385,9 @@
       "enum": [
         "env_create",
         "env_update",
-        "env_remove"
+        "env_remove",
+        "context_set",
+        "context_clear"
       ],
       "type": "string"
     },

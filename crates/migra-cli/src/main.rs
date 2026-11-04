@@ -160,6 +160,8 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::TargetList(_)
                         | migra_contracts::cli::CommandInput::TargetShow(_)
                         | migra_contracts::cli::CommandInput::ContextShow(_)
+                        | migra_contracts::cli::CommandInput::ContextSet(_)
+                        | migra_contracts::cli::CommandInput::ContextClear(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -202,6 +204,8 @@ fn start() -> Result<u8, ()> {
                             | migra_contracts::cli::CommandInput::TargetList(_)
                             | migra_contracts::cli::CommandInput::TargetShow(_)
                             | migra_contracts::cli::CommandInput::ContextShow(_)
+                            | migra_contracts::cli::CommandInput::ContextSet(_)
+                            | migra_contracts::cli::CommandInput::ContextClear(_)
                     ) {
                         return std::future::ready(executor.block_on(
                             migra_cli::environment_command::execute(

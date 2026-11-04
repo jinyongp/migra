@@ -80,7 +80,11 @@ fn link(
 pub(crate) fn is_mutation(input: &CommandInput) -> bool {
     matches!(
         input,
-        CommandInput::EnvCreate(_) | CommandInput::EnvUpdate(_) | CommandInput::EnvRemove(_)
+        CommandInput::EnvCreate(_)
+            | CommandInput::EnvUpdate(_)
+            | CommandInput::EnvRemove(_)
+            | CommandInput::ContextSet(_)
+            | CommandInput::ContextClear(_)
     )
 }
 fn bounds() -> CodecLimits {
@@ -120,6 +124,8 @@ fn finish<E: Fn(CodecFailure) -> CodecError>(
             let replayed = match &data {
                 CommandData::EnvCreate(value) | CommandData::EnvUpdate(value) => value.replayed,
                 CommandData::EnvRemove(value) => value.replayed,
+                CommandData::ContextSet(value) => value.replayed,
+                CommandData::ContextClear(value) => value.replayed,
                 _ => false,
             };
             progress.completed = true;
@@ -216,6 +222,8 @@ where
         CommandInput::EnvCreate(request) => &mut request.request_id,
         CommandInput::EnvUpdate(request) => &mut request.request_id,
         CommandInput::EnvRemove(request) => &mut request.request_id,
+        CommandInput::ContextSet(request) => &mut request.request_id,
+        CommandInput::ContextClear(request) => &mut request.request_id,
         _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
     };
     if request_slot.is_none() {
@@ -255,11 +263,26 @@ where
             ManagementResultCommand::EnvRemove,
             serde_json::to_value(&request.body),
         ),
+        CommandInput::ContextSet(request) => (
+            ManagementResultCommand::ContextSet,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::ContextClear(request) => (
+            ManagementResultCommand::ContextClear,
+            serde_json::to_value(&request.body),
+        ),
         _ => unreachable!("admitted mutation"),
     };
     let body =
         body.map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input"))?;
-    let input = serde_json::json!({"api_version":invocation.request.header().api_version,"command":invocation.request.header().command,"project_id":host.project_id().as_str(),"body":body});
+    let mut input = serde_json::json!({"api_version":invocation.request.header().api_version,"command":invocation.request.header().command,"project_id":host.project_id().as_str(),"body":body});
+    if matches!(
+        command,
+        ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
+    ) {
+        input["worktree_id"] =
+            serde_json::Value::String(host.roots().worktree_id().as_str().into());
+    }
     let canonical = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &input)
         .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "environment.input"))?;
     let meaning = w::codec::canonical_json(MEANING, &input)
@@ -385,6 +408,7 @@ where
             &reader,
             context,
             host.project_id(),
+            &host.roots().worktree_id(),
             &invocation.request,
             publications,
         )
@@ -435,7 +459,7 @@ where
             command_id: StandardScalars
                 .name(command.id().into())
                 .expect("fixed command"),
-            action: c::ManagementAction::ManageEnvironment,
+            action: command.action(),
             closure: input_ref.clone(),
         };
         progress.effect = Some(w::EffectStatus::Unknown);
@@ -535,17 +559,6 @@ where
         meaning_digest: meaning.clone(),
         operation_id: operation_id.clone(),
     };
-    let change = change(
-        &reader,
-        context,
-        host.project_id(),
-        &invocation.request,
-        &management,
-        &input_ref,
-        &identities,
-        publications,
-    )
-    .await?;
     let expected = ExpectedManagementResult {
         project_id: host.project_id(),
         request_id: &request_id,
@@ -554,14 +567,78 @@ where
         command,
         input_closure: &input_ref,
     };
-    let plan =
+    let plan = if matches!(
+        command,
+        ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
+    ) {
+        use migra_app::management::{
+            context_plan::{ContextChange, ContextPlanFailure},
+            context_read::ContextReader,
+        };
+        let reader = ContextReader {
+            project: reader.project,
+            artifacts: reader.artifacts,
+            authorization: reader.authorization,
+            registry,
+        };
+        let observed = reader
+            .observe(context, host.project_id(), &host.roots().worktree_id())
+            .await
+            .map_err(|failure| crate::environment_command::read_failure(publications, failure))?;
+        let change = match &invocation.request {
+            CommandInput::ContextSet(request) => ContextChange::Set {
+                selection: request.body.selection.clone(),
+                if_revision: request.body.if_revision.clone(),
+            },
+            CommandInput::ContextClear(request) => ContextChange::Clear {
+                if_revision: request.body.if_revision.clone(),
+            },
+            _ => unreachable!("context command selected"),
+        };
+        EnvironmentChangePlan::prepare_context(
+            registry,
+            &codec,
+            &expected,
+            &entry,
+            observed,
+            change,
+            &context.call,
+        )
+        .map_err(|failure| match failure {
+            ContextPlanFailure::Conflict => {
+                publications.error(c::ErrorCode::Conflict, "context.revision")
+            }
+            ContextPlanFailure::NotFound => {
+                publications.error(c::ErrorCode::NotFound, "context.worktree")
+            }
+            ContextPlanFailure::InvalidSelection => {
+                publications.error(c::ErrorCode::InvalidInput, "context.selection")
+            }
+            ContextPlanFailure::Preparation(EnvironmentPlanFailure::BudgetExceeded) => {
+                publications.error(c::ErrorCode::BudgetExceeded, "context.preparation")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "context.preparation"),
+        })?
+    } else {
+        let change = change(
+            &reader,
+            context,
+            host.project_id(),
+            &invocation.request,
+            &management,
+            &input_ref,
+            &identities,
+            publications,
+        )
+        .await?;
         EnvironmentChangePlan::prepare(registry, &codec, &expected, &entry, change, &context.call)
             .map_err(|failure| match failure {
-                EnvironmentPlanFailure::BudgetExceeded => {
-                    publications.error(c::ErrorCode::BudgetExceeded, "environment.preparation")
-                }
-                _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.preparation"),
-            })?;
+            EnvironmentPlanFailure::BudgetExceeded => {
+                publications.error(c::ErrorCode::BudgetExceeded, "environment.preparation")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.preparation"),
+        })?
+    };
     let stamp = migra_host::clock::observe()
         .map_err(|_| publications.error(c::ErrorCode::Unavailable, "local.clock"))?;
     let timestamp = StandardScalars
@@ -722,10 +799,38 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
     reader: &EnvironmentReader<'_, E>,
     context: &UseCaseContext,
     project: &c::ProjectId,
+    worktree: &c::WorktreeId,
     input: &CommandInput,
     publications: &Publications,
 ) -> Result<(), PortError> {
     match input {
+        CommandInput::ContextSet(_) | CommandInput::ContextClear(_) => {
+            let reader = migra_app::management::context_read::ContextReader {
+                project: reader.project,
+                artifacts: reader.artifacts,
+                authorization: reader.authorization,
+                registry: reader.registry,
+            };
+            let observed = reader
+                .show(context, project, worktree)
+                .await
+                .map_err(|failure| {
+                    crate::environment_command::read_failure(publications, failure)
+                })?;
+            let expected = match input {
+                CommandInput::ContextSet(request) => request.body.if_revision.as_ref(),
+                CommandInput::ContextClear(request) => Some(&request.body.if_revision),
+                _ => unreachable!(),
+            };
+            match (&observed.revision, expected) {
+                (w::Nullable::Null, None) => {}
+                (w::Nullable::Value(actual), Some(expected)) if actual == expected => {}
+                (w::Nullable::Null, Some(_)) if matches!(input, CommandInput::ContextClear(_)) => {
+                    return Err(publications.error(c::ErrorCode::NotFound, "context.worktree"));
+                }
+                _ => return Err(publications.error(c::ErrorCode::Conflict, "context.revision")),
+            }
+        }
         CommandInput::EnvCreate(request) => {
             available(
                 lookup(reader, context, project, &request.body.name, publications).await?,

@@ -70,11 +70,23 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
     }
     let mut keys = BTreeSet::new();
     for write in &record.writes {
-        if !matches!(
-            write.key,
-            ManagementRecordKey::Environment { .. } | ManagementRecordKey::EnvironmentName { .. }
-        ) || !keys.insert(key_bytes(&write.key)?)
-        {
+        let allowed = match record.command {
+            ManagementResultCommand::EnvCreate
+            | ManagementResultCommand::EnvUpdate
+            | ManagementResultCommand::EnvRemove => matches!(
+                write.key,
+                ManagementRecordKey::Environment { .. }
+                    | ManagementRecordKey::EnvironmentName { .. }
+            ),
+            ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear => {
+                matches!(
+                    write.key,
+                    ManagementRecordKey::Context { .. }
+                        | ManagementRecordKey::ContextForWorktree { .. }
+                )
+            }
+        };
+        if !allowed || !keys.insert(key_bytes(&write.key)?) {
             return Err(invalid());
         }
     }
@@ -113,6 +125,68 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
             key
         }
     };
+    if matches!(
+        record.command,
+        ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
+    ) {
+        let ManagementRecordKey::Context { id } = result_key else {
+            return Err(invalid());
+        };
+        match (&record.resource, record.command) {
+            (
+                Nullable::Value(ManagementResourceSnapshot::Context {
+                    id: resource_id,
+                    worktree_id,
+                    selection,
+                }),
+                ManagementResultCommand::ContextSet,
+            ) if resource_id == id => {
+                raw_core::identity::<migra_core::identity::Worktree>(worktree_id)?;
+                if selection
+                    .env
+                    .as_ref()
+                    .is_some_and(|name| name.is_empty() || name.contains('\0'))
+                {
+                    return Err(invalid());
+                }
+                for value in [
+                    &selection.target,
+                    &selection.scope,
+                    &selection.graph,
+                    &selection.binding,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    raw_core::identity::<migra_core::identity::RegisteredTarget>(value)?;
+                }
+                if !record.writes.iter().any(|write| {
+                    write.key
+                        == (ManagementRecordKey::ContextForWorktree {
+                            worktree_id: worktree_id.clone(),
+                        })
+                }) && !record.read_conditions.iter().any(|condition| {
+                    condition.key
+                        == (ManagementRecordKey::ContextForWorktree {
+                            worktree_id: worktree_id.clone(),
+                        })
+                }) {
+                    return Err(invalid());
+                }
+            }
+            (
+                Nullable::Value(ManagementResourceSnapshot::Removed { id: resource_id }),
+                ManagementResultCommand::ContextClear,
+            ) if resource_id == id => {}
+            _ => return Err(invalid()),
+        }
+        if record.command == ManagementResultCommand::ContextClear
+            && !matches!(record.revision, ManagementRevisionSource::Written { .. })
+        {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
     let ManagementRecordKey::Environment { id } = result_key else {
         return Err(invalid());
     };
@@ -296,6 +370,49 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 (revision.clone(), MutationDisposition::Unchanged)
             }
         };
+        if matches!(
+            record.command,
+            ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
+        ) {
+            let receipt_ref = Nullable::Value(frozen.reference.clone());
+            return Ok(match &record.resource {
+                Nullable::Value(ManagementResourceSnapshot::Context {
+                    worktree_id,
+                    selection,
+                    ..
+                }) if record.command == ManagementResultCommand::ContextSet => {
+                    CommandData::ContextSet(Box::new(MutationResult {
+                        resource: Nullable::Value(cli::ContextView {
+                            worktree_id: worktree_id.clone(),
+                            selection: selection.clone(),
+                            revision: Nullable::Value(revision.clone()),
+                            origin: cli::ContextOrigin::Worktree,
+                        }),
+                        revision: Nullable::Value(revision),
+                        disposition,
+                        replayed,
+                        receipt_ref,
+                        recovery: Nullable::Null,
+                    }))
+                }
+                Nullable::Value(ManagementResourceSnapshot::Removed { id })
+                    if record.command == ManagementResultCommand::ContextClear =>
+                {
+                    CommandData::ContextClear(Box::new(MutationResult {
+                        resource: Nullable::Value(Removed {
+                            id: id.clone(),
+                            removed: AlwaysTrue(true),
+                        }),
+                        revision: Nullable::Value(revision),
+                        disposition,
+                        replayed,
+                        receipt_ref,
+                        recovery: Nullable::Null,
+                    }))
+                }
+                _ => return Err(fail()),
+            });
+        }
         let resource = match &record.resource {
             Nullable::Null => Nullable::Null,
             Nullable::Value(ManagementResourceSnapshot::Environment { id, name, bindings }) => {
@@ -307,6 +424,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 })
             }
             Nullable::Value(ManagementResourceSnapshot::Removed { .. }) => Nullable::Null,
+            Nullable::Value(ManagementResourceSnapshot::Context { .. }) => return Err(fail()),
         };
         let value = MutationResult {
             resource,
@@ -337,6 +455,9 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                     receipt_ref: Nullable::Value(frozen.reference.clone()),
                     recovery: Nullable::Null,
                 }))
+            }
+            ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear => {
+                return Err(fail());
             }
         })
     }

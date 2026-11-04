@@ -418,6 +418,43 @@ fn complete_workflow_restores_original_without_rewriting_edited_sources() {
         .unwrap(),
         AuthorizationDecision::Denied { .. }
     ));
+    drop(context);
+    drop(project);
+    let project = ready(
+        migra_cli::local_project::LocalProjectOwner::open_context_management(
+            native(&fixture.0.join("tree-a")),
+            native(&fixture.0.join("state")),
+            call("context-writer"),
+            source_error,
+            policy_error,
+            |_: &ArtifactRef, _: &CallContext| Ok(Arc::new(UnexpectedDiagnostics)),
+        ),
+    )
+    .unwrap_or_else(|_| panic!("existing context management owner"));
+    let context =
+        ready(project.authorize()).unwrap_or_else(|_| panic!("current context authority"));
+    for action in [
+        ManagementAction::ManageContext,
+        ManagementAction::ManageEnvironment,
+        ManagementAction::CreateProject,
+    ] {
+        let result = ready(project.authorization().revalidate(AuthorizationRecheck {
+            ctx: &context.call,
+            handle: &context.auth,
+            scope: AuthorizationScope::Project {
+                project_id: project.project_id().clone(),
+            },
+            actions: vec![
+                AuthorizationAction::Read,
+                AuthorizationAction::Management { operation: action },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            matches!(result, AuthorizationDecision::Allowed { .. }),
+            action == ManagementAction::ManageContext
+        );
+    }
 }
 
 #[test]
