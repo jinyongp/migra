@@ -10,7 +10,7 @@ use std::{
     net::IpAddr,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -26,6 +26,7 @@ use tokio_postgres::{
 use tokio_postgres_rustls::MakeRustlsConnect;
 use zeroize::Zeroizing;
 
+mod framing;
 mod transaction;
 pub use transaction::{
     PgTransaction, TransactionEndCommand, TransactionEndFailure, TransactionEndReply,
@@ -91,6 +92,20 @@ fn server_error(sqlstate: &str, stage: DriverStage) -> DriverFailure {
         code: DriverFailureCode::ServerRejected,
         stage,
         sqlstate: Some(sqlstate.into()),
+    }
+}
+fn response_error(
+    state: &SessionState,
+    error: tokio_postgres::Error,
+    stage: DriverStage,
+) -> DriverFailure {
+    if error.as_db_error().is_some() {
+        return driver_error(error, stage);
+    }
+    match state.read_failure.load(Ordering::Acquire) {
+        framing::READ_BUDGET => fail(DriverFailureCode::BudgetExceeded, stage),
+        framing::READ_INVALID => fail(DriverFailureCode::InvalidReply, stage),
+        _ => driver_error(error, stage),
     }
 }
 
@@ -236,12 +251,18 @@ pub struct DriverLimits {
     pub statement_bytes: usize,
     pub parameters: usize,
     pub columns: usize,
+    pub response_frame_bytes: usize,
+    /// Cumulative plaintext backend bytes for this original connection; there
+    /// is no automatic budget reset or reconnection while a guard is owned.
+    pub response_bytes: u64,
 }
 impl DriverLimits {
     fn valid(&self) -> bool {
         (1..=1024 * 1024).contains(&self.statement_bytes)
             && self.parameters <= 1024
             && self.columns <= 64
+            && (5..=64 * 1024 * 1024).contains(&self.response_frame_bytes)
+            && self.response_bytes >= self.response_frame_bytes as u64
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -251,6 +272,15 @@ pub struct ServerSessionFacts {
 }
 struct SessionState {
     poisoned: AtomicBool,
+    read_failure: AtomicU8,
+}
+impl SessionState {
+    fn new() -> Self {
+        Self {
+            poisoned: AtomicBool::new(false),
+            read_failure: AtomicU8::new(0),
+        }
+    }
 }
 fn poison(state: &SessionState, abort: &AbortHandle) {
     state.poisoned.store(true, Ordering::Release);
@@ -330,15 +360,18 @@ impl PgSession {
         let config = endpoint.config(&password)?;
         drop(password);
         let connect_deadline = deadline.min(Instant::now() + endpoint.connect_timeout);
-        let (client, connection) =
-            timeout_at(connect_deadline.into(), config.connect(trust.connector()))
-                .await
-                .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Connecting))?
-                .map_err(|error| driver_error(error, DriverStage::Connecting))?;
+        let state = Arc::new(SessionState::new());
+        let bounded_tls = framing::Factory::new(
+            trust.connector(),
+            state.clone(),
+            limits.response_frame_bytes,
+            limits.response_bytes,
+        );
+        let (client, connection) = timeout_at(connect_deadline.into(), config.connect(bounded_tls))
+            .await
+            .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Connecting))?
+            .map_err(|error| response_error(&state, error, DriverStage::Connecting))?;
         drop(config);
-        let state = Arc::new(SessionState {
-            poisoned: AtomicBool::new(false),
-        });
         let observed_state = state.clone();
         let connection = tokio::spawn(async move {
             let result = connection.await;
@@ -360,7 +393,7 @@ impl PgSession {
         let row = timeout_at(deadline.into(), session.client.query_one(
             "SELECT pg_catalog.current_setting('server_version_num')::integer, pg_catalog.pg_backend_pid()", &[])).await
             .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Connecting))?
-            .map_err(|error| driver_error(error, DriverStage::Connecting))?;
+            .map_err(|error| response_error(&session.state, error, DriverStage::Connecting))?;
         let version: i32 = row
             .try_get(0)
             .map_err(|_| fail(DriverFailureCode::InvalidReply, DriverStage::Connecting))?;
@@ -432,7 +465,7 @@ impl PgSession {
         let statement = timeout_at(deadline.into(), self.client.prepare_typed(sql, types))
             .await
             .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Preparing))?
-            .map_err(|error| driver_error(error, DriverStage::Preparing))?;
+            .map_err(|error| response_error(&self.state, error, DriverStage::Preparing))?;
         if statement.columns().len() > self.limits.columns {
             return Err(fail(
                 DriverFailureCode::BudgetExceeded,
@@ -478,7 +511,7 @@ impl PgSession {
         )
         .await
         .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Executing))?
-        .map_err(|error| driver_error(error, DriverStage::Executing))?;
+        .map_err(|error| response_error(&self.state, error, DriverStage::Executing))?;
         fence.finish();
         Ok(StatementReply { affected_rows })
     }
@@ -515,7 +548,7 @@ impl PgSession {
         timeout_at(deadline.into(), self.client.batch_execute(sql))
             .await
             .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Executing))?
-            .map_err(|error| driver_error(error, DriverStage::Executing))?;
+            .map_err(|error| response_error(&self.state, error, DriverStage::Executing))?;
         // Deliberately keep the fence unfinished even on a successful reply.
         // Reconciliation/observation uses a new independently guarded session.
         Ok(OpaqueScriptReply)
@@ -607,9 +640,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let task = tokio::spawn(std::future::pending::<u8>());
-            let state = Arc::new(SessionState {
-                poisoned: AtomicBool::new(false),
-            });
+            let state = Arc::new(SessionState::new());
             drop(AttemptFence {
                 state: state.clone(),
                 abort: task.abort_handle(),
@@ -618,9 +649,7 @@ mod tests {
             assert!(state.poisoned.load(Ordering::Acquire));
             assert!(task.await.unwrap_err().is_cancelled());
             let task = tokio::spawn(async { 7 });
-            let state = Arc::new(SessionState {
-                poisoned: AtomicBool::new(false),
-            });
+            let state = Arc::new(SessionState::new());
             AttemptFence {
                 state: state.clone(),
                 abort: task.abort_handle(),
@@ -681,7 +710,9 @@ mod tests {
             DriverLimits {
                 statement_bytes: 4096,
                 parameters: 0,
-                columns: 0
+                columns: 0,
+                response_frame_bytes: 65536,
+                response_bytes: 1024 * 1024
             }
             .valid()
         );
@@ -689,7 +720,9 @@ mod tests {
             !DriverLimits {
                 statement_bytes: 0,
                 parameters: 0,
-                columns: 0
+                columns: 0,
+                response_frame_bytes: 65536,
+                response_bytes: 1024 * 1024
             }
             .valid()
         );
@@ -697,7 +730,9 @@ mod tests {
             !DriverLimits {
                 statement_bytes: 4096,
                 parameters: 1025,
-                columns: 0
+                columns: 0,
+                response_frame_bytes: 65536,
+                response_bytes: 1024 * 1024
             }
             .valid()
         );

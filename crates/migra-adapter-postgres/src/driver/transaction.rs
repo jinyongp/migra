@@ -93,7 +93,7 @@ impl PgSession {
         )
         .await
         .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Executing))?
-        .map_err(|error| driver_error(error, DriverStage::Executing))?;
+        .map_err(|error| response_error(&lifetime.state, error, DriverStage::Executing))?;
         Ok(PgTransaction {
             lifetime: Some(lifetime),
             transaction: Some(transaction),
@@ -182,7 +182,7 @@ impl PgTransaction<'_> {
             match timeout_at(deadline.into(), transaction.prepare_typed(sql, types)).await {
                 Ok(Ok(value)) => value,
                 Ok(Err(error)) => {
-                    let failure = driver_error(error, DriverStage::Preparing);
+                    let failure = response_error(&fence.state, error, DriverStage::Preparing);
                     self.rejected(&failure, fence);
                     return Err(failure);
                 }
@@ -244,7 +244,7 @@ impl PgTransaction<'_> {
         {
             Ok(Ok(value)) => value,
             Ok(Err(error)) => {
-                let failure = driver_error(error, DriverStage::Executing);
+                let failure = response_error(&fence.state, error, DriverStage::Executing);
                 self.rejected(&failure, fence);
                 return Err(failure);
             }
@@ -296,7 +296,7 @@ impl PgTransaction<'_> {
                 Ok(TransactionEndReply { command })
             }
             Ok(Err(error)) => {
-                let failure = driver_error(error, DriverStage::Executing);
+                let failure = response_error(&fence.state, error, DriverStage::Executing);
                 if failure.code == DriverFailureCode::ServerRejected {
                     Err(TransactionEndFailure::Rejected { command, failure })
                 } else {
@@ -357,12 +357,13 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let task = tokio::spawn(std::future::pending::<u8>());
-            let state = Arc::new(SessionState { poisoned: AtomicBool::new(false) });
+            let state = Arc::new(SessionState::new());
             let original = AttemptFence { state: state.clone(), abort: task.abort_handle(), finished: false };
             // None is fixture-only: exercise the real owned lifecycle/error
             // method without creating a database or claiming a transaction.
             let mut transaction = PgTransaction { lifetime: Some(original), transaction: None,
-                limits: DriverLimits { statement_bytes: 1024, parameters: 8, columns: 8 }, first_failure: None };
+                limits: DriverLimits { statement_bytes: 1024, parameters: 8, columns: 8,
+                    response_frame_bytes: 65536, response_bytes: 1024 * 1024 }, first_failure: None };
             let failure = DriverFailure { code: DriverFailureCode::ServerRejected, stage: DriverStage::Executing, sqlstate: Some("23505".into()) };
             transaction.rejected(&failure, AttemptFence { state: state.clone(), abort: task.abort_handle(), finished: false });
             assert!(!state.poisoned.load(Ordering::Acquire));
