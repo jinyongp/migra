@@ -9,7 +9,9 @@ use crate::{
 };
 use migra_app::{
     foundation::{CallContext, PortError},
-    management::environment_read::{EnvironmentReadFailure, EnvironmentReader},
+    management::environment_read::{
+        EnvironmentReadFailure, EnvironmentReader, EnvironmentViewLookup,
+    },
 };
 use migra_contracts::{
     self as w,
@@ -41,8 +43,19 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     presentation: &TextPresentationContext,
 ) -> Result<pipeline::StaticResult, RuntimeFailure> {
     let prepare = || -> Result<_, CodecFailure> {
-        let CommandInput::EnvList(request) = &invocation.request else {
-            return Err(CodecErrorCode::InvalidValue.into());
+        let (size, cursor, name) = match &invocation.request {
+            CommandInput::EnvList(request) => (
+                request.body.limit.as_ref().map_or(100, |limit| limit.0),
+                request
+                    .body
+                    .cursor
+                    .as_ref()
+                    .map(w::raw_core::identity)
+                    .transpose()?,
+                None,
+            ),
+            CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
+            _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
         if invocation.options.config.is_some() {
             return Err(CodecErrorCode::UnsupportedContract.into());
@@ -66,16 +79,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if source.starts_with(&state) || state.starts_with(&source) {
             return Err(CodecErrorCode::InvalidValue.into());
         }
-        let size = request.body.limit.as_ref().map_or(100, |limit| limit.0);
-        let cursor = request
-            .body
-            .cursor
-            .as_ref()
-            .map(w::raw_core::identity)
-            .transpose()?;
-        Ok((source, state, size, cursor, call(&invocation_id)?))
+        Ok((source, state, size, cursor, name, call(&invocation_id)?))
     };
-    let (source, state, size, cursor, call) = match prepare() {
+    let (source, state, size, cursor, name, call) = match prepare() {
         Ok(value) => value,
         Err(cause) => {
             return Err(admission(
@@ -102,7 +108,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let mut facts = catalog.input_facts(
         invocation_id.clone(),
         Program::Migra,
-        vec!["env".into(), "list".into()],
+        invocation.request.header().command.to_vec(),
     );
     facts.origin = DiagnosticOrigin::Builtin {
         component: "migra-cli.environments".into(),
@@ -197,28 +203,27 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             authorization: host.authorization(),
             registry,
         };
+        if let Some(name) = name {
+            let found = reader
+                .lookup_view(&context, host.project_id(), name)
+                .await
+                .map_err(|failure| read_failure(&publications, failure))?;
+            return match found {
+                EnvironmentViewLookup::Found(view) => Ok(CommandData::EnvShow(Box::new(view))),
+                EnvironmentViewLookup::Missing => {
+                    Err(publications.error(c::ErrorCode::NotFound, "environment.name"))
+                }
+            };
+        }
         let page = reader
             .list_views(&context, host.project_id(), size, cursor)
             .await
-            .map_err(|failure| match failure {
-                EnvironmentReadFailure::Port(error) => error,
-                EnvironmentReadFailure::AuthorizationDenied { .. }
-                | EnvironmentReadFailure::InvalidAuthorization { .. } => {
-                    publications.error(c::ErrorCode::Denied, "environment.read")
-                }
-                EnvironmentReadFailure::ObservationChanged => {
-                    publications.error(c::ErrorCode::Conflict, "environment.observation-changed")
-                }
-                EnvironmentReadFailure::BudgetExceeded => {
-                    publications.error(c::ErrorCode::BudgetExceeded, "environment.page")
-                }
-                _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.record"),
-            })?;
+            .map_err(|failure| read_failure(&publications, failure))?;
         let stamp = migra_host::clock::observe().map_err(|_| {
             publications.error(c::ErrorCode::Unavailable, "local.observation-clock")
         })?;
         let complete = page.next_cursor.is_none();
-        Ok::<_, PortError>(Page {
+        Ok::<_, PortError>(CommandData::EnvList(Box::new(Page {
             items: page.items,
             next_cursor: page
                 .next_cursor
@@ -235,7 +240,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             consistency: ReadConsistency::Snapshot {
                 revision: page.generation,
             },
-        })
+        })))
     }
     .await;
     let failure = result.as_ref().err().map(|error| error.code);
@@ -304,7 +309,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let consequences = match &data {
-        Some(page) => {
+        Some(CommandData::EnvShow(view)) => vec![
+            view.name.clone(),
+            format!("{} bindings", view.bindings.len()),
+        ],
+        Some(CommandData::EnvList(page)) => {
             let mut lines = page
                 .items
                 .iter()
@@ -325,7 +334,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
             lines
         }
-        None => vec![],
+        _ => vec![],
     };
     let transcript = text::summary(
         &text::Summary {
@@ -336,8 +345,10 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
             headline: if data.is_some() {
                 "Environments"
+            } else if failure == Some(c::ErrorCode::NotFound) {
+                "Environment not found"
             } else {
-                "Environment list unavailable"
+                "Environment query unavailable"
             },
             context: None,
             consequences: &consequences,
@@ -347,14 +358,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &invocation.options,
         presentation,
     );
-    let outcome = migra_app::UseCaseResult::assess(
-        &engine,
-        facts,
-        data.map(|data| CommandData::EnvList(Box::new(data))),
-        diagnostics,
-        vec![],
-    )
-    .expect("read-only environment observation facts");
+    let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
+        .expect("read-only environment observation facts");
     pipeline::prepare_application(
         registry,
         codec,
@@ -367,6 +372,25 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+fn read_failure(publications: &Publications, failure: EnvironmentReadFailure) -> PortError {
+    match failure {
+        EnvironmentReadFailure::Port(error) => error,
+        EnvironmentReadFailure::AuthorizationDenied { .. }
+        | EnvironmentReadFailure::InvalidAuthorization { .. } => {
+            publications.error(c::ErrorCode::Denied, "environment.read")
+        }
+        EnvironmentReadFailure::ObservationChanged => {
+            publications.error(c::ErrorCode::Conflict, "environment.observation-changed")
+        }
+        EnvironmentReadFailure::BudgetExceeded => {
+            publications.error(c::ErrorCode::BudgetExceeded, "environment.query")
+        }
+        EnvironmentReadFailure::Deadline => {
+            publications.error(c::ErrorCode::Unavailable, "environment.deadline")
+        }
+        _ => publications.error(c::ErrorCode::IntegrityFailed, "environment.record"),
+    }
 }
 fn project_failure(failure: &LocalProjectReadFailure) -> c::ErrorCode {
     match failure {
@@ -390,7 +414,7 @@ fn admission<E: Fn(CodecFailure) -> CodecError>(
         let spec = registry.lookup(
             &CommandKey {
                 executable: Program::Migra,
-                path: vec!["env".into(), "list".into()],
+                path: invocation.request.header().command.to_vec(),
             },
             1,
         )?;

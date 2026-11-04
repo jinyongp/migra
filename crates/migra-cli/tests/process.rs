@@ -409,6 +409,20 @@ fn environment_list_uses_real_project_snapshot_and_never_initializes_missing_sta
     assert_eq!(result["data"]["consistency"]["type"], "snapshot");
     assert!(result["data"]["consistency"]["revision"].as_str().is_some());
     assert!(result["data"]["next_cursor"].is_null());
+    let missing = run_with_home(
+        &source,
+        &["env", "show", "Preview/고객 α", "--output", "json"],
+        Some(&home),
+    );
+    assert_ne!(missing.status.code(), Some(0));
+    let missing: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(missing["effect_status"], "none");
+    assert!(missing["data"].is_null());
+    assert!(missing["diagnostics"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["code"] == "migra.observation.unavailable")
+    }));
     assert_eq!(fs::read(source.join("migra.toml")).unwrap(), config);
     assert_eq!(fs::read(source.join("migra.lock.json")).unwrap(), lock);
 }

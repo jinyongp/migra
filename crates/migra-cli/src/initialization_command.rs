@@ -171,6 +171,7 @@ impl Publications {
             c::ErrorCode::Internal => ("migra.internal.unexpected", None),
             c::ErrorCode::IntegrityFailed => ("migra.storage.record_inconsistent", None),
             c::ErrorCode::BudgetExceeded => ("migra.storage.budget_exceeded", Some("budget")),
+            c::ErrorCode::NotFound => ("migra.observation.unavailable", None),
             _ => ("migra.dependency.unavailable", Some("dependency")),
         };
         issued(

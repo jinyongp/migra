@@ -405,11 +405,16 @@ fn fixed_record<E: Fn(CodecFailure) -> CodecError>(
 
 #[test]
 fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_joins() {
-    for scenario in [
-        "valid",
-        "foreign-environment",
-        "changed-generation",
-        "entry-budget",
+    for (detail, scenario) in [
+        (false, "valid"),
+        (false, "foreign-environment"),
+        (false, "changed-generation"),
+        (false, "entry-budget"),
+        (true, "valid"),
+        (true, "foreign-environment"),
+        (true, "changed-generation"),
+        (true, "entry-budget"),
+        (true, "byte-budget"),
     ] {
         let registry = registry();
         let store = Store::default();
@@ -420,7 +425,7 @@ fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_j
                 .budget
                 .limits
                 .get_mut(&StandardScalars.name("store.entries".into()).unwrap())
-                .unwrap() = 5;
+                .unwrap() = if detail { 4 } else { 5 };
         }
         let auth = Auth {
             actor: context.actor.clone(),
@@ -495,6 +500,21 @@ fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_j
             "migra.binding_name",
         );
         *store.row.lock().unwrap() = Some(row.clone());
+        if scenario == "byte-budget" {
+            let total: u64 = store
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, body)| body.len() as u64)
+                .sum();
+            *context
+                .call
+                .budget
+                .limits
+                .get_mut(&StandardScalars.name("store.read_bytes".into()).unwrap())
+                .unwrap() = total - 1;
+        }
         store
             .additional_lookups
             .lock()
@@ -514,15 +534,26 @@ fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_j
             authorization: &auth,
             registry: &registry,
         };
-        let result = ready(reader.list_views(&context, &id("project"), 1, None));
+        let result = if detail {
+            ready(reader.lookup_view(&context, &id("project"), "customer/고객 α".into())).map(
+                |result| match result {
+                    EnvironmentViewLookup::Found(view) => vec![view],
+                    EnvironmentViewLookup::Missing => panic!("existing environment"),
+                },
+            )
+        } else {
+            ready(reader.list_views(&context, &id("project"), 1, None)).map(|page| {
+                assert_eq!(page.next_cursor, Some(w::OpaqueId("original-next".into())));
+                page.items
+            })
+        };
         match scenario {
             "valid" => {
-                let page = result.unwrap_or_else(|_| panic!("joined view"));
-                assert_eq!(page.items.len(), 1);
-                assert_eq!(page.next_cursor, Some(w::OpaqueId("original-next".into())));
-                assert_eq!(page.items[0].name, "customer/고객 α");
+                let items = result.unwrap_or_else(|_| panic!("joined view"));
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].name, "customer/고객 α");
                 assert!(
-                    matches!(&page.items[0].bindings[..],[BindingView::Database {resource,target_ref,scope_ref,graph_ref,goal_ref:w::Nullable::Null,..}]
+                    matches!(&items[0].bindings[..],[BindingView::Database {resource,target_ref,scope_ref,graph_ref,goal_ref:w::Nullable::Null,..}]
                     if resource=="orders/eu" && target_ref.0=="target-eu" && scope_ref.0=="schema-orders" && graph_ref.0=="orders-graph")
                 );
                 assert_eq!(store.closes.load(Ordering::Relaxed), 4);
@@ -542,9 +573,41 @@ fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_j
                 ));
                 assert!(store.row.lock().unwrap().is_some());
             }
+            "byte-budget" => {
+                assert!(matches!(
+                    result,
+                    Err(EnvironmentReadFailure::BudgetExceeded)
+                ));
+                assert_eq!(store.closes.load(Ordering::Relaxed), 3);
+            }
             _ => unreachable!(),
         }
     }
+}
+
+#[test]
+fn missing_environment_detail_does_not_scan_or_read_artifacts() {
+    let registry = registry();
+    let store = Store::default();
+    let context = context();
+    let auth = Auth {
+        actor: context.actor.clone(),
+        deny: false,
+    };
+    *store.lookup.lock().unwrap() = Some(ProjectNameLookup::Absent { generation: rev() });
+    let reader = EnvironmentReader {
+        project: &store,
+        artifacts: &store,
+        authorization: &auth,
+        registry: &registry,
+    };
+    assert!(matches!(
+        ready(reader.lookup_view(&context, &id("project"), "Preview/고객 α".into())),
+        Ok(EnvironmentViewLookup::Missing)
+    ));
+    assert_eq!(store.reads.load(Ordering::Relaxed), 1);
+    assert!(store.scanned.lock().unwrap().is_empty());
+    assert_eq!(store.closes.load(Ordering::Relaxed), 0);
 }
 
 #[test]

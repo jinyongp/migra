@@ -70,6 +70,10 @@ pub struct EnvironmentViewPage {
     pub next_cursor: Option<w::OpaqueId>,
     pub coverage: w::ArtifactRef,
 }
+pub enum EnvironmentViewLookup {
+    Missing,
+    Found(EnvironmentView),
+}
 pub enum EnvironmentReadFailure {
     Port(PortError),
     Codec(CodecError),
@@ -291,12 +295,78 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
         page_size: u32,
         cursor: Option<migra_core::CursorId>,
     ) -> Result<EnvironmentViewPage, EnvironmentReadFailure> {
-        use EnvironmentReadFailure as F;
         let page = self.list(context, project_id, page_size, cursor).await?;
-        let mut remaining = page.remaining_read_bytes;
-        let mut entries = page.remaining_entries;
+        let items = self
+            .views(
+                context,
+                project_id,
+                page.items,
+                &page.generation,
+                page.remaining_read_bytes,
+                page.remaining_entries,
+            )
+            .await?;
+        Ok(EnvironmentViewPage {
+            items,
+            generation: page.generation,
+            next_cursor: page.next_cursor,
+            coverage: page.coverage,
+        })
+    }
+    /// A literal name lookup and every binding must agree on one generation.
+    /// The same aggregate byte budget spans both environment and binding reads.
+    pub async fn lookup_view(
+        &self,
+        context: &UseCaseContext,
+        project_id: &ProjectId,
+        name: String,
+    ) -> Result<EnvironmentViewLookup, EnvironmentReadFailure> {
+        let entries = budget(&context.call, "store.entries")
+            .checked_sub(2)
+            .ok_or(EnvironmentReadFailure::BudgetExceeded)?;
+        let mut remaining = budget(&context.call, "store.read_bytes").min(16 * 1024 * 1024);
+        let found = self
+            .lookup_budgeted(
+                context,
+                project_id,
+                EnvironmentSelector::Name(name),
+                &mut remaining,
+            )
+            .await?;
+        match found {
+            EnvironmentLookup::Found {
+                original,
+                generation,
+            } => {
+                let mut items = self
+                    .views(
+                        context,
+                        project_id,
+                        vec![original],
+                        &generation,
+                        remaining,
+                        entries,
+                    )
+                    .await?;
+                Ok(EnvironmentViewLookup::Found(items.remove(0)))
+            }
+            EnvironmentLookup::Missing { .. }
+            | EnvironmentLookup::Released { .. }
+            | EnvironmentLookup::Removed { .. } => Ok(EnvironmentViewLookup::Missing),
+        }
+    }
+    async fn views(
+        &self,
+        context: &UseCaseContext,
+        project_id: &ProjectId,
+        observed: Vec<EnvironmentObservation>,
+        expected_generation: &w::Revision,
+        mut remaining: u64,
+        mut entries: u64,
+    ) -> Result<Vec<EnvironmentView>, EnvironmentReadFailure> {
+        use EnvironmentReadFailure as F;
         let mut items = Vec::new();
-        for observed in page.items {
+        for observed in observed {
             let EnvironmentState::Active { name, binding_ids } = observed.record.state else {
                 return Err(F::InvalidObservation);
             };
@@ -358,7 +428,7 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
                 else {
                     return Err(F::ObservationChanged);
                 };
-                if generation != page.generation || *current != row {
+                if &generation != expected_generation || *current != row {
                     return Err(F::ObservationChanged);
                 }
                 let ArtifactDocument::BindingName(claim) =
@@ -420,12 +490,7 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
                 bindings,
             });
         }
-        Ok(EnvironmentViewPage {
-            items,
-            generation: page.generation,
-            next_cursor: page.next_cursor,
-            coverage: page.coverage,
-        })
+        Ok(items)
     }
     async fn document(
         &self,
@@ -569,11 +634,21 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
         project_id: &ProjectId,
         selector: EnvironmentSelector,
     ) -> Result<EnvironmentLookup, EnvironmentReadFailure> {
+        let mut remaining = budget(&context.call, "store.read_bytes").min(3_145_728);
+        self.lookup_budgeted(context, project_id, selector, &mut remaining)
+            .await
+    }
+    async fn lookup_budgeted(
+        &self,
+        context: &UseCaseContext,
+        project_id: &ProjectId,
+        selector: EnvironmentSelector,
+        remaining: &mut u64,
+    ) -> Result<EnvironmentLookup, EnvironmentReadFailure> {
         use EnvironmentReadFailure as F;
         live(&context.call)?;
         limits(&context.call)?;
         self.authorize_read(context, project_id).await?;
-        let mut remaining = budget(&context.call, "store.read_bytes").min(3_145_728);
         let (name, selected) = match selector {
             EnvironmentSelector::Name(name) => (name, None),
             EnvironmentSelector::Id(id) => {
@@ -600,9 +675,7 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
                 {
                     return Err(F::InvalidObservation);
                 }
-                let record = self
-                    .environment(&context.call, &row, &mut remaining)
-                    .await?;
+                let record = self.environment(&context.call, &row, remaining).await?;
                 match &record.state {
                     EnvironmentState::Removed { .. } => {
                         return Ok(EnvironmentLookup::Removed {
@@ -648,9 +721,7 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
                 if selected.is_some() {
                     return Err(F::ObservationChanged);
                 }
-                let record = self
-                    .name(&context.call, &index, &name, &mut remaining)
-                    .await?;
+                let record = self.name(&context.call, &index, &name, remaining).await?;
                 if !matches!(record.state, UniqueIndexState::Released { .. }) {
                     return Err(F::InvalidObservation);
                 }
@@ -667,12 +738,8 @@ impl<E: Fn(CodecFailure) -> CodecError> EnvironmentReader<'_, E> {
                 record,
                 generation,
             } => {
-                let entity = self
-                    .environment(&context.call, &record, &mut remaining)
-                    .await?;
-                let claim = self
-                    .name(&context.call, &index, &name, &mut remaining)
-                    .await?;
+                let entity = self.environment(&context.call, &record, remaining).await?;
+                let claim = self.name(&context.call, &index, &name, remaining).await?;
                 if !matches!(claim.state, UniqueIndexState::Bound {})
                     || claim.environment_id != entity.id
                     || !matches!(&entity.state,EnvironmentState::Active{name:actual,..} if actual==&name)

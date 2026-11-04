@@ -153,6 +153,7 @@ fn start() -> Result<u8, ()> {
                     migra_contracts::cli::CommandInput::Init(_)
                         | migra_contracts::cli::CommandInput::RequestShow(_)
                         | migra_contracts::cli::CommandInput::EnvList(_)
+                        | migra_contracts::cli::CommandInput::EnvShow(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -188,6 +189,7 @@ fn start() -> Result<u8, ()> {
                     if matches!(
                         input.request,
                         migra_contracts::cli::CommandInput::EnvList(_)
+                            | migra_contracts::cli::CommandInput::EnvShow(_)
                     ) {
                         return std::future::ready(executor.block_on(
                             migra_cli::environment_command::execute(
