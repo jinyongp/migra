@@ -61,10 +61,17 @@ pub struct LocalManagementStore {
     project_id: ProjectId,
     authority: ArtifactRef,
     owner: Option<PinOwner>,
+    publication_revision: Arc<PublicationRevision>,
     pub artifacts: Arc<dyn ArtifactStorePort>,
     pub projects: Arc<dyn ProjectStorePort>,
     pub pins: Arc<dyn RuntimePinPort>,
 }
+type PublicationRevision = dyn Fn(
+        &migra_contracts::storage::StoredClosure,
+        &CallContext,
+    ) -> Result<migra_core::ExpectedRevision, PortError>
+    + Send
+    + Sync;
 
 impl LocalManagementStore {
     pub fn project_id(&self) -> &ProjectId {
@@ -75,6 +82,15 @@ impl LocalManagementStore {
     }
     pub fn project_owner(&self) -> Option<&PinOwner> {
         self.owner.as_ref()
+    }
+    /// Current materialization, not retention or authority proof. Reuse binds
+    /// an exact revision and the same immutable dependency graph.
+    pub fn publication_expected(
+        &self,
+        closure: &migra_contracts::storage::StoredClosure,
+        call: &CallContext,
+    ) -> Result<migra_core::ExpectedRevision, PortError> {
+        (self.publication_revision)(closure, call)
     }
     /// Composition performs no IO and creates no catalog or source file. Every
     /// operation subsequently follows the existing durable provider path.
@@ -119,9 +135,39 @@ impl LocalManagementStore {
         )
         .map_err(ManagementStoreFailure::Catalog)?;
         let blobs = Arc::new(
-            LocalBlobs::new(runtime_coordinator, objects)
+            LocalBlobs::new(runtime_coordinator.clone(), objects)
                 .map_err(ManagementStoreFailure::Catalog)?,
         );
+        let resource_owner = blobs.clone();
+        let publication_revision: Arc<PublicationRevision> = Arc::new(move |closure, call| {
+            use migra_contracts::storage::{CatalogErrorCode, ResourceState, ResourceSubject};
+            let subject = ResourceSubject::Artifact {
+                artifact: closure.root.clone(),
+            };
+            let Some(current) = resource_owner.current(&subject, call)? else {
+                return Ok(migra_core::ExpectedRevision::Absent);
+            };
+            if matches!(current.state, ResourceState::Available {})
+                && current.closure_members != crate::closure::members(closure)
+            {
+                return Err(runtime_coordinator.invalid(
+                    CatalogErrorCode::Conflict,
+                    "The existing artifact has a different retained dependency graph.",
+                    None,
+                    call,
+                ));
+            }
+            migra_contracts::raw_core::revision(&current.revision)
+                .map(|revision| migra_core::ExpectedRevision::Exact { revision })
+                .map_err(|_| {
+                    runtime_coordinator.invalid(
+                        CatalogErrorCode::Corrupt,
+                        "The existing artifact has an invalid resource revision.",
+                        None,
+                        call,
+                    )
+                })
+        });
         let artifacts = Arc::new(LocalArtifacts::new(blobs, Arc::clone(&admission)));
         let pins = Arc::new(CatalogPins::new(runtime, diagnostics, authority.clone()));
         let owner = match &project_access {
@@ -156,6 +202,7 @@ impl LocalManagementStore {
             project_id,
             authority,
             owner,
+            publication_revision,
             artifacts,
             projects,
             pins,

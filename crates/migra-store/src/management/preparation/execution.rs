@@ -28,6 +28,7 @@ pub struct ManagementExecutionReport {
 pub enum ManagementExecutionStop {
     Authority(PreparationFailure),
     Publication { index: usize },
+    PublicationObservation { index: usize, error: PortError },
     Acquisition,
     PinObservation,
     Activation,
@@ -310,13 +311,21 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
                 stop = Some(ManagementExecutionStop::Authority(cause));
                 break;
             }
+            let expected_resource = match stores.publication_expected(&plan.closure, &context.call)
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    stop = Some(ManagementExecutionStop::PublicationObservation { index, error });
+                    break;
+                }
+            };
             let outcome = RecordPublicationPlan {
                 upload_operation: plan.upload.clone(),
                 publication_operation: plan.publish.clone(),
                 record: plan.record,
                 closure: plan.closure.clone(),
             }
-            .execute(stores.artifacts.as_ref(), &context.call)
+            .execute_expected(stores.artifacts.as_ref(), &context.call, expected_resource)
             .await;
             let confirmed = publication_confirmed(&outcome, plan);
             publications.push(outcome);

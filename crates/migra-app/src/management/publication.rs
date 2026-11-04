@@ -106,6 +106,17 @@ impl RecordPublicationPlan<'_> {
         artifacts: &dyn ArtifactStorePort,
         call: &CallContext,
     ) -> RecordPublicationOutcome {
+        self.execute_expected(artifacts, call, migra_core::ExpectedRevision::Absent)
+            .await
+    }
+    /// Explicit exact resource revision for content-addressed reuse. The
+    /// artifact provider journals this choice before materialization.
+    pub async fn execute_expected(
+        &self,
+        artifacts: &dyn ArtifactStorePort,
+        call: &CallContext,
+        expected_resource: migra_core::ExpectedRevision,
+    ) -> RecordPublicationOutcome {
         use PublicationCallStage as Stage;
         use RecordPublicationOutcome as R;
         let observed = match artifacts
@@ -257,7 +268,7 @@ impl RecordPublicationPlan<'_> {
                 artifact,
                 content,
                 closure: closed,
-                expected: migra_core::ExpectedRevision::Absent,
+                expected: expected_resource,
                 ctx: call.clone(),
             })
             .await;

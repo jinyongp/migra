@@ -367,6 +367,50 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
     assert_ne!(batch.records[0].revision, batch.revision);
     assert_ne!(batch.records.last().unwrap().revision, batch.revision);
     assert!(!value.replayed);
+    let document = &report.prepared.documents()[0];
+    let closure = wire::storage_codec::seal_stored_closure(StoredClosure {
+        root: document.artifact().clone(),
+        artifacts: vec![],
+        blobs: vec![wire::BlobRef {
+            digest: codec::sha256(document.bytes()),
+            byte_length: document.artifact().byte_length.clone(),
+        }],
+        runtimes: vec![],
+        protected_dependencies: vec![],
+        digest: codec::sha256(b""),
+    })
+    .unwrap();
+    let expected_resource = stores
+        .publication_expected(&closure, &context.call)
+        .unwrap();
+    assert!(matches!(
+        expected_resource,
+        core::ExpectedRevision::Exact { .. }
+    ));
+    let reused = ready(
+        migra_app::management::publication::RecordPublicationPlan {
+            upload_operation: operation("reuse-env-bytes"),
+            publication_operation: operation("reuse-env-artifact"),
+            record: document,
+            closure: closure.clone(),
+        }
+        .execute_expected(stores.artifacts.as_ref(), &context.call, expected_resource),
+    );
+    assert!(matches!(
+        reused,
+        migra_app::management::publication::RecordPublicationOutcome::ArtifactSubmitted {
+            original: MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. },
+            ..
+        }
+    ));
+    let mut foreign_graph = closure;
+    foreign_graph
+        .artifacts
+        .push(wire::semantic_json::artifact_ref(authority).unwrap());
+    let foreign_graph = wire::storage_codec::seal_stored_closure(foreign_graph).unwrap();
+    assert!(
+        matches!(stores.publication_expected(&foreign_graph, &context.call), Err(error) if error.code == core::ErrorCode::Conflict)
+    );
     let current = ready(stores.projects.lookup_request(
         project.clone(),
         expected.request_id.clone(),

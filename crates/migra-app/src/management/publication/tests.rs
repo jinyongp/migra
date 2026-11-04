@@ -40,6 +40,7 @@ struct MemoryArtifacts {
     log: Arc<Mutex<Vec<&'static str>>>,
     bytes: Arc<Mutex<Vec<u8>>>,
     fixed: Vec<u8>,
+    resource_expectation: Mutex<Option<c::ExpectedRevision>>,
 }
 fn identity<T>(value: &str) -> c::Id<T> {
     StandardScalars.identity(value.into()).unwrap()
@@ -177,6 +178,7 @@ impl MemoryArtifacts {
                 _ => vec![],
             })),
             fixed: plan.record.bytes().to_vec(),
+            resource_expectation: Mutex::new(None),
         }
     }
     fn blob(&self) -> migra_contracts::BlobRef {
@@ -279,6 +281,7 @@ impl ArtifactStorePort for MemoryArtifacts {
         request: ArtifactPublishRequest,
     ) -> PortFuture<'_, MutationOutcome<ArtifactPublication>> {
         self.log.lock().unwrap().push("publish");
+        *self.resource_expectation.lock().unwrap() = Some(request.expected.clone());
         assert_eq!(request.operation_id.as_str(), "artifact-op");
         assert_eq!(
             request.artifact,
@@ -359,6 +362,10 @@ fn fresh_fixed_bytes_reach_blob_and_artifact_publication_under_original_operatio
     ));
     assert_eq!(*store.bytes.lock().unwrap(), record.bytes());
     assert_eq!(
+        *store.resource_expectation.lock().unwrap(),
+        Some(c::ExpectedRevision::Absent)
+    );
+    assert_eq!(
         *store.log.lock().unwrap(),
         [
             "lookup-artifact",
@@ -369,6 +376,26 @@ fn fresh_fixed_bytes_reach_blob_and_artifact_publication_under_original_operatio
             "publish"
         ]
     );
+}
+
+#[test]
+fn explicit_existing_resource_revision_reaches_publication_without_weakening_absence_default() {
+    let record = record();
+    let plan = plan(&record);
+    let store = MemoryArtifacts::new(Scenario::Fresh, &plan);
+    let expected = c::ExpectedRevision::Exact {
+        revision: StandardScalars
+            .revision("observed-resource-r7".into())
+            .unwrap(),
+    };
+    assert!(matches!(
+        ready(plan.execute_expected(&store, &call(), expected.clone())),
+        RecordPublicationOutcome::ArtifactSubmitted {
+            original: MutationOutcome::Committed { .. },
+            ..
+        }
+    ));
+    assert_eq!(*store.resource_expectation.lock().unwrap(), Some(expected));
 }
 
 #[test]
