@@ -52,6 +52,217 @@ fn parsed(
 fn no_version() -> Result<VersionData, CodecError> {
     panic!("an unrelated command initialized version/runtime services")
 }
+fn application_facts(unknown: bool) -> TypedFailureFacts {
+    TypedFailureFacts {
+        contract: CompletionContract::Mutation,
+        completion: if unknown {
+            CompletionFact::Unknown
+        } else {
+            CompletionFact::Met
+        },
+        dispatch: if unknown {
+            DispatchStage::MayHaveSent
+        } else {
+            DispatchStage::Sent
+        },
+        effect: if unknown {
+            EffectStatus::Unknown
+        } else {
+            EffectStatus::Complete
+        },
+        effect_resolution: if unknown {
+            EffectResolution::Unresolved
+        } else {
+            EffectResolution::Confirmed
+        },
+        condition: ConditionStatus::NotChecked,
+        output: if unknown {
+            OutputKnowledge::Unknown
+        } else {
+            OutputKnowledge::Available
+        },
+        required_effect: true,
+        required_condition: false,
+        required_completion: false,
+        same_request_verified: false,
+        reporting_failed: false,
+        failures: vec![],
+        queried_subject_effect: None,
+    }
+}
+fn application_invocation(
+    registry: &impl CommandRegistry,
+    codec: &impl ContractCodec,
+    mode: OutputMode,
+) -> ParsedInvocation {
+    let mut invocation = parsed(
+        registry,
+        codec,
+        &["capabilities", "--live", "--output=json"],
+    );
+    invocation.request = cli::CommandInput::EnvCreate(Box::new(cli::CliRequest {
+        api_version: 1,
+        command: vec!["env".into(), "create".into()],
+        request_id: Some(OpaqueId("request-original".into())),
+        body: cli::EnvCreateInput {
+            name: "preview/任意 🌍".into(),
+        },
+    }));
+    invocation.options.output = mode;
+    invocation
+}
+#[test]
+fn application_unknown_effect_reaches_wire_and_failed_delivery_without_reclassification() {
+    let registry =
+        BuiltinRegistry::load(|cause| panic!("unexpected codec failure: {cause:?}")).unwrap();
+    let codec = ProtocolCodec::new(&registry);
+    let engine = classifier::AssessmentEngine::builtin().unwrap();
+    let invocation = application_invocation(&registry, &codec, OutputMode::Json);
+    let catalog = diagnostics::DiagnosticCatalog::builtin().unwrap();
+    let mut facts = catalog.input_facts(
+        OpaqueId("invocation-original".into()),
+        Program::Migra,
+        vec!["env".into(), "create".into()],
+    );
+    facts.origin = DiagnosticOrigin::Builtin {
+        component: "migra-app".into(),
+    };
+    facts.dispatch = DispatchKnowledge::MayHaveSent {
+        evidence_refs: vec![],
+    };
+    facts.effect = EffectKnowledge::Unknown {
+        evidence_refs: vec![],
+    };
+    facts.request = Some(RequestLink {
+        request_id: OpaqueId("request-original".into()),
+        operation_id: None,
+        run_id: None,
+        effect_ids: vec![],
+        attempt_id: None,
+        session_generation: None,
+        expected_revision: None,
+        observed_revision: None,
+    });
+    facts.context_slots.insert(
+        catalog::ContextSlot::Request,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Identity {
+                namespace: catalog::ContextSlot::Request,
+                value: OpaqueId("request-original".into()),
+            }),
+        },
+    );
+    facts.context_slots.insert(
+        catalog::ContextSlot::Phase,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Phase {
+                value: Phase::Materialization,
+            }),
+        },
+    );
+    facts.missing_facts.push(MissingFact {
+        kind: MissingFactKind::EffectOutcome,
+        scope: DiagnosticScope::Invocation,
+    });
+    let diagnostic = catalog
+        .issue(diagnostics::DiagnosticEmission {
+            code: DiagnosticCode("migra.execution.outcome_unknown".into()),
+            parameters: Default::default(),
+            severity: Severity::Error,
+            phase: Phase::Materialization,
+            retry: Retry::ReconcileFirst,
+            facts,
+            path: Location::None,
+            related: vec![],
+            observation: diagnostics::ObservationContext::OwnedContract,
+        })
+        .unwrap();
+    let outcome = migra_app::foundation::UseCaseResult::assess(
+        &engine,
+        application_facts(true),
+        None,
+        vec![diagnostic],
+        vec![],
+    )
+    .unwrap();
+    let prepared = match prepare_application(
+        &registry,
+        &codec,
+        &invocation,
+        OpaqueId("invocation-original".into()),
+        outcome,
+        None,
+        None,
+        &context(),
+        &engine,
+    ) {
+        Ok(prepared) => prepared,
+        Err(failure) => panic!("valid original outcome must encode: {:?}", failure.cause),
+    };
+    assert_eq!(prepared.exit.code, 6);
+    let wire: serde_json::Value = serde_json::from_slice(&prepared.output.stdout).unwrap();
+    assert_eq!(wire["request_id"], "request-original");
+    assert_eq!(wire["effect_status"], "unknown");
+    struct Broken;
+    impl std::io::Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let delivery = prepared.deliver(&mut Broken, &mut Vec::new()).unwrap();
+    assert_eq!(
+        delivery.directive.exit,
+        OutputExitExpectation::Assessed { code: 6 }
+    );
+}
+#[test]
+fn application_encoding_or_projection_failure_retains_the_original_outcome_and_receipt() {
+    let registry = registry();
+    let codec = ProtocolCodec::new(&registry);
+    let engine = classifier::AssessmentEngine::builtin().unwrap();
+    let invocation = application_invocation(&registry, &codec, OutputMode::Text);
+    let receipt = ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: codec::sha256(b"original-receipt"),
+        byte_length: UInt64Decimal("16".into()),
+    };
+    for unknown in [false, true] {
+        let facts = application_facts(unknown);
+        let outcome = migra_app::foundation::UseCaseResult::assess(
+            &engine,
+            facts.clone(),
+            None,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let failure = match prepare_application(
+            &registry,
+            &codec,
+            &invocation,
+            OpaqueId("invocation-original".into()),
+            outcome,
+            None,
+            Some(receipt.clone()),
+            &context(),
+            &engine,
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("text requires the use-case owner's projection"),
+        };
+        assert_eq!(failure.original.facts(), &facts);
+        assert_eq!(failure.result_receipt, Some(receipt.clone()));
+        assert_eq!(failure.exit_code(), if unknown { 6 } else { 1 });
+        assert_eq!(
+            failure.reporting.as_ref().unwrap().effect_status,
+            facts.effect
+        );
+    }
+}
 #[test]
 fn actual_admission_failure_reaches_its_selected_or_ambiguous_format_without_another_input_read() {
     let registry = registry();

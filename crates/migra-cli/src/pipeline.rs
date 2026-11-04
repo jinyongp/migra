@@ -49,6 +49,130 @@ pub enum StaticDispatch {
     },
 }
 
+/// Reporting failures retain the original app outcome, including effect and
+/// dispatch knowledge. They never become a new admission rejection or replay.
+pub struct ApplicationReportFailure {
+    pub original: Box<migra_app::foundation::UseCaseResult<CommandData>>,
+    pub cause: ParseFailure,
+    pub reporting: Result<SemanticAssessment, classifier::AssessmentError>,
+    pub result_receipt: Option<ArtifactRef>,
+}
+impl ApplicationReportFailure {
+    pub fn exit_code(&self) -> u8 {
+        self.reporting
+            .as_ref()
+            .map(|value| value.assessment.code)
+            .unwrap_or_else(|_| {
+                let original = self.original.assessment().assessment.code;
+                if original == 0 { 1 } else { original }
+            })
+    }
+}
+
+/// Convert an already assessed application outcome into the same framing and
+/// sink-delivery path as static queries. The use-case owner supplies its typed
+/// human projection; there is no generic raw-data fallback or second dispatch.
+pub fn prepare_application<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    invocation: &ParsedInvocation,
+    invocation_id: OpaqueId,
+    outcome: migra_app::foundation::UseCaseResult<CommandData>,
+    transcript: Option<crate::text::Transcript>,
+    result_receipt: Option<ArtifactRef>,
+    context: &TextPresentationContext,
+    engine: &classifier::AssessmentEngine,
+) -> Result<StaticResult, Box<ApplicationReportFailure>> {
+    let prepare = || -> Result<StaticResult, ParseFailure> {
+        let header = invocation.request.header();
+        if header.api_version != 1
+            || !header.command.iter().map(String::as_str).eq(invocation
+                .request
+                .declared_path()
+                .iter()
+                .copied())
+        {
+            return Err(invalid(CodecErrorCode::InvalidValue));
+        }
+        let key = CommandKey {
+            executable: Program::Migra,
+            path: header.command.to_vec(),
+        };
+        let spec = registry.lookup(&key, header.api_version)?;
+        let assessment = outcome.assessment();
+        let result = ResultEnvelope {
+            api_version: 1,
+            command: key.path,
+            invocation_id: invocation_id.clone(),
+            request_id: header
+                .request_id
+                .cloned()
+                .map(Nullable::Value)
+                .unwrap_or(Nullable::Null),
+            outcome: assessment.outcome,
+            effect_status: assessment.effect_status,
+            condition_status: assessment.condition_status,
+            data: outcome
+                .data()
+                .cloned()
+                .map(Nullable::Value)
+                .unwrap_or(Nullable::Null),
+            diagnostics: outcome.diagnostics().to_vec(),
+            next_actions: outcome.next_actions().to_vec(),
+        };
+        let policy = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())?;
+        let facts = OutputFacts {
+            selection: selected_format(invocation.options.output),
+            command: if spec.key.path == ["run", "events"] {
+                OutputCommandSupport::RunEvents
+            } else {
+                OutputCommandSupport::Ordinary
+            },
+            input: OutputInputState::Parsed,
+            termination: OutputTermination::Normal,
+            stdout: StdoutState::Available,
+            stderr_available: true,
+            stderr_failed: false,
+            quiet: invocation.options.quiet,
+            stdout_is_terminal: context.stdout_is_terminal,
+            assessed_exit: assessment.assessment.code,
+            effect_status: assessment.effect_status,
+            last_complete_event_cursor: None,
+            incomplete_event_cursor: None,
+        };
+        let directive = policy.assess(&facts)?;
+        let output = output::result(
+            codec,
+            spec,
+            &result,
+            &invocation.options,
+            transcript.clone(),
+            result_receipt.clone(),
+        )?;
+        Ok(StaticResult {
+            result,
+            output,
+            exit: assessment.assessment.clone(),
+            directive,
+            facts,
+            policy,
+            presentation: context.clone(),
+        })
+    };
+    match prepare() {
+        Ok(prepared) => Ok(prepared),
+        Err(cause) => {
+            let reporting = outcome.reporting_failure(engine);
+            Err(Box::new(ApplicationReportFailure {
+                original: Box::new(outcome),
+                cause,
+                reporting,
+                result_receipt,
+            }))
+        }
+    }
+}
+
 /// A selected command's failed admission is still its own invocation, never a
 /// successful substitute query or a receipt for a prior application attempt.
 pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(

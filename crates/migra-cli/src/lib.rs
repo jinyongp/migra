@@ -15,9 +15,9 @@ pub mod pipeline;
 pub mod text;
 pub mod views;
 
+use migra_contracts::CommandDiagnostic;
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};
 use migra_contracts::commands::{CommandKey, CommandRegistry, ContractCodec, ServiceKind};
-use migra_contracts::{CommandDiagnostic, ResultEnvelope};
 use std::{ffi::OsString, future::Future};
 
 pub struct ExplicitServiceSet<'a, AppServices, ReleaseService, Registry, Codec> {
@@ -88,10 +88,12 @@ pub trait CliFrontend {
             Self::Registry,
             Self::Codec,
         >,
-    ) -> impl Future<Output = ResultEnvelope<CommandData>>;
+    ) -> impl Future<Output = migra_app::foundation::UseCaseResult<CommandData>>;
     fn render(
         &self,
-        result: &ResultEnvelope<CommandData>,
+        result: &migra_app::foundation::UseCaseResult<CommandData>,
+        request: &CommandInput,
+        invocation_id: &migra_contracts::OpaqueId,
         output: OutputSink<Self::Stdout, Self::Stderr>,
         options: &InvocationOptions,
         context: &migra_contracts::text::TextPresentationContext,
