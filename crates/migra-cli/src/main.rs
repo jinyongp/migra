@@ -74,10 +74,6 @@ fn start() -> Result<u8, ()> {
         stderr_columns: None,
         no_color: std::env::var_os("NO_COLOR").is_some(),
     };
-    let executor = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| ())?;
     let version = || {
         let publish = || -> Result<CodecError, CodecError> {
             let spec = registry.lookup(
@@ -114,81 +110,100 @@ fn start() -> Result<u8, ()> {
     let presentation_ref = &presentation;
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    let result = executor.block_on(session::execute(
-        &registry,
-        &codec,
-        &inputs,
-        &std::env::args_os().skip(1).collect::<Vec<_>>(),
-        invocation.clone(),
-        CodecLimits {
-            max_bytes: UInt64Decimal("1048576".into()),
-            max_depth: 64,
-            max_items: UInt64Decimal("65536".into()),
-        },
-        &presentation,
-        version,
-        |input, id| async move {
-            match migra_cli::documents::execute(
-                registry_ref,
-                codec_ref,
-                inputs_ref,
-                &input,
-                id.clone(),
-                Arc::clone(catalog_ref),
-                presentation_ref,
-            ) {
-                Ok(Some(result)) => return Ok(result),
-                Ok(None) => {}
-                Err(migra_cli::documents::DocumentFailure::Admission(failure)) => {
-                    return Err(RuntimeFailure::Admission {
-                        invocation: Box::new(input),
-                        failure: Box::new(failure),
-                    });
-                }
-                Err(migra_cli::documents::DocumentFailure::Reporting(failure)) => {
-                    return Err(RuntimeFailure::Reporting(failure));
-                }
-            }
-            #[cfg(feature = "native-local")]
-            if matches!(input.request, migra_contracts::cli::CommandInput::Init(_)) {
-                return migra_cli::initialization_command::execute(
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let result = {
+        let mut pending = std::pin::pin!(session::execute(
+            &registry,
+            &codec,
+            &inputs,
+            &arguments,
+            invocation.clone(),
+            CodecLimits {
+                max_bytes: UInt64Decimal("1048576".into()),
+                max_depth: 64,
+                max_items: UInt64Decimal("65536".into()),
+            },
+            &presentation,
+            version,
+            |input, id| {
+                match migra_cli::documents::execute(
                     registry_ref,
                     codec_ref,
                     inputs_ref,
-                    input,
-                    id,
+                    &input,
+                    id.clone(),
                     Arc::clone(catalog_ref),
                     presentation_ref,
-                )
-                .await;
-            }
-            let key = CommandKey {
-                executable: Program::Migra,
-                path: input.request.header().command.to_vec(),
-            };
-            let issue = || -> Result<CodecError, CodecError> {
-                let spec = registry_ref.lookup(&key, 1)?;
-                let publisher = InvocationDiagnostics::new(Arc::clone(catalog_ref), id, Some(spec))
-                    .map_err(|_| registry_ref.rejection(CodecErrorCode::UnresolvedSchema))?;
-                let diagnostic = publisher
-                    .dependency("application.runtime")
-                    .map_err(|_| registry_ref.rejection(CodecErrorCode::UnresolvedSchema))?;
-                Ok(CodecError {
-                    code: CodecErrorCode::UnresolvedSchema,
-                    diagnostics: vec![diagnostic],
-                })
-            };
-            // Other runtime commands remain unavailable until their provider graph
-            // is installed; metadata support is not promoted to conformance.
-            let cause = issue().unwrap_or_else(|cause| cause);
-            Err(RuntimeFailure::Admission {
-                invocation: Box::new(input),
-                failure: Box::new(cause.into()),
-            })
-        },
-        &mut stdout,
-        &mut stderr,
-    ));
+                ) {
+                    Ok(Some(result)) => return std::future::ready(Ok(result)),
+                    Ok(None) => {}
+                    Err(migra_cli::documents::DocumentFailure::Admission(failure)) => {
+                        return std::future::ready(Err(RuntimeFailure::Admission {
+                            invocation: Box::new(input),
+                            failure: Box::new(failure),
+                        }));
+                    }
+                    Err(migra_cli::documents::DocumentFailure::Reporting(failure)) => {
+                        return std::future::ready(Err(RuntimeFailure::Reporting(failure)));
+                    }
+                }
+                #[cfg(feature = "native-local")]
+                if matches!(input.request, migra_contracts::cli::CommandInput::Init(_)) {
+                    let executor = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(executor) => executor,
+                        Err(_) => {
+                            return std::future::ready(Err(runtime_unavailable(
+                                registry_ref,
+                                catalog_ref,
+                                input,
+                                id,
+                                "local.async-runtime",
+                            )));
+                        }
+                    };
+                    return std::future::ready(executor.block_on(
+                        migra_cli::initialization_command::execute(
+                            registry_ref,
+                            codec_ref,
+                            inputs_ref,
+                            input,
+                            id,
+                            Arc::clone(catalog_ref),
+                            presentation_ref,
+                        ),
+                    ));
+                }
+                // Other runtime commands remain unavailable until their provider graph
+                // is installed; metadata support is not promoted to conformance.
+                std::future::ready(Err(runtime_unavailable(
+                    registry_ref,
+                    catalog_ref,
+                    input,
+                    id,
+                    "application.runtime",
+                )))
+            },
+            &mut stdout,
+            &mut stderr,
+        ));
+        // Admission/discovery are synchronous, and this host supplies a Ready
+        // callback. Async native journeys run inside that callback's own executor;
+        // static queries and standalone documents allocate no Tokio runtime.
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        match pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(result) => result,
+            Poll::Pending => return Err(()),
+        }
+    };
     match result {
         Ok(delivery) => Ok(match delivery.directive.exit {
             OutputExitExpectation::Assessed { code } => code,
@@ -196,5 +211,45 @@ fn start() -> Result<u8, ()> {
         }),
         Err(session::SessionFailure::Runtime(failure)) => Ok(failure.exit_code()),
         Err(_) => Err(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn runtime_unavailable<
+    E: Fn(migra_contracts::codec::CodecFailure) -> migra_contracts::commands::CodecError,
+>(
+    registry: &migra_contracts::registry::BuiltinRegistry<E>,
+    catalog: &std::sync::Arc<migra_contracts::diagnostics::DiagnosticCatalog>,
+    input: migra_cli::ParsedInvocation,
+    invocation: migra_contracts::OpaqueId,
+    dependency: &'static str,
+) -> migra_cli::session::RuntimeFailure {
+    use migra_contracts::{Program, commands::*};
+    let issue = || -> Result<CodecError, CodecError> {
+        let spec = registry.lookup(
+            &CommandKey {
+                executable: Program::Migra,
+                path: input.request.header().command.to_vec(),
+            },
+            1,
+        )?;
+        let publisher = migra_cli::diagnostics::InvocationDiagnostics::new(
+            catalog.clone(),
+            invocation,
+            Some(spec),
+        )
+        .map_err(|_| registry.rejection(CodecErrorCode::UnresolvedSchema))?;
+        let diagnostic = publisher
+            .dependency(dependency)
+            .map_err(|_| registry.rejection(CodecErrorCode::UnresolvedSchema))?;
+        Ok(CodecError {
+            code: CodecErrorCode::UnresolvedSchema,
+            diagnostics: vec![diagnostic],
+        })
+    };
+    let failure = issue().unwrap_or_else(|cause| cause);
+    migra_cli::session::RuntimeFailure::Admission {
+        invocation: Box::new(input),
+        failure: Box::new(failure.into()),
     }
 }
