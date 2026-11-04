@@ -6,7 +6,7 @@ use crate::{
     backend::FixedBackend, lowering::FixedInputs, schema,
 };
 use migra_app::{
-    authoring::{CompileOutcome, CompileRequest},
+    authoring::{CheckReport, CheckRequest, CompileOutcome, CompileRequest},
     foundation::PortError,
 };
 use migra_contracts::{
@@ -82,6 +82,211 @@ where
     D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError> + Send + Sync,
     E: Fn(CompileFailure) -> PortError + Send + Sync,
 {
+    /// Check a change entry using only its supplied frozen closure. Unlocked
+    /// syntax/schema checks do not pretend to prove locked operation semantics;
+    /// no writer, native runtime or live target is contacted by this method.
+    pub fn check(&self, request: CheckRequest) -> Result<CheckReport, PortError> {
+        let path = request.entry.clone();
+        let fail = |kind, domain| {
+            (self.errors)(CompileFailure {
+                kind,
+                source: path.clone(),
+                domain,
+            })
+        };
+        let domain = |error: c::DomainViolation| {
+            fail(
+                match error.code {
+                    c::DomainViolationCode::DigestMismatch => Failure::GeneratedBlobMismatch,
+                    c::DomainViolationCode::MissingFixedBytes => Failure::MissingPinnedBytes,
+                    c::DomainViolationCode::BudgetExceeded => Failure::BudgetExceeded,
+                    c::DomainViolationCode::DependencyCycle => Failure::DependencyCycle,
+                    c::DomainViolationCode::PhaseMismatch => Failure::PhaseMismatch,
+                    c::DomainViolationCode::ScopeViolation => Failure::ContainerScopeEscape,
+                    c::DomainViolationCode::UnsupportedSemantics => Failure::UnsupportedCapability,
+                    _ => Failure::TypeMismatch,
+                },
+                Some(error),
+            )
+        };
+        if request.entry != request.snapshot.entry {
+            return Err(fail(Failure::InvalidVirtualPath, None));
+        }
+        if request.graph_id.is_some() && request.lock.is_none() {
+            return Err(fail(Failure::MissingPinnedBytes, None));
+        }
+        let policy = c::ValidationPolicy {
+            validator: self.policy.validator.clone(),
+            lock_schema: self.policy.lock_schema.clone(),
+            recipe_schema: self.policy.recipe_schema.clone(),
+            candidate_schema: self.policy.candidate_schema.clone(),
+            source_budget: self.policy.source_budget.clone(),
+        };
+        let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(&domain)?;
+        let source_budget = c::ResourceBudget {
+            limits: ["source.files", "source.bytes", "source.file_bytes"]
+                .into_iter()
+                .map(|key| {
+                    let name = schema::name(key);
+                    let limit = request
+                        .context
+                        .budget
+                        .limits
+                        .get(&name)
+                        .copied()
+                        .unwrap_or(0)
+                        .min(
+                            self.policy
+                                .source_budget
+                                .limits
+                                .get(&name)
+                                .copied()
+                                .unwrap_or(0),
+                        );
+                    (name, limit)
+                })
+                .collect(),
+        };
+        let source = semantics
+            .validate_source(request.snapshot, source_budget)
+            .map_err(&domain)?
+            .into_inner();
+        let locked = match (&request.reader, &request.lock) {
+            (c::ReaderSelection::BuiltinBaseline { .. }, None) => false,
+            (c::ReaderSelection::Locked { profile, lock }, Some(snapshot))
+                if lock == &snapshot.artifact
+                    && profile.project_config == snapshot.project_config
+                    && profile.documents == snapshot.document_profiles
+                    && request.schemas == snapshot.schemas =>
+            {
+                let proof = self
+                    .backend
+                    .attest(&self.policy.lock_schema, &snapshot.artifact)
+                    .map_err(&domain)?;
+                semantics
+                    .validate_lock_projection(snapshot.clone(), vec![proof])
+                    .map_err(&domain)?;
+                true
+            }
+            _ => return Err(fail(Failure::LockProjectionMismatch, None)),
+        };
+        let entry = source
+            .files
+            .iter()
+            .find(|file| file.path == path && file.role == c::SourceRole::Document)
+            .ok_or_else(|| fail(Failure::MissingPinnedBytes, None))?;
+        let parsed = match self.frontend.normalize(NormalizationInput {
+            source: entry.clone(),
+            kind: c::DocumentKind::Change,
+            reader: request.reader.clone(),
+            schemas: request.schemas,
+            budget: request.context.budget.clone(),
+        }) {
+            NormalizationOutcome::Normalized { document } => document,
+            NormalizationOutcome::Rejected { error } => return Err(error),
+            NormalizationOutcome::Duplicate { diagnostics, .. } => {
+                return Err(fail(
+                    Failure::DuplicateDefinition,
+                    Some(c::DomainViolation {
+                        code: c::DomainViolationCode::DuplicateIdentity,
+                        diagnostics,
+                    }),
+                ));
+            }
+            NormalizationOutcome::ProfileRejected { diagnostics, .. } => {
+                return Err(fail(
+                    Failure::UnsupportedTomlValue,
+                    Some(c::DomainViolation {
+                        code: c::DomainViolationCode::UnsupportedSemantics,
+                        diagnostics,
+                    }),
+                ));
+            }
+        };
+        let checked_snapshot = source.source_digest.clone();
+        let mut diagnostics = parsed.diagnostics.clone();
+        let mut compiled = false;
+        if let (Some(lock), Some(graph_id)) = (request.lock, request.graph_id) {
+            let mut snapshot = c::CompilationSnapshot {
+                project_id: lock.project_id.clone(),
+                lock,
+                graph_id,
+                source,
+                build_inputs: request.build_inputs,
+                snapshot_digest: checked_snapshot.clone(),
+            };
+            // The fixed compilation projection excludes its own digest. Use its
+            // actual canonical descriptor instead of retagging the source hash.
+            snapshot.snapshot_digest = self
+                .backend
+                .project(c::FixedProjection::Compilation(&snapshot))
+                .map_err(&domain)?
+                .0
+                .digest;
+            match self.compile(CompileRequest {
+                context: request.context,
+                snapshot,
+                writer: c::WriterInput::StaticOnly,
+            }) {
+                CompileOutcome::Compiled {
+                    diagnostics: reported,
+                    ..
+                } => {
+                    compiled = true;
+                    diagnostics.extend(reported);
+                }
+                CompileOutcome::Rejected { error } => return Err(error),
+                CompileOutcome::WriterRequired {
+                    diagnostics: reported,
+                    ..
+                } => diagnostics.extend(reported),
+            }
+        } else if !request.build_inputs.is_empty() {
+            // Ignoring supplied build values would claim a check of other input.
+            return Err(fail(Failure::MissingPinnedBytes, None));
+        }
+        let layers = [
+            c::CheckLayer::TomlSyntax,
+            c::CheckLayer::TomlProfile,
+            c::CheckLayer::DocumentSchema,
+            c::CheckLayer::StaticSemantics,
+            c::CheckLayer::OperationPayload,
+            c::CheckLayer::NativeRuntime,
+            c::CheckLayer::LiveTarget,
+            c::CheckLayer::ExternalWriter,
+        ]
+        .into_iter()
+        .map(|layer| {
+            let passed = matches!(
+                layer,
+                c::CheckLayer::TomlSyntax
+                    | c::CheckLayer::TomlProfile
+                    | c::CheckLayer::DocumentSchema
+            ) || (compiled
+                && matches!(
+                    layer,
+                    c::CheckLayer::StaticSemantics | c::CheckLayer::OperationPayload
+                ));
+            c::LayerResult {
+                layer,
+                status: if passed {
+                    c::LayerStatus::Passed
+                } else {
+                    c::LayerStatus::NotChecked
+                },
+                diagnostics: vec![],
+            }
+        })
+        .collect();
+        Ok(CheckReport {
+            documents: vec![*parsed],
+            layers,
+            locked,
+            reader: request.reader,
+            checked_snapshot,
+            diagnostics,
+        })
+    }
     fn checked(&self, request: CompileRequest) -> Result<c::CandidateBundle, PortError> {
         let snapshot = request.snapshot;
         let source_path = snapshot.source.entry.clone();

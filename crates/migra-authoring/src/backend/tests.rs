@@ -541,6 +541,63 @@ fn actual_toml_entry_compiles_through_lowering_proofs_and_candidate_assembly() {
         _ => panic!("the actual fixed TOML source did not compile"),
     };
     assert_eq!(bundle.ir.change_id.as_str(), "initial");
+    let check_request = |graph_id| migra_app::authoring::CheckRequest {
+        context: request(snapshot.clone()).context,
+        snapshot: snapshot.source.clone(),
+        entry: snapshot.source.entry.clone(),
+        reader: c::ReaderSelection::Locked {
+            profile: c::ReaderProfile {
+                project_config: snapshot.lock.project_config.clone(),
+                documents: snapshot.lock.document_profiles.clone(),
+            },
+            lock: snapshot.lock.artifact.clone(),
+        },
+        lock: Some(snapshot.lock.clone()),
+        schemas: snapshot.lock.schemas.clone(),
+        graph_id,
+        build_inputs: vec![],
+    };
+    let checked = compiler
+        .check(check_request(Some(snapshot.graph_id.clone())))
+        .unwrap();
+    assert!(checked.locked);
+    assert_eq!(checked.checked_snapshot, snapshot.source.source_digest);
+    assert_eq!(checked.documents.len(), 1);
+    for layer in &checked.layers {
+        assert_eq!(
+            layer.status,
+            if matches!(
+                layer.layer,
+                c::CheckLayer::NativeRuntime
+                    | c::CheckLayer::LiveTarget
+                    | c::CheckLayer::ExternalWriter
+            ) {
+                c::LayerStatus::NotChecked
+            } else {
+                c::LayerStatus::Passed
+            }
+        );
+    }
+    let metadata = compiler.check(check_request(None)).unwrap();
+    assert!(
+        metadata
+            .layers
+            .iter()
+            .filter(|layer| matches!(
+                layer.layer,
+                c::CheckLayer::StaticSemantics | c::CheckLayer::OperationPayload
+            ))
+            .all(|layer| layer.status == c::LayerStatus::NotChecked)
+    );
+    let mut stale = check_request(Some(snapshot.graph_id.clone()));
+    stale.snapshot.files[0].bytes.push(b' ');
+    assert!(compiler.check(stale).is_err());
+    let mut mismatched = check_request(None);
+    mismatched.schemas.roots.clear();
+    assert!(compiler.check(mismatched).is_err());
+    let mut missing = check_request(Some(snapshot.graph_id.clone()));
+    missing.lock = None;
+    assert!(compiler.check(missing).is_err());
     assert_eq!(
         bundle.manifest.compiler,
         crate::compiler::builtin_descriptor().0
