@@ -109,6 +109,9 @@ fn start() -> Result<u8, ()> {
     };
     let registry_ref = &registry;
     let catalog_ref = &catalog;
+    let codec_ref = &codec;
+    let inputs_ref = &inputs.native;
+    let presentation_ref = &presentation;
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let result = executor.block_on(session::execute(
@@ -125,6 +128,27 @@ fn start() -> Result<u8, ()> {
         &presentation,
         version,
         |input, id| async move {
+            match migra_cli::documents::execute(
+                registry_ref,
+                codec_ref,
+                inputs_ref,
+                &input,
+                id.clone(),
+                Arc::clone(catalog_ref),
+                presentation_ref,
+            ) {
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
+                Err(migra_cli::documents::DocumentFailure::Admission(failure)) => {
+                    return Err(RuntimeFailure::Admission {
+                        invocation: Box::new(input),
+                        failure: Box::new(failure),
+                    });
+                }
+                Err(migra_cli::documents::DocumentFailure::Reporting(failure)) => {
+                    return Err(RuntimeFailure::Reporting(failure));
+                }
+            }
             let key = CommandKey {
                 executable: Program::Migra,
                 path: input.request.header().command.to_vec(),
@@ -141,8 +165,7 @@ fn start() -> Result<u8, ()> {
                     diagnostics: vec![diagnostic],
                 })
             };
-            // The process entry is usable for real discovery now. Runtime
-            // commands remain unavailable until their concrete provider graph
+            // Other runtime commands remain unavailable until their provider graph
             // is installed; metadata support is not promoted to conformance.
             let cause = issue().unwrap_or_else(|cause| cause);
             Err(RuntimeFailure::Admission {

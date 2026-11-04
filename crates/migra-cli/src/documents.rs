@@ -1,0 +1,327 @@
+//! Explicit local document checks use the shipped reader without initializing
+//! a target, fetching schemas or claiming project-lock/live validation.
+use crate::{
+    ParsedInvocation,
+    diagnostics::InvocationDiagnostics,
+    inputs::InputIssue,
+    parse::{AdmissionCause, ParseFailure},
+    pipeline, text,
+};
+use migra_contracts::{
+    self as w, cli::*, codec::CodecFailure, commands::*, registry::BuiltinRegistry, *,
+};
+use std::{io::Read, path::Path, sync::Arc};
+
+#[cfg(test)]
+mod tests;
+
+pub enum DocumentFailure {
+    Admission(ParseFailure),
+    Reporting(Box<pipeline::ApplicationReportFailure>),
+}
+impl From<ParseFailure> for DocumentFailure {
+    fn from(value: ParseFailure) -> Self {
+        Self::Admission(value)
+    }
+}
+impl From<CodecError> for DocumentFailure {
+    fn from(value: CodecError) -> Self {
+        Self::Admission(value.into())
+    }
+}
+impl From<w::classifier::AssessmentError> for DocumentFailure {
+    fn from(value: w::classifier::AssessmentError) -> Self {
+        Self::Admission(value.into())
+    }
+}
+
+fn invalid(code: CodecErrorCode) -> ParseFailure {
+    CodecFailure::from(code).into()
+}
+
+/// Check an already captured file. `source_revision` belongs to the native
+/// capture, not the parsed/normalized TOML, so comments remain revision-relevant.
+pub fn check<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    bytes: &[u8],
+    source_revision: Revision,
+) -> Result<DocumentCheckData, ParseFailure> {
+    let document =
+        migra_authoring::toml::read(bytes, Default::default()).map_err(|cause| ParseFailure {
+            cause: AdmissionCause::Input(InputIssue::Document(cause)),
+            diagnostics: vec![],
+        })?;
+    let kind = document
+        .normalized
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| invalid(CodecErrorCode::InvalidValue))?;
+    let schema = registry
+        .contract(&ContractId {
+            kind: kind.into(),
+            revision: 1,
+        })
+        .map_err(|cause| invalid(cause.code))?
+        .clone();
+    let frontend = migra_authoring::frontend::BuiltinTomlFrontend::new(())
+        .map_err(|cause| invalid(cause.code))?;
+    let reader = w::semantic_json::reader_profile(frontend.reader())
+        .map_err(|_| invalid(CodecErrorCode::InvalidValue))?;
+    let profile = w::codec::canonical_json(
+        "migra/local-document-reader/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "syntax":migra_authoring::TOML_SYNTAX_PROFILE,
+            "canonical":migra_authoring::CANONICAL_PROFILE,
+            "reader":reader,
+        }),
+    )
+    .map_err(|cause| invalid(cause.code))?;
+    let checked_layers = vec![
+        "toml.syntax".into(),
+        "document.schema".into(),
+        "document.normalization".into(),
+    ];
+    Ok(DocumentCheckData {
+        kind: kind.into(), source_revision,
+        source_profile: w::release::ProfileRef { id: OpaqueId("migra.local-document-reader".into()), revision:1, digest: profile.digest },
+        schema, locked: false,
+        gate: GateResult {
+            checks: checked_layers.iter().map(|layer: &String| CheckResult {
+                code:layer.clone(),status:ConditionStatus::Satisfied,subject_ref:document.raw_digest.0.clone(),evidence_refs:vec![],diagnostics:vec![],
+            }).collect(), checked_layers,
+            unchecked_layers: [
+                ("project.lock", "No project reader closure was selected."),
+                ("core.static", "Cross-document resolution and payload semantics require the compilation closure."),
+                ("target.live", "This command does not observe a target."),
+                ("writer.analysis", "This command does not run external writers."),
+            ].into_iter().map(|(layer,reason)| UncheckedLayer { layer:layer.into(),reason:reason.into() }).collect(),
+        },
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn capture<R: Read + Send>(
+    input: &migra_platform::input::ExplicitInputs<R>,
+    path: &str,
+    invocation: &OpaqueId,
+) -> Result<(Vec<u8>, Revision), ParseFailure> {
+    use migra_platform::{
+        self as p,
+        unix::{Directory, source::SourceDirectory},
+        *,
+    };
+    use std::os::unix::ffi::OsStrExt;
+    let failed = |cause: p::PlatformError| ParseFailure {
+        cause: AdmissionCause::Input(InputIssue::Native(p::input::InputFailure {
+            code: cause.code,
+            os_code: cause.os_code,
+        })),
+        diagnostics: vec![],
+    };
+    let path = input.path(Path::new(path)).map_err(|cause| ParseFailure {
+        cause: AdmissionCause::Input(InputIssue::Native(cause)),
+        diagnostics: vec![],
+    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid(CodecErrorCode::InvalidValue))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid(CodecErrorCode::InvalidValue))?;
+    let deadline = p::unix::monotonic_ns().saturating_add(5_000_000_000);
+    let native = || PlatformContext {
+        operation_id: NativeOperationId(invocation.0.as_bytes().to_vec()),
+        deadline_monotonic_ns: Some(deadline),
+        max_read_bytes: 4 * 1_048_576,
+        max_write_bytes: 0,
+        max_entries: 32,
+        max_processes: 0,
+    };
+    let root = Directory::open(RootOpen {
+        path: NativePath::Unix {
+            bytes: parent.as_os_str().as_bytes().to_vec(),
+        },
+        mode: RootMode::ExistingReadOnly,
+        ctx: native(),
+    })
+    .map_err(&failed)?;
+    let root = SourceDirectory::admit(root, &native()).map_err(&failed)?;
+    let file = root
+        .read(
+            RelativePath {
+                segments: vec![NativePath::Unix {
+                    bytes: name.as_bytes().to_vec(),
+                }],
+            },
+            1_048_576,
+            native(),
+        )
+        .map_err(&failed)?;
+    let digest = file.digest().map_err(&failed)?;
+    let before = file
+        .observe(&root.root_identity(), digest)
+        .map_err(&failed)?;
+    let mut bytes = Vec::with_capacity(file.byte_length() as usize);
+    loop {
+        let chunk = file
+            .read_chunk(NativeReadRange {
+                offset: bytes.len() as u64,
+                max_bytes: 65_536,
+            })
+            .map_err(&failed)?;
+        if chunk.offset != bytes.len() as u64
+            || chunk.bytes.len() > 1_048_576usize.saturating_sub(bytes.len())
+            || (chunk.bytes.is_empty() && !chunk.end)
+        {
+            return Err(invalid(CodecErrorCode::InvalidValue));
+        }
+        bytes.extend_from_slice(&chunk.bytes);
+        if chunk.end {
+            break;
+        }
+    }
+    let after = file
+        .observe(&root.root_identity(), digest)
+        .map_err(failed)?;
+    if before.revision != after.revision
+        || after.byte_length != bytes.len() as u64
+        || w::codec::sha256(&bytes).0
+            != format!(
+                "sha256:{}",
+                digest
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            )
+    {
+        return Err(ParseFailure {
+            cause: AdmissionCause::Input(InputIssue::Native(p::input::InputFailure {
+                code: PlatformErrorCode::IdentityChanged,
+                os_code: None,
+            })),
+            diagnostics: vec![],
+        });
+    }
+    Ok((
+        bytes,
+        Revision(format!(
+            "source:{}",
+            after
+                .revision
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        )),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    inputs: &migra_platform::input::ExplicitInputs<R>,
+    invocation: &ParsedInvocation,
+    invocation_id: OpaqueId,
+    catalog: Arc<w::diagnostics::DiagnosticCatalog>,
+    presentation: &w::text::TextPresentationContext,
+) -> Result<Option<pipeline::StaticResult>, DocumentFailure> {
+    let CommandInput::DocumentCheck(request) = &invocation.request else {
+        return Ok(None);
+    };
+    let spec = registry.lookup(
+        &CommandKey {
+            executable: Program::Migra,
+            path: request.command.clone(),
+        },
+        1,
+    )?;
+    let publisher = InvocationDiagnostics::new(catalog, invocation_id.clone(), Some(spec))
+        .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?;
+    if invocation.options.project.is_some() || invocation.options.config.is_some() {
+        return Err(ParseFailure {
+            cause: AdmissionCause::Codec(CodecErrorCode::UnresolvedSchema.into()),
+            diagnostics: vec![
+                publisher
+                    .dependency("project.locked-document-reader")
+                    .map_err(|_| invalid(CodecErrorCode::UnresolvedSchema))?,
+            ],
+        }
+        .into());
+    }
+    let (bytes, revision) = capture(inputs, &request.body.source_file.0, &invocation_id)?;
+    let data = check(registry, &bytes, revision)?;
+    prepare(
+        registry,
+        codec,
+        invocation,
+        invocation_id,
+        data,
+        presentation,
+    )
+    .map(Some)
+}
+
+fn prepare<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    invocation: &ParsedInvocation,
+    invocation_id: OpaqueId,
+    data: DocumentCheckData,
+    presentation: &w::text::TextPresentationContext,
+) -> Result<pipeline::StaticResult, DocumentFailure> {
+    // Fixed policy loading/assessment failure precedes output construction; use
+    // the same established classification policy as the rest of the CLI.
+    let engine = w::classifier::AssessmentEngine::builtin()?;
+    let facts = TypedFailureFacts {
+        contract: w::CompletionContract::Gate,
+        completion: CompletionFact::Met,
+        dispatch: DispatchStage::NotApplicable,
+        effect: EffectStatus::None,
+        effect_resolution: EffectResolution::NotApplicable,
+        condition: ConditionStatus::Satisfied,
+        output: OutputKnowledge::Available,
+        required_effect: false,
+        required_condition: true,
+        required_completion: false,
+        same_request_verified: false,
+        reporting_failed: false,
+        failures: vec![],
+        queried_subject_effect: None,
+    };
+    let transcript = text::summary(
+        &text::Summary {
+            status: w::text::TextStatus::Ok,
+            headline: "Document checked",
+            context: Some(&data.kind),
+            consequences: &[
+                "TOML, schema and normalization passed.".into(),
+                "Using the built-in reader; project and live checks remain unchecked.".into(),
+            ],
+            diagnostics: &[],
+            action: None,
+        },
+        &invocation.options,
+        presentation,
+    );
+    let outcome = migra_app::UseCaseResult::assess(
+        &engine,
+        facts,
+        Some(CommandData::DocumentCheck(Box::new(data))),
+        vec![],
+        vec![],
+    )?;
+    // Reporting after a successful read is handled by the common application
+    // pipeline. No producer is called again if output construction fails.
+    pipeline::prepare_application(
+        registry,
+        codec,
+        invocation,
+        invocation_id,
+        outcome,
+        Some(transcript),
+        None,
+        presentation,
+        &engine,
+    )
+    .map_err(DocumentFailure::Reporting)
+}

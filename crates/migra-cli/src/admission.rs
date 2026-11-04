@@ -72,6 +72,7 @@ pub fn assess(
             | Authored::UnsupportedTomlValue
             | Authored::UnsafeInteger
             | Authored::UnknownSemanticField
+            | Authored::TypeMismatch
             | Authored::ProjectInlineVersion
             | Authored::BudgetExceeded
             | Authored::InvalidVirtualPath => (FailureBasis::InvalidInput, FailureCategory::Input),
@@ -83,7 +84,6 @@ pub fn assess(
             | Authored::DuplicateIdentity
             | Authored::UnresolvedReference
             | Authored::DependencyCycle
-            | Authored::TypeMismatch
             | Authored::PhaseMismatch
             | Authored::ContainerScopeEscape
             | Authored::UnsupportedOperation
