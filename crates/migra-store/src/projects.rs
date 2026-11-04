@@ -1,5 +1,6 @@
 //! Project records commit in one catalog transaction while their runtime
 //! retention rows remain fenced in a separate, already opened runtime catalog.
+mod admission;
 mod queries;
 use crate::{
     bridge,
@@ -122,6 +123,13 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
             let mut pending = Vec::new();
             let mut pins = HashSet::new();
             for id in &write.runtime_pin_ids {
+                if checks.len() >= cap {
+                    return Err(self.invalid(
+                        Some(write.operation_id.clone()),
+                        call,
+                        "The complete retention traversal exceeds the declared entry budget.",
+                    ));
+                }
                 if !pins.insert(id.as_str()) {
                     return Err(self.invalid(
                         Some(write.operation_id.clone()),
@@ -178,6 +186,13 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
                 let key = CatalogKey::Resource {
                     subject: subject.clone(),
                 };
+                if checks.len() >= cap {
+                    return Err(self.invalid(
+                        Some(write.operation_id.clone()),
+                        call,
+                        "The complete retention traversal exceeds the declared entry budget.",
+                    ));
+                }
                 let row = self.runtime.read(key.clone(), call)?.ok_or_else(|| {
                     self.invalid(
                         Some(write.operation_id.clone()),
@@ -236,6 +251,8 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
         conditions: Vec<ProjectReadCondition>,
         call: &CallContext,
     ) -> Result<CatalogChanges, PortError> {
+        admission::validate(operation, &self.project_id, writes, &conditions, call)
+            .map_err(|message| self.invalid(Some(operation.clone()), call, message))?;
         let mut changes = CatalogChanges {
             checks: conditions
                 .into_iter()
