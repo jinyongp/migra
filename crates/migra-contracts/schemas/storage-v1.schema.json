@@ -4245,6 +4245,30 @@
       ],
       "type": "string"
     },
+    "ProjectInitializationAdoption": {
+      "additionalProperties": false,
+      "properties": {
+        "lock_pin": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "owner": {
+          "$ref": "#/$defs/PinOwner"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "receipt_pin": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "receipt",
+        "lock_pin",
+        "receipt_pin",
+        "owner"
+      ],
+      "type": "object"
+    },
     "ProjectInitializationFileRecipe": {
       "additionalProperties": false,
       "properties": {
@@ -6376,6 +6400,23 @@
           "required": [
             "kind",
             "receipt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "adoption": {
+              "$ref": "#/$defs/ProjectInitializationAdoption"
+            },
+            "kind": {
+              "const": "project_initialization_adoption",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "adoption"
           ],
           "type": "object"
         },

@@ -16,6 +16,8 @@ use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
+pub mod adoption;
+#[cfg(target_os = "linux")]
 pub mod files;
 #[cfg(target_os = "linux")]
 pub mod project_catalog;

@@ -154,16 +154,11 @@ impl RegisteredLocalRoots {
     /// Local worktree context identity over the registered source incarnation;
     /// branch names and repository strings are not identity or authority.
     pub fn worktree_id(&self) -> migra_core::WorktreeId {
-        let document = codec::canonical_json(
-            "migra/local-worktree/1/jcs-rfc8785-v1",
-            &serde_json::json!({"source_root": self.source_id.as_str()}),
-        )
+        let id = migra_contracts::initialization_journal::local_worktree_id(&OpaqueId(
+            self.source_id.as_str().into(),
+        ))
         .expect("registered native identity is a bounded JSON scalar");
-        raw_core::identity(&OpaqueId(format!(
-            "local-worktree:{}",
-            &document.digest.0[7..]
-        )))
-        .expect("fixed identity encoding")
+        raw_core::identity(&id).expect("fixed identity encoding")
     }
 }
 

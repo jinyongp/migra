@@ -2,6 +2,7 @@
 //! reserved for final grouped integration validation.
 #![cfg(all(target_os = "linux", feature = "native-local"))]
 use migra_app::management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort};
+use migra_app::storage::{PinAcquireRequest, RuntimePinPort};
 use migra_app::{
     execution::{AuthorizationDecision, AuthorizationPort, AuthorizationRecheck},
     foundation::*,
@@ -385,11 +386,83 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         prepared_receipt.selected().unwrap().artifact(),
         &original_receipt
     );
+    let lock_record = match &protection_report.original {
+        MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. } => {
+            value
+        }
+        _ => panic!("original pending lock pin"),
+    };
+    let lock_pin = migra_contracts::raw_core::identity(&lock_record.id).unwrap();
+    let receipt_pin: PinId = StandardScalars
+        .identity("receipt-pending-pin".into())
+        .unwrap();
+    let receipt_ref = migra_contracts::raw_core::artifact(&original_receipt).unwrap();
+    let pins = reservation.coordinator().pin_port();
+    let pending = pins.acquire(PinAcquireRequest {
+        operation_id: StandardScalars
+            .identity("acquire-receipt-pin".into())
+            .unwrap(),
+        pin_id: receipt_pin.clone(),
+        subject: migra_contracts::storage::ResourceSubject::Artifact {
+            artifact: original_receipt.clone(),
+        },
+        owner: lock_record.owner.clone(),
+        expected: ExpectedRevision::Absent,
+        evidence_refs: vec![],
+        ctx: context.call.clone(),
+    });
+    assert!(matches!(ready(pending), MutationOutcome::Committed { .. }));
+    let before_publication = ready(reservation.journal().adopt_result(
+        &context,
+        host.authorization(),
+        &receipt_ref,
+        lock_pin.clone(),
+        receipt_pin.clone(),
+        host.roots().worktree_id(),
+    ))
+    .unwrap_or_else(|_| panic!("preserve failed adoption"));
+    assert!(before_publication.selected().is_none());
+    assert!(matches!(
+        ready(pins.read(lock_pin.clone(), context.call.clone()))
+            .unwrap()
+            .unwrap()
+            .state,
+        migra_contracts::storage::PinState::Pending { .. }
+    ));
     let published_receipt =
         ready(host.publish_receipt(&prepared_receipt, &batch, artifacts.as_ref()))
             .unwrap_or_else(|_| panic!("publish actual original creation receipt"));
     assert!(published_receipt.is_confirmed());
     assert_eq!(published_receipt.artifact, original_receipt);
+    let adopted = ready(reservation.journal().adopt_result(
+        &context,
+        host.authorization(),
+        &receipt_ref,
+        lock_pin.clone(),
+        receipt_pin.clone(),
+        host.roots().worktree_id(),
+    ))
+    .unwrap_or_else(|_| panic!("atomic actual pin adoption"));
+    assert_eq!(adopted.selected().unwrap().receipt, original_receipt);
+    for pin in [lock_pin.clone(), receipt_pin.clone()] {
+        assert!(matches!(
+            ready(pins.read(pin, context.call.clone()))
+                .unwrap()
+                .unwrap()
+                .state,
+            migra_contracts::storage::PinState::Active { .. }
+        ));
+    }
+    let original_adoption = ready(reservation.journal().adopt_result(
+        &context,
+        host.authorization(),
+        &receipt_ref,
+        lock_pin,
+        receipt_pin,
+        host.roots().worktree_id(),
+    ))
+    .unwrap_or_else(|_| panic!("original adoption replay"));
+    assert_eq!(original_adoption.selected(), adopted.selected());
     let replayed_receipt =
         ready(host.publish_receipt(&prepared_receipt, &batch, artifacts.as_ref()))
             .unwrap_or_else(|_| panic!("original creation receipt publication"));

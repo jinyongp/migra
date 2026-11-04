@@ -9,6 +9,24 @@ use crate::{
 pub const INTENT_DOMAIN: &str = "migra/project-init-intent/1/jcs-rfc8785-v1";
 pub const FILES_DOMAIN: &str = "migra/project-init-files/1/jcs-rfc8785-v1";
 
+/// Identifier derivation only; the host must register the actual native source
+/// incarnation. Possessing either opaque string grants no worktree authority.
+pub fn local_worktree_id(
+    source_root: &crate::OpaqueId,
+) -> Result<crate::OpaqueId, JsonBoundaryError> {
+    if !identity(&source_root.0) {
+        return Err(invalid());
+    }
+    let document = crate::codec::canonical_json(
+        "migra/local-worktree/1/jcs-rfc8785-v1",
+        &serde_json::json!({"source_root":source_root.0}),
+    )?;
+    Ok(crate::OpaqueId(format!(
+        "local-worktree:{}",
+        &document.digest.0[7..]
+    )))
+}
+
 /// Complete pre-allocation intent. Session/clock/output preferences and proposed
 /// project/operation IDs do not participate; the registered host/source do.
 pub fn intent(
@@ -183,6 +201,19 @@ pub fn same_intent(
 mod tests {
     use super::*;
     use crate::{ArtifactRef, UInt64Decimal, storage_codec};
+    #[test]
+    fn local_worktree_context_identity_is_stable_distinct_and_not_an_authority_claim() {
+        let source = OpaqueId("registered-native-source".into());
+        let original = local_worktree_id(&source).unwrap();
+        assert_eq!(local_worktree_id(&source).unwrap(), original);
+        assert_ne!(original, source);
+        assert_ne!(
+            local_worktree_id(&OpaqueId("another-native-source".into())).unwrap(),
+            original
+        );
+        assert!(local_worktree_id(&OpaqueId(String::new())).is_err());
+        assert!(local_worktree_id(&OpaqueId("invalid\nsource".into())).is_err());
+    }
     fn proposal() -> ProjectInitializationReservation {
         let profile = ArtifactRef {
             kind: "migra.data".into(),
