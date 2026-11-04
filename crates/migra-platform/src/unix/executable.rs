@@ -96,10 +96,16 @@ mod running_image_tests {
             operation_id: NativeOperationId(b"observe-running-image".to_vec()),
             deadline_monotonic_ns: Some(monotonic_ns() + 5_000_000_000),
             max_read_bytes: bytes.len() as u64,
-            max_write_bytes: 0, max_entries: 0, max_processes: 0,
+            max_write_bytes: 0,
+            max_entries: 0,
+            max_processes: 0,
         };
         let expected: Sha256Bytes = Sha256::digest(&bytes).into();
-        assert_eq!(running_image_digest(&ctx).unwrap_or_else(|_| panic!("running image observation failed")), expected);
+        assert_eq!(
+            running_image_digest(&ctx)
+                .unwrap_or_else(|_| panic!("running image observation failed")),
+            expected
+        );
         ctx.max_read_bytes -= 1;
         let failure = running_image_digest(&ctx).unwrap_err();
         assert_eq!(failure.code, PlatformErrorCode::BudgetExceeded);

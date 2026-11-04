@@ -863,8 +863,10 @@ dependencies = [
  "migra-app",
  "migra-authoring",
  "migra-contracts",
+ "migra-host",
  "migra-platform",
  "serde_json",
+ "tokio",
  "unicode-segmentation",
  "unicode-width",
 ]

@@ -16,6 +16,12 @@ unicode-width.workspace = true
 unicode-segmentation.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+migra-host = { path = "../migra-host" }
+tokio.workspace = true
+
+[[bin]]
+name = "migra"
+path = "src/main.rs"
 
 [lints]
 workspace = true

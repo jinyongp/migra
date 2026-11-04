@@ -50,7 +50,7 @@ fn no_version() -> Result<VersionData, CodecError> {
 async fn no_runtime(
     _: ParsedInvocation,
     _: OpaqueId,
-) -> Result<pipeline::StaticResult, Box<pipeline::ApplicationReportFailure>> {
+) -> Result<pipeline::StaticResult, RuntimeFailure> {
     panic!("static or rejected invocation initialized providers")
 }
 #[test]
@@ -176,4 +176,86 @@ fn suspended_runtime_receives_original_input_once_and_emits_no_early_result() {
     assert_eq!(calls.get(), 1);
     assert!(stdout.is_empty());
     assert!(stderr.is_empty());
+}
+
+#[test]
+fn runtime_service_admission_preserves_request_identity_and_never_forges_events() {
+    use crate::diagnostics::InvocationDiagnostics;
+    use migra_contracts::{commands::CommandRegistry, diagnostics::DiagnosticCatalog};
+    let registry = BuiltinRegistry::load(|cause| CodecError {
+        code: cause.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let codec = ProtocolCodec::new(&registry);
+    let catalog = Arc::new(DiagnosticCatalog::builtin().unwrap());
+    for arguments in [
+        vec![
+            "env",
+            "create",
+            "Preview/team-42",
+            "--request-id",
+            "req-original",
+            "--output",
+            "json",
+        ],
+        vec!["run", "events", "run-original", "--output", "jsonl"],
+    ] {
+        let mut stdout = vec![];
+        let mut stderr = vec![];
+        let result = ready(execute(
+            &registry,
+            &codec,
+            &NoInputs,
+            &arguments.iter().map(OsString::from).collect::<Vec<_>>(),
+            OpaqueId("inv-service".into()),
+            limits(),
+            &context(),
+            no_version,
+            |input, id| {
+                let key = CommandKey {
+                    executable: migra_contracts::Program::Migra,
+                    path: input.request.header().command.to_vec(),
+                };
+                let publisher = InvocationDiagnostics::new(
+                    Arc::clone(&catalog),
+                    id,
+                    Some(registry.lookup(&key, 1).unwrap()),
+                )
+                .unwrap();
+                let diagnostic = publisher.dependency("application.runtime").unwrap();
+                std::future::ready(Err(RuntimeFailure::Admission {
+                    invocation: Box::new(input),
+                    failure: Box::new(
+                        CodecError {
+                            code: migra_contracts::commands::CodecErrorCode::UnresolvedSchema,
+                            diagnostics: vec![diagnostic],
+                        }
+                        .into(),
+                    ),
+                }))
+            },
+            &mut stdout,
+            &mut stderr,
+        ));
+        let delivery = result.unwrap_or_else(|_| panic!("service admission report failed"));
+        assert_eq!(
+            delivery.directive.exit,
+            migra_contracts::OutputExitExpectation::Assessed { code: 8 }
+        );
+        if arguments.last() == Some(&"json") {
+            let value: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(value["request_id"], "req-original");
+            assert_eq!(value["invocation_id"], "inv-service");
+            assert_eq!(value["effect_status"], "none");
+            assert_eq!(
+                value["diagnostics"][0]["code"],
+                "migra.dependency.unavailable"
+            );
+            assert!(stderr.is_empty());
+        } else {
+            assert!(stdout.is_empty());
+            assert!(!stderr.is_empty());
+        }
+    }
 }

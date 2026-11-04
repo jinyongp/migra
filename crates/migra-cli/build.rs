@@ -1,4 +1,14 @@
-use std::{env, process::Command};
+use std::{env, path::Path, process::Command};
+
+fn watch(path: &str) {
+    let path = Path::new(path);
+    let path = if path.exists() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    println!("cargo::rerun-if-changed={}", path.display());
+}
 
 fn git(arguments: &[&str]) -> Option<String> {
     let result = Command::new("git").args(arguments).output().ok()?;
@@ -34,11 +44,13 @@ fn main() {
     // This records a base commit, not a clean/source-tree attestation. Git
     // identity can change without a Rust edit (e.g. an empty commit).
     if let Some(directory) = git(&["rev-parse", "--absolute-git-dir"]) {
-        println!("cargo::rerun-if-changed={directory}/HEAD");
-        println!("cargo::rerun-if-changed={directory}/packed-refs");
+        watch(&format!("{directory}/HEAD"));
+        if let Some(path) = git(&["rev-parse", "--git-path", "packed-refs"]) {
+            watch(&path);
+        }
         if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
             if let Some(path) = git(&["rev-parse", "--git-path", &reference]) {
-                println!("cargo::rerun-if-changed={path}");
+                watch(&path);
             }
         }
     }

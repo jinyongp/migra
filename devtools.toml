@@ -105,6 +105,12 @@ exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contr
 [commands."check:cli"]
 exec = ["cargo", "check", "-p", "migra-cli", "--lib", "--locked"]
 
+[commands."check:cli-bin"]
+exec = ["cargo", "check", "-p", "migra-cli", "--bin", "migra", "--locked"]
+
+[commands."run:cli"]
+exec = ["cargo", "run", "-p", "migra-cli", "--bin", "migra", "--locked", "--"]
+
 [commands."check:cli-fixtures"]
 exec = ["cargo", "check", "-p", "migra-cli", "--tests", "--locked"]
 

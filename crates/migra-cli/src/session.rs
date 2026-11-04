@@ -26,6 +26,16 @@ pub enum SessionFailure {
     Delivery(AssessmentError),
 }
 
+pub enum RuntimeFailure {
+    /// Host service construction only, before dispatch. Return the original
+    /// parsed input. Never use this for a submitted/unknown application effect.
+    Admission {
+        invocation: Box<ParsedInvocation>,
+        failure: Box<parse::ParseFailure>,
+    },
+    Reporting(Box<pipeline::ApplicationReportFailure>),
+}
+
 /// `invocation_id` is allocated by the invocation host before admission, never
 /// derived from an argv value, request identity, time or a target identity.
 pub async fn execute<E, I, V, R, F>(
@@ -46,7 +56,7 @@ where
     I: parse::InvocationInputs,
     V: FnOnce() -> Result<VersionData, CodecError>,
     R: FnOnce(ParsedInvocation, OpaqueId) -> F,
-    F: Future<Output = Result<pipeline::StaticResult, Box<pipeline::ApplicationReportFailure>>>,
+    F: Future<Output = Result<pipeline::StaticResult, RuntimeFailure>>,
 {
     let invocation = match parse::admit(registry, codec, inputs, arguments, limits) {
         Ok(invocation) => invocation,
@@ -67,6 +77,7 @@ where
     // Retain only admission metadata for a static failure. The runtime owns the
     // original invocation and is never retried if its output cannot be reported.
     let options = invocation.options.clone();
+    let request_id = invocation.request.header().request_id.cloned();
     let key = CommandKey {
         executable: migra_contracts::Program::Migra,
         path: invocation.request.header().command.to_vec(),
@@ -83,9 +94,43 @@ where
         Ok(pipeline::StaticDispatch::Runtime {
             invocation,
             invocation_id,
-        }) => runtime(invocation, invocation_id)
-            .await
-            .map_err(SessionFailure::Runtime)?,
+        }) => match runtime(invocation, invocation_id.clone()).await {
+            Ok(result) => result,
+            Err(RuntimeFailure::Reporting(failure)) => {
+                return Err(SessionFailure::Runtime(failure));
+            }
+            Err(RuntimeFailure::Admission {
+                invocation,
+                failure,
+            }) => {
+                if invocation.options != options
+                    || invocation.request.header().command != key.path
+                    || invocation.request.header().request_id.cloned() != request_id
+                {
+                    return Err(SessionFailure::Reporting {
+                        original: failure,
+                        reporting: Box::new(
+                            migra_contracts::codec::CodecFailure::from(
+                                migra_contracts::commands::CodecErrorCode::InvalidValue,
+                            )
+                            .into(),
+                        ),
+                    });
+                }
+                pipeline::reject_runtime_admission(
+                    registry,
+                    codec,
+                    &invocation,
+                    invocation_id,
+                    &failure,
+                    presentation,
+                )
+                .map_err(|reporting| SessionFailure::Reporting {
+                    original: failure,
+                    reporting: Box::new(reporting),
+                })?
+            }
+        },
         Err(original) => {
             let prepared = match registry.lookup(&key, 1) {
                 Ok(spec) => pipeline::reject_selected(

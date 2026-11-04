@@ -198,6 +198,7 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
         options,
         context,
         selected_format(options.output),
+        None,
     )
 }
 /// Failed command selection retains no unrecognized argv as a command identity.
@@ -219,6 +220,7 @@ pub fn reject_unselected<E: Fn(CodecFailure) -> CodecError>(
         options,
         context,
         selected_format(options.output),
+        None,
     )
 }
 fn selected_format(mode: OutputMode) -> FormatSelection {
@@ -266,6 +268,48 @@ pub fn reject_admission<E: Fn(CodecFailure) -> CodecError>(
         &options,
         context,
         failure.format,
+        None,
+    )
+}
+/// Host service admission after parsing, before any use-case dispatch. Keep the
+/// admitted transport request ID, including failure before JSONL streaming.
+/// An effect/reporting failure must use prepare_application instead.
+pub fn reject_runtime_admission<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    invocation: &ParsedInvocation,
+    invocation_id: OpaqueId,
+    failure: &ParseFailure,
+    context: &TextPresentationContext,
+) -> Result<StaticResult, ParseFailure> {
+    let header = invocation.request.header();
+    if !header.command.iter().map(String::as_str).eq(invocation
+        .request
+        .declared_path()
+        .iter()
+        .copied())
+    {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
+    let key = CommandKey {
+        executable: Program::Migra,
+        path: header.command.to_vec(),
+    };
+    let spec = registry.lookup(&key, header.api_version)?;
+    if !spec.output_modes.contains(&invocation.options.output) {
+        return Err(invalid(CodecErrorCode::InvalidValue));
+    }
+    prepare_rejection(
+        registry,
+        codec,
+        Some(spec),
+        invocation_id,
+        failure,
+        crate::diagnostics::AdmissionBoundary::StaticQuery,
+        &invocation.options,
+        context,
+        selected_format(invocation.options.output),
+        header.request_id.cloned(),
     )
 }
 fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
@@ -278,6 +322,7 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
     options: &cli::InvocationOptions,
     context: &TextPresentationContext,
     selection: FormatSelection,
+    request_id: Option<OpaqueId>,
 ) -> Result<StaticResult, ParseFailure> {
     let assessment = crate::admission::assess(
         &classifier::AssessmentEngine::builtin()?,
@@ -325,8 +370,8 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
         api_version: 1,
         command: spec.map(|spec| spec.key.path.clone()).unwrap_or_default(),
         invocation_id,
-        // A rejected document has not admitted a transport request identity.
-        request_id: Nullable::Null,
+        // Only a fully parsed invocation admits a transport request identity.
+        request_id: request_id.map(Nullable::Value).unwrap_or(Nullable::Null),
         outcome: assessment.outcome,
         effect_status: assessment.effect_status,
         condition_status: assessment.condition_status,

@@ -94,6 +94,21 @@ impl InvocationDiagnostics {
             observation: ObservationContext::OwnedContract,
         })
     }
+    /// A required host service failed before dispatch. Labels are supplied by
+    /// composition, never taken from a URL, credential, native error or argv.
+    pub fn dependency(&self, label: &'static str) -> Result<CommandDiagnostic, Failure> {
+        self.issue(
+            "migra.dependency.unavailable",
+            BTreeMap::from([(
+                "dependency".into(),
+                DiagnosticParameterValue::TextSafe {
+                    value: label.into(),
+                },
+            )]),
+            Retry::AfterDependency,
+            "migra-cli",
+        )
+    }
     pub fn codec(
         &self,
         cause: CodecFailure,

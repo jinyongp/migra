@@ -209,6 +209,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "unicode-segmentation",
             "clap",
             "clap_complete",
+            "tokio",
         ],
         "migra-test-support" => &["serde"],
         _ => &[],
