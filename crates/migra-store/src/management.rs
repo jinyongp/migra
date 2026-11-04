@@ -58,12 +58,24 @@ pub struct ManagementStoreRegistration<P, R, E: StoreDiagnostics, F, M> {
 /// Only the implemented management capabilities are exposed. This does not
 /// assert ArchivePort, full StorePorts, authorization or native conformance.
 pub struct LocalManagementStore {
+    project_id: ProjectId,
+    authority: ArtifactRef,
+    owner: Option<PinOwner>,
     pub artifacts: Arc<dyn ArtifactStorePort>,
     pub projects: Arc<dyn ProjectStorePort>,
     pub pins: Arc<dyn RuntimePinPort>,
 }
 
 impl LocalManagementStore {
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
+    }
+    pub fn authority(&self) -> &ArtifactRef {
+        &self.authority
+    }
+    pub fn project_owner(&self) -> Option<&PinOwner> {
+        self.owner.as_ref()
+    }
     /// Composition performs no IO and creates no catalog or source file. Every
     /// operation subsequently follows the existing durable provider path.
     pub fn compose<P, R, E, F, M>(
@@ -100,14 +112,22 @@ impl LocalManagementStore {
             authority.clone(),
         ));
         // Reject foreign project/runtime scopes before exposing any port.
-        let records = ProjectRecords::new(project, Arc::clone(&runtime_coordinator), project_id)
-            .map_err(ManagementStoreFailure::Catalog)?;
+        let records = ProjectRecords::new(
+            project,
+            Arc::clone(&runtime_coordinator),
+            project_id.clone(),
+        )
+        .map_err(ManagementStoreFailure::Catalog)?;
         let blobs = Arc::new(
             LocalBlobs::new(runtime_coordinator, objects)
                 .map_err(ManagementStoreFailure::Catalog)?,
         );
         let artifacts = Arc::new(LocalArtifacts::new(blobs, Arc::clone(&admission)));
-        let pins = Arc::new(CatalogPins::new(runtime, diagnostics, authority));
+        let pins = Arc::new(CatalogPins::new(runtime, diagnostics, authority.clone()));
+        let owner = match &project_access {
+            ProjectPortAccess::ReadOnly => None,
+            ProjectPortAccess::Write { owner } => Some(owner.clone()),
+        };
         let projects = Arc::new(
             match project_access {
                 ProjectPortAccess::ReadOnly => LocalProjects::read_only(
@@ -133,6 +153,9 @@ impl LocalManagementStore {
             .map_err(ManagementStoreFailure::Port)?,
         );
         Ok(Self {
+            project_id,
+            authority,
+            owner,
             artifacts,
             projects,
             pins,

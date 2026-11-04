@@ -26,6 +26,12 @@ use migra_contracts::{
 use migra_core as c;
 use std::sync::Arc;
 
+mod execution;
+pub use execution::{
+    ManagementExecution, ManagementExecutionReport, ManagementExecutionStop,
+    ManagementOutputFailure,
+};
+
 pub struct ManagementPreparationJournal<V, E> {
     project: Arc<StoreCoordinator<V, E>>,
     project_id: c::ProjectId,
@@ -198,7 +204,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
             },
         )
     }
-    async fn authorize(
+    pub(super) async fn authorize(
         &self,
         context: &UseCaseContext,
         authorization: &dyn AuthorizationPort,

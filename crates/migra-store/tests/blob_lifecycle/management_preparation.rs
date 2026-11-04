@@ -100,6 +100,7 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
     original: &ProjectRequestEntry,
     authority: &core::ArtifactRef,
     registry: &wire::registry::BuiltinRegistry<E>,
+    stores: &migra_store::management::LocalManagementStore,
 ) {
     let actor = core::ActorScope {
         actor: id("actor"),
@@ -301,4 +302,107 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
         panic!("retained original bytes");
     };
     assert_eq!(cold.completion().bytes(), original_completion);
+    let execution = ready(journal.execute_prepared(
+        &context,
+        &authorization,
+        &expected,
+        &codec,
+        registry,
+        stores,
+        limits(),
+    ))
+    .unwrap_or_else(|_| panic!("actual publication and atomic business workflow"));
+    let ManagementExecution::Started(report) = execution else {
+        panic!("prepared original");
+    };
+    assert!(report.stop.is_none());
+    assert_eq!(report.publications.len(), 4);
+    let Some(Ok(migra_app::management::commit::ManagementCommitOutcome::Submitted(
+        MutationOutcome::Committed { value: batch, .. },
+    ))) = report.commit.as_ref()
+    else {
+        panic!("original business batch committed");
+    };
+    let output = report
+        .output(
+            &codec,
+            ExpectedManagementResult {
+                project_id: expected.project_id,
+                request_id: expected.request_id,
+                operation_id: expected.operation_id,
+                meaning_digest: expected.meaning_digest,
+                command: expected.command,
+                input_closure: expected.input_closure,
+            },
+        )
+        .unwrap_or_else(|_| panic!("original output"))
+        .expect("committed output");
+    let wire::cli::CommandData::EnvCreate(value) = output else {
+        panic!("created environment projection");
+    };
+    assert_eq!(
+        value.revision,
+        wire::Nullable::Value(batch.records[0].revision.clone())
+    );
+    assert_ne!(batch.records[0].revision, batch.revision);
+    assert_ne!(batch.records.last().unwrap().revision, batch.revision);
+    assert!(!value.replayed);
+    let current = ready(stores.projects.lookup_request(
+        project.clone(),
+        expected.request_id.clone(),
+        context.call.clone(),
+    ))
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        current.record.state,
+        migra_app::planning::ProjectRequestState::Completed { .. }
+    ));
+    let replay = ready(journal.execute_prepared(
+        &context,
+        &authorization,
+        &expected,
+        &codec,
+        registry,
+        stores,
+        limits(),
+    ))
+    .unwrap_or_else(|_| panic!("completed original replay"));
+    let ManagementExecution::Started(replay) = replay else {
+        panic!("original result");
+    };
+    assert!(replay.stop.is_none());
+    assert!(replay.publications.is_empty());
+    assert!(replay.acquisition.is_none());
+    let replayed = replay
+        .output(
+            &codec,
+            ExpectedManagementResult {
+                project_id: expected.project_id,
+                request_id: expected.request_id,
+                operation_id: expected.operation_id,
+                meaning_digest: expected.meaning_digest,
+                command: expected.command,
+                input_closure: expected.input_closure,
+            },
+        )
+        .unwrap_or_else(|_| panic!("original replay output"))
+        .expect("completed original");
+    let wire::cli::CommandData::EnvCreate(replayed) = replayed else {
+        panic!("same command");
+    };
+    assert!(replayed.replayed);
+    assert_eq!(replayed.revision, value.revision);
+    assert_eq!(replayed.resource, value.resource);
+    assert!(matches!(
+        replay.commit,
+        Some(Ok(
+            migra_app::management::commit::ManagementCommitOutcome::Original(
+                StoreOperationObservation::Committed {
+                    result: StoreOperationResult::ProjectBatchWritten { .. },
+                    ..
+                }
+            )
+        ))
+    ));
 }

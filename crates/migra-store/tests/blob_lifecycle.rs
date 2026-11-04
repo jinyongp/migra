@@ -705,7 +705,7 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
         &call(),
     )
     .unwrap_or_else(|_| panic!("compose local management store"));
-    let port = store.projects;
+    let port = store.projects.clone();
     let request = |operation_id: &str, meaning: &[u8]| ProjectRequestReserve {
         project_id: project_id.clone(),
         record: ProjectRequestRecord {
@@ -760,13 +760,6 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     assert!(
         matches!(&original.record.state, ProjectRequestState::Prepared { operation_id, .. } if operation_id.as_str() == "original-request-operation")
     );
-    management_preparation::verify_original_preparation(
-        &project_catalog,
-        &project_id,
-        &original,
-        &core_data,
-        &admission.registry,
-    );
     let mut foreign = request("foreign-project-operation", b"meaning");
     foreign.project_id = StandardScalars.identity("other-project".into()).unwrap();
     assert!(matches!(
@@ -777,7 +770,7 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     // Reuse the same project session instead of reopening its SQLite file.
     let readonly = LocalManagementStore::compose(
         ManagementStoreRegistration {
-            project: project_catalog,
+            project: project_catalog.clone(),
             runtime: fixture.session.clone(),
             project_id: project_id.clone(),
             objects: fixture.objects.clone(),
@@ -836,7 +829,7 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     );
     let retained = ready(
         readonly.lookup_request(
-            project_id,
+            project_id.clone(),
             StandardScalars
                 .identity("request-full-port".into())
                 .unwrap(),
@@ -846,6 +839,14 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     .unwrap()
     .unwrap();
     assert_eq!(retained.revision, original_revision);
+    management_preparation::verify_original_preparation(
+        &project_catalog,
+        &project_id,
+        &original,
+        &core_data,
+        &admission.registry,
+        &store,
+    );
 }
 
 #[test]
