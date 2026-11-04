@@ -1,7 +1,7 @@
 //! Exact initial fixed assets and catalog descriptor publication. Completed
 //! publication receipts do not substitute for current retention/adoption.
 use super::*;
-use super::{project::LocalSourceMaterialization, reservation::ReservedLocalInitialization};
+use super::{project::PreparedLocalProject, reservation::ReservedLocalInitialization};
 use migra_app::{
     foundation::MutationOutcome,
     management::publication::{RecordPublicationOutcome, RecordPublicationPlan},
@@ -17,7 +17,11 @@ use migra_contracts::{
     storage::*,
 };
 use migra_store::{
-    diagnostics::StoreDiagnostics, initialization::sources::InitialSourcesObservation,
+    diagnostics::StoreDiagnostics,
+    initialization::{
+        InitializationFileRecipeObservation, InitializationReservationObservation,
+        reservation::restore_mapping,
+    },
 };
 
 pub enum InitialAssetFailure {
@@ -27,7 +31,8 @@ pub enum InitialAssetFailure {
     Boundary(codec::JsonBoundaryError),
     Scalar(codec::CodecFailure),
     Semantic(w::semantic_json::SemanticBridgeError),
-    SourcesUnconfirmed(Box<InitialSourcesObservation>),
+    ReservationUnconfirmed(Box<InitializationReservationObservation>),
+    RecipeUnconfirmed(Box<InitializationFileRecipeObservation>),
     SelectionMismatch,
     BudgetExceeded,
     PinnedBytesUnavailable { reference: migra_core::ArtifactRef },
@@ -48,7 +53,7 @@ pub struct InitialAssetBatch {
     assets: Vec<Asset>,
     catalog: w::ArtifactRef,
     lock: w::ArtifactRef,
-    files: Vec<ProjectCreatedFile>,
+    files: Vec<SourceFileWrite>,
 }
 impl InitialAssetBatch {
     pub fn catalog(&self) -> &w::ArtifactRef {
@@ -57,7 +62,7 @@ impl InitialAssetBatch {
     pub fn lock(&self) -> &w::ArtifactRef {
         &self.lock
     }
-    pub fn files(&self) -> &[ProjectCreatedFile] {
+    pub fn files(&self) -> &[SourceFileWrite] {
         &self.files
     }
     pub fn artifacts(&self) -> impl Iterator<Item = &w::ArtifactRef> {
@@ -146,12 +151,11 @@ where
     pub async fn prepare_assets<E: StoreDiagnostics>(
         &self,
         reserved: &ReservedLocalInitialization<E>,
-        source: &LocalSourceMaterialization,
+        project: &PreparedLocalProject,
         template: &BuiltinProjectTemplate,
     ) -> Result<InitialAssetBatch, InitialAssetFailure> {
         use InitialAssetFailure as F;
         let context = self.authorize().await.map_err(F::Host)?;
-        let project = &source.project;
         if project.mapping().source_root != *self.roots.source_id() {
             return Err(F::SelectionMismatch);
         }
@@ -170,35 +174,42 @@ where
                 selected: Box::new(project.catalog().profile.clone()),
             });
         }
-        let observed = reserved
-            .journal()
-            .observe_sources(&context.call)
-            .map_err(F::Port)?;
-        let InitialSourcesObservation::Observed(ref originals) = observed else {
-            return Err(F::SourcesUnconfirmed(Box::new(observed)));
-        };
-        let Some(files) = originals.completed_files() else {
-            return Err(F::SourcesUnconfirmed(Box::new(observed)));
-        };
-        if originals.recipe().reservation.operation_id.0 != project.mapping().operation_id.as_str()
-            || originals.recipe().reservation.project_id.0 != project.mapping().project_id.as_str()
-            || originals.recipe().reservation.source_root.0 != self.roots.source_id().as_str()
+        let (original, original_revision) =
+            match reserved.journal().observe(&context.call).map_err(F::Port)? {
+                InitializationReservationObservation::Reserved { original, revision } => {
+                    (original, revision)
+                }
+                original => return Err(F::ReservationUnconfirmed(Box::new(original))),
+            };
+        if restore_mapping(&original, &original_revision).map_err(F::Scalar)? != *project.mapping()
         {
             return Err(F::SelectionMismatch);
         }
-        if originals.recipe().files.len() != project.source().files().len()
-            || originals
-                .recipe()
-                .files
-                .iter()
-                .zip(project.source().files())
-                .any(|(original, prepared)| {
-                    original.path != prepared.path
-                        || original.content.digest != codec::sha256(&prepared.bytes)
-                        || original.content.byte_length.0 != prepared.bytes.len().to_string()
-                })
+        let files: Vec<_> = project
+            .source()
+            .files()
+            .iter()
+            .map(|file| SourceFileWrite {
+                path: file.path.clone(),
+                content: w::BlobRef {
+                    digest: codec::sha256(&file.bytes),
+                    byte_length: w::UInt64Decimal(file.bytes.len().to_string()),
+                },
+                expected: ExpectedRevision::Absent {},
+            })
+            .collect();
+        match reserved
+            .journal()
+            .observe_files(&context.call)
+            .map_err(F::Port)?
         {
-            return Err(F::SelectionMismatch);
+            InitializationFileRecipeObservation::NotRecorded { .. } => {}
+            InitializationFileRecipeObservation::Bound {
+                original: recipe, ..
+            } if recipe.reservation == original
+                && recipe.reservation_revision.0 == original_revision.as_str()
+                && recipe.files == files => {}
+            original => return Err(F::RecipeUnconfirmed(Box::new(original))),
         }
         let revision = match &project.catalog().original {
             CatalogCommitOutcome::Committed { revision, .. }

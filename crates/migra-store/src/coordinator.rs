@@ -17,6 +17,15 @@ pub struct StoreCoordinator<V, E> {
     pub(crate) authority: core::ArtifactRef,
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
+    /// Compose the pin owner over these same opened catalog/diagnostic/authority
+    /// instances. Construction performs no IO or authorization.
+    pub fn pin_port(&self) -> crate::pins::CatalogPins<V, E> {
+        crate::pins::CatalogPins::new(
+            self.catalog.clone(),
+            self.diagnostics.clone(),
+            self.authority.clone(),
+        )
+    }
     pub(crate) fn reserve_document(
         &self,
         operation: &core::OperationId,

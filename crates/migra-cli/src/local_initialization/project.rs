@@ -34,6 +34,7 @@ pub enum LocalProjectFailure {
     Catalog(migra_contracts::storage::CatalogError),
     Admission(InitialFilesAdmissionFailure),
     CatalogNotConfirmed,
+    LockProtection(super::protection::InitialLockFailure),
 }
 pub struct PreparedLocalProject {
     mapping: InitMapping,
@@ -156,6 +157,7 @@ where
         &self,
         reserved: &ReservedLocalInitialization<E>,
         project: PreparedLocalProject,
+        protection: &super::protection::InitialLockProtection,
         objects: Arc<ObjectBytes<E>>,
     ) -> Result<LocalSourceMaterialization, Box<LocalSourceStopped>> {
         use LocalProjectFailure as F;
@@ -166,6 +168,42 @@ where
             return Err(Box::new(LocalSourceStopped {
                 project,
                 original: F::CatalogNotConfirmed,
+            }));
+        }
+        let expected_lock =
+            match migra_contracts::semantic_json::artifact_ref(project.source.lock_artifact()) {
+                Ok(lock) => lock,
+                Err(_) => {
+                    return Err(Box::new(LocalSourceStopped {
+                        project,
+                        original: F::LockProtection(
+                            super::protection::InitialLockFailure::SelectionMismatch,
+                        ),
+                    }));
+                }
+            };
+        if protection.owner
+            != (migra_contracts::storage::PinOwner::ProjectLock {
+                project_id: OpaqueId(project.mapping.project_id.as_str().into()),
+                worktree_id: OpaqueId(self.roots.worktree_id().as_str().into()),
+                lock_digest: expected_lock.digest.clone(),
+            })
+            || protection.subject
+                != (migra_contracts::storage::ResourceSubject::Artifact {
+                    artifact: expected_lock,
+                })
+        {
+            return Err(Box::new(LocalSourceStopped {
+                project,
+                original: F::LockProtection(
+                    super::protection::InitialLockFailure::SelectionMismatch,
+                ),
+            }));
+        }
+        if let Err(original) = self.check_initial_lock(reserved, protection).await {
+            return Err(Box::new(LocalSourceStopped {
+                project,
+                original: F::LockProtection(original),
             }));
         }
         let context = match self.authorize().await {

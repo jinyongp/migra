@@ -66,6 +66,7 @@ pub struct ProjectInitReservation {
     pub template_profile: ArtifactRef,
     pub expected: ExpectedAbsent,
 }
+#[derive(Eq, PartialEq)]
 pub struct InitMapping {
     pub request_id: RequestId,
     pub intent_digest: Digest,

@@ -250,15 +250,7 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
     assert!(!fixture.0.join("tree-b/migra.toml").exists());
     let objects = ready(host.object_bytes(Arc::new(UnexpectedDiagnostics)))
         .unwrap_or_else(|_| panic!("actual host object owner registration"));
-    let materialized = ready(host.materialize_sources(&reservation, prepared, objects.clone()))
-        .unwrap_or_else(|_| panic!("original source publication"));
-    assert!(materialized.original.stop.is_none());
-    assert_eq!(materialized.original.files.len(), 2);
-    let config = fs::read_to_string(fixture.0.join("tree-b/migra.toml")).unwrap();
-    assert!(config.contains(original.project_id.0.as_str()));
-    assert!(!config.lines().any(|line| line.starts_with("version")));
-    assert!(fixture.0.join("tree-b/migra.lock.json").is_file());
-    let batch = ready(host.prepare_assets(&reservation, &materialized, &template))
+    let batch = ready(host.prepare_assets(&reservation, &prepared, &template))
         .unwrap_or_else(|_| panic!("prepare actual fixed metadata"));
     assert_eq!(batch.files().len(), 2);
     assert_eq!(batch.catalog().kind, "migra.project_catalog");
@@ -285,6 +277,29 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
             migra_app::storage::StoreOperationObservation::Committed { .. }
         )
     )));
+    assert!(!fixture.0.join("tree-b/migra.toml").exists());
+    let protection_report =
+        ready(host.protect_initial_lock(&reservation, &prepared, &batch, artifacts.as_ref()))
+            .unwrap_or_else(|_| panic!("protect actual fixed lock before sources"));
+    assert!(protection_report.failure.is_none());
+    let protection = protection_report
+        .protection
+        .as_ref()
+        .expect("actual pending lock protection");
+    assert!(
+        matches!(&protection_report.original, MutationOutcome::Committed {value,..}
+        | MutationOutcome::Unchanged {value,..} if matches!(value.state,migra_contracts::storage::PinState::Pending{..}))
+    );
+    assert!(!fixture.0.join("tree-b/migra.lock.json").exists());
+    let materialized =
+        ready(host.materialize_sources(&reservation, prepared, protection, objects.clone()))
+            .unwrap_or_else(|_| panic!("original source publication"));
+    assert!(materialized.original.stop.is_none());
+    assert_eq!(materialized.original.files.len(), 2);
+    let config = fs::read_to_string(fixture.0.join("tree-b/migra.toml")).unwrap();
+    assert!(config.contains(original.project_id.0.as_str()));
+    assert!(!config.lines().any(|line| line.starts_with("version")));
+    assert!(fixture.0.join("tree-b/migra.lock.json").is_file());
     let migra_store::initialization::sources::InitialSourcesObservation::Observed(source_receipts) =
         reservation
             .journal()
@@ -377,8 +392,9 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         &prepared.catalog().original,
         migra_contracts::storage::CatalogCommitOutcome::Unchanged { .. }
     ));
-    let replayed_sources = ready(host.materialize_sources(&replayed, prepared, objects))
-        .unwrap_or_else(|_| panic!("original source replay"));
+    let replayed_sources =
+        ready(host.materialize_sources(&replayed, prepared, protection, objects))
+            .unwrap_or_else(|_| panic!("original source replay"));
     assert!(replayed_sources.original.stop.is_none());
     assert_eq!(
         fs::read(fixture.0.join("tree-b/migra.toml")).unwrap(),

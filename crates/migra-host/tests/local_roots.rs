@@ -99,8 +99,11 @@ fn explicit_initialization_reopens_same_host_and_distinguishes_worktrees() {
         .unwrap_or_else(|_| panic!("second worktree"));
     assert_eq!(a.host_id(), again.host_id());
     assert_eq!(a.source_id(), again.source_id());
+    assert_eq!(a.worktree_id(), again.worktree_id());
+    assert_ne!(a.worktree_id().as_str(), a.source_id().as_str());
     assert_eq!(a.host_id(), b.host_id());
     assert_ne!(a.source_id(), b.source_id());
+    assert_ne!(a.worktree_id(), b.worktree_id());
 }
 #[test]
 fn failed_source_admission_precedes_state_creation_and_permissions_are_never_repaired() {
