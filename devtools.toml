@@ -106,16 +106,20 @@ exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "--features", 
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "error_mapping_contract", "--locked"]
 
 [commands."check:cli"]
-exec = ["cargo", "check", "-p", "migra-cli", "--lib", "--locked"]
+exec = ["cargo", "check", "-p", "migra-cli", "--lib", "--features", "native-local", "--locked"]
 
 [commands."check:cli-bin"]
-exec = ["cargo", "check", "-p", "migra-cli", "--bin", "migra", "--locked"]
+exec = ["cargo", "check", "-p", "migra-cli", "--bin", "migra", "--features", "native-local", "--locked"]
 
 [commands."run:cli"]
-exec = ["cargo", "run", "-p", "migra-cli", "--bin", "migra", "--locked", "--"]
+exec = ["cargo", "run", "-p", "migra-cli", "--bin", "migra", "--features", "bundled-sqlite", "--locked", "--"]
 
 [commands."check:cli-fixtures"]
-exec = ["cargo", "check", "-p", "migra-cli", "--tests", "--locked"]
+exec = ["cargo", "check", "-p", "migra-cli", "--tests", "--features", "native-local", "--locked"]
+
+# Requires bundled native linking; run in the final integration group.
+[commands."test:local-init-host-policy"]
+exec = ["cargo", "test", "-p", "migra-cli", "--lib", "--features", "bundled-sqlite", "local_initialization::tests", "--locked"]
 
 [commands."check:host-fixtures"]
 exec = ["cargo", "check", "-p", "migra-host", "--tests", "--locked"]

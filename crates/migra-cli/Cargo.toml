@@ -6,8 +6,16 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Registry-driven CLI parsing, dispatch composition and presentation"
 
+[features]
+default = []
+native-local = ["migra-catalog/sqlite", "migra-store/sqlite"]
+bundled-sqlite = ["native-local", "migra-catalog/sqlite-bundled", "migra-store/sqlite-bundled"]
+
 [dependencies]
 migra-app = { path = "../migra-app" }
+migra-core = { path = "../migra-core" }
+migra-catalog = { path = "../migra-catalog" }
+migra-store = { path = "../migra-store" }
 migra-contracts = { path = "../migra-contracts" }
 migra-platform = { path = "../migra-platform" }
 migra-authoring = { path = "../migra-authoring" }

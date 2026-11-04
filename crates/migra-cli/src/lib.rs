@@ -11,6 +11,8 @@ pub mod discovery;
 pub mod documents;
 pub mod event_stream;
 pub mod inputs;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+pub mod local_initialization;
 pub mod output;
 pub mod parse;
 pub mod pipeline;

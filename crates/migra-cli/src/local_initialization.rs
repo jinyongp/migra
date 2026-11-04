@@ -1,0 +1,282 @@
+//! Explicit local initialization composition. Nothing here is called by static
+//! command discovery, and these owners do not constitute a completed project.
+use migra_app::{
+    execution::{
+        AuthorizationDecision, AuthorizationPort, AuthorizationQuery, DeniedVerdict, IdentityHandle,
+    },
+    foundation::{CallContext, PortError, UseCaseContext},
+};
+use migra_catalog::profile::BuiltinCatalogProfile;
+use migra_contracts::{
+    OpaqueId, codec, raw_core,
+    storage::{CatalogLocation, CatalogProfile, CatalogViewKind},
+};
+use migra_core::{
+    AuthorizationAction, AuthorizationLimits, AuthorizationScope, AuthorizationSnapshot,
+    ManagementAction, OperationId,
+};
+use migra_host::{
+    authorization::{AuthorizationFault, PolicyAuthorization},
+    local_authorization::{
+        LocalAuthorizationFault, LocalAuthorizationRegistration, LocalAuthorizationSource,
+    },
+    local_roots::{LocalRootFailure, LocalRootMode, RegisteredLocalRoots},
+};
+use migra_platform::{NativeOperationId, NativePath, PlatformContext};
+use migra_store::native_catalog::{
+    NativeCatalogMode, NativeCatalogOutcome, NativeCatalogRegistration, OpenedNativeCatalog,
+};
+use std::sync::Arc;
+
+pub enum InitializationHostCause {
+    Roots(LocalRootFailure),
+    LocalPolicy(LocalAuthorizationFault),
+    Port(PortError),
+    Denied {
+        snapshot: Box<AuthorizationSnapshot>,
+        verdict: DeniedVerdict,
+    },
+    Profile(codec::JsonBoundaryError),
+    Scalar(codec::CodecFailure),
+    Catalog(Box<NativeCatalogOutcome>),
+}
+pub struct InitializationHostFailure {
+    pub original: InitializationHostCause,
+    /// Root registration precedes the runtime journal. Preserve this fact when
+    /// a later step fails; it must never be reported as confirmed no-effect.
+    pub state_creation_attempted: bool,
+}
+pub struct LocalInitializationHost<S, P> {
+    roots: RegisteredLocalRoots,
+    source: Arc<LocalAuthorizationSource<S>>,
+    authorization: PolicyAuthorization<LocalAuthorizationSource<S>, P>,
+    identity: IdentityHandle,
+    runtime: OpenedNativeCatalog,
+    builtin_profile: BuiltinCatalogProfile,
+    call: CallContext,
+}
+fn native(call: &CallContext) -> PlatformContext {
+    let limit = |name: &str| {
+        call.budget
+            .limits
+            .iter()
+            .find(|(key, _)| key.as_str() == name)
+            .map_or(0, |(_, limit)| *limit)
+    };
+    PlatformContext {
+        operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
+        deadline_monotonic_ns: call.deadline.map(|deadline| {
+            migra_platform::unix::monotonic_ns().saturating_add(
+                deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_nanos()
+                    .min(u128::from(u64::MAX)) as u64,
+            )
+        }),
+        max_read_bytes: limit("catalog.bytes"),
+        max_write_bytes: limit("catalog.bytes"),
+        max_entries: limit("source.path_segments").min(4096),
+        max_processes: 0,
+    }
+}
+fn scope(roots: &RegisteredLocalRoots) -> AuthorizationScope {
+    AuthorizationScope::ProjectInitialization {
+        host_id: roots.host_id().clone(),
+        source_root: roots.source_id().clone(),
+    }
+}
+fn actions() -> Vec<AuthorizationAction> {
+    vec![
+        AuthorizationAction::Read,
+        AuthorizationAction::Management {
+            operation: ManagementAction::CreateProject,
+        },
+    ]
+}
+fn runtime_creation(host: &migra_core::HostId) -> Result<OperationId, codec::CodecFailure> {
+    let value = codec::canonical_json(
+        "migra/local-runtime-create/1/jcs-rfc8785-v1",
+        &serde_json::json!({"host_id": host.as_str()}),
+    )
+    .map_err(|cause| codec::CodecFailure::from(cause.code))?;
+    raw_core::identity(&OpaqueId(format!(
+        "runtime-create:{}",
+        &value.digest.0[7..]
+    )))
+}
+impl<S, P> LocalInitializationHost<S, P>
+where
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync,
+{
+    /// Call only for explicit project initialization after command admission.
+    /// Error callbacks are the invocation's real contextual publishers.
+    /// An optional retained profile is selected by trusted host registration,
+    /// never by a repository declaration or an unchecked CLI profile ID.
+    pub async fn open(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        retained_profile: Option<CatalogProfile>,
+        source_errors: S,
+        policy_errors: P,
+    ) -> Result<Self, InitializationHostFailure> {
+        use InitializationHostCause as C;
+        let failed = |original| InitializationHostFailure {
+            original,
+            state_creation_attempted: true,
+        };
+        let roots = RegisteredLocalRoots::open(
+            source_path,
+            state_path,
+            LocalRootMode::Initialize,
+            &native(&call),
+        )
+        .map_err(|original| InitializationHostFailure {
+            state_creation_attempted: original.state_creation_attempted,
+            original: C::Roots(original),
+        })?;
+        let requested_scope = scope(&roots);
+        let source = Arc::new(
+            LocalAuthorizationSource::new(
+                LocalAuthorizationRegistration {
+                    scope: requested_scope.clone(),
+                    root: roots.state().clone(),
+                    management: vec![ManagementAction::CreateProject],
+                    max_observations: 256,
+                    max_path_segments: 4096,
+                },
+                call.clone(),
+                source_errors,
+            )
+            .map_err(|cause| failed(C::LocalPolicy(cause)))?,
+        );
+        let authorization = PolicyAuthorization::new(
+            source.clone(),
+            AuthorizationLimits {
+                max_rules: 8,
+                max_actions: 2,
+                max_evidence: 8,
+            },
+            policy_errors,
+        );
+        let identity = authorization
+            .authenticate_current(&call)
+            .await
+            .map_err(|cause| failed(C::Port(cause)))?;
+        // Current authenticated owner authorization precedes catalog creation.
+        match authorization
+            .authorize(AuthorizationQuery {
+                ctx: &call,
+                identity: &identity,
+                scope: requested_scope,
+                actions: actions(),
+            })
+            .await
+            .map_err(|cause| failed(C::Port(cause)))?
+        {
+            AuthorizationDecision::Allowed { .. } => {}
+            AuthorizationDecision::Denied { snapshot, verdict } => {
+                return Err(failed(C::Denied { snapshot, verdict }));
+            }
+        }
+        let builtin_profile = BuiltinCatalogProfile::new(roots.state().profile_id())
+            .map_err(|cause| failed(C::Profile(cause)))?;
+        let profile = retained_profile.unwrap_or_else(|| builtin_profile.profile().clone());
+        let original_operation =
+            runtime_creation(roots.host_id()).map_err(|cause| failed(C::Scalar(cause)))?;
+        let runtime = match (NativeCatalogRegistration {
+            root: roots.state().clone(),
+            location: CatalogLocation {
+                root_locator: OpaqueId("local-state".into()),
+                relative_name: "runtime.sqlite".into(),
+            },
+            scope: CatalogViewKind::Runtime {
+                owner: OpaqueId(roots.host_id().as_str().into()),
+            },
+            profile,
+        })
+        .open(NativeCatalogMode::Initialize { original_operation }, &call)
+        {
+            NativeCatalogOutcome::Opened(runtime) => runtime,
+            original => return Err(failed(C::Catalog(Box::new(original)))),
+        };
+        Ok(Self {
+            roots,
+            source,
+            authorization,
+            identity,
+            runtime,
+            builtin_profile,
+            call,
+        })
+    }
+    /// A fresh current permit is obtained for each consumer that takes ownership
+    /// of an AuthHandle; handles are neither cloned nor manufactured here.
+    pub async fn authorize(&self) -> Result<UseCaseContext, InitializationHostFailure> {
+        let failed = |original| InitializationHostFailure {
+            original,
+            state_creation_attempted: true,
+        };
+        match self
+            .authorization
+            .authorize(AuthorizationQuery {
+                ctx: &self.call,
+                identity: &self.identity,
+                scope: scope(&self.roots),
+                actions: actions(),
+            })
+            .await
+            .map_err(|cause| failed(InitializationHostCause::Port(cause)))?
+        {
+            AuthorizationDecision::Allowed {
+                handle, snapshot, ..
+            } => Ok(UseCaseContext {
+                call: self.call.clone(),
+                auth: handle,
+                actor: snapshot.actor,
+            }),
+            AuthorizationDecision::Denied { snapshot, verdict } => {
+                Err(failed(InitializationHostCause::Denied {
+                    snapshot,
+                    verdict,
+                }))
+            }
+        }
+    }
+    pub fn roots(&self) -> &RegisteredLocalRoots {
+        &self.roots
+    }
+    pub fn authorization(&self) -> &PolicyAuthorization<LocalAuthorizationSource<S>, P> {
+        &self.authorization
+    }
+    pub fn policy_source(&self) -> &LocalAuthorizationSource<S> {
+        &self.source
+    }
+    pub fn runtime(&self) -> &OpenedNativeCatalog {
+        &self.runtime
+    }
+    /// These are current builtin assets, not a substitute for a selected older
+    /// retained profile returned by runtime().profile().
+    pub fn builtin_catalog_assets(&self) -> &BuiltinCatalogProfile {
+        &self.builtin_profile
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn runtime_creation_identity_is_stable_across_invocations_and_source_roots() {
+        let host = raw_core::identity(&OpaqueId("native-host-a".into())).unwrap();
+        assert_eq!(
+            runtime_creation(&host).unwrap(),
+            runtime_creation(&host).unwrap()
+        );
+        let other = raw_core::identity(&OpaqueId("native-host-b".into())).unwrap();
+        assert_ne!(
+            runtime_creation(&host).unwrap(),
+            runtime_creation(&other).unwrap()
+        );
+    }
+}
