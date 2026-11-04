@@ -1,6 +1,13 @@
 use crate::*;
 use std::collections::BTreeSet;
 
+mod semantics;
+pub use semantics::{
+    SquashEffectState, SquashEntryEligibility, SquashEntryVerdict, SquashEvidenceVerifier,
+    SquashLimits, SquashOriginalFacts, SquashSelectionFacts, SquashTransitionFacts,
+    StandardSquashSemantics,
+};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationRef {
     pub candidate: ArtifactRef,
