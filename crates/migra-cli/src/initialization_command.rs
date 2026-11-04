@@ -47,6 +47,32 @@ pub(crate) struct Publications {
     pub(crate) failed: Arc<AtomicBool>,
     pub(crate) error_phase: Phase,
 }
+type StoreFacts = Box<dyn Fn(&StoreDiagnosticRequest) -> DiagnosticFactsDto + Send + Sync>;
+pub(crate) struct InvocationStoreDiagnostics {
+    publisher: PublishedStoreDiagnostics<StoreFacts>,
+    failed: Arc<AtomicBool>,
+}
+impl migra_store::diagnostics::StoreDiagnostics for InvocationStoreDiagnostics {
+    fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
+        let error = migra_store::diagnostics::StoreDiagnostics::issue(&self.publisher, request);
+        if self.publisher.publication_failed() {
+            self.failed.store(true, Ordering::Release);
+        }
+        error
+    }
+    fn export(
+        &self,
+        error: &PortError,
+        call: &CallContext,
+    ) -> Result<w::foundation::PortErrorDto, PortError> {
+        let result =
+            migra_store::diagnostics::StoreDiagnostics::export(&self.publisher, error, call);
+        if self.publisher.publication_failed() {
+            self.failed.store(true, Ordering::Release);
+        }
+        result
+    }
+}
 /// Every return path carries the store publisher's failure latch into the
 /// invocation assessment, including an early `?` while observing an original.
 pub(crate) struct StoreReporting<
@@ -179,6 +205,74 @@ impl Publications {
             self.failed.store(true, Ordering::Release);
             self.fallback_wire.clone()
         })
+    }
+    pub(crate) fn store(
+        &self,
+        authority: &c::ArtifactRef,
+        call: &CallContext,
+    ) -> Result<Arc<InvocationStoreDiagnostics>, PortError> {
+        let authority = w::semantic_json::artifact_ref(authority)
+            .map_err(|_| self.error(c::ErrorCode::Internal, "store.authority-reference"))?;
+        let mut facts = self.facts.clone();
+        facts.responsibility = DiagnosticScope::Store {
+            authority: authority.clone(),
+        };
+        facts.context_slots.insert(
+            w::catalog::ContextSlot::ResponsibilityScope,
+            ContextSlotValue::Observed {
+                value: Box::new(ContextObservedValue::Scope {
+                    value: facts.responsibility.clone(),
+                }),
+            },
+        );
+        let fallback = Self::new(self.catalog.clone(), self.archive.clone(), facts.clone())
+            .map_err(|_| {
+                self.failed.store(true, Ordering::Release);
+                self.fallback.clone()
+            })?;
+        let memory: StoreFacts = Box::new(move |request| {
+            let mut current = facts.clone();
+            if let Some(operation) = &request.operation_id {
+                current.context_slots.insert(
+                    w::catalog::ContextSlot::Operation,
+                    ContextSlotValue::Observed {
+                        value: Box::new(ContextObservedValue::Identity {
+                            namespace: w::catalog::ContextSlot::Operation,
+                            value: OpaqueId(operation.as_str().into()),
+                        }),
+                    },
+                );
+            }
+            current
+        });
+        let publisher = PublishedStoreDiagnostics::new(
+            self.catalog.clone(),
+            self.archive.clone(),
+            call.correlation_id.clone(),
+            self.facts
+                .context_slots
+                .get(&w::catalog::ContextSlot::Command)
+                .and_then(|slot| match slot {
+                    ContextSlotValue::Observed { value } => match value.as_ref() {
+                        ContextObservedValue::Command { path, .. } => Some(path.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .ok_or_else(|| self.fallback.clone())?,
+            authority,
+            memory,
+            fallback.fallback,
+            128,
+        )
+        .map_err(|_| {
+            self.failed.store(true, Ordering::Release);
+            self.fallback.clone()
+        })?;
+        Ok(Arc::new(InvocationStoreDiagnostics {
+            publisher,
+            failed: self.failed.clone(),
+        }))
     }
 }
 /// Resolve dot components without following links or resolving `..` across a

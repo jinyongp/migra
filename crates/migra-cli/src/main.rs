@@ -152,6 +152,7 @@ fn start() -> Result<u8, ()> {
                     input.request,
                     migra_contracts::cli::CommandInput::Init(_)
                         | migra_contracts::cli::CommandInput::RequestShow(_)
+                        | migra_contracts::cli::CommandInput::EnvList(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -174,6 +175,22 @@ fn start() -> Result<u8, ()> {
                     ) {
                         return std::future::ready(executor.block_on(
                             migra_cli::request_command::execute(
+                                registry_ref,
+                                codec_ref,
+                                inputs_ref,
+                                input,
+                                id,
+                                Arc::clone(catalog_ref),
+                                presentation_ref,
+                            ),
+                        ));
+                    }
+                    if matches!(
+                        input.request,
+                        migra_contracts::cli::CommandInput::EnvList(_)
+                    ) {
+                        return std::future::ready(executor.block_on(
+                            migra_cli::environment_command::execute(
                                 registry_ref,
                                 codec_ref,
                                 inputs_ref,

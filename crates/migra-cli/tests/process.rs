@@ -360,6 +360,58 @@ fn request_show_reads_original_after_edits_and_never_bootstraps_a_missing_store(
     assert_eq!(result["effect_status"], "none");
     assert!(result["data"].is_null());
 }
+
+#[cfg(feature = "native-local")]
+#[test]
+fn environment_list_uses_real_project_snapshot_and_never_initializes_missing_state() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    let source = fixture.0.join("source");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&source).unwrap();
+    let absent = run_with_home(&source, &["env", "list", "--output", "json"], Some(&home));
+    assert_ne!(absent.status.code(), Some(0));
+    assert!(!home.join(".migra").exists());
+    assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
+    let init = run_with_home(
+        &source,
+        &[
+            "init",
+            "--request-id",
+            "environment-query-init",
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    assert_eq!(init.status.code(), Some(0));
+    let original: serde_json::Value = serde_json::from_slice(&init.stdout).unwrap();
+    let config = fs::read(source.join("migra.toml")).unwrap();
+    let lock = fs::read(source.join("migra.lock.json")).unwrap();
+    let output = run_with_home(
+        &source,
+        &["env", "list", "--limit", "1", "--output", "json"],
+        Some(&home),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["effect_status"], "none");
+    assert_eq!(result["data"]["items"], serde_json::json!([]));
+    assert_eq!(
+        result["data"]["scope"]["project_id"],
+        original["data"]["project_id"]
+    );
+    assert_eq!(result["data"]["consistency"]["type"], "snapshot");
+    assert!(result["data"]["consistency"]["revision"].as_str().is_some());
+    assert!(result["data"]["next_cursor"].is_null());
+    assert_eq!(fs::read(source.join("migra.toml")).unwrap(), config);
+    assert_eq!(fs::read(source.join("migra.lock.json")).unwrap(), lock);
+}
 #[test]
 fn document_check_reads_real_file_reports_common_json_and_preserves_source_bytes() {
     let project = Project::new();

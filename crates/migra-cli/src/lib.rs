@@ -9,6 +9,8 @@ pub mod completion;
 pub mod diagnostics;
 pub mod discovery;
 pub mod documents;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+pub mod environment_command;
 pub mod event_stream;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod initialization_command;
