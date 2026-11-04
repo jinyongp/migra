@@ -146,7 +146,10 @@ impl Publications {
         )
         .unwrap_or_else(|_| {
             self.failed.store(true, Ordering::Release);
-            self.fallback.clone()
+            PortError {
+                code,
+                ..self.fallback.clone()
+            }
         })
     }
     fn wire(&self, error: &PortError) -> Vec<CommandDiagnostic> {
@@ -664,88 +667,19 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     } else {
         diagnostics
     };
-    let facts = TypedFailureFacts {
-        contract: CompletionContract::Mutation,
-        completion: if producer_completed {
-            CompletionFact::Met
-        } else if no_effects {
-            CompletionFact::NotReached
-        } else {
-            CompletionFact::Unknown
-        },
-        dispatch: DispatchStage::NotApplicable,
-        effect: if producer_completed {
-            if producer_replay {
-                EffectStatus::None
-            } else {
-                EffectStatus::Complete
-            }
-        } else if no_effects {
-            EffectStatus::None
-        } else {
-            EffectStatus::Unknown
-        },
-        effect_resolution: if producer_completed {
-            EffectResolution::Confirmed
-        } else if no_effects {
-            EffectResolution::NotApplicable
-        } else {
-            EffectResolution::Unresolved
-        },
-        condition: ConditionStatus::NotChecked,
-        output: OutputKnowledge::Available,
-        required_effect: true,
-        required_condition: false,
-        required_completion: false,
-        same_request_verified: producer_replay,
-        reporting_failed,
-        failures: if reporting_failed {
-            vec![TypedFailureFact {
-                basis: FailureBasis::ReportingFailure,
-                category: FailureCategory::Internal,
-                phase: Phase::Reporting,
-                causal_rank: 1,
-                obligation: FailureObligation::Contract,
-            }]
-        } else if success {
-            vec![]
-        } else if no_effects {
-            let (basis, category) = match failure_code {
-                Some(c::ErrorCode::InvalidInput) => {
-                    (FailureBasis::InvalidInput, FailureCategory::Input)
-                }
-                Some(c::ErrorCode::Denied) => {
-                    (FailureBasis::AuthorityDenied, FailureCategory::Authority)
-                }
-                Some(c::ErrorCode::Unsupported) => {
-                    (FailureBasis::Unsupported, FailureCategory::Unsupported)
-                }
-                Some(c::ErrorCode::Internal) => {
-                    (FailureBasis::InternalFailure, FailureCategory::Internal)
-                }
-                _ => (
-                    FailureBasis::UnavailableDependency,
-                    FailureCategory::Dependency,
-                ),
-            };
-            vec![TypedFailureFact {
-                basis,
-                category,
-                phase: Phase::BeforeDispatch,
-                causal_rank: 0,
-                obligation: FailureObligation::Contract,
-            }]
-        } else {
-            vec![TypedFailureFact {
-                basis: FailureBasis::UnknownEffect,
-                category: FailureCategory::Unknown,
-                phase: Phase::Materialization,
-                causal_rank: 0,
-                obligation: FailureObligation::Contract,
-            }]
-        },
-        queried_subject_effect: None,
+    use crate::initialization_outcome::InitializationKnowledge as Knowledge;
+    let knowledge = if producer_completed {
+        Knowledge::Completed {
+            original_replay: producer_replay,
+        }
+    } else if no_effects {
+        Knowledge::StoppedBeforeEffects {
+            cause: failure_code.unwrap_or(c::ErrorCode::Internal),
+        }
+    } else {
+        Knowledge::Unresolved
     };
+    let facts = knowledge.facts(reporting_failed);
     let messages = diagnostics
         .iter()
         .map(|diagnostic| diagnostic.message.clone())

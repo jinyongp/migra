@@ -12,6 +12,7 @@ pub mod documents;
 pub mod event_stream;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod initialization_command;
+mod initialization_outcome;
 pub mod inputs;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod local_initialization;
