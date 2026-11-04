@@ -5,6 +5,7 @@
 pub mod argv;
 mod clap_backend;
 pub mod completion;
+pub mod diagnostics;
 pub mod discovery;
 pub mod inputs;
 pub mod output;

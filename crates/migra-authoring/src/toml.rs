@@ -307,11 +307,19 @@ pub fn read(bytes: &[u8], limits: ReadLimits) -> Result<ReadDocument, ReadFailur
         return Err(fail(Failure::UnknownDocumentKind));
     }
     if kind == "migra.project" {
-        if migra_contracts::documents::FORBIDDEN_PROJECT_VERSION_FIELDS
+        if let Some(field) = migra_contracts::documents::FORBIDDEN_PROJECT_VERSION_FIELDS
             .iter()
-            .any(|field| parsed.value.get(field).is_some())
+            .find(|field| parsed.value.get(**field).is_some())
         {
-            return Err(fail(Failure::ProjectInlineVersion));
+            let mut issue = fail(Failure::ProjectInlineVersion);
+            issue.pointer = Some(format!("/{field}"));
+            issue.range = parsed
+                .source_map
+                .iter()
+                .find(|entry| Some(&entry.pointer) == issue.pointer.as_ref())
+                .and_then(|entry| entry.ranges.first())
+                .cloned();
+            return Err(issue);
         }
     } else if parsed.value.get("dsl_version").and_then(Value::as_u64) != Some(1) {
         return Err(fail(Failure::UnsupportedDslVersion));
