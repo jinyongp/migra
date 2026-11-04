@@ -1,6 +1,11 @@
-//! Execution and authorization meanings. No provider, evaluator, clock or driver is implemented.
+//! Pure execution and authorization meanings; no provider, clock or driver I/O.
 use crate::*;
 use std::collections::BTreeMap;
+
+mod semantics;
+pub use semantics::{
+    ExecutionEvidenceVerifier, ExecutionLimits, OPERATION_DIGEST_DOMAIN, StandardExecutionSemantics,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetBinding {
@@ -301,18 +306,14 @@ pub struct AdapterDescriptor {
     pub operations: Vec<OperationDescriptor>,
     pub profiles: Vec<ProfileDescriptor>,
 }
-/// This declaration deliberately has no public constructor. A future validator
-/// must bind descriptor, payload, resource, profile and evidence together.
+/// No unchecked public constructor. StandardExecutionSemantics binds descriptor,
+/// payload, resource, exact profile and trusted process-local evidence together.
 /// ```compile_fail
 /// use migra_core::{Operation, ValidatedOperation};
 /// fn mutate_validated(value: &mut ValidatedOperation, replacement: Operation) {
 ///     value.operation = replacement;
 /// }
 /// ```
-#[allow(
-    dead_code,
-    reason = "opaque declaration read by a future semantic implementation"
-)]
 pub struct ValidatedOperation {
     operation: Operation,
     operation_digest: Digest,
@@ -917,7 +918,7 @@ pub struct AdapterMaterialization {
     pub stamp: ObservationStamp,
 }
 
-/// Pure validation contracts; no implementations are supplied here.
+/// Pure validation over an explicitly composed, trusted evidence owner.
 pub trait ExecutionSemantics {
     fn validate_program(&self, program: &TrustedProgram) -> Result<(), Diagnostics>;
     fn operation_view<'a>(&self, operation: &'a ValidatedOperation) -> ValidatedOperationView<'a>;

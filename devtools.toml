@@ -92,6 +92,9 @@ exec = ["cargo", "test", "-p", "migra-core", "--lib", "authorization::tests", "-
 [commands."test:core-reports"]
 exec = ["cargo", "test", "-p", "migra-core", "--lib", "execution_reports::tests", "--locked"]
 
+[commands."test:core-execution"]
+exec = ["cargo", "test", "-p", "migra-core", "--lib", "execution::semantics::tests", "--locked"]
+
 [commands."test:app-results"]
 exec = ["cargo", "test", "-p", "migra-app", "--lib", "foundation::result_tests", "--locked"]
 
