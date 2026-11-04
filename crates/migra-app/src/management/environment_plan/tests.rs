@@ -1,0 +1,318 @@
+use super::*;
+use crate::management::environments::{self, EnvironmentLimits};
+use migra_core::{self as c, ScalarSemantics, StandardScalars};
+use w::{cli::*, storage::*};
+
+const DOMAIN: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+fn id<T>(value: &str) -> c::Id<T> {
+    StandardScalars.identity(value.into()).unwrap()
+}
+struct Fixture {
+    project: c::ProjectId,
+    request: c::RequestId,
+    operation: c::OperationId,
+    meaning: c::Digest,
+    input: c::ArtifactRef,
+    call: CallContext,
+}
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            project: id("project"),
+            request: id("original-request"),
+            operation: id("original-operation"),
+            meaning: StandardScalars
+                .digest(
+                    StandardScalars.name(DOMAIN.into()).unwrap(),
+                    c::DigestAlgorithm::Sha256,
+                    [1; 32],
+                )
+                .unwrap(),
+            input: w::raw_core::artifact(&w::ArtifactRef {
+                kind: "migra.source_closure".into(),
+                format_revision: 1,
+                digest: w::codec::sha256(b"fixture"),
+                byte_length: w::UInt64Decimal("7".into()),
+            })
+            .unwrap(),
+            call: CallContext {
+                correlation_id: id("invocation"),
+                deadline: None,
+                budget: c::Budget {
+                    limits: [
+                        ("store.artifact_bytes", 1_048_576),
+                        ("store.write_bytes", 4_194_304),
+                        ("store.document_depth", 64),
+                        ("store.document_items", 65_536),
+                        ("store.entries", 32),
+                    ]
+                    .into_iter()
+                    .map(|(key, value)| (StandardScalars.name(key.into()).unwrap(), value))
+                    .collect(),
+                },
+            },
+        }
+    }
+    fn original(&self, command: ManagementResultCommand) -> ExpectedManagementResult<'_> {
+        ExpectedManagementResult {
+            project_id: &self.project,
+            request_id: &self.request,
+            operation_id: &self.operation,
+            meaning_digest: &self.meaning,
+            command,
+            input_closure: &self.input,
+        }
+    }
+    fn entry(&self, command: ManagementResultCommand) -> ProjectRequestEntry {
+        ProjectRequestEntry {
+            record: crate::planning::ProjectRequestRecord {
+                request_id: self.request.clone(),
+                meaning_digest: self.meaning.clone(),
+                workflow: ProjectRequestWorkflow::Management {
+                    command_id: StandardScalars.name(command.id().into()).unwrap(),
+                },
+                state: ProjectRequestState::Prepared {
+                    operation_id: self.operation.clone(),
+                    closure: self.input.clone(),
+                    compile_attempt: None,
+                },
+            },
+            revision: StandardScalars
+                .revision("request-reservation-r1".into())
+                .unwrap(),
+        }
+    }
+}
+fn registry() -> BuiltinRegistry<impl Fn(CodecFailure) -> CodecError> {
+    BuiltinRegistry::load(|cause| CodecError {
+        code: cause.code,
+        diagnostics: vec![],
+    })
+    .unwrap()
+}
+fn create() -> EnvironmentChange {
+    environments::create(
+        id("environment"),
+        "customer/고객 ✨".into(),
+        None,
+        &EnvironmentLimits {
+            max_name_bytes: 1024,
+            max_bindings: 8,
+        },
+    )
+    .unwrap_or_else(|_| panic!("valid create"))
+}
+#[test]
+fn creation_freezes_exact_records_and_original_request_without_predicting_revisions() {
+    let fixture = Fixture::new();
+    let registry = registry();
+    let codec = ManagementResultCodec::new(&registry, StandardScalars.name(DOMAIN.into()).unwrap())
+        .unwrap();
+    let plan = EnvironmentChangePlan::prepare(
+        &registry,
+        &codec,
+        &fixture.original(ManagementResultCommand::EnvCreate),
+        &fixture.entry(ManagementResultCommand::EnvCreate),
+        create(),
+        &fixture.call,
+    )
+    .unwrap_or_else(|_| panic!("prepared creation"));
+    assert_eq!(plan.documents().len(), 2);
+    let result = plan.result().record();
+    assert_eq!(result.operation_id.0, "original-operation");
+    assert_eq!(result.request_revision.0, "request-reservation-r1");
+    assert_eq!(result.writes.len(), 2);
+    assert!(
+        matches!(&result.revision, ManagementRevisionSource::Written { key: ManagementRecordKey::Environment { id } } if id.0 == "environment")
+    );
+    for (document, write) in plan.documents().iter().zip(&result.writes) {
+        assert_eq!(document.key(), &write.key.native());
+        assert_eq!(document.artifact(), &write.payload);
+        assert!(matches!(
+            write.expected,
+            ManagementExpectedRevision::Absent {}
+        ));
+    }
+    assert!(
+        matches!(&result.resource, w::Nullable::Value(ManagementResourceSnapshot::Environment {name, bindings,..}) if name == "customer/고객 ✨" && bindings.is_empty())
+    );
+}
+#[test]
+fn foreign_or_unresolved_original_and_exhausted_budgets_cannot_prepare_publications() {
+    for scenario in [
+        "request",
+        "meaning",
+        "operation",
+        "command",
+        "running",
+        "bytes",
+        "entries",
+        "deadline",
+    ] {
+        let mut fixture = Fixture::new();
+        let mut entry = fixture.entry(ManagementResultCommand::EnvCreate);
+        match scenario {
+            "request" => entry.record.request_id = id("foreign"),
+            "meaning" => {
+                entry.record.meaning_digest = StandardScalars
+                    .digest(
+                        StandardScalars.name(DOMAIN.into()).unwrap(),
+                        c::DigestAlgorithm::Sha256,
+                        [2; 32],
+                    )
+                    .unwrap()
+            }
+            "operation" => {
+                entry.record.state = ProjectRequestState::Prepared {
+                    operation_id: id("proposal"),
+                    closure: fixture.input.clone(),
+                    compile_attempt: None,
+                }
+            }
+            "command" => {
+                entry.record.workflow = ProjectRequestWorkflow::Management {
+                    command_id: StandardScalars.name("env_remove".into()).unwrap(),
+                }
+            }
+            "running" => {
+                entry.record.state = ProjectRequestState::Running {
+                    operation_id: fixture.operation.clone(),
+                    closure: fixture.input.clone(),
+                    compile_attempt: None,
+                }
+            }
+            "bytes" => {
+                *fixture
+                    .call
+                    .budget
+                    .limits
+                    .get_mut(&StandardScalars.name("store.write_bytes".into()).unwrap())
+                    .unwrap() = 1
+            }
+            "entries" => {
+                *fixture
+                    .call
+                    .budget
+                    .limits
+                    .get_mut(&StandardScalars.name("store.entries".into()).unwrap())
+                    .unwrap() = 1
+            }
+            "deadline" => fixture.call.deadline = Some(std::time::Instant::now()),
+            _ => unreachable!(),
+        }
+        let registry = registry();
+        let codec =
+            ManagementResultCodec::new(&registry, StandardScalars.name(DOMAIN.into()).unwrap())
+                .unwrap();
+        let result = EnvironmentChangePlan::prepare(
+            &registry,
+            &codec,
+            &fixture.original(ManagementResultCommand::EnvCreate),
+            &entry,
+            create(),
+            &fixture.call,
+        );
+        match scenario {
+            "bytes" | "entries" => assert!(matches!(
+                result,
+                Err(EnvironmentPlanFailure::BudgetExceeded)
+            )),
+            "deadline" => assert!(matches!(result, Err(EnvironmentPlanFailure::Deadline))),
+            _ => assert!(matches!(
+                result,
+                Err(EnvironmentPlanFailure::InvalidOriginal)
+            )),
+        }
+    }
+}
+#[test]
+fn unchanged_update_fences_original_revision_and_omits_unobserved_bindings() {
+    let fixture = Fixture::new();
+    let registry = registry();
+    let codec = ManagementResultCodec::new(&registry, StandardScalars.name(DOMAIN.into()).unwrap())
+        .unwrap();
+    let change = EnvironmentChange {
+        result: EnvironmentRecord {
+            kind: EnvironmentRecordKind::EnvironmentRecord,
+            format_revision: FormatRevisionOne(1),
+            id: w::OpaqueId("environment".into()),
+            state: EnvironmentState::Active {
+                name: "customer/고객 ✨".into(),
+                binding_ids: vec![w::OpaqueId("unobserved-binding".into())],
+            },
+        },
+        expected: None,
+        names: vec![],
+        reads: vec![ProjectReadCondition {
+            key: ProjectRecordKey::Environment {
+                id: w::OpaqueId("environment".into()),
+            },
+            expected: ExpectedRevision::Exact {
+                revision: w::Revision("environment-r7".into()),
+            },
+        }],
+    };
+    let plan = EnvironmentChangePlan::prepare(
+        &registry,
+        &codec,
+        &fixture.original(ManagementResultCommand::EnvUpdate),
+        &fixture.entry(ManagementResultCommand::EnvUpdate),
+        change,
+        &fixture.call,
+    )
+    .unwrap_or_else(|_| panic!("unchanged original"));
+    assert!(plan.documents().is_empty());
+    assert!(plan.result().record().writes.is_empty());
+    assert!(
+        matches!(&plan.result().record().revision, ManagementRevisionSource::Observed { revision,.. } if revision.0 == "environment-r7")
+    );
+    assert!(matches!(plan.result().record().resource, w::Nullable::Null));
+}
+
+#[test]
+fn removal_keeps_previous_body_and_evidence_in_the_frozen_reference_inventory() {
+    let fixture = Fixture::new();
+    let registry = registry();
+    let codec = ManagementResultCodec::new(&registry, StandardScalars.name(DOMAIN.into()).unwrap())
+        .unwrap();
+    let previous = w::ArtifactRef {
+        kind: "migra.environment_record".into(),
+        format_revision: 1,
+        digest: w::codec::sha256(b"previous"),
+        byte_length: w::UInt64Decimal("8".into()),
+    };
+    let evidence = w::semantic_json::artifact_ref(&fixture.input).unwrap();
+    let mut change = create();
+    change.result.state = EnvironmentState::Removed {
+        removal: RemovalPayload {
+            previous: previous.clone(),
+            request_id: w::OpaqueId(fixture.request.as_str().into()),
+            operation_id: w::OpaqueId(fixture.operation.as_str().into()),
+            evidence_refs: vec![evidence.clone()],
+        },
+    };
+    change.expected = Some(ExpectedRevision::Exact {
+        revision: w::Revision("environment-r7".into()),
+    });
+    change.names[0].record.state = UniqueIndexState::Released {
+        operation_id: w::OpaqueId(fixture.operation.as_str().into()),
+    };
+    change.names[0].expected = ExpectedRevision::Exact {
+        revision: w::Revision("name-r7".into()),
+    };
+    let plan = EnvironmentChangePlan::prepare(
+        &registry,
+        &codec,
+        &fixture.original(ManagementResultCommand::EnvRemove),
+        &fixture.entry(ManagementResultCommand::EnvRemove),
+        change,
+        &fixture.call,
+    )
+    .unwrap_or_else(|_| panic!("frozen removal"));
+    let references = &plan.result().record().writes[0].references;
+    assert!(references.contains(&ResourceSubject::Artifact { artifact: previous }));
+    assert!(references.contains(&ResourceSubject::Artifact { artifact: evidence }));
+    assert!(
+        matches!(&plan.result().record().resource, w::Nullable::Value(ManagementResourceSnapshot::Removed {id}) if id.0 == "environment")
+    );
+}
