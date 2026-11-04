@@ -16,12 +16,21 @@ mod tests;
 pub enum AdmissionCause {
     Codec(CodecFailure),
     Input(crate::inputs::InputIssue),
+    Assessment(migra_contracts::classifier::AssessmentError),
 }
 impl AdmissionCause {
     pub fn codec(&self) -> Option<&CodecFailure> {
         match self {
             Self::Codec(cause) => Some(cause),
-            Self::Input(_) => None,
+            Self::Input(_) | Self::Assessment(_) => None,
+        }
+    }
+}
+impl From<migra_contracts::classifier::AssessmentError> for ParseFailure {
+    fn from(cause: migra_contracts::classifier::AssessmentError) -> Self {
+        Self {
+            cause: AdmissionCause::Assessment(cause),
+            diagnostics: vec![],
         }
     }
 }

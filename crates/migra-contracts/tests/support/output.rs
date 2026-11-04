@@ -4,11 +4,12 @@
 use migra_contracts::*;
 
 pub const POLICY: &str = include_str!("../../policy/output-rules.toml");
-pub const KEYS: [OutputRuleKey; 9] = [
+pub const KEYS: [OutputRuleKey; 10] = [
     OutputRuleKey::Normal,
     OutputRuleKey::AmbiguousFormat,
     OutputRuleKey::UnsupportedJsonl,
     OutputRuleKey::RejectedInput,
+    OutputRuleKey::UnavailableInput,
     OutputRuleKey::StdoutFailedBeforeWrite,
     OutputRuleKey::StdoutFailedAfterPrefix,
     OutputRuleKey::Interrupted,
@@ -92,6 +93,16 @@ pub fn validate_policy(policy: &OutputPolicy) -> Result<(), String> {
                     return Err("rejected input cannot dispatch".into());
                 }
             }
+            OutputRuleKey::UnavailableInput => {
+                if rule.exit != OutputExitPolicy::PreserveAssessment
+                    || rule.dispatch != OutputDispatchPolicy::Forbidden
+                {
+                    return Err(
+                        "unavailable input must preserve its typed assessment and forbid dispatch"
+                            .into(),
+                    );
+                }
+            }
             OutputRuleKey::Normal => {}
         }
     }
@@ -111,9 +122,17 @@ pub fn validate_facts(facts: &OutputFacts) -> Result<(), String> {
             "bootstrap rejection must preserve input assessment and no invocation effect".into(),
         );
     }
+    if facts.input == OutputInputState::Unavailable
+        && (facts.assessed_exit == 0 || facts.effect_status != EffectStatus::None)
+    {
+        return Err(
+            "unavailable input must retain a failure assessment without invocation effects".into(),
+        );
+    }
     if (facts.last_complete_event_cursor.is_some() || facts.incomplete_event_cursor.is_some())
         && (facts.selection != FormatSelection::Jsonl
-            || facts.command != OutputCommandSupport::RunEvents)
+            || facts.command != OutputCommandSupport::RunEvents
+            || facts.input != OutputInputState::Parsed)
     {
         return Err("event cursor requires declared JSONL run events".into());
     }
@@ -141,6 +160,7 @@ pub fn matches(key: OutputRuleKey, facts: &OutputFacts) -> bool {
                 && facts.command != OutputCommandSupport::RunEvents
         }
         OutputRuleKey::RejectedInput => facts.input == OutputInputState::Rejected,
+        OutputRuleKey::UnavailableInput => facts.input == OutputInputState::Unavailable,
         OutputRuleKey::Normal => true,
     }
 }

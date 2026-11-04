@@ -7667,7 +7667,7 @@
           "type": "object"
         }
       ],
-      "description": "Ordinary JSON objects remain objects, including an object with `kind=null`."
+      "description": "Ordinary JSON objects remain objects, including an object with `kind=\"null\"`."
     },
     "RecipeIr": {
       "additionalProperties": false,

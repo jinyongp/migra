@@ -181,3 +181,30 @@ fn selection_keeps_encoding_budget_and_unknown_flag_failures_distinct_from_comma
         assert_eq!(result.diagnostics[0].code.0, expected);
     }
 }
+
+#[test]
+fn invalid_internal_policies_and_assessment_facts_are_not_attributed_to_user_input() {
+    let publisher = publisher();
+    for (cause, expected) in [
+        (
+            classifier::AssessmentError::InvalidPolicy,
+            "migra.internal.unexpected",
+        ),
+        (
+            classifier::AssessmentError::InvalidFacts("fixed producer invariant"),
+            "migra.internal.invalid_result",
+        ),
+    ] {
+        let failure: ParseFailure = cause.into();
+        assert!(failure.cause.codec().is_none());
+        let diagnostic = publisher
+            .failure(&failure, AdmissionBoundary::StaticQuery)
+            .unwrap()
+            .remove(0);
+        assert_eq!(diagnostic.code.0, expected);
+        assert_eq!(
+            diagnostic.error.unwrap().category,
+            FailureCategory::Internal
+        );
+    }
+}

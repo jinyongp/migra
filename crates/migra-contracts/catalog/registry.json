@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:de10994eeb4eeb4247aec5fb1a8ff5b06521f7f381347dc1aae1908caff191a7",
+        "digest": "sha256:82dd44e9236b7e4f6b8b240eaad2dfc1a4add922b4dcbee0f027e75a93d62917",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -213,7 +213,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:252574cb4acea98707350fd06ca74855a7e68e23c0a4e3ebca96daa803dbfdb5",
+        "digest": "sha256:21a6e8f73f9aeb31c17c8fad3e2828cb8a6dbb9fcb0667977025c427066d95b0",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -598,7 +598,7 @@
     {
       "id": "change_build",
       "request": {
-        "digest": "sha256:2e76f3c6b6f5a6ab6a75b574313dab11d04c7f9f319ef5d1e2d8f229293defdf",
+        "digest": "sha256:48e9703cc424e7f48ce39531cc001eb0554c2f63f5716771c888908a5f5f39c2",
         "id": "migra.request.change_build",
         "revision": 1
       },
@@ -754,7 +754,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:771438d182576fe4de3385ef4fdba69abc69af18a2da0dbdc02b0ad96255c2e7",
+        "digest": "sha256:63b97609a89c34f128b86da68200dbc78f965f5b209fefd58b5cade1c64dfaeb",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -772,7 +772,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:afedb60029eaaa93a5f9615f3c3a2b59573c9479e513c9766dd1744ac2bee017",
+        "digest": "sha256:5750e20fa448016c16e51a69c670a398a5ed187b5ea1ccc23050be6bd29a3670",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -1264,6 +1264,130 @@
       }
     }
   ],
+  "output": {
+    "api_version": 1,
+    "default_mode": "text",
+    "evidence": "never_infer_effect_or_completion_from_output",
+    "jsonl_authority": "authority_events_only_no_synthetic_terminal",
+    "kind": "migra.output_policy",
+    "machine_framing": "utf8_json_document_lf_and_jsonl_one_value_per_line_no_decoration",
+    "priority": [
+      "interrupted",
+      "killed",
+      "out_of_memory",
+      "stdout_failed_after_prefix",
+      "stdout_failed_before_write",
+      "ambiguous_format",
+      "unsupported_jsonl",
+      "unavailable_input",
+      "rejected_input",
+      "normal"
+    ],
+    "public_text": "escape_terminal_controls_and_redact_before_projection",
+    "quiet": "suppress_progress_only",
+    "rules": [
+      {
+        "dispatch": "original_authorization_required",
+        "exit": "preserve_assessment",
+        "final_envelope": "by_mode",
+        "key": "normal",
+        "mode": "selected_or_default",
+        "recovery": "none",
+        "stderr": "progress_and_safe_diagnostics",
+        "stdout": "mode_payload"
+      },
+      {
+        "dispatch": "forbidden",
+        "exit": "input_rejected",
+        "final_envelope": "never",
+        "key": "ambiguous_format",
+        "mode": "text_fallback",
+        "recovery": "fix_input",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "mode_payload"
+      },
+      {
+        "dispatch": "forbidden",
+        "exit": "input_rejected",
+        "final_envelope": "never",
+        "key": "unsupported_jsonl",
+        "mode": "selected_or_default",
+        "recovery": "fix_input",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "no_write"
+      },
+      {
+        "dispatch": "forbidden",
+        "exit": "input_rejected",
+        "final_envelope": "by_mode",
+        "key": "rejected_input",
+        "mode": "selected_or_default",
+        "recovery": "fix_input",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "no_write_for_jsonl_otherwise_mode_payload"
+      },
+      {
+        "dispatch": "forbidden",
+        "exit": "preserve_assessment",
+        "final_envelope": "by_mode",
+        "key": "unavailable_input",
+        "mode": "selected_or_default",
+        "recovery": "fix_input",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "no_write_for_jsonl_otherwise_mode_payload"
+      },
+      {
+        "dispatch": "no_redispatch",
+        "exit": "reporting_failure_unless_nonzero",
+        "final_envelope": "never_append",
+        "key": "stdout_failed_before_write",
+        "mode": "selected_or_default",
+        "recovery": "original_result_or_complete_event_cursor",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "no_write"
+      },
+      {
+        "dispatch": "no_redispatch",
+        "exit": "reporting_failure_unless_nonzero",
+        "final_envelope": "never_append",
+        "key": "stdout_failed_after_prefix",
+        "mode": "selected_or_default",
+        "recovery": "original_result_or_complete_event_cursor",
+        "stderr": "minimal_safe_diagnostic_and_recovery",
+        "stdout": "preserve_written_prefix"
+      },
+      {
+        "dispatch": "no_redispatch",
+        "exit": "host_termination",
+        "final_envelope": "not_guaranteed",
+        "key": "interrupted",
+        "mode": "selected_or_default",
+        "recovery": "inspect_original",
+        "stderr": "no_guarantee",
+        "stdout": "may_be_absent"
+      },
+      {
+        "dispatch": "no_redispatch",
+        "exit": "host_termination",
+        "final_envelope": "not_guaranteed",
+        "key": "killed",
+        "mode": "selected_or_default",
+        "recovery": "inspect_original",
+        "stderr": "no_guarantee",
+        "stdout": "may_be_absent"
+      },
+      {
+        "dispatch": "no_redispatch",
+        "exit": "host_termination",
+        "final_envelope": "not_guaranteed",
+        "key": "out_of_memory",
+        "mode": "selected_or_default",
+        "recovery": "inspect_original",
+        "stderr": "no_guarantee",
+        "stdout": "may_be_absent"
+      }
+    ]
+  },
   "schemas": [
     {
       "definition": "Request_Help",
@@ -1279,7 +1403,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:de10994eeb4eeb4247aec5fb1a8ff5b06521f7f381347dc1aae1908caff191a7",
+        "digest": "sha256:82dd44e9236b7e4f6b8b240eaad2dfc1a4add922b4dcbee0f027e75a93d62917",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1319,7 +1443,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:252574cb4acea98707350fd06ca74855a7e68e23c0a4e3ebca96daa803dbfdb5",
+        "digest": "sha256:21a6e8f73f9aeb31c17c8fad3e2828cb8a6dbb9fcb0667977025c427066d95b0",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -1909,7 +2033,7 @@
       "definition": "Request_ChangeBuild",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2e76f3c6b6f5a6ab6a75b574313dab11d04c7f9f319ef5d1e2d8f229293defdf",
+        "digest": "sha256:48e9703cc424e7f48ce39531cc001eb0554c2f63f5716771c888908a5f5f39c2",
         "id": "migra.request.change_build",
         "revision": 1
       },
@@ -2149,7 +2273,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:771438d182576fe4de3385ef4fdba69abc69af18a2da0dbdc02b0ad96255c2e7",
+        "digest": "sha256:63b97609a89c34f128b86da68200dbc78f965f5b209fefd58b5cade1c64dfaeb",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -2179,7 +2303,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:afedb60029eaaa93a5f9615f3c3a2b59573c9479e513c9766dd1744ac2bee017",
+        "digest": "sha256:5750e20fa448016c16e51a69c670a398a5ed187b5ea1ccc23050be6bd29a3670",
         "id": "migra.result.plan_show",
         "revision": 1
       },
@@ -2979,7 +3103,7 @@
       "definition": "CompilationProjection",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bd33d10a6db3e638155e814cd3fa3cd03f62c40589a53e68c9e141ab9f3f769f",
+        "digest": "sha256:8113e00db9846802145e26b471de39db26ee1e50b06f0098fc09a2f34f325542",
         "id": "migra.compilation",
         "revision": 1
       },
@@ -3009,7 +3133,7 @@
       "definition": "PublicValue",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:4acd61bc6adc42467497e01c0f07b1bc9f811731cd8b2b1542e071b19b8be126",
+        "digest": "sha256:36141554b3a07124ad302d2610626326c37d71eceee13d8d4bce0678833f6426",
         "id": "migra.data",
         "revision": 1
       },
@@ -3079,7 +3203,7 @@
       "definition": "ProjectRequestRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:862cdac1f5d5c66edb7110002275eced98e082cbce846c116e402bfdab84386b",
+        "digest": "sha256:a5f2f8b94f29da20481d96091e95a586bdf73fdfbbc69591ce86e25a269c2c20",
         "id": "migra.project_request",
         "revision": 1
       },
@@ -3089,7 +3213,7 @@
       "definition": "RecipeIr",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3de7fa7113358730c568512db3fae0d5570bc5a557e7992c7ba189a46b1d0c43",
+        "digest": "sha256:9f05247fd40c2f5532ac19fcac0a65aabee7b700f64846f69029e777e92f3562",
         "id": "migra.ir",
         "revision": 1
       },
@@ -3109,7 +3233,7 @@
       "definition": "BoundPlanManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e5bd06557b3b01ffe2ae96598305191fa58f874a423e35a00acf0d4d2647d68d",
+        "digest": "sha256:73e2c473140b091745057a8c2744fcb5ed07220561b43e13b9cb4e95d7177ced",
         "id": "migra.plan",
         "revision": 1
       },
@@ -3119,7 +3243,7 @@
       "definition": "PlanSetIndex",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:134c14e01ec602eaa84f08f253f822643544009eb445e8f2c798802db58ca6f0",
+        "digest": "sha256:c5190ce3549a67274dc717731a93e47d02e1d6abc74bc16bb828bcd179fb8af7",
         "id": "migra.plan_set",
         "revision": 1
       },
@@ -3149,7 +3273,7 @@
       "definition": "SquashManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:f3c64174d9babdad5511ab54fff70ceb55a24360f8c9859e8838b752c1c0f701",
+        "digest": "sha256:457d6a3aac7bb7c3be0df481e7b48d1bf244bfbb49c380c0691abf57cf5b01de",
         "id": "migra.squash",
         "revision": 1
       },
@@ -3249,7 +3373,7 @@
       "definition": "ProjectDocument",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3813fc1398f5bf8a2a2886a6b7a16ac61287e54782b40519581455e353c52321",
+        "digest": "sha256:d45ecff8c783eddb042ae3c07e7a85441826e27b36fd3d6775a3438b680db70f",
         "id": "migra.project",
         "revision": 1
       },
@@ -3259,7 +3383,7 @@
       "definition": "FragmentDocument",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:91d58cf1f24ac5995e549bd54a171e375bf3c32f075bff50f769526718aee108",
+        "digest": "sha256:6b70768877a6f4e5bf0227a2905a0a82e0a0830b07d80b0eb2cdc3d9212d0736",
         "id": "migra.fragment",
         "revision": 1
       },
@@ -3269,7 +3393,7 @@
       "definition": "ChangeDocument",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:0199b48f08442ba49bda07e9dec6bb15b28903aa6c3ad1e7d3d804332290061c",
+        "digest": "sha256:85a123d80213a918fb8bf645477870f44d62f23250f6381c95890b635a8f5f9c",
         "id": "migra.change",
         "revision": 1
       },
@@ -3279,7 +3403,7 @@
       "definition": "TestSuiteDocument",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ae60e8190e9aff766428db79ade27aab839cba6899910495ed3d487f2eae51e6",
+        "digest": "sha256:b6b74ad43e69a63e6eb7f34c70f1ccd25c6006327fca202ea04a98571d4ad939",
         "id": "migra.test_suite",
         "revision": 1
       },
@@ -3289,7 +3413,7 @@
       "definition": "ValuesDocument",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:04275569420646fd0670f1b84aef900a1f61f2f3b6a4cf33d253e8a33599fea3",
+        "digest": "sha256:7adea476e94286044c30c1008c2c8851017c7d690c48e85ba77919819b835322",
         "id": "migra.values",
         "revision": 1
       },

@@ -270,6 +270,15 @@ impl InvocationDiagnostics {
         match &error.cause {
             AdmissionCause::Codec(cause) => Ok(self.codec(cause.clone(), boundary)?.diagnostics),
             AdmissionCause::Input(issue) => self.input(issue),
+            AdmissionCause::Assessment(cause) => Ok(vec![self.issue(
+                match cause {
+                    classifier::AssessmentError::InvalidPolicy => "migra.internal.unexpected",
+                    classifier::AssessmentError::InvalidFacts(_) => "migra.internal.invalid_result",
+                },
+                BTreeMap::new(),
+                Retry::Never,
+                "migra-cli",
+            )?]),
         }
     }
 }

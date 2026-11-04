@@ -1,7 +1,7 @@
 kind = "migra.output_policy"
 api_version = 1
 default_mode = "text"
-priority = ["interrupted", "killed", "out_of_memory", "stdout_failed_after_prefix", "stdout_failed_before_write", "ambiguous_format", "unsupported_jsonl", "rejected_input", "normal"]
+priority = ["interrupted", "killed", "out_of_memory", "stdout_failed_after_prefix", "stdout_failed_before_write", "ambiguous_format", "unsupported_jsonl", "unavailable_input", "rejected_input", "normal"]
 machine_framing = "utf8_json_document_lf_and_jsonl_one_value_per_line_no_decoration"
 jsonl_authority = "authority_events_only_no_synthetic_terminal"
 evidence = "never_infer_effect_or_completion_from_output"
@@ -45,6 +45,16 @@ stdout = "no_write_for_jsonl_otherwise_mode_payload"
 final_envelope = "by_mode"
 stderr = "minimal_safe_diagnostic_and_recovery"
 exit = "input_rejected"
+dispatch = "forbidden"
+recovery = "fix_input"
+
+[[rules]]
+key = "unavailable_input"
+mode = "selected_or_default"
+stdout = "no_write_for_jsonl_otherwise_mode_payload"
+final_envelope = "by_mode"
+stderr = "minimal_safe_diagnostic_and_recovery"
+exit = "preserve_assessment"
 dispatch = "forbidden"
 recovery = "fix_input"
 

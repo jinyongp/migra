@@ -41,6 +41,7 @@ struct Bundle {
     schemas: Vec<SchemaSource>,
     bindings: Vec<Binding>,
     assessment: AssessmentPolicy,
+    output: crate::OutputPolicy,
 }
 
 /// The error publisher is composed with the invocation's actual diagnostic facts.
@@ -51,6 +52,7 @@ pub struct BuiltinRegistry<E> {
     schemas: Vec<SchemaSource>,
     roots: [OnceLock<Result<Value, JsonBoundaryError>>; 4],
     errors: E,
+    output: crate::OutputPolicy,
 }
 
 fn native(code: CodecErrorCode) -> JsonBoundaryError {
@@ -206,7 +208,11 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
             schemas: bundle.schemas,
             roots: std::array::from_fn(|_| OnceLock::new()),
             errors,
+            output: bundle.output,
         })
+    }
+    pub fn output_policy(&self) -> &crate::OutputPolicy {
+        &self.output
     }
 
     pub fn source(&self) -> &CommandRegistrySource {

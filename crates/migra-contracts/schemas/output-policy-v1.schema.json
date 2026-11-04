@@ -108,6 +108,7 @@
         "ambiguous_format",
         "unsupported_jsonl",
         "rejected_input",
+        "unavailable_input",
         "stdout_failed_before_write",
         "stdout_failed_after_prefix",
         "interrupted",

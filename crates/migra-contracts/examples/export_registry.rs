@@ -236,8 +236,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         .validate()
         .map_err(|_| "Invalid assessment declarations")?;
     let policy: Value = serde_json::to_value(policy_dom)?;
+    let output_text = fs::read_to_string(root.join("policy/output-rules.toml"))?;
+    let output_parsed = taplo::parser::parse(&output_text);
+    if !output_parsed.errors.is_empty() {
+        return Err("Invalid output policy TOML".into());
+    }
+    let output_dom = output_parsed.into_dom();
+    output_dom
+        .validate()
+        .map_err(|_| "Invalid output policy declarations")?;
+    let output: migra_contracts::OutputPolicy =
+        serde_json::from_value(serde_json::to_value(output_dom)?)?;
+    migra_contracts::output_policy::OutputPolicyEngine::new(output.clone())
+        .map_err(|_| "Unsafe output policy")?;
     let bytes = serde_json::to_vec_pretty(
-        &json!({"source":source,"schemas":schemas,"bindings":bindings,"assessment":policy}),
+        &json!({"source":source,"schemas":schemas,"bindings":bindings,"assessment":policy,"output":output}),
     )?;
     let mut bytes = bytes;
     bytes.push(b'\n');

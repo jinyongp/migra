@@ -23,6 +23,7 @@ pub mod failure_scenarios;
 pub mod foundation;
 pub mod installer;
 pub mod output;
+pub mod output_policy;
 pub mod protocol;
 pub mod raw_core;
 pub mod recovery;

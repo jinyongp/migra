@@ -34,11 +34,20 @@
       "type": "string"
     },
     "OutputInputState": {
-      "enum": [
-        "parsed",
-        "rejected"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "parsed",
+            "rejected"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Required input could not be obtained. Preserve the typed authority,\ndependency, conflict or internal assessment instead of forcing syntax exit2.",
+          "type": "string"
+        }
+      ]
     },
     "OutputTermination": {
       "enum": [
@@ -95,7 +104,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "The consumer's complete checkpoint or original explicit resume cursor.\nSuccessful Write/flush alone does not prove the consumer received/parses\na line and must not manufacture a new recovery checkpoint."
     },
     "quiet": {
       "type": "boolean"

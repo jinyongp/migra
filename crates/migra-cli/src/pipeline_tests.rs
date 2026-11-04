@@ -125,6 +125,19 @@ fn admitted_static_commands_reach_real_views_and_wire_validation_with_original_r
         assert_eq!(result.result.outcome, CommandOutcome::Succeeded);
         assert_eq!(result.result.effect_status, EffectStatus::None);
         assert_eq!(result.exit.code, 0);
+        assert_eq!(
+            result.directive.exit,
+            OutputExitExpectation::Assessed { code: 0 }
+        );
+        assert_eq!(result.directive.effect_status, EffectStatus::None);
+        assert_eq!(
+            result.directive.final_envelope,
+            if json {
+                EnvelopeDisposition::ExactlyOneIfWriteSucceeds
+            } else {
+                EnvelopeDisposition::Never
+            }
+        );
         assert!(result.output.stderr.is_empty());
         assert!(!result.output.stdout.is_empty());
         if json {

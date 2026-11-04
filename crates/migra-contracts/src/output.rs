@@ -40,6 +40,9 @@ pub enum OutputCommandSupport {
 pub enum OutputInputState {
     Parsed,
     Rejected,
+    /// Required input could not be obtained. Preserve the typed authority,
+    /// dependency, conflict or internal assessment instead of forcing syntax exit2.
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -77,6 +80,9 @@ pub struct OutputFacts {
     #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 8)))]
     pub assessed_exit: u8,
     pub effect_status: EffectStatus,
+    /// The consumer's complete checkpoint or original explicit resume cursor.
+    /// Successful Write/flush alone does not prove the consumer received/parses
+    /// a line and must not manufacture a new recovery checkpoint.
     pub last_complete_event_cursor: Option<OpaqueId>,
     /// A truncated line cannot advance the recovery cursor.
     pub incomplete_event_cursor: Option<OpaqueId>,
@@ -90,6 +96,7 @@ pub enum OutputRuleKey {
     AmbiguousFormat,
     UnsupportedJsonl,
     RejectedInput,
+    UnavailableInput,
     StdoutFailedBeforeWrite,
     StdoutFailedAfterPrefix,
     Interrupted,

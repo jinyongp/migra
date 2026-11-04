@@ -13368,7 +13368,7 @@
           "type": "object"
         }
       ],
-      "description": "Ordinary JSON objects remain objects, including an object with `kind=null`."
+      "description": "Ordinary JSON objects remain objects, including an object with `kind=\"null\"`."
     },
     "ReadConsistency": {
       "oneOf": [
