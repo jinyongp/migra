@@ -458,6 +458,20 @@ where
         if !matches!(self.access, ProjectAccess::ManageEnvironment) {
             return Err(LocalProjectReadFailure::WrongScope);
         }
+        self.preparation_history(diagnostics).await
+    }
+    /// Existing native history only. A read owner remains physically read-only;
+    /// journal writers still require a fresh exact management authorization.
+    pub async fn preparation_history<E: StoreDiagnostics>(
+        &self,
+        diagnostics: Arc<E>,
+    ) -> Result<
+        migra_store::management::preparation::ManagementPreparationJournal<
+            migra_catalog::sqlite::SqliteView,
+            E,
+        >,
+        LocalProjectReadFailure,
+    > {
         let context = self.authorize().await?;
         migra_store::management::preparation::ManagementPreparationJournal::new(
             Arc::new(migra_store::coordinator::StoreCoordinator::new(

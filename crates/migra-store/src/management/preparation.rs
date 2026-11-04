@@ -1,7 +1,6 @@
 //! Immutable first-selected management bytes in the actual project journal.
 //! Publication and final business CAS remain separate recoverable operations.
 use crate::{
-    bridge,
     catalog::{self, CatalogChanges},
     coordinator::StoreCoordinator,
     diagnostics::StoreDiagnostics,
@@ -20,6 +19,7 @@ use migra_contracts::{
     commands::{CodecError, CodecLimits},
     management_result::{
         ExpectedManagementResult, FrozenManagementPreparation, ManagementResultCodec,
+        RecoveredManagementPreparation,
     },
     storage::*,
 };
@@ -58,6 +58,21 @@ pub enum PreparationObservation {
     },
     Prepared {
         original: FrozenManagementPreparation,
+        revision: c::Revision,
+    },
+    Rejected {
+        error: PortError,
+    },
+    Unknown {
+        operation_id: c::OperationId,
+    },
+}
+pub enum PreparationRecovery {
+    NotRecorded {
+        operation_id: c::OperationId,
+    },
+    Prepared {
+        original: RecoveredManagementPreparation,
         revision: c::Revision,
     },
     Rejected {
@@ -116,6 +131,15 @@ impl PreparationBinding {
     }
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V, E> {
+    fn slot(&self, request_id: &c::RequestId) -> Result<c::OperationId, PreparationFailure> {
+        let value = w::codec::canonical_json("migra/management-preparation-slot/1/jcs-rfc8785-v1", &serde_json::json!({"project_id":self.project_id.as_str(), "request_id":request_id.as_str()}))
+            .map_err(|cause| PreparationFailure::Scalar(cause.code.into()))?;
+        w::raw_core::identity(&w::OpaqueId(format!(
+            "management-prepare:{}",
+            &value.digest.0[7..]
+        )))
+        .map_err(PreparationFailure::Scalar)
+    }
     pub fn new(
         project: Arc<StoreCoordinator<V, E>>,
         project_id: c::ProjectId,
@@ -160,7 +184,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         {
             return Err(F::Deadline);
         }
-        let operation = bridge::child(expected.operation_id, "management-prepared");
+        let operation = self.slot(expected.request_id)?;
         Ok(
             match self
                 .project
@@ -189,6 +213,97 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
                     }
                     let revision = w::raw_core::revision(&commit.generation).map_err(F::Scalar)?;
                     O::Prepared { original, revision }
+                }
+                CatalogOperationObservation::Rejected { error, .. } => O::Rejected {
+                    error: self.project.error(error, Some(operation), call),
+                },
+                CatalogOperationObservation::Unknown { operation_id } => {
+                    if operation_id.0 != operation.as_str() {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    }
+                    O::Unknown {
+                        operation_id: operation,
+                    }
+                }
+            },
+        )
+    }
+    /// Restore a completed request's original operation from the actual native
+    /// preparation slot and its independent reservation snapshot. This avoids
+    /// treating the mutable current row or a candidate result as its own proof.
+    pub fn recover<F: Fn(CodecFailure) -> CodecError>(
+        &self,
+        request_id: &c::RequestId,
+        codec: &ManagementResultCodec<'_, F>,
+        limits: CodecLimits,
+        call: &CallContext,
+    ) -> Result<PreparationRecovery, PreparationFailure> {
+        use PreparationFailure as F;
+        use PreparationRecovery as O;
+        if call
+            .deadline
+            .is_some_and(|deadline| deadline <= std::time::Instant::now())
+        {
+            return Err(F::Deadline);
+        }
+        let operation = self.slot(request_id)?;
+        Ok(
+            match self
+                .project
+                .lookup(operation.clone(), call)
+                .map_err(F::Port)?
+            {
+                CatalogOperationObservation::NotRecorded {} => O::NotRecorded {
+                    operation_id: operation,
+                },
+                CatalogOperationObservation::Committed { commit, .. } => {
+                    let [reserved] = &commit.observed[..] else {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    };
+                    let CatalogKey::Project { key } = &reserved.key else {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    };
+                    let CatalogBody::Content {
+                        schema,
+                        payload,
+                        references,
+                    } = &reserved.body
+                    else {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    };
+                    let Some(StoreOperationResult::RequestReserved { request }) =
+                        &commit.store_result
+                    else {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    };
+                    let StorageRequestDocument::ManagementPrepared { preparation } =
+                        request.as_ref()
+                    else {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    };
+                    let snapshot = ProjectRecord {
+                        key: key.clone(),
+                        schema: schema.clone(),
+                        payload: payload.clone(),
+                        references: references.clone(),
+                        revision: reserved.revision.clone(),
+                    };
+                    let original = codec
+                        .recover_preparation(
+                            preparation,
+                            &self.project_id,
+                            request_id,
+                            &snapshot,
+                            limits,
+                        )
+                        .map_err(F::Codec)?;
+                    if !selected_commit(&commit, original.prepared()) {
+                        return Err(F::Port(self.corrupt(&operation, call)));
+                    }
+                    O::Prepared {
+                        original,
+                        revision: w::raw_core::revision(&commit.generation).map_err(F::Scalar)?,
+                    }
                 }
                 CatalogOperationObservation::Rejected { error, .. } => O::Rejected {
                     error: self.project.error(error, Some(operation), call),

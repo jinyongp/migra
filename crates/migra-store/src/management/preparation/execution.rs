@@ -1,6 +1,7 @@
 //! Publication, live project retention and one final business/request batch.
 //! Every submitted outcome remains in the report, including a stopped workflow.
 use super::*;
+use crate::bridge;
 use migra_app::{
     foundation::MutationOutcome,
     management::{

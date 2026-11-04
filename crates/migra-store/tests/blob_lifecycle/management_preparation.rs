@@ -302,6 +302,21 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
         panic!("retained original bytes");
     };
     assert_eq!(cold.completion().bytes(), original_completion);
+    let PreparationRecovery::Prepared {
+        original: recovered,
+        ..
+    } = journal
+        .recover(expected.request_id, &codec, limits(), &context.call)
+        .unwrap_or_else(|_| panic!("native original recovery"))
+    else {
+        panic!("independently anchored original");
+    };
+    assert_eq!(recovered.expected().operation_id, expected.operation_id);
+    assert_eq!(recovered.expected().meaning_digest, expected.meaning_digest);
+    assert_eq!(
+        recovered.prepared().completion().bytes(),
+        original_completion
+    );
     let execution = ready(journal.execute_prepared(
         &context,
         &authorization,
@@ -363,6 +378,20 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
         current.record.state,
         migra_app::planning::ProjectRequestState::Completed { .. }
     ));
+    let PreparationRecovery::Prepared {
+        original: recovered,
+        ..
+    } = journal
+        .recover(expected.request_id, &codec, limits(), &context.call)
+        .unwrap_or_else(|_| panic!("recover after mutable request completion"))
+    else {
+        panic!("original reserved operation remains recoverable");
+    };
+    assert_eq!(recovered.expected().operation_id, expected.operation_id);
+    assert_eq!(
+        recovered.prepared().completion().bytes(),
+        original_completion
+    );
     let replay = ready(journal.execute_prepared(
         &context,
         &authorization,

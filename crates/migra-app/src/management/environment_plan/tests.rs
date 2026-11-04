@@ -154,6 +154,93 @@ fn creation_freezes_exact_records_and_original_request_without_predicting_revisi
     assert_eq!(restored.result().bytes(), plan.result().bytes());
     assert_eq!(restored.completion().bytes(), prepared.completion().bytes());
     assert_eq!(restored.value().completed_at.0, "2026-11-05T00:00:00Z");
+    // The independent native snapshot anchor is encoded through the actual
+    // request writer codec, not derived from the candidate result template.
+    let request_codec = crate::project_requests::ProjectRequestCodec::new(
+        StandardScalars.name(DOMAIN.into()).unwrap(),
+        StandardScalars
+            .name("migra/coverage/1/jcs-rfc8785-v1".into())
+            .unwrap(),
+    );
+    let entry = fixture.entry(ManagementResultCommand::EnvCreate);
+    let request = request_codec
+        .encode(&entry.record, &|_| Ok(vec![]))
+        .unwrap();
+    let bytes = w::codec::canonical_json(
+        "migra/project_request/1/jcs-rfc8785-v1",
+        &serde_json::to_value(request).unwrap(),
+    )
+    .unwrap();
+    let reference = w::ArtifactRef {
+        kind: "migra.project_request".into(),
+        format_revision: 1,
+        digest: bytes.digest,
+        byte_length: w::UInt64Decimal(bytes.bytes.len().to_string()),
+    };
+    let protocol = ProtocolCodec::new(&registry);
+    let reserved = ProjectRecord {
+        key: ProjectRecordKey::RequestReceipt {
+            id: w::OpaqueId(fixture.request.as_str().into()),
+        },
+        schema: registry
+            .contract(&w::commands::ContractId {
+                kind: "migra.project_request".into(),
+                revision: 1,
+            })
+            .unwrap()
+            .clone(),
+        references: protocol
+            .artifact_references(&reference, &bytes.bytes, bounds())
+            .unwrap(),
+        payload: reference,
+        revision: w::Revision(entry.revision.as_str().into()),
+    };
+    let recovered = codec
+        .recover_preparation(
+            prepared.value(),
+            &fixture.project,
+            &fixture.request,
+            &reserved,
+            bounds(),
+        )
+        .unwrap();
+    assert_eq!(recovered.expected().operation_id, &fixture.operation);
+    assert_eq!(recovered.expected().meaning_digest, &fixture.meaning);
+    assert_eq!(
+        recovered.prepared().completion().bytes(),
+        prepared.completion().bytes()
+    );
+    let mut foreign = reserved.clone();
+    foreign.payload.digest = w::codec::sha256(b"foreign-original");
+    assert!(
+        codec
+            .recover_preparation(
+                prepared.value(),
+                &fixture.project,
+                &fixture.request,
+                &foreign,
+                bounds()
+            )
+            .is_err()
+    );
+    let mut forged = prepared.value().clone();
+    let mut candidate = prepared.result().record().clone();
+    candidate.operation_id = w::OpaqueId("substituted-operation".into());
+    candidate.commit_operation_id = commit_operation(&candidate.operation_id).unwrap();
+    let candidate = codec.freeze(&candidate, bounds()).unwrap();
+    forged.result = candidate.artifact().clone();
+    forged.result_bytes = candidate.bytes().to_vec();
+    assert!(
+        codec
+            .recover_preparation(
+                &forged,
+                &fixture.project,
+                &fixture.request,
+                &reserved,
+                bounds()
+            )
+            .is_err()
+    );
     for scenario in ["body", "key", "result", "missing", "time", "order"] {
         let mut corrupt = prepared.value().clone();
         match scenario {

@@ -7,6 +7,34 @@ use crate::{
 };
 use migra_core::{ScalarSemantics, StandardScalars};
 
+/// Identity restored from bytes matching the independently supplied original
+/// native reservation snapshot. The host authenticates that snapshot; this
+/// codec value is not a native owner or permission to dispatch.
+pub struct RecoveredManagementPreparation {
+    prepared: FrozenManagementPreparation,
+    project_id: migra_core::ProjectId,
+    request_id: migra_core::RequestId,
+    operation_id: migra_core::OperationId,
+    meaning_digest: migra_core::Digest,
+    input_closure: migra_core::ArtifactRef,
+    command: ManagementResultCommand,
+}
+impl RecoveredManagementPreparation {
+    pub fn prepared(&self) -> &FrozenManagementPreparation {
+        &self.prepared
+    }
+    pub fn expected(&self) -> ExpectedManagementResult<'_> {
+        ExpectedManagementResult {
+            project_id: &self.project_id,
+            request_id: &self.request_id,
+            operation_id: &self.operation_id,
+            meaning_digest: &self.meaning_digest,
+            command: self.command,
+            input_closure: &self.input_closure,
+        }
+    }
+}
+
 /// Validated frozen bytes, still requiring current native authority and a
 /// confirmed first-selection journal before any publication or business CAS.
 pub struct FrozenManagementPreparation {
@@ -30,6 +58,83 @@ impl FrozenManagementPreparation {
     }
 }
 impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
+    /// Recover the original operation after the mutable request row completed.
+    /// The old reservation payload from the native first-selection snapshot is
+    /// an independent anchor: reconstructing and hashing the entire Prepared
+    /// request must match it before any expected identity is accepted.
+    pub fn recover_preparation(
+        &self,
+        value: &ManagementPreparation,
+        project_id: &migra_core::ProjectId,
+        request_id: &migra_core::RequestId,
+        reservation: &crate::storage::ProjectRecord,
+        limits: CodecLimits,
+    ) -> Result<RecoveredManagementPreparation, CodecError> {
+        let invalid = || self.registry.rejection(CodecErrorCode::InvalidValue);
+        let result = self.read(&value.result, &value.result_bytes, limits.clone())?;
+        let record = result.record();
+        if record.project_id.0 != project_id.as_str()
+            || record.request_id.0 != request_id.as_str()
+            || reservation.key
+                != (crate::storage::ProjectRecordKey::RequestReceipt {
+                    id: record.request_id.clone(),
+                })
+            || reservation.revision != record.request_revision
+        {
+            return Err(invalid());
+        }
+        let original = crate::domain::ProjectRequestRecord {
+            kind: crate::domain::ProjectRequestKind::MigraProjectRequest,
+            format_version: 1,
+            request_id: record.request_id.clone(),
+            meaning_digest: record.meaning_digest.clone(),
+            workflow: crate::domain::ProjectRequestWorkflow::Management {
+                command_id: crate::domain::Name(record.command.id().into()),
+            },
+            state: crate::domain::ProjectRequestState::Prepared {
+                operation_id: record.operation_id.clone(),
+                closure: record.input_closure.clone(),
+                compile_attempt: None,
+            },
+        };
+        let (artifact, schema, bytes) =
+            self.document("migra.project_request", &original, limits.clone())?;
+        let references = self
+            .codec
+            .artifact_references(&artifact, &bytes, limits.clone())?;
+        if artifact != reservation.payload
+            || schema != reservation.schema
+            || references != reservation.references
+        {
+            return Err(invalid());
+        }
+        let operation_id = crate::raw_core::identity(&record.operation_id)
+            .map_err(|cause| self.registry.rejection_detail(cause))?;
+        let meaning_digest =
+            crate::raw_core::digest(&record.meaning_digest, self.meaning_domain.as_str())
+                .map_err(|cause| self.registry.rejection_detail(cause))?;
+        let input_closure = crate::raw_core::artifact(&record.input_closure)
+            .map_err(|cause| self.registry.rejection_detail(cause))?;
+        let command = record.command;
+        let expected = ExpectedManagementResult {
+            project_id,
+            request_id,
+            operation_id: &operation_id,
+            meaning_digest: &meaning_digest,
+            command,
+            input_closure: &input_closure,
+        };
+        let prepared = self.restore_preparation(value, &expected, limits)?;
+        Ok(RecoveredManagementPreparation {
+            prepared,
+            project_id: project_id.clone(),
+            request_id: request_id.clone(),
+            operation_id,
+            meaning_digest,
+            input_closure,
+            command,
+        })
+    }
     pub fn prepare(
         &self,
         result: &FrozenManagementResult,
