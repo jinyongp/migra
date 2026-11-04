@@ -4,6 +4,18 @@
 use super::*;
 
 const MAX_SUCCESSORS: usize = 64;
+/// A historical match does not imply that this reservation is the current head
+/// or grant permission to resume it. Absence is limited to this source ancestry.
+pub enum InitializationRequestObservation {
+    Recorded {
+        original: ProjectInitializationReservation,
+        revision: c::Revision,
+    },
+    NotRecorded,
+    Unresolved {
+        original: InitializationReservationObservation,
+    },
+}
 fn successor(operation: &c::OperationId) -> c::OperationId {
     crate::bridge::child(operation, "initialization-superseded")
 }
@@ -40,18 +52,53 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
         &self,
         call: &CallContext,
     ) -> Result<InitializationReservationObservation, PortError> {
+        self.walk(call, None, None)
+    }
+    pub fn find_request(
+        &self,
+        request: &c::RequestId,
+        call: &CallContext,
+    ) -> Result<InitializationRequestObservation, PortError> {
+        Ok(match self.walk(call, Some(request), None)? {
+            InitializationReservationObservation::Reserved { original, revision } => {
+                InitializationRequestObservation::Recorded { original, revision }
+            }
+            InitializationReservationObservation::NotRecorded => {
+                InitializationRequestObservation::NotRecorded
+            }
+            original => InitializationRequestObservation::Unresolved { original },
+        })
+    }
+    fn walk(
+        &self,
+        call: &CallContext,
+        request: Option<&c::RequestId>,
+        searched_operation: Option<&c::OperationId>,
+    ) -> Result<InitializationReservationObservation, PortError> {
         use InitializationReservationObservation as O;
         let mut current = self.observe_first(call)?;
         for _ in 0..MAX_SUCCESSORS {
             let O::Reserved { original, revision } = &current else {
                 return Ok(current);
             };
+            if request.is_some_and(|request| request.as_str() == original.request_id.0)
+                || searched_operation
+                    .is_some_and(|operation| operation.as_str() == original.operation_id.0)
+            {
+                return Ok(current);
+            }
             let root = StandardScalars
                 .identity(original.operation_id.0.clone())
                 .map_err(|_| self.corrupt(call, &self.slot))?;
             let operation = successor(&root);
             match self.runtime.lookup(operation.clone(), call)? {
-                CatalogOperationObservation::NotRecorded {} => return Ok(current),
+                CatalogOperationObservation::NotRecorded {} => {
+                    return Ok(if request.is_some() || searched_operation.is_some() {
+                        O::NotRecorded
+                    } else {
+                        current
+                    });
+                }
                 CatalogOperationObservation::Committed { commit, .. } => {
                     let value = selected(&commit).ok_or_else(|| self.corrupt(call, &operation))?;
                     if !valid(original, revision, &value.replacement, value) {
@@ -66,7 +113,13 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                 }
                 // A confirmed rejected successor did not replace its parent.
                 // Keep the previous valid head readable after a refused action.
-                CatalogOperationObservation::Rejected { .. } => return Ok(current),
+                CatalogOperationObservation::Rejected { .. } => {
+                    return Ok(if request.is_some() || searched_operation.is_some() {
+                        O::NotRecorded
+                    } else {
+                        current
+                    });
+                }
                 CatalogOperationObservation::Unknown { operation_id } => {
                     if operation_id.0 != operation.as_str() {
                         return Err(self.corrupt(call, &operation));
@@ -106,6 +159,19 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             InitializationReservationObservation::Reserved { original, revision }
                 if original == &previous && revision == &previous_revision => {}
             _ => return Ok(self.original(observed, &replacement)),
+        }
+        let request = w::raw_core::identity(&replacement.request_id)
+            .map_err(|_| self.invalid(call, CatalogErrorCode::Invalid))?;
+        let operation = w::raw_core::identity(&replacement.operation_id)
+            .map_err(|_| self.invalid(call, CatalogErrorCode::Invalid))?;
+        match self.walk(call, Some(&request), Some(&operation))? {
+            InitializationReservationObservation::Reserved { original, revision } => {
+                return Ok(O::Conflict { original, revision });
+            }
+            InitializationReservationObservation::NotRecorded => {}
+            original => {
+                return Ok(O::Original(original));
+            }
         }
         let root = StandardScalars
             .identity(previous.operation_id.0.clone())

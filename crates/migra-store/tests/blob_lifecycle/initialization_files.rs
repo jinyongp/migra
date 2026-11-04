@@ -157,6 +157,47 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
         panic!("confirmed original supersession")
     };
     assert_eq!(value, replacement);
+    let old_request = StandardScalars
+        .identity(original.request_id.0.clone())
+        .unwrap();
+    assert!(
+        matches!(journal.find_request(&old_request,&call()).unwrap(),
+        migra_store::initialization::supersession::InitializationRequestObservation::Recorded {original:observed,..} if observed==original)
+    );
+    let mut reused = replacement.clone();
+    reused.request_id = original.request_id.clone();
+    reused.operation_id = wire::OpaqueId("reused-request-operation".into());
+    reused.intent_digest = wire::initialization_journal::intent(
+        fixture.session.scope(),
+        &reused.source_root,
+        &reused.request_id,
+        reused.requested_project_id.as_ref(),
+        reused.name.as_deref(),
+        &reused.template_profile,
+    )
+    .unwrap()
+    .digest;
+    assert!(
+        matches!(journal.supersede(replacement.clone(),revision.clone(),reused,&call()).unwrap(),
+        InitializationReservationOutcome::Conflict {original:observed,..} if observed==original)
+    );
+    let mut repeated_operation = replacement.clone();
+    repeated_operation.request_id = wire::OpaqueId("fresh-request-with-reused-operation".into());
+    repeated_operation.operation_id = original.operation_id.clone();
+    repeated_operation.intent_digest = wire::initialization_journal::intent(
+        fixture.session.scope(),
+        &repeated_operation.source_root,
+        &repeated_operation.request_id,
+        repeated_operation.requested_project_id.as_ref(),
+        repeated_operation.name.as_deref(),
+        &repeated_operation.template_profile,
+    )
+    .unwrap()
+    .digest;
+    assert!(
+        matches!(journal.supersede(replacement.clone(),revision.clone(),repeated_operation,&call()).unwrap(),
+        InitializationReservationOutcome::Conflict {original:observed,..} if observed==original)
+    );
     assert!(matches!(journal.observe(&call()).unwrap(),
         migra_store::initialization::InitializationReservationObservation::Reserved {original,revision:head}
             if original==replacement && head==revision));

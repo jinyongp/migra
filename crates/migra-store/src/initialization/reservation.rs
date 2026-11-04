@@ -202,6 +202,22 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationReservationServic
             InitializationReservationObservation::NotRecorded => return Err(F::InvalidInput),
             original => return Ok(InitializationReservationOutcome::Original(original)),
         }
+        if replacement_of.is_some() {
+            use super::supersession::InitializationRequestObservation as H;
+            match self
+                .journal
+                .find_request(&request.request_id, &request.call)
+                .map_err(F::Port)?
+            {
+                H::Recorded { original, revision } => {
+                    return Ok(InitializationReservationOutcome::Conflict { original, revision });
+                }
+                H::NotRecorded => {}
+                H::Unresolved { original } => {
+                    return Ok(InitializationReservationOutcome::Original(original));
+                }
+            }
+        }
         let project_id = if let Some(id) = &request.requested_project_id {
             id.clone()
         } else {
