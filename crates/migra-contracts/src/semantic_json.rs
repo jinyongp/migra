@@ -55,6 +55,9 @@ pub fn schema_closure(
 pub fn artifact_ref(value: &c::ArtifactRef) -> Result<crate::ArtifactRef, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn blob_ref(value: &c::BlobRef) -> Result<crate::BlobRef, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn provenance(
     value: &c::ProvenanceEntry,
 ) -> Result<crate::domain::ProvenanceEntry, SemanticBridgeError> {

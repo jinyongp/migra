@@ -1,0 +1,758 @@
+//! Explicit init dispatch. Native owners are constructed only after admission;
+//! every error after root creation is assessed as an application outcome.
+use crate::{
+    ParsedInvocation, diagnostics::InvocationDiagnostics, pipeline, session::RuntimeFailure, text,
+};
+use migra_app::{
+    foundation::{CallContext, PortError},
+    management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
+};
+use migra_contracts::{
+    self as w,
+    cli::*,
+    codec::CodecFailure,
+    commands::{CodecError, CodecErrorCode, CommandKey, CommandRegistry, ContractCodec},
+    diagnostic_archive::DiagnosticArchive,
+    diagnostics::{DiagnosticCatalog, DiagnosticEmission, ObservationContext},
+    registry::BuiltinRegistry,
+    text::TextPresentationContext,
+    *,
+};
+use migra_core::{self as c, ScalarSemantics, StandardScalars};
+use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
+use migra_platform::{NativePath, input::ExplicitInputs};
+use migra_store::{
+    coordinator::StoreCoordinator,
+    diagnostics::{PublishedStoreDiagnostics, StoreDiagnosticRequest},
+    initialization::{InitializationJournal, InitializationReservationObservation},
+};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    os::unix::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Clone)]
+struct Publications {
+    catalog: Arc<DiagnosticCatalog>,
+    archive: Arc<DiagnosticArchive>,
+    facts: DiagnosticFactsDto,
+    fallback: PortError,
+    fallback_wire: Vec<CommandDiagnostic>,
+    failed: Arc<AtomicBool>,
+}
+fn phase(facts: &mut DiagnosticFactsDto, phase: Phase) {
+    facts.context_slots.insert(
+        w::catalog::ContextSlot::Phase,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Phase { value: phase }),
+        },
+    );
+}
+fn issued(
+    catalog: &DiagnosticCatalog,
+    archive: &DiagnosticArchive,
+    mut facts: DiagnosticFactsDto,
+    code: &str,
+    parameters: BTreeMap<String, DiagnosticParameterValue>,
+    native_code: c::ErrorCode,
+    selected_phase: Phase,
+) -> Result<PortError, ()> {
+    phase(&mut facts, selected_phase);
+    let diagnostic = catalog
+        .issue(DiagnosticEmission {
+            code: DiagnosticCode(code.into()),
+            parameters,
+            severity: Severity::Error,
+            phase: selected_phase,
+            retry: Retry::Never,
+            facts,
+            path: Location::None,
+            related: vec![],
+            observation: ObservationContext::OwnedContract,
+        })
+        .map_err(|_| ())?;
+    Ok(PortError {
+        code: native_code,
+        diagnostics: archive.import(&[diagnostic]).map_err(|_| ())?,
+        retry: c::Retry::Never,
+        phase: match selected_phase {
+            Phase::BeforeDispatch => c::Phase::BeforeDispatch,
+            Phase::Observation => c::Phase::Observation,
+            Phase::Materialization => c::Phase::Materialization,
+            Phase::Reporting => c::Phase::Reporting,
+        },
+    })
+}
+impl Publications {
+    fn new(
+        catalog: Arc<DiagnosticCatalog>,
+        archive: Arc<DiagnosticArchive>,
+        facts: DiagnosticFactsDto,
+    ) -> Result<Self, ()> {
+        let fallback = issued(
+            &catalog,
+            &archive,
+            facts.clone(),
+            "migra.reporting.failed",
+            BTreeMap::new(),
+            c::ErrorCode::Internal,
+            Phase::Reporting,
+        )?;
+        let fallback_wire = archive.export(&fallback.diagnostics).map_err(|_| ())?;
+        Ok(Self {
+            catalog,
+            archive,
+            facts,
+            fallback,
+            fallback_wire,
+            failed: Arc::new(AtomicBool::new(false)),
+        })
+    }
+    fn error(&self, code: c::ErrorCode, label: &'static str) -> PortError {
+        let (diagnostic, parameter) = match code {
+            c::ErrorCode::Denied => ("migra.authority.denied", Some("action")),
+            c::ErrorCode::Conflict => ("migra.storage.transition_conflict", None),
+            c::ErrorCode::InvalidInput => ("migra.storage.request_invalid", Some("request")),
+            c::ErrorCode::Unsupported => {
+                ("migra.platform.unsupported_guarantee", Some("guarantee"))
+            }
+            c::ErrorCode::Internal => ("migra.internal.unexpected", None),
+            _ => ("migra.dependency.unavailable", Some("dependency")),
+        };
+        issued(
+            &self.catalog,
+            &self.archive,
+            self.facts.clone(),
+            diagnostic,
+            parameter
+                .map(|parameter| {
+                    (
+                        parameter.into(),
+                        DiagnosticParameterValue::TextSafe {
+                            value: label.into(),
+                        },
+                    )
+                })
+                .into_iter()
+                .collect(),
+            code,
+            Phase::Materialization,
+        )
+        .unwrap_or_else(|_| {
+            self.failed.store(true, Ordering::Release);
+            self.fallback.clone()
+        })
+    }
+    fn wire(&self, error: &PortError) -> Vec<CommandDiagnostic> {
+        self.archive.export(&error.diagnostics).unwrap_or_else(|_| {
+            self.failed.store(true, Ordering::Release);
+            self.fallback_wire.clone()
+        })
+    }
+}
+/// Resolve dot components without following links or resolving `..` across a
+/// link. Native registration subsequently rejects all symlink components.
+fn absolute(path: PathBuf) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => result.push(component),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+fn native(path: &Path) -> NativePath {
+    NativePath::Unix {
+        bytes: path.as_os_str().as_bytes().to_vec(),
+    }
+}
+fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
+    Ok(CallContext {
+        correlation_id: w::raw_core::identity(invocation)?,
+        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+        budget: c::Budget {
+            limits: [
+                ("catalog.bytes", 16 * 1024 * 1024),
+                ("catalog.records", 1024),
+                ("catalog.operations", 1024),
+                ("source.path_segments", 128),
+                ("host.identity_bytes", 32),
+                ("store.read_bytes", 16 * 1024 * 1024),
+                ("store.write_bytes", 16 * 1024 * 1024),
+                ("store.entries", 4096),
+                ("store.chunks", 128),
+                ("store.artifact_bytes", 1024 * 1024),
+                ("store.document_items", 10000),
+                ("store.document_depth", 64),
+                ("source.entries", 128),
+                ("source.read_bytes", 16 * 1024 * 1024),
+                ("source.write_bytes", 16 * 1024 * 1024),
+                ("output.read_bytes", 16 * 1024 * 1024),
+                ("output.write_bytes", 16 * 1024 * 1024),
+                ("output.path_segments", 32),
+            ]
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    StandardScalars.name(key.into()).expect("fixed budget name"),
+                    value,
+                )
+            })
+            .collect(),
+        },
+    })
+}
+
+pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    inputs: &ExplicitInputs<R>,
+    mut invocation: ParsedInvocation,
+    invocation_id: OpaqueId,
+    catalog: Arc<DiagnosticCatalog>,
+    presentation: &TextPresentationContext,
+) -> Result<pipeline::StaticResult, RuntimeFailure> {
+    let engine = match w::classifier::AssessmentEngine::builtin() {
+        Ok(engine) => engine,
+        Err(error) => {
+            return Err(RuntimeFailure::Admission {
+                invocation: Box::new(invocation),
+                failure: Box::new(error.into()),
+            });
+        }
+    };
+    let admission = |code: CodecErrorCode| {
+        let spec = registry.lookup(
+            &CommandKey {
+                executable: Program::Migra,
+                path: vec!["init".into()],
+            },
+            1,
+        )?;
+        let issuer = InvocationDiagnostics::new(catalog.clone(), invocation_id.clone(), Some(spec))
+            .map_err(|_| registry.rejection(CodecErrorCode::InvalidValue))?;
+        issuer
+            .codec(
+                code.into(),
+                crate::diagnostics::AdmissionBoundary::Arguments,
+            )
+            .map_err(|_| registry.rejection(code))
+    };
+    // These observations precede any native state construction. Keep the
+    // original invocation unchanged if admission cannot produce a runtime.
+    let prepare = || -> Result<_, CodecError> {
+        if invocation.options.project.is_some() || invocation.options.config.is_some() {
+            return Err(registry.rejection(CodecErrorCode::InvalidValue));
+        }
+        let CommandInput::Init(request) = &invocation.request else {
+            return Err(registry.rejection(CodecErrorCode::InvalidValue));
+        };
+        let directory = inputs
+            .path(Path::new(
+                request
+                    .body
+                    .directory
+                    .as_ref()
+                    .map_or(".", |path| path.0.as_str()),
+            ))
+            .ok()
+            .and_then(absolute)
+            .ok_or_else(|| registry.rejection(CodecErrorCode::InvalidValue))?;
+        // One private leaf under the existing home avoids recursive ambient
+        // mkdir/chmod. The authoritative state is outside the checkout.
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .and_then(absolute)
+            .ok_or_else(|| registry.rejection(CodecErrorCode::InvalidValue))?;
+        let state = home.join(".migra");
+        if directory.to_str().is_none()
+            || state.starts_with(&directory)
+            || directory.starts_with(&state)
+        {
+            return Err(registry.rejection(CodecErrorCode::InvalidValue));
+        }
+        let call = call(&invocation_id).map_err(|cause| registry.rejection(cause.code))?;
+        let requested = request
+            .body
+            .project_id
+            .as_ref()
+            .map(w::raw_core::identity)
+            .transpose()
+            .map_err(|cause| registry.rejection(cause.code))?;
+        let name = request
+            .body
+            .name
+            .as_ref()
+            .map(|name| StandardScalars.name(name.clone()))
+            .transpose()
+            .map_err(|_| registry.rejection(CodecErrorCode::InvalidValue))?;
+        let mut facts =
+            catalog.input_facts(invocation_id.clone(), Program::Migra, vec!["init".into()]);
+        facts.origin = DiagnosticOrigin::Builtin {
+            component: "migra-cli.initialization".into(),
+        };
+        facts.dispatch = DispatchKnowledge::MayHaveSent {
+            evidence_refs: vec![],
+        };
+        facts.effect = EffectKnowledge::Unknown {
+            evidence_refs: vec![],
+        };
+        let publications = Publications::new(
+            catalog.clone(),
+            Arc::new(DiagnosticArchive::new(4096, 8 * 1024 * 1024)),
+            facts,
+        )
+        .map_err(|_| registry.rejection(CodecErrorCode::InvalidValue))?;
+        Ok((directory, state, call, requested, name, publications))
+    };
+    let (directory, state, call, requested, name, publications) = match prepare() {
+        Ok(value) => value,
+        Err(error) => {
+            let failure = admission(error.code).unwrap_or_else(|error| error);
+            return Err(RuntimeFailure::Admission {
+                invocation: Box::new(invocation),
+                failure: Box::new(failure.into()),
+            });
+        }
+    };
+    let source_publications = publications.clone();
+    let policy_publications = publications.clone();
+    let mut no_effects = false;
+    let mut producer_completed = false;
+    let mut producer_replay = false;
+    let mut original_receipt = None;
+    let execution = async {
+        let host = crate::local_initialization::LocalInitializationHost::open(
+            native(&directory),
+            native(&state),
+            call.clone(),
+            None,
+            move |_: LocalAuthorizationFault, _: &CallContext| {
+                source_publications.error(c::ErrorCode::Denied, "local.owner-policy")
+            },
+            move |cause: AuthorizationFault, _: &CallContext| {
+                policy_publications.error(cause.code, "local.initialization-policy")
+            },
+        )
+        .await
+        .map_err(|failure| {
+            no_effects = !failure.state_creation_attempted;
+            let code = match &failure.original {
+                crate::local_initialization::InitializationHostCause::Roots(failure) => {
+                    match &failure.original {
+                        migra_host::local_roots::LocalRootCause::Native(error) => {
+                            match error.code {
+                                migra_platform::PlatformErrorCode::InvalidPath => {
+                                    c::ErrorCode::InvalidInput
+                                }
+                                migra_platform::PlatformErrorCode::PermissionDenied => {
+                                    c::ErrorCode::Denied
+                                }
+                                migra_platform::PlatformErrorCode::Unsupported => {
+                                    c::ErrorCode::Unsupported
+                                }
+                                _ => c::ErrorCode::Unavailable,
+                            }
+                        }
+                        _ => c::ErrorCode::Internal,
+                    }
+                }
+                crate::local_initialization::InitializationHostCause::Denied { .. } => {
+                    c::ErrorCode::Denied
+                }
+                crate::local_initialization::InitializationHostCause::Port(error) => error.code,
+                _ => c::ErrorCode::Unavailable,
+            };
+            let mut publisher = publications.clone();
+            if no_effects {
+                publisher.facts.effect = EffectKnowledge::None {};
+            }
+            publisher.error(code, "local.initialization-host")
+        })?;
+        let context = host
+            .authorize()
+            .await
+            .map_err(|_| publications.error(c::ErrorCode::Denied, "local.initialization"))?;
+        let authority = w::semantic_json::artifact_ref(&context.actor.policy)
+            .map_err(|_| publications.error(c::ErrorCode::Internal, "local.policy-reference"))?;
+        let mut store_facts = publications.facts.clone();
+        store_facts.responsibility = DiagnosticScope::Store {
+            authority: authority.clone(),
+        };
+        store_facts.context_slots.insert(
+            w::catalog::ContextSlot::ResponsibilityScope,
+            ContextSlotValue::Observed {
+                value: Box::new(ContextObservedValue::Scope {
+                    value: store_facts.responsibility.clone(),
+                }),
+            },
+        );
+        let store_publications = Publications::new(
+            catalog.clone(),
+            publications.archive.clone(),
+            store_facts.clone(),
+        )
+        .map_err(|_| publications.fallback.clone())?;
+        let diagnostic_facts = move |request: &StoreDiagnosticRequest| {
+            let mut facts = store_facts.clone();
+            if let Some(operation) = &request.operation_id {
+                facts.context_slots.insert(
+                    w::catalog::ContextSlot::Operation,
+                    ContextSlotValue::Observed {
+                        value: Box::new(ContextObservedValue::Identity {
+                            namespace: w::catalog::ContextSlot::Operation,
+                            value: OpaqueId(operation.as_str().into()),
+                        }),
+                    },
+                );
+            }
+            facts
+        };
+        let diagnostics = Arc::new(
+            PublishedStoreDiagnostics::new(
+                catalog.clone(),
+                publications.archive.clone(),
+                call.correlation_id.clone(),
+                vec!["init".into()],
+                authority,
+                diagnostic_facts,
+                store_publications.fallback.clone(),
+                128,
+            )
+            .map_err(|_| publications.fallback.clone())?,
+        );
+        let identity_publications = publications.clone();
+        let identities = migra_host::identities::RandomIdentities {
+            diagnostics: move |_: migra_platform::PlatformError, _: &CallContext| {
+                identity_publications.error(c::ErrorCode::Unavailable, "local.identity")
+            },
+        };
+        let CommandInput::Init(request) = &mut invocation.request else {
+            unreachable!("selected init")
+        };
+        if request.request_id.is_none() {
+            let coordinator = Arc::new(StoreCoordinator::new(
+                host.runtime().session().clone(),
+                diagnostics.clone(),
+                context.actor.policy.clone(),
+            ));
+            let journal = InitializationJournal::new(
+                coordinator,
+                OpaqueId(host.roots().source_id().as_str().into()),
+            )
+            .map_err(|_| {
+                publications.error(c::ErrorCode::Unavailable, "local.initialization-journal")
+            })?;
+            request.request_id = Some(match journal.observe(&call).map_err(|error| error)? {
+                InitializationReservationObservation::Reserved { original, .. }
+                    if original.requested_project_id == request.body.project_id
+                        && original.name == request.body.name =>
+                {
+                    original.request_id
+                }
+                InitializationReservationObservation::NotRecorded { .. } => {
+                    match identities.allocate(&call, IdentityPurpose::Request)? {
+                        AllocatedIdentity::Request(id) => OpaqueId(id.as_str().into()),
+                        _ => {
+                            return Err(publications
+                                .error(c::ErrorCode::Internal, "local.request-identity"));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(
+                        publications.error(c::ErrorCode::Conflict, "local.initialization-original")
+                    );
+                }
+            });
+        }
+        let request_id = w::raw_core::identity(
+            request.request_id.as_ref().expect("selected request"),
+        )
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "local.request-identity"))?;
+        let artifact_publications = store_publications.clone();
+        let registry_publications = store_publications.clone();
+        let admission = migra_store::admission::ContextualArtifactAdmission {
+            registry: BuiltinRegistry::load(move |cause: CodecFailure| {
+                let error = registry_publications
+                    .error(c::ErrorCode::IntegrityFailed, "fixed.artifact-schema");
+                CodecError {
+                    code: cause.code,
+                    diagnostics: registry_publications.wire(&error),
+                }
+            })
+            .map_err(|_| {
+                publications.error(c::ErrorCode::Unavailable, "fixed.artifact-registry")
+            })?,
+            cache: Default::default(),
+            errors: move |_: CodecFailure, _: &c::ArtifactRef, _: &CallContext| {
+                artifact_publications
+                    .error(c::ErrorCode::IntegrityFailed, "fixed.artifact-admission")
+            },
+        };
+        let completed = host
+            .initialize(
+                crate::local_initialization::reservation::LocalProjectIntent {
+                    request_id,
+                    requested_project_id: requested,
+                    name,
+                },
+                "local",
+                diagnostics.clone(),
+                &identities,
+                admission,
+            )
+            .await
+            .map_err(|stopped| {
+                let conflict = stopped.progress.reservation.as_ref().is_some_and(|reserved|
+                    matches!(reserved.original(), migra_store::initialization::InitializationReservationOutcome::Conflict { .. }));
+                publications.error(if conflict {c::ErrorCode::Conflict}else{c::ErrorCode::Unavailable}, "local.initialization-workflow")
+            })?;
+        producer_completed = true;
+        producer_replay = completed.progress.references.is_none();
+        if let Some(
+            migra_store::initialization::completion::InitialCompletionObservation::Completed {
+                receipt,
+                ..
+            },
+        ) = &completed.progress.observed
+        {
+            original_receipt = Some(receipt.artifact().clone());
+        }
+        if diagnostics.publication_failed() {
+            publications.failed.store(true, Ordering::Release);
+        }
+        let replay = completed.progress.references.is_none();
+        let project = &completed.project;
+        let mut files = Vec::new();
+        let mut config_revision = None;
+        let mut lock_revision = Nullable::Null;
+        for file in &project.files {
+            let relative = file
+                .path
+                .segments
+                .iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>()
+                .join("/");
+            let path = directory
+                .join(&relative)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| {
+                    publications.error(c::ErrorCode::Unsupported, "output.path-encoding")
+                })?;
+            match relative.as_str() {
+                "migra.toml" => config_revision = Some(Revision(file.revision.as_str().into())),
+                "migra.lock.json" => {
+                    lock_revision = Nullable::Value(Revision(file.revision.as_str().into()))
+                }
+                _ => {}
+            }
+            files.push(FileResult {
+                path: AbsolutePath(path),
+                blob: {
+                    w::semantic_json::blob_ref(&file.blob).map_err(|_| {
+                        publications.error(c::ErrorCode::Internal, "output.initial-blob")
+                    })?
+                },
+                kind: if relative == "migra.toml" {
+                    "configuration"
+                } else {
+                    "lock"
+                }
+                .into(),
+                created: !replay,
+                source_ref: Nullable::Value(
+                    w::semantic_json::artifact_ref(&project.creation_receipt).map_err(|_| {
+                        publications.error(c::ErrorCode::Internal, "output.creation-reference")
+                    })?,
+                ),
+            });
+        }
+        let data = InitData {
+            project_id: OpaqueId(project.project_id.as_str().into()),
+            files,
+            config_revision: config_revision.ok_or_else(|| {
+                publications.error(c::ErrorCode::IntegrityFailed, "output.initial-config")
+            })?,
+            lock_revision,
+            execution_eligible: project.execution_eligible,
+            missing_pins: project
+                .missing_pins
+                .iter()
+                .map(|name| name.as_str().into())
+                .collect(),
+        };
+        let receipt = w::semantic_json::artifact_ref(&project.creation_receipt)
+            .map_err(|_| publications.error(c::ErrorCode::Internal, "output.creation-reference"))?;
+        Ok((data, receipt, replay))
+    }
+    .await;
+    let failure_code = execution.as_ref().err().map(|error| error.code);
+    let (data, receipt, replay, diagnostics, success) = match execution {
+        Ok((data, receipt, replay)) => (
+            Some(CommandData::Init(Box::new(data))),
+            Some(receipt),
+            replay,
+            vec![],
+            true,
+        ),
+        Err(error) => (None, None, false, publications.wire(&error), false),
+    };
+    let reporting_failed =
+        publications.failed.load(Ordering::Acquire) || (producer_completed && !success);
+    let receipt = receipt.or(original_receipt);
+    let diagnostics = if reporting_failed && diagnostics.is_empty() {
+        publications.fallback_wire.clone()
+    } else {
+        diagnostics
+    };
+    let facts = TypedFailureFacts {
+        contract: CompletionContract::Mutation,
+        completion: if producer_completed {
+            CompletionFact::Met
+        } else if no_effects {
+            CompletionFact::NotReached
+        } else {
+            CompletionFact::Unknown
+        },
+        dispatch: DispatchStage::NotApplicable,
+        effect: if producer_completed {
+            if producer_replay {
+                EffectStatus::None
+            } else {
+                EffectStatus::Complete
+            }
+        } else if no_effects {
+            EffectStatus::None
+        } else {
+            EffectStatus::Unknown
+        },
+        effect_resolution: if producer_completed {
+            EffectResolution::Confirmed
+        } else if no_effects {
+            EffectResolution::NotApplicable
+        } else {
+            EffectResolution::Unresolved
+        },
+        condition: ConditionStatus::NotChecked,
+        output: OutputKnowledge::Available,
+        required_effect: true,
+        required_condition: false,
+        required_completion: false,
+        same_request_verified: producer_replay,
+        reporting_failed,
+        failures: if reporting_failed {
+            vec![TypedFailureFact {
+                basis: FailureBasis::ReportingFailure,
+                category: FailureCategory::Internal,
+                phase: Phase::Reporting,
+                causal_rank: 1,
+                obligation: FailureObligation::Contract,
+            }]
+        } else if success {
+            vec![]
+        } else if no_effects {
+            let (basis, category) = match failure_code {
+                Some(c::ErrorCode::InvalidInput) => {
+                    (FailureBasis::InvalidInput, FailureCategory::Input)
+                }
+                Some(c::ErrorCode::Denied) => {
+                    (FailureBasis::AuthorityDenied, FailureCategory::Authority)
+                }
+                Some(c::ErrorCode::Unsupported) => {
+                    (FailureBasis::Unsupported, FailureCategory::Unsupported)
+                }
+                Some(c::ErrorCode::Internal) => {
+                    (FailureBasis::InternalFailure, FailureCategory::Internal)
+                }
+                _ => (
+                    FailureBasis::UnavailableDependency,
+                    FailureCategory::Dependency,
+                ),
+            };
+            vec![TypedFailureFact {
+                basis,
+                category,
+                phase: Phase::BeforeDispatch,
+                causal_rank: 0,
+                obligation: FailureObligation::Contract,
+            }]
+        } else {
+            vec![TypedFailureFact {
+                basis: FailureBasis::UnknownEffect,
+                category: FailureCategory::Unknown,
+                phase: Phase::Materialization,
+                causal_rank: 0,
+                obligation: FailureObligation::Contract,
+            }]
+        },
+        queried_subject_effect: None,
+    };
+    let messages = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>();
+    let consequences = if success {
+        vec![
+            if replay {
+                "Original initialization result restored.".into()
+            } else {
+                "migra.toml and migra.lock.json were created.".into()
+            },
+            "Release pin is required before execution.".into(),
+        ]
+    } else {
+        vec!["Inspect the original request before continuing.".into()]
+    };
+    let transcript = text::summary(
+        &text::Summary {
+            status: if success {
+                w::text::TextStatus::Ok
+            } else {
+                w::text::TextStatus::Failed
+            },
+            headline: if success {
+                if replay {
+                    "Project already initialized"
+                } else {
+                    "Project initialized"
+                }
+            } else {
+                "Initialization needs attention"
+            },
+            context: None,
+            consequences: &consequences,
+            diagnostics: &messages,
+            action: None,
+        },
+        &invocation.options,
+        presentation,
+    );
+    let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
+        .expect("fixed initialization assessment facts");
+    pipeline::prepare_application(
+        registry,
+        codec,
+        &invocation,
+        invocation_id,
+        outcome,
+        Some(transcript),
+        receipt,
+        presentation,
+        &engine,
+    )
+    .map_err(RuntimeFailure::Reporting)
+}

@@ -149,6 +149,19 @@ fn start() -> Result<u8, ()> {
                     return Err(RuntimeFailure::Reporting(failure));
                 }
             }
+            #[cfg(feature = "native-local")]
+            if matches!(input.request, migra_contracts::cli::CommandInput::Init(_)) {
+                return migra_cli::initialization_command::execute(
+                    registry_ref,
+                    codec_ref,
+                    inputs_ref,
+                    input,
+                    id,
+                    Arc::clone(catalog_ref),
+                    presentation_ref,
+                )
+                .await;
+            }
             let key = CommandKey {
                 executable: Program::Migra,
                 path: input.request.header().command.to_vec(),

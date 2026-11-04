@@ -266,7 +266,8 @@ exec = ["cargo", "test", "-p", "migra-cli", "--lib", "admission::tests", "--lock
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "documents::tests", "--locked"]
 
 [commands."test:cli-process"]
-exec = ["cargo", "test", "-p", "migra-cli", "--test", "process", "--locked"]
+# Native process journeys run only in the final grouped integration batch.
+exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--test", "process", "--locked"]
 
 [commands."test:output-policy"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "output_policy::tests", "--locked"]

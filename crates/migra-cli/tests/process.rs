@@ -26,16 +26,22 @@ impl Drop for Project {
     }
 }
 fn run(directory: &Path, arguments: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_migra"))
+    run_with_home(directory, arguments, None)
+}
+fn run_with_home(directory: &Path, arguments: &[&str], home: Option<&Path>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_migra"));
+    command
         .current_dir(directory)
         .args(arguments)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+        .stderr(Stdio::piped());
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+    let mut child = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(if home.is_some() { 90 } else { 10 });
     loop {
         if child.try_wait().unwrap().is_some() {
             break;
@@ -48,6 +54,77 @@ fn run(directory: &Path, arguments: &[&str]) -> Output {
         std::thread::sleep(Duration::from_millis(10));
     }
     child.wait_with_output().unwrap()
+}
+
+#[cfg(feature = "native-local")]
+#[test]
+fn init_process_creates_project_and_restores_original_after_user_edit() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let first = run_with_home(&source, &["init", "--output", "json"], Some(&home));
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let original: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert!(original["request_id"].as_str().is_some());
+    assert_eq!(original["data"]["execution_eligible"], false);
+    assert_eq!(
+        original["data"]["missing_pins"],
+        serde_json::json!(["cli.release"])
+    );
+    assert!(source.join("migra.toml").is_file());
+    assert!(source.join("migra.lock.json").is_file());
+    assert!(home.join(".migra/runtime.sqlite").is_file());
+    fs::write(source.join("migra.toml"), "# user edit after init\n").unwrap();
+    let again = run_with_home(&source, &["init", "--output", "json"], Some(&home));
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let replay: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(replay["request_id"], original["request_id"]);
+    assert_eq!(replay["data"]["project_id"], original["data"]["project_id"]);
+    assert_eq!(
+        replay["data"]["config_revision"],
+        original["data"]["config_revision"]
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("migra.toml")).unwrap(),
+        "# user edit after init\n"
+    );
+    assert!(
+        replay["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["created"] == false)
+    );
+}
+
+#[cfg(feature = "native-local")]
+#[test]
+fn init_missing_source_does_not_create_state_or_claim_unknown_effects() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    fs::create_dir(&home).unwrap();
+    let output = run_with_home(
+        &fixture.0,
+        &["init", "--directory", "absent", "--output", "json"],
+        Some(&home),
+    );
+    assert_ne!(output.status.code(), Some(0));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["effect_status"], "none");
+    assert!(!home.join(".migra").exists());
+    assert!(!fixture.0.join("absent").exists());
 }
 #[test]
 fn document_check_reads_real_file_reports_common_json_and_preserves_source_bytes() {
