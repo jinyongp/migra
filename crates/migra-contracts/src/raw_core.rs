@@ -220,7 +220,7 @@ fn effect(value: &d::EffectScope) -> Result<c::EffectScope> {
         },
     })
 }
-fn writer(value: &d::WriterBinding) -> Result<c::WriterBinding> {
+pub fn writer(value: &d::WriterBinding) -> Result<c::WriterBinding> {
     Ok(c::WriterBinding {
         id: identity(&value.id)?,
         kind: match value.kind {
@@ -235,6 +235,112 @@ fn writer(value: &d::WriterBinding) -> Result<c::WriterBinding> {
             .iter()
             .map(effect)
             .collect::<Result<_>>()?,
+    })
+}
+
+pub fn trusted_program(value: &w::execution::TrustedProgram) -> Result<c::TrustedProgram> {
+    Ok(c::TrustedProgram {
+        executable: artifact(&value.executable)?,
+        runtime: artifact(&value.runtime)?,
+        arguments: value.arguments.clone(),
+        cwd_snapshot: artifact(&value.cwd_snapshot)?,
+        environment_names: value
+            .environment_names
+            .iter()
+            .map(|name| name.0.clone())
+            .collect(),
+        public_environment: value
+            .public_environment
+            .iter()
+            .map(|(name, value)| (name.0.clone(), value.0.clone()))
+            .collect(),
+        policy: artifact(&value.policy)?,
+    })
+}
+
+pub fn writer_attempt(value: &d::WriterAttemptRef) -> Result<c::WriterAttemptRef> {
+    Ok(c::WriterAttemptRef {
+        attempt_id: identity(&value.attempt_id)?,
+        request_id: identity(&value.request_id)?,
+        snapshot: digest(&value.snapshot, "migra/compilation/1/jcs-rfc8785-v1")?,
+        writer: writer(&value.writer)?,
+        output: artifact(&value.output)?,
+        evidence: value.evidence.iter().map(artifact).collect::<Result<_>>()?,
+    })
+}
+
+pub fn writer_lowering(
+    value: &d::LoweredOperations,
+    budget: &mut ValueBudget,
+) -> Result<c::LoweredOperations> {
+    let recipe = recipe(&value.recipe, budget)?;
+    let mut assets = Vec::new();
+    for asset in &value.assets {
+        budget.node(0)?;
+        budget.text(&asset.path.0)?;
+        budget.text(&asset.media_type)?;
+        assets.push(c::AssetEntry {
+            path: StandardScalars
+                .virtual_path(asset.path.0.clone())
+                .map_err(invalid)?,
+            media_type: asset.media_type.clone(),
+            blob: blob(&asset.blob)?,
+            sensitivity: match asset.sensitivity {
+                d::Sensitivity::Public => c::Sensitivity::Public,
+                d::Sensitivity::Protected => c::Sensitivity::Protected,
+            },
+        });
+    }
+    let mut entries = Vec::new();
+    for entry in &value.source_map {
+        budget.node(0)?;
+        budget.text(&entry.source_path.0)?;
+        entries.push(c::ProvenanceEntry {
+            output_pointer: pointer(&entry.output_pointer)?,
+            source_path: StandardScalars
+                .virtual_path(entry.source_path.0.clone())
+                .map_err(invalid)?,
+            source_pointer: entry.source_pointer.as_ref().map(pointer).transpose()?,
+            byte_range: entry
+                .byte_range
+                .as_ref()
+                .map(|range| -> Result<c::ByteRange> {
+                    Ok(c::ByteRange {
+                        start: unsigned(&range.start)?,
+                        end: unsigned(&range.end)?,
+                    })
+                })
+                .transpose()?,
+        });
+    }
+    let determinism = match &value.determinism {
+        d::Determinism::Deterministic { inputs } => c::Determinism::Deterministic {
+            inputs: inputs.iter().map(artifact).collect::<Result<_>>()?,
+        },
+        d::Determinism::BoundedNondeterminism {
+            observations,
+            boundaries,
+        } => c::Determinism::BoundedNondeterminism {
+            observations: observations.iter().map(artifact).collect::<Result<_>>()?,
+            boundaries: boundaries.iter().map(name).collect::<Result<_>>()?,
+        },
+    };
+    let mut generated_blobs = Vec::new();
+    for generated in &value.generated_blobs {
+        budget.node(0)?;
+        let reference = blob(&generated.r#ref)?;
+        let bytes = recipe::bytes(&generated.bytes, budget)?;
+        if reference.byte_length != bytes.len() as u64 {
+            return Err(invalid(()));
+        }
+        generated_blobs.push(c::BlobBytes { reference, bytes });
+    }
+    Ok(c::LoweredOperations {
+        recipe,
+        assets,
+        source_map: entries,
+        determinism,
+        generated_blobs,
     })
 }
 fn operation_registration(value: &d::OperationRegistration) -> Result<c::OperationRegistration> {

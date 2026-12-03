@@ -490,9 +490,6 @@ where
             return Err(failure(Failure::UnsupportedReader));
         }
         self.backend.read(&compiler.manifest).map_err(&domain)?;
-        if !matches!(request.writer, c::WriterInput::StaticOnly) {
-            return Err(failure(Failure::WriterAttemptMismatch));
-        }
         let policy = c::ValidationPolicy {
             validator: self.policy.validator.clone(),
             lock_schema: self.policy.lock_schema.clone(),
@@ -649,11 +646,58 @@ where
             },
             generated_blobs: vec![],
         };
+        let mut lowerings = vec![lowering];
+        let writer_attempt = match request.writer {
+            c::WriterInput::StaticOnly => None,
+            c::WriterInput::ExternalOutput { attempt, output } => {
+                if attempt.snapshot != snapshot.snapshot_digest
+                    || attempt.writer.kind != c::WriterKind::External
+                    || !snapshot.lock.writers.contains(&attempt.writer)
+                    || attempt.evidence.is_empty()
+                    || output.recipe != *recipe.get()
+                    || output
+                        .assets
+                        .iter()
+                        .any(|asset| asset.sensitivity != c::Sensitivity::Public)
+                {
+                    return Err(failure(Failure::WriterAttemptMismatch));
+                }
+                let bytes = self.backend.read(&attempt.output).map_err(&domain)?;
+                let limits = w::commands::CodecLimits {
+                    max_bytes: w::UInt64Decimal("1048576".into()),
+                    max_depth: 64,
+                    max_items: w::UInt64Decimal("10000".into()),
+                };
+                let wire = codec::parse_json(&bytes, &limits)
+                    .map_err(|_| failure(Failure::WriterAttemptMismatch))?;
+                let wire: w::domain::LoweredOperations = serde_json::from_value(wire)
+                    .map_err(|_| failure(Failure::WriterAttemptMismatch))?;
+                let mut budget = w::raw_core::ValueBudget {
+                    nodes: 10_000,
+                    max_depth: 64,
+                    string_bytes: 1_048_576,
+                };
+                if w::raw_core::writer_lowering(&wire, &mut budget)
+                    .map_err(|_| failure(Failure::WriterAttemptMismatch))?
+                    != *output
+                {
+                    return Err(failure(Failure::WriterAttemptMismatch));
+                }
+                self.backend
+                    .attest(&attempt.writer.output_schema, &attempt.output)
+                    .map_err(&domain)?;
+                for evidence in &attempt.evidence {
+                    self.backend.read(evidence).map_err(&domain)?;
+                }
+                lowerings.push(*output);
+                Some(*attempt)
+            }
+        };
         BuiltinAssembler::new(self.backend, self.policy, domain).assemble(AssemblyInput {
             snapshot,
             recipe,
-            lowerings: vec![lowering],
-            writer_attempt: None,
+            lowerings,
+            writer_attempt,
             budget: request.context.budget,
         })
     }

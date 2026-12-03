@@ -223,13 +223,48 @@ pub async fn publish_candidate<E: Fn(CodecFailure) -> CodecError>(
         w::semantic_json::artifact_ref(&candidate.bundle.candidate).map_err(|_| invalid())?;
     let compilation =
         w::semantic_json::artifact_ref(&candidate.compilation).map_err(|_| invalid())?;
-    let objects: BTreeMap<_, _> = candidate
-        .objects
-        .into_iter()
-        .map(|object| (object.reference, object.bytes))
+    for blob in &candidate.bundle.blobs {
+        crate::documents::mutation::upload(
+            stores,
+            operation,
+            &w::semantic_json::blob_ref(&blob.reference).map_err(|_| invalid())?,
+            &blob.bytes,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+    }
+    publish_fixed(
+        stores,
+        registry,
+        operation,
+        &candidate.objects,
+        vec![candidate.bundle.candidate.clone(), candidate.compilation],
+        call,
+        publications,
+        progress,
+    )
+    .await?;
+    Ok((root, compilation))
+}
+
+pub(crate) async fn publish_fixed<E: Fn(CodecFailure) -> CodecError>(
+    stores: &LocalManagementStore,
+    registry: &BuiltinRegistry<E>,
+    operation: &c::OperationId,
+    fixed: &[migra_authoring::SchemaValidationBytes],
+    mut queue: Vec<c::ArtifactRef>,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<(), PortError> {
+    let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "build.candidate-closure");
+    let objects: BTreeMap<_, _> = fixed
+        .iter()
+        .map(|object| (&object.reference, object.bytes.as_slice()))
         .collect();
     let mut reachable = BTreeMap::new();
-    let mut queue = vec![candidate.bundle.candidate.clone(), candidate.compilation];
     let protocol = ProtocolCodec::new(registry);
     while let Some(reference) = queue.pop() {
         if reachable.contains_key(&reference) {
@@ -282,5 +317,5 @@ pub async fn publish_candidate<E: Fn(CodecFailure) -> CodecError>(
         }
         published.insert(next);
     }
-    Ok((root, compilation))
+    Ok(())
 }

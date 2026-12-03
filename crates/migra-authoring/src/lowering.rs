@@ -11,7 +11,7 @@ pub struct FixedPayload {
     pub template: c::ArtifactRef,
     pub schema: c::SchemaRef,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FixedInputs {
     pub schemas: BTreeMap<String, c::SchemaRef>,
     pub operations: BTreeMap<(String, u32), c::OperationRegistration>,

@@ -32,6 +32,78 @@ pub struct StaticCandidate {
     pub bundle: Box<c::CandidateBundle>,
     pub objects: Vec<SchemaValidationBytes>,
     pub compilation: c::ArtifactRef,
+    pub snapshot: c::CompilationSnapshot,
+    context: CallContext,
+    policy: c::ValidationPolicy,
+    lowering: FixedInputs,
+}
+
+impl StaticCandidate {
+    fn reader(&self) -> c::ReaderProfile {
+        c::ReaderProfile {
+            project_config: self.snapshot.lock.project_config.clone(),
+            documents: self.snapshot.lock.document_profiles.clone(),
+        }
+    }
+
+    pub fn writer_input(
+        &self,
+        schema: &c::SchemaRef,
+        value: serde_json::Value,
+    ) -> Result<SchemaValidationBytes, c::DomainViolation> {
+        let backend = FixedBackend::new(
+            self.reader(),
+            self.snapshot.lock.schemas.clone(),
+            self.objects.clone(),
+            self.context.budget.clone(),
+            |_: &c::Diagnostics| -> Result<domain::Diagnostics, SemanticBridgeError> { Ok(vec![]) },
+        )?;
+        let (reference, bytes) = backend.encode("migra.data", value)?;
+        backend.attest(schema, &reference)?;
+        Ok(SchemaValidationBytes { reference, bytes })
+    }
+
+    pub fn complete_external(
+        mut self,
+        frontend: &impl TomlFrontend,
+        fixed: Vec<SchemaValidationBytes>,
+        input: c::WriterInput,
+        diagnostics: impl Fn(&c::Diagnostics) -> Result<domain::Diagnostics, SemanticBridgeError>
+        + Send
+        + Sync,
+        failure: impl Fn(CompileFailure) -> PortError + Send + Sync,
+        domain_error: impl Fn(c::DomainViolation) -> PortError,
+    ) -> Result<Self, PortError> {
+        let reader = self.reader();
+        self.objects.extend(fixed);
+        let backend = FixedBackend::new(
+            reader,
+            self.snapshot.lock.schemas.clone(),
+            std::mem::take(&mut self.objects),
+            self.context.budget.clone(),
+            diagnostics,
+        )
+        .map_err(&domain_error)?;
+        let compiler =
+            ChangeCompiler::new(frontend, &backend, &self.lowering, &self.policy, &failure);
+        match compiler.compile(CompileRequest {
+            context: self.context.clone(),
+            snapshot: self.snapshot.clone(),
+            writer: input,
+        }) {
+            CompileOutcome::Compiled { bundle, .. } => {
+                self.bundle = bundle;
+                self.objects = backend.fixed_bytes();
+                Ok(self)
+            }
+            CompileOutcome::Rejected { error } => Err(error),
+            CompileOutcome::WriterRequired { .. } => Err(failure(CompileFailure {
+                kind: crate::AuthoringBoundaryFailure::WriterAttemptMismatch,
+                source: self.snapshot.source.entry,
+                domain: None,
+            })),
+        }
+    }
 }
 
 pub fn compile(
@@ -125,14 +197,18 @@ pub fn compile(
     snapshot.snapshot_digest = compilation.digest.clone();
     let compiler = ChangeCompiler::new(frontend, &backend, lowering, &policy, failure);
     match compiler.compile(CompileRequest {
-        context,
-        snapshot,
+        context: context.clone(),
+        snapshot: snapshot.clone(),
         writer: c::WriterInput::StaticOnly,
     }) {
         CompileOutcome::Compiled { bundle, .. } => Ok(StaticCandidate {
             bundle,
             objects: backend.fixed_bytes(),
             compilation,
+            snapshot,
+            context,
+            policy,
+            lowering: lowering.clone(),
         }),
         CompileOutcome::Rejected { error } => Err(error),
         CompileOutcome::WriterRequired { .. } => {

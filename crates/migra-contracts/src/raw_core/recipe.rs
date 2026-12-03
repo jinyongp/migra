@@ -2,7 +2,7 @@ use super::*;
 
 /// Strict RFC4648 standard alphabet/padding. Budget is charged before allocation;
 /// redundant nonzero padding bits are rejected rather than normalized.
-fn bytes(value: &d::Base64Bytes, budget: &mut ValueBudget) -> Result<Vec<u8>> {
+pub(super) fn bytes(value: &d::Base64Bytes, budget: &mut ValueBudget) -> Result<Vec<u8>> {
     let raw = value.0.as_bytes();
     if !raw.len().is_multiple_of(4) {
         return Err(invalid(()));

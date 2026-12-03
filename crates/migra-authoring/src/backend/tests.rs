@@ -1,5 +1,6 @@
 use super::*;
 use c::DomainSemantics;
+use serde_json::json;
 type Export = fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeError>;
 
 #[test]
@@ -601,6 +602,148 @@ fn compile_error(failure: crate::compiler::CompileFailure) -> migra_app::foundat
         retry: c::Retry::Never,
         phase: c::Phase::BeforeDispatch,
     }
+}
+
+#[test]
+fn external_writer_can_add_verified_assets_only_to_the_original_recipe() {
+    use migra_app::{
+        authoring::{CompileOutcome, CompileRequest},
+        foundation::CallContext,
+    };
+    let (previous, mut lock, recipe, lock_schema, recipe_schema, candidate_schema) = fixture();
+    let mut locked = semantic_json::lock(&lock).unwrap();
+    let writer_schema = fixed("migra.schema", json!({"type":"object"}));
+    let schema_ref = c::SchemaRef {
+        id: schema::name("fixture.writer-output"),
+        revision: StandardScalars.positive_int(1).unwrap(),
+        digest: writer_schema.reference.digest.clone(),
+    };
+    lock.schemas.roots.push(schema_ref.clone());
+    lock.schemas.documents.push(c::ArtifactEntry {
+        name: schema::name("fixture.writer-output.schema"),
+        artifact: writer_schema.reference.clone(),
+    });
+    let writer = c::WriterBinding {
+        id: StandardScalars.identity("fixture-external".into()).unwrap(),
+        kind: c::WriterKind::External,
+        component: lock.compiler.clone(),
+        input_schema: schema_ref.clone(),
+        output_schema: schema_ref,
+        allowed_effects: vec![],
+    };
+    locked.writers.push(w::domain::WriterBinding {
+        id: w::OpaqueId("fixture-external".into()),
+        kind: w::domain::WriterKind::External,
+        component: semantic_json::component(&writer.component).unwrap(),
+        input_schema: semantic_json::schema_ref(&writer.input_schema).unwrap(),
+        output_schema: semantic_json::schema_ref(&writer.output_schema).unwrap(),
+        allowed_effects: vec![],
+    });
+    lock.writers.push(writer.clone());
+    locked.schemas = semantic_json::schema_closure(&lock.schemas).unwrap();
+    let replacement = fixed("migra.lock", serde_json::to_value(locked).unwrap());
+    lock.artifact = replacement.reference.clone();
+    lock.bytes = replacement.bytes.clone();
+    let blob = json!({"digest":w::codec::sha256(b"migra"),"byte_length":"5"});
+    let output_document = json!({
+        "recipe":semantic_json::recipe(&recipe).unwrap(),
+        "assets":[{"path":"generated.txt","media_type":"text/plain","blob":blob,"sensitivity":"public"}],
+        "source_map":[],
+        "determinism":{"kind":"deterministic","inputs":[]},
+        "generated_blobs":[{"ref":blob,"bytes":"bWlncmE="}]
+    });
+    let output = fixed("migra.data", output_document.clone());
+    let evidence = fixed("migra.data", json!({"fixture":"authorized writer exit"}));
+    let output_ref = output.reference.clone();
+    let evidence_ref = evidence.reference.clone();
+    let backend = FixedBackend::new(
+        previous.reader.clone(),
+        lock.schemas.clone(),
+        previous
+            .fixed_bytes()
+            .into_iter()
+            .chain([writer_schema, replacement, output, evidence])
+            .collect(),
+        budget(),
+        export as Export,
+    )
+    .unwrap();
+    let frontend = crate::frontend::BuiltinTomlFrontend::new(frontend_error).unwrap();
+    let snapshot = snapshot(&backend, lock);
+    let policy = c::ValidationPolicy {
+        validator: backend.validator().clone(),
+        lock_schema,
+        recipe_schema,
+        candidate_schema,
+        source_budget: c::ResourceBudget {
+            limits: budget()
+                .limits
+                .into_iter()
+                .filter(|(key, _)| key.as_str().starts_with("source."))
+                .collect(),
+        },
+    };
+    let lowering = crate::lowering::FixedInputs::default();
+    let compiler = crate::compiler::ChangeCompiler::new(
+        &frontend,
+        &backend,
+        &lowering,
+        &policy,
+        compile_error,
+    );
+    let raw: w::domain::LoweredOperations = serde_json::from_value(output_document).unwrap();
+    let output = w::raw_core::writer_lowering(
+        &raw,
+        &mut w::raw_core::ValueBudget {
+            nodes: 1000,
+            max_depth: 16,
+            string_bytes: 4096,
+        },
+    )
+    .unwrap();
+    let attempt = c::WriterAttemptRef {
+        attempt_id: StandardScalars
+            .identity("fixture-writer-attempt".into())
+            .unwrap(),
+        request_id: StandardScalars
+            .identity("fixture-writer-request".into())
+            .unwrap(),
+        snapshot: snapshot.snapshot_digest.clone(),
+        writer,
+        output: output_ref,
+        evidence: vec![evidence_ref],
+    };
+    let request = |attempt, output| CompileRequest {
+        context: CallContext {
+            correlation_id: StandardScalars.identity("fixture-compile".into()).unwrap(),
+            deadline: None,
+            budget: budget(),
+        },
+        snapshot: snapshot.clone(),
+        writer: c::WriterInput::ExternalOutput {
+            attempt: Box::new(attempt),
+            output: Box::new(output),
+        },
+    };
+    let bundle = match compiler.compile(request(attempt.clone(), output.clone())) {
+        CompileOutcome::Compiled { bundle, .. } => bundle,
+        CompileOutcome::Rejected { error } => panic!("bound writer output rejected: {error:?}"),
+        CompileOutcome::WriterRequired { .. } => panic!("the supplied writer output was ignored"),
+    };
+    assert_eq!(bundle.manifest.writer_attempt, Some(attempt.clone()));
+    assert_eq!(bundle.manifest.assets[0].path.as_str(), "generated.txt");
+    let mut altered = output.clone();
+    altered.generated_blobs[0].bytes = b"other".to_vec();
+    assert!(matches!(
+        compiler.compile(request(attempt.clone(), altered)),
+        CompileOutcome::Rejected { .. }
+    ));
+    let mut wrong = attempt;
+    wrong.snapshot = previous.reader.project_config.defaults.digest.clone();
+    assert!(matches!(
+        compiler.compile(request(wrong, output)),
+        CompileOutcome::Rejected { .. }
+    ));
 }
 
 #[test]

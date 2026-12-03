@@ -85,6 +85,8 @@ mod worker_command;
 mod worktree_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod worktree_links;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod writer_command;
 
 use migra_contracts::CommandDiagnostic;
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};

@@ -3540,6 +3540,16 @@
       "source": "artifact"
     },
     {
+      "definition": "CompileAttemptRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:2fc7f14eee00dd6c59c958a5dd140b2dd428127ea479de997ff13671b228a179",
+        "id": "migra.compile_attempt",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "RuntimePinIntent",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

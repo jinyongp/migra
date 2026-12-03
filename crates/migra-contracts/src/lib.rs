@@ -27,6 +27,7 @@ pub mod foundation;
 pub mod initialization_journal;
 pub mod installer;
 pub mod management_result;
+pub mod native_writer;
 pub mod output;
 pub mod output_policy;
 pub mod plan_collection;

@@ -433,6 +433,9 @@
           "$ref": "#/$defs/BuildInputSnapshot"
         },
         {
+          "$ref": "#/$defs/CompileAttemptRecord"
+        },
+        {
           "$ref": "#/$defs/RuntimePinIntent"
         },
         {
@@ -7831,6 +7834,194 @@
         "boundaries"
       ],
       "type": "object"
+    },
+    "CompileAttemptKind": {
+      "enum": [
+        "migra.compile_attempt"
+      ],
+      "type": "string"
+    },
+    "CompileAttemptPhase": {
+      "enum": [
+        "before_start",
+        "running",
+        "output_capture",
+        "publication"
+      ],
+      "type": "string"
+    },
+    "CompileAttemptRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/CompileAttemptKind"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "state": {
+          "$ref": "#/$defs/CompileAttemptState"
+        },
+        "writer": {
+          "$ref": "#/$defs/WriterBinding"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "attempt_id",
+        "request_id",
+        "meaning_digest",
+        "snapshot",
+        "writer",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CompileAttemptState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "prepared",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "running",
+              "type": "string"
+            },
+            "locator": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "locator"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "output_ready",
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "output",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "published",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "candidate",
+            "receipt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/CommandDiagnostic"
+              },
+              "type": "array"
+            },
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "failed_confirmed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "diagnostics",
+            "evidence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence": {
+              "items": {
+                "$ref": "#/$defs/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/CompileAttemptPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "evidence"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "CompileInput": {
       "additionalProperties": false,

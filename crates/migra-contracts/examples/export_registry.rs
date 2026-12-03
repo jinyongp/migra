@@ -221,6 +221,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             &artifacts,
         ),
         (
+            "migra.compile_attempt",
+            "CompileAttemptRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.runtime_pin_intent",
             "RuntimePinIntent",
             "artifact",

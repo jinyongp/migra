@@ -24,6 +24,7 @@ pub use migra_app::authoring::{AuthoringPort, StaticWriter};
 
 /// Exact bytes supplied by the caller; references never trigger filesystem or
 /// network resolution inside the validator.
+#[derive(Clone)]
 pub struct SchemaValidationBytes {
     pub reference: ArtifactRef,
     pub bytes: Bytes,

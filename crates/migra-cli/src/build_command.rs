@@ -49,7 +49,7 @@ pub async fn run<E, S, P>(
 ) -> Result<CommandData, PortError>
 where
     E: Fn(CodecFailure) -> CodecError,
-    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
     let call = &context.call;
@@ -100,9 +100,6 @@ where
         .projects
         .lookup_request(host.project_id().clone(), id.clone(), call.clone())
         .await?;
-    if original.is_none() && request.execute_writer.is_some() {
-        return Err(publications.error(c::ErrorCode::Unsupported, "build.writer"));
-    }
     let entry = match original {
         Some(entry) => entry,
         None => {
@@ -281,7 +278,7 @@ where
     {
         return Err(invalid());
     }
-    let candidate = build_source::compile(
+    let mut candidate = build_source::compile(
         stores,
         &snapshot,
         &selected,
@@ -290,6 +287,24 @@ where
         publications,
     )
     .await?;
+    let attempt = w::OpaqueId(address(operation, "attempt", "").as_str().into());
+    if let Some(writer) = &request.execute_writer {
+        candidate = crate::writer_command::run(
+            registry,
+            stores,
+            host,
+            candidate,
+            writer,
+            &w::OpaqueId(id.as_str().into()),
+            &identity.digest,
+            &attempt,
+            operation,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+    }
     let (candidate, compilation) = objects::publish_candidate(
         stores,
         registry,
@@ -300,7 +315,6 @@ where
         progress,
     )
     .await?;
-    let attempt = w::OpaqueId(address(operation, "attempt", "").as_str().into());
     let receipt = StaticBuildResult {
         kind: StaticBuildResultKind::StaticBuildResult,
         format_version: 1,
@@ -582,12 +596,23 @@ pub(crate) async fn recover<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(invalid());
     }
+    let writer_execution = if let Some(writer) = &candidate.writer_attempt {
+        if writer.attempt_id != record.compile_attempt_id
+            || writer.request_id.0 != receipt.request_id.as_str()
+            || writer.snapshot != record.compilation.digest
+        {
+            return Err(invalid());
+        }
+        WriterExecution::Completed
+    } else {
+        WriterExecution::NotRequired
+    };
     Ok(BuildData {
         candidate: w::Nullable::Value(record.candidate),
         source_snapshot: input.source,
         compile_attempt_id: record.compile_attempt_id,
         graph_id: input.graph_id,
-        writer_execution: WriterExecution::NotRequired,
+        writer_execution,
         diagnostics: vec![],
         output_availability: OutputAvailability::Available,
         replayed: true,
