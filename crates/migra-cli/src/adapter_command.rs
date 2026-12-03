@@ -29,6 +29,19 @@ pub(crate) struct Inventory {
     omitted: Vec<OmittedScope>,
 }
 
+impl Inventory {
+    pub(crate) fn admits_reader(&self, profile: &w::domain::FixedRuntimeProfileRef) -> bool {
+        self.adapters.iter().any(|(adapter, _)| {
+            adapter.installed
+                && adapter.id == profile.adapter_id.0
+                && adapter.descriptor_ref == profile.descriptor
+                && adapter.runtime_profile.id == profile.profile_id
+                && adapter.runtime_profile.revision == profile.runtime_manifest.format_revision
+                && adapter.runtime_profile.digest == profile.runtime_manifest.digest
+        })
+    }
+}
+
 const INSTALL: &str = "adapter_install";
 
 fn install_key(operation: &c::OperationId, suffix: &str) -> ProjectRecordKey {

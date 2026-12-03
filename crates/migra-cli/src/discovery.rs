@@ -199,6 +199,25 @@ pub fn schema<E: Fn(CodecFailure) -> CodecError>(
     }))
 }
 
+pub(crate) fn declared_capabilities<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+) -> Vec<StaticCapabilityView> {
+    registry
+        .index()
+        .iter()
+        .map(|spec| StaticCapabilityView {
+            id: format!("command:{}", spec.key.path.join("/")),
+            revision: PositiveLimit(spec.api_version),
+            support: spec.support.clone(),
+            limitations: spec
+                .required_capabilities
+                .iter()
+                .map(|capability| capability.id.clone())
+                .collect(),
+        })
+        .collect()
+}
+
 /// `None` delegates to the application's live/manifest-bound service. A static
 /// handler never claims a specified capability has been implemented or verified.
 pub fn dispatch<E: Fn(CodecFailure) -> CodecError>(
@@ -219,22 +238,8 @@ pub fn dispatch<E: Fn(CodecFailure) -> CodecError>(
             schema(registry, &request.body)?.map(|data| CommandData::Schema(Box::new(data)))
         }
         CommandInput::Capabilities(request) if !request.body.live => {
-            let capabilities = registry
-                .index()
-                .iter()
-                .map(|spec| StaticCapabilityView {
-                    id: format!("command:{}", spec.key.path.join("/")),
-                    revision: PositiveLimit(spec.api_version),
-                    support: spec.support.clone(),
-                    limitations: spec
-                        .required_capabilities
-                        .iter()
-                        .map(|capability| capability.id.clone())
-                        .collect(),
-                })
-                .collect();
             Some(CommandData::Capabilities(Box::new(CapabilityData {
-                r#static: capabilities,
+                r#static: declared_capabilities(registry),
                 live: Nullable::Null,
             })))
         }

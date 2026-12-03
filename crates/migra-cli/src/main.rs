@@ -151,6 +151,7 @@ fn start() -> Result<u8, ()> {
                 if matches!(
                     input.request,
                     migra_contracts::cli::CommandInput::Init(_)
+                        | migra_contracts::cli::CommandInput::Capabilities(_)
                         | migra_contracts::cli::CommandInput::Doctor(_)
                         | migra_contracts::cli::CommandInput::RequestShow(_)
                         | migra_contracts::cli::CommandInput::EnvList(_)

@@ -179,9 +179,10 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::SquashRetire(_)
             | CommandInput::SquashExplain(_)
             | CommandInput::SquashRestoreSource(_) => (0, None, None),
-            CommandInput::Inspect(_) | CommandInput::Diff(_) | CommandInput::Verify(_) => {
-                (0, None, None)
-            }
+            CommandInput::Inspect(_)
+            | CommandInput::Diff(_)
+            | CommandInput::Verify(_)
+            | CommandInput::Capabilities(_) => (0, None, None),
             CommandInput::WaiverRequest(_)
             | CommandInput::WaiverShow(_)
             | CommandInput::WaiverIssue(_)
@@ -367,7 +368,10 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     );
     let observes_target = matches!(
         invocation.request,
-        CommandInput::Inspect(_) | CommandInput::Verify(_) | CommandInput::SquashExplain(_)
+        CommandInput::Inspect(_)
+            | CommandInput::Verify(_)
+            | CommandInput::SquashExplain(_)
+            | CommandInput::Capabilities(_)
     ) || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
         || serving_worker
@@ -717,6 +721,18 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .map(|data| CommandData::SourceShow(Box::new(data)));
             }
             _ => {}
+        }
+        if let CommandInput::Capabilities(request) = &invocation.request {
+            return crate::state_query::capabilities(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body,
+                &publications,
+            )
+            .await
+            .map(|data| CommandData::Capabilities(Box::new(data)));
         }
         if let CommandInput::Inspect(request) = &invocation.request {
             return crate::state_query::inspect(
@@ -1882,6 +1898,21 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             format!("{} confirmed checks", view.gate.checked_layers.len()),
             format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
         ],
+        Some(CommandData::Capabilities(view)) => match &view.live {
+            Nullable::Value(live) => live
+                .checks
+                .iter()
+                .map(|check| {
+                    let status = match check.status {
+                        ConditionStatus::Satisfied => "Confirmed",
+                        ConditionStatus::Unsatisfied => "Ineligible",
+                        ConditionStatus::Unknown | ConditionStatus::NotChecked => "Unconfirmed",
+                    };
+                    format!("{}  {status}", check.code.replace('_', " "))
+                })
+                .collect(),
+            Nullable::Null => vec![],
+        },
         Some(CommandData::Diff(view)) => vec![format!("{} changed fields", view.changes.len())],
         Some(CommandData::WorktreeList(view)) => view.worktrees.iter().map(worktree_line).collect(),
         Some(CommandData::WorktreeLink(view) | CommandData::WorktreeUnlink(view)) => {
@@ -2184,6 +2215,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::SquashExplain(_) => "Squash entry route",
                     CommandData::SquashRestoreSource(_) => "Squash originals recovered",
                     CommandData::Inspect(_) => "Target observation",
+                    CommandData::Capabilities(_) => "Target capabilities",
                     CommandData::Diff(_) => "State comparison",
                     CommandData::WorktreeList(_) => "Worktrees",
                     CommandData::WorktreeLink(_) => "Worktree linked",

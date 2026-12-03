@@ -11,9 +11,10 @@ use migra_app::{
 use migra_contracts::{
     self as w, ArtifactRef, ConditionStatus, Nullable, OpaqueId,
     cli::{
-        ArtifactInput, BoundSelectionView, CheckResult, DiffData, DiffInput, GateResult,
-        InspectData, InspectInput, MeaningChange, MeaningDiff, SelectionInput, SelectionResolved,
-        StateRef, UncheckedLayer, VerifyData, VerifyInput,
+        ArtifactInput, BoundSelectionView, CapabilityData, CapabilityInput, CheckResult, DiffData,
+        DiffInput, GateResult, InspectData, InspectInput, LiveCapabilityView, MeaningChange,
+        MeaningDiff, SelectionInput, SelectionResolved, StateRef, UncheckedLayer, VerifyData,
+        VerifyInput,
     },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
@@ -266,6 +267,24 @@ where
     if !lock.document.profiles.contains(&profile) {
         return Err(publications.error(ErrorCode::Conflict, "inspect.locked-reader-profile"));
     }
+    if lock_command::file_status(roots, &lock.record.payload, call, publications)?
+        != ConditionStatus::Satisfied
+    {
+        return Err(publications.error(ErrorCode::Conflict, "inspect.locked-reader-profile"));
+    }
+    let installed =
+        crate::adapter_command::inspect(registry, stores, roots, None, call, publications).await?;
+    if !installed.admits_reader(&profile) {
+        return Err(publications.error(ErrorCode::Denied, "inspect.signed-reader-profile"));
+    }
+    let ArtifactDocument::Adapter(descriptor) =
+        objects::document(stores, registry, &profile.descriptor, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    if !descriptor.roles.contains(&w::execution::Role::Inspect) {
+        return Err(publications.error(ErrorCode::Denied, "inspect.profile-role"));
+    }
     let scope = objects::freeze(
         registry,
         "migra.data",
@@ -405,6 +424,64 @@ pub(crate) async fn inspect<E, S, P>(
     input: &InspectInput,
     publications: &Publications,
 ) -> Result<InspectData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    inspect_with_profile(registry, host, stores, context, input, publications)
+        .await
+        .map(|(inspection, _)| inspection)
+}
+
+pub(crate) async fn capabilities<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    host: &LocalProjectOwner<S, P>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    input: &CapabilityInput,
+    publications: &Publications,
+) -> Result<CapabilityData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    if !input.live || (input.selection.target.is_none() && input.selection.env.is_none()) {
+        return Err(publications.error(ErrorCode::InvalidInput, "capabilities.explicit-target"));
+    }
+    let (inspection, profile) = inspect_with_profile(
+        registry,
+        host,
+        stores,
+        context,
+        &InspectInput {
+            selection: input.selection.clone(),
+            coverage: vec!["proxy_mode".into(), "session_affinity".into()],
+        },
+        publications,
+    )
+    .await?;
+    Ok(CapabilityData {
+        r#static: crate::discovery::declared_capabilities(registry),
+        live: Nullable::Value(LiveCapabilityView {
+            selection: inspection.selection,
+            observed_at: inspection.observed_at,
+            profile,
+            checks: inspection.gate.checks,
+            coverage_ref: inspection.observation_ref,
+        }),
+    })
+}
+
+async fn inspect_with_profile<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    host: &LocalProjectOwner<S, P>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    input: &InspectInput,
+    publications: &Publications,
+) -> Result<(InspectData, w::release::ProfileRef), PortError>
 where
     E: Fn(CodecFailure) -> CodecError,
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
@@ -571,14 +648,21 @@ where
         goal_digest: nullable(selected.goal.as_ref().map(|item| item.digest.clone())),
         goal_ref: nullable(selected.goal),
     };
-    Ok(InspectData {
-        selection: BoundSelectionView::Database {
-            selection: Box::new(selection),
+    Ok((
+        InspectData {
+            selection: BoundSelectionView::Database {
+                selection: Box::new(selection),
+            },
+            observation_ref: artifact.artifact().clone(),
+            observed_at: w::domain::Timestamp(observation_time.into()),
+            gate: coverage,
         },
-        observation_ref: artifact.artifact().clone(),
-        observed_at: w::domain::Timestamp(observation_time.into()),
-        gate: coverage,
-    })
+        w::release::ProfileRef {
+            id: profile.profile_id,
+            revision: profile.runtime_manifest.format_revision,
+            digest: profile.runtime_manifest.digest,
+        },
+    ))
 }
 
 struct State {

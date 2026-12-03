@@ -364,6 +364,12 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         drop(stores);
         drop(owner);
         check_rebase_authoring(&cli, &source);
+        let capabilities = cli.invoke(&["capabilities"]);
+        assert!(capabilities["data"]["live"].is_null());
+        assert!(capabilities["data"]["static"].is_array());
+        let refused = cli.invoke_status(&["capabilities", "--live"], 2);
+        assert_eq!(refused["effect_status"], "none");
+        assert!(refused["data"].is_null());
         return;
     }
     let selection = SelectionInput {
@@ -486,6 +492,31 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     ]);
     assert_eq!(inspection["effect_status"], "none");
     assert!(inspection["data"]["observation_ref"]["digest"].is_string());
+    let capabilities = cli.invoke(&[
+        "capabilities",
+        "--live",
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(capabilities["effect_status"], "none");
+    let live = &capabilities["data"]["live"];
+    assert_eq!(live["profile"]["digest"], profile.runtime_manifest.digest.0);
+    assert!(live["coverage_ref"]["digest"].is_string());
+    let checks = live["checks"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|check| check["code"] == "profile" && check["status"] == "satisfied")
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|check| check["code"] == "session_affinity" && check["status"] == "unknown")
+    );
     let verified = cli.invoke(&[
         "verify",
         "--target",
