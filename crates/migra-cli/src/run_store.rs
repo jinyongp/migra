@@ -1,0 +1,362 @@
+//! Project-owned dispatch record and terminal receipt projection.
+use crate::{
+    build_artifacts as objects, build_command, environment_outcome::Progress,
+    initialization_command::Publications,
+};
+use migra_app::{
+    foundation::{CallContext, PortError},
+    storage::{ProjectRecordBatch, ProjectRecordRead, ProjectRecordWrite},
+};
+use migra_contracts::{
+    self as w, EffectStatus, Nullable, OpaqueId,
+    cli::{OutputAvailability, RunData, RunStatus, RunSummary},
+    codec::CodecFailure,
+    commands::{ArtifactDocument, CodecError},
+    domain as d,
+    execution::{PlanRunReceipt, RetainedRun, RetainedRunState},
+    protocol::ProtocolCodec,
+    registry::BuiltinRegistry,
+    storage::{ProjectReadCondition, ProjectRecord, ProjectRecordKey},
+};
+use migra_core::{self as c, ErrorCode};
+use migra_store::management::LocalManagementStore;
+
+pub(crate) fn run_id(request: &OpaqueId) -> OpaqueId {
+    OpaqueId(format!(
+        "run:{}",
+        &w::codec::sha256(request.0.as_bytes()).0[7..]
+    ))
+}
+fn run_key(id: &OpaqueId) -> ProjectRecordKey {
+    ProjectRecordKey::ArtifactNamedRef {
+        name: format!("migra.run.{}", id.0),
+    }
+}
+
+pub(crate) struct StoredRun {
+    pub row: ProjectRecord,
+    pub run: RetainedRun,
+}
+
+pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    id: &OpaqueId,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<StoredRun>, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.retained-state");
+    w::raw_core::identity::<c::identity::Run>(id)
+        .map_err(|_| publications.error(ErrorCode::InvalidInput, "run.id"))?;
+    let Some(row) = stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: run_key(id),
+            ctx: call.clone(),
+        })
+        .await?
+    else {
+        return Ok(None);
+    };
+    let bytes = objects::read(stores, &row.payload, call, publications).await?;
+    let decoded = ProtocolCodec::new(registry)
+        .verify_artifact(&row.payload, &bytes, objects::limits())
+        .map_err(|_| invalid())?;
+    let ArtifactDocument::RetainedRun(run) = decoded.value else {
+        return Err(invalid());
+    };
+    if decoded.contract != row.schema
+        || &run.run_id != id
+        || run.project_id.0 != stores.project_id().as_str()
+        || run_id(&run.request_id) != *id
+    {
+        return Err(invalid());
+    }
+    Ok(Some(StoredRun { row, run: *run }))
+}
+
+pub(crate) async fn project<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    original: &StoredRun,
+    replayed: bool,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<RunData, PortError> {
+    let run = &original.run;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.result-receipt");
+    let (status, effect, receipt_ref, unresolved_effects) = match &run.state {
+        RetainedRunState::Dispatching {} | RetainedRunState::Unknown { .. } => (
+            RunStatus::Unknown,
+            EffectStatus::Unknown,
+            Nullable::Null,
+            run.effect_id.clone().into_iter().collect(),
+        ),
+        RetainedRunState::Rejected { .. } => (
+            RunStatus::Failed,
+            EffectStatus::None,
+            Nullable::Null,
+            vec![],
+        ),
+        RetainedRunState::Committed { receipt } => {
+            let ArtifactDocument::PlanRunReceipt(checked) =
+                objects::document(stores, registry, receipt, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            if !matches_receipt(run, &checked) {
+                return Err(invalid());
+            }
+            (
+                RunStatus::Succeeded,
+                if run.effect_id.is_some() {
+                    EffectStatus::Complete
+                } else {
+                    EffectStatus::None
+                },
+                Nullable::Value(receipt.clone()),
+                vec![],
+            )
+        }
+    };
+    Ok(RunData {
+        plan_id: run.plan_id.clone(),
+        run: Nullable::Value(RunSummary {
+            id: run.run_id.clone(),
+            plan_id: run.plan_id.clone(),
+            status,
+            revision: original.row.revision.clone(),
+            effect_status: effect,
+            unresolved_effects,
+            original_runtime: run.runtime.clone(),
+            accepted_at: run.accepted_at.clone(),
+            updated_at: run.updated_at.clone(),
+        }),
+        replayed,
+        observations: vec![],
+        receipt_ref,
+        output_availability: if effect == EffectStatus::Unknown {
+            OutputAvailability::Unknown
+        } else {
+            OutputAvailability::Available
+        },
+        resume_allowed: false,
+        replacement_run: Nullable::Null,
+    })
+}
+
+pub(crate) fn matches_receipt(run: &RetainedRun, receipt: &PlanRunReceipt) -> bool {
+    run.request_id == receipt.request_id
+        && run.meaning_digest == receipt.meaning_digest
+        && run.plan == receipt.plan
+        && run.runtime == receipt.runtime
+        && run.run_id == receipt.run_id
+        && run.attempt_id == receipt.attempt_id
+        && run.effect_id == receipt.effect_id
+        && match (&receipt.effect_id, &receipt.authority_revision) {
+            (Some(_), Some(revision)) => revision.0.parse::<i64>().is_ok_and(|value| value > 1),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    run: &RetainedRun,
+    original: Option<&StoredRun>,
+    additional_fences: Vec<ProjectReadCondition>,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<StoredRun, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.record-publication");
+    if run.project_id.0 != stores.project_id().as_str() || run_id(&run.request_id) != run.run_id {
+        return Err(invalid());
+    }
+    match original {
+        None if !matches!(run.state, RetainedRunState::Dispatching {}) => return Err(invalid()),
+        Some(original) => {
+            let mut retained = original.run.clone();
+            if !matches!(
+                retained.state,
+                RetainedRunState::Dispatching {} | RetainedRunState::Unknown { .. }
+            ) || matches!(run.state, RetainedRunState::Dispatching {})
+            {
+                return Err(publications.error(ErrorCode::Conflict, "run.original-transition"));
+            }
+            retained.state = run.state.clone();
+            retained.updated_at = run.updated_at.clone();
+            if &retained != run {
+                return Err(publications.error(ErrorCode::Conflict, "run.original-identity"));
+            }
+        }
+        _ => {}
+    }
+    let operation = w::raw_core::identity(&run.run_id).map_err(|_| invalid())?;
+    let frozen = objects::freeze(
+        registry,
+        "migra.retained_run",
+        serde_json::to_value(run).map_err(|_| invalid())?,
+        publications,
+    )?;
+    let request_key = ProjectRecordKey::RequestReceipt {
+        id: run.request_id.clone(),
+    };
+    let request = stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: request_key.clone(),
+            ctx: call.clone(),
+        })
+        .await?;
+    let (record_revision, request_revision) = match (original, request) {
+        (None, None) => (c::ExpectedRevision::Absent, c::ExpectedRevision::Absent),
+        (Some(original), Some(row)) => {
+            let ArtifactDocument::ProjectRequest(prior) =
+                objects::document(stores, registry, &row.payload, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            if prior.meaning_digest != run.meaning_digest
+                || prior.request_id != run.request_id
+                || !matches!(prior.state, d::ProjectRequestState::Prepared { closure, .. } if closure == original.row.payload)
+            {
+                return Err(publications.error(ErrorCode::Conflict, "run.request-meaning"));
+            }
+            (
+                c::ExpectedRevision::Exact {
+                    revision: w::raw_core::revision(&original.row.revision)
+                        .map_err(|_| invalid())?,
+                },
+                c::ExpectedRevision::Exact {
+                    revision: w::raw_core::revision(&row.revision).map_err(|_| invalid())?,
+                },
+            )
+        }
+        _ => return Err(publications.error(ErrorCode::Conflict, "run.request-history")),
+    };
+    let projected = match run.state {
+        RetainedRunState::Dispatching {} => d::ProjectRequestState::Prepared {
+            operation_id: run.attempt_id.clone(),
+            closure: frozen.artifact().clone(),
+            compile_attempt: None,
+        },
+        RetainedRunState::Committed { .. } | RetainedRunState::Rejected { .. } => {
+            d::ProjectRequestState::Completed {
+                result: Box::new(d::ProjectRequestResult::Management {
+                    result: frozen.artifact().clone(),
+                }),
+                observed_at: run.updated_at.clone(),
+            }
+        }
+        RetainedRunState::Unknown { .. } => d::ProjectRequestState::Prepared {
+            operation_id: run.attempt_id.clone(),
+            closure: frozen.artifact().clone(),
+            compile_attempt: None,
+        },
+    };
+    let request = objects::freeze(
+        registry,
+        "migra.project_request",
+        serde_json::to_value(d::ProjectRequestRecord {
+            kind: d::ProjectRequestKind::MigraProjectRequest,
+            format_version: 1,
+            request_id: run.request_id.clone(),
+            meaning_digest: run.meaning_digest.clone(),
+            workflow: d::ProjectRequestWorkflow::Management {
+                command_id: d::Name("apply".into()),
+            },
+            state: projected,
+        })
+        .map_err(|_| invalid())?,
+        publications,
+    )?;
+    let write = objects::address(&operation, "run-commit", &frozen.artifact().digest.0);
+    let mut writes = vec![];
+    for (key, document, expected) in [
+        (run_key(&run.run_id), &frozen, record_revision),
+        (request_key, &request, request_revision),
+    ] {
+        objects::publish(
+            stores,
+            registry,
+            &operation,
+            document,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        let pin = build_command::retain(
+            stores,
+            &operation,
+            document.artifact(),
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        writes.push(ProjectRecordWrite {
+            operation_id: write.clone(),
+            project_id: stores.project_id().clone(),
+            key,
+            expected,
+            schema: w::raw_core::schema(document.schema()).map_err(|_| invalid())?,
+            payload: w::raw_core::artifact(document.artifact()).map_err(|_| invalid())?,
+            references: ProtocolCodec::new(registry)
+                .artifact_references(document.artifact(), document.bytes(), objects::limits())
+                .map_err(|_| invalid())?,
+            runtime_pin_ids: vec![pin],
+            ctx: call.clone(),
+        });
+    }
+    build_command::effect(
+        stores
+            .projects
+            .compare_batch(ProjectRecordBatch {
+                operation_id: write,
+                project_id: stores.project_id().clone(),
+                expected_generation: None,
+                writes,
+                read_conditions: additional_fences,
+                ctx: call.clone(),
+            })
+            .await,
+        publications,
+        progress,
+    )?;
+    let actual = read(registry, stores, &run.run_id, call, publications)
+        .await?
+        .ok_or_else(invalid)?;
+    if actual.row.payload != *frozen.artifact() || actual.run != *run {
+        return Err(invalid());
+    }
+    Ok(actual)
+}
+
+pub(crate) fn text_lines(view: &RunData) -> Vec<String> {
+    let Nullable::Value(run) = &view.run else {
+        return vec![];
+    };
+    let mut lines = vec![
+        format!("Run {}", run.id.0),
+        format!("Plan {}", run.plan_id.0),
+    ];
+    if view.replayed {
+        lines.push("Original result restored.".into());
+    }
+    lines.push(
+        match run.status {
+            RunStatus::Succeeded if run.effect_status == EffectStatus::None => "No changes needed",
+            RunStatus::Succeeded => "Changes committed",
+            RunStatus::Failed => "Execution rejected",
+            RunStatus::Unknown => "Original commit outcome unresolved",
+            _ => "Execution pending",
+        }
+        .into(),
+    );
+    lines
+}

@@ -61,6 +61,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) => (0, None, None),
             CommandInput::PlanCreate(_) => (0, None, None),
+            CommandInput::Apply(_) | CommandInput::RunShow(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -178,8 +179,10 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
+    let applying = matches!(invocation.request, CommandInput::Apply(_));
     let mutation = build
         || planning
+        || applying
         || lock_update
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
@@ -196,7 +199,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             &publications,
             if lock_update {
                 Access::UpdateLock
-            } else if build || planning {
+            } else if build || planning || applying {
                 Access::PublishArtifact
             } else if mutation {
                 if matches!(
@@ -229,6 +232,41 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::Apply(request) = &mut invocation.request {
+            return crate::apply_command::execute(
+                registry,
+                &stores,
+                &context,
+                &host,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|value| CommandData::Apply(Box::new(value)));
+        }
+        if let CommandInput::RunShow(request) = &invocation.request {
+            let original = crate::run_store::read(
+                registry,
+                &stores,
+                &request.body.run_id,
+                &context.call,
+                &publications,
+            )
+            .await?
+            .ok_or_else(|| publications.error(c::ErrorCode::NotFound, "run.id"))?;
+            return crate::run_store::project(
+                registry,
+                &stores,
+                &original,
+                false,
+                &context.call,
+                &publications,
+            )
+            .await
+            .map(|value| CommandData::RunShow(Box::new(value)));
+        }
         if let CommandInput::PlanCreate(request) = &mut invocation.request {
             return crate::plan_command::create(
                 registry,
@@ -458,6 +496,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .iter()
                     .flat_map(|check| check.diagnostics.iter().cloned())
                     .collect(),
+                CommandData::Apply(_) if progress.effect == Some(EffectStatus::Unknown) => {
+                    publications.wire(
+                        &publications.error(c::ErrorCode::Unavailable, "apply.original-outcome"),
+                    )
+                }
                 _ => vec![],
             };
             (Some(data), diagnostics)
@@ -471,6 +514,18 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         diagnostics
     };
     let mut facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
+    if let Some(CommandData::Apply(value)) = &data {
+        if progress.effect == Some(EffectStatus::Unknown) {
+            facts.completion = w::CompletionFact::Unknown;
+        } else {
+            facts.condition = ConditionStatus::Satisfied;
+        }
+        if let Nullable::Value(run) = &value.run
+            && run.effect_status == EffectStatus::None
+        {
+            facts.required_effect = false;
+        }
+    }
     if let CommandInput::PlanCreate(request) = &invocation.request {
         facts.required_condition = request.body.check;
         if let Some(CommandData::PlanCreate(view)) = &data
@@ -526,6 +581,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .collect::<Vec<_>>();
     let mut consequences = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
+        Some(CommandData::Apply(view) | CommandData::RunShow(view)) => {
+            crate::run_store::text_lines(view)
+        }
         Some(CommandData::PlanCreate(view)) => match view.as_ref() {
             PlanCreateData::Single { plan } => {
                 let mut lines = crate::plan_command::summary_lines(plan);

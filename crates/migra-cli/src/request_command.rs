@@ -604,6 +604,71 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                     replayed: false,
                 });
             }
+            if matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == "apply")
+            {
+                use migra_app::planning::ProjectRequestResult;
+                let invalid =
+                    || publications.error(c::ErrorCode::IntegrityFailed, "request.original-run");
+                let request_id = OpaqueId(target.as_str().into());
+                let run_id = crate::run_store::run_id(&request_id);
+                let original =
+                    crate::run_store::read(registry, &stores, &run_id, call, publications)
+                        .await?
+                        .ok_or_else(invalid)?;
+                let meaning = w::semantic_json::digest(&entry.record.meaning_digest, DOMAIN)
+                    .map_err(|_| invalid())?;
+                let original_artifact = match &entry.record.state {
+                    ProjectRequestState::Completed { result, .. } => {
+                        let ProjectRequestResult::Management { result } = result.as_ref() else {
+                            return Err(invalid());
+                        };
+                        result
+                    }
+                    ProjectRequestState::Prepared { closure, .. } => closure,
+                    _ => return Err(invalid()),
+                };
+                if original.run.request_id != request_id
+                    || original.run.meaning_digest != meaning
+                    || w::semantic_json::artifact_ref(original_artifact).map_err(|_| invalid())?
+                        != original.row.payload
+                {
+                    return Err(invalid());
+                }
+                let view = crate::run_store::project(
+                    registry,
+                    &stores,
+                    &original,
+                    false,
+                    call,
+                    publications,
+                )
+                .await?;
+                let Nullable::Value(run) = view.run else {
+                    return Err(invalid());
+                };
+                let disposition = match run.status {
+                    w::cli::RunStatus::Succeeded => RequestDisposition::Committed,
+                    w::cli::RunStatus::Failed => RequestDisposition::Rejected,
+                    w::cli::RunStatus::Unknown => RequestDisposition::Unknown,
+                    _ => return Err(invalid()),
+                };
+                let observed = migra_host::clock::observe().map_err(|_| {
+                    publications.error(c::ErrorCode::Unavailable, "local.observation-clock")
+                })?;
+                return Ok(RequestData {
+                    request_id,
+                    semantic_digest: meaning,
+                    resource_refs: vec![
+                        format!("project:{}", owner.project_id().as_str()),
+                        format!("plan:{}", run.plan_id.0),
+                    ],
+                    run_id: Nullable::Value(run_id),
+                    receipt_ref: view.receipt_ref,
+                    disposition,
+                    observed_at: w::foundation::Timestamp(observed.utc.as_str().into()),
+                    replayed: false,
+                });
+            }
             if crate::lock_update::is_pin_update(&entry) {
                 return crate::lock_update::show(
                     registry,

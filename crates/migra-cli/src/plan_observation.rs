@@ -75,17 +75,32 @@ impl CredentialEvidence for CredentialRead {
     }
 }
 
-pub(crate) async fn observe<S: AuthorizationSource + 'static>(
+pub(crate) struct PreparedPostgres {
+    pub authority: Arc<dyn AuthorizationPort>,
+    pub actor: ActorScope,
+    pub auth: AuthHandle,
+    pub secret_auth: AuthHandle,
+    pub lease: Box<dyn SecretLease>,
+    pub purpose: SecretPurpose,
+    pub registration: InspectionRegistration,
+    pub codec: PostgresRecordCodec,
+    pub call: CallContext,
+    target: InspectionTarget,
+    read: Arc<CredentialRead>,
+}
+
+pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
     project: &ProjectId,
     registration: &RegisteredSelection,
     scope: &w::ArtifactRef,
     profile: &w::domain::FixedRuntimeProfileRef,
-    operation: Option<&crate::plan_lowering::TableCreation>,
+    absent_relations: Vec<(String, String)>,
+    execution: Option<&TargetBinding>,
     call: &CallContext,
     publications: &Publications,
-) -> Result<TargetObservation, PortError> {
+) -> Result<PreparedPostgres, PortError> {
     let failure = |code| publications.error(code, "plan.connection-policy");
     let corrupt = || failure(ErrorCode::IntegrityFailed);
     let target_id = w::raw_core::identity(&registration.selected.target).map_err(|_| corrupt())?;
@@ -193,18 +208,46 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         },
     ));
     let identity = authority.authenticate_current(&call).await?;
+    let (scope_to_authorize, actions) = match execution {
+        Some(target) => (
+            AuthorizationScope::Target {
+                binding: target.clone(),
+            },
+            vec![
+                AuthorizationAction::Admit,
+                AuthorizationAction::Dispatch,
+                AuthorizationAction::Observe,
+            ],
+        ),
+        None => (
+            AuthorizationScope::Connection {
+                target: target.clone(),
+            },
+            vec![AuthorizationAction::Observe],
+        ),
+    };
     let (auth, actor) = permit(
         &*authority,
         &identity,
         &call,
-        AuthorizationScope::Connection {
-            target: target.clone(),
-        },
-        vec![AuthorizationAction::Observe],
+        scope_to_authorize,
+        actions,
         publications,
     )
     .await?;
-    let purpose = credential_purpose(&actor, &target);
+    let purpose = execution.map_or_else(
+        || credential_purpose(&actor, &target),
+        |binding| SecretPurpose::Authentication {
+            issuer: actor.issuer.clone(),
+            principal: actor.principal.clone(),
+            audience: actor.audience.clone(),
+            target: Box::new(CredentialTarget::Resolved {
+                target: binding.clone(),
+            }),
+            allowed_actions: vec![standard_name("dispatch")],
+            renewable: false,
+        },
+    );
     let (secret_auth, secret_actor) = permit(
         &*authority,
         &identity,
@@ -269,7 +312,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
             auth: &secret_auth,
             actor: &actor,
             provider: credential_provider.clone(),
-            purpose,
+            purpose: purpose.clone(),
             required_lifetime: DurationMs(10_000),
             detachable: false,
         })
@@ -281,16 +324,16 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         build_artifacts::limits(),
     )
     .map_err(|_| corrupt())?;
-    let time = |_: &CallContext| {
-        migra_host::clock::observe()
-            .map(|stamp| stamp.utc)
-            .map_err(|_| publications.error(ErrorCode::Unavailable, "plan.clock"))
-    };
-    let issue = |error: migra_adapter_postgres::inspection::InspectionFailure, _: &CallContext| {
-        publications.error(error.code(), "plan.postgresql-observation")
-    };
-    let inspector = PostgresInspector::new(
-        InspectionRegistration {
+    Ok(PreparedPostgres {
+        authority,
+        actor,
+        auth,
+        secret_auth,
+        lease,
+        purpose,
+        codec,
+        call,
+        registration: InspectionRegistration {
             target_id,
             binding: target.binding.clone(),
             binding_revision: target.binding_revision.clone(),
@@ -310,10 +353,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
             scope: Some(RegisteredScope {
                 reference: scope,
                 schemas: selector.names.iter().map(|name| name.0.clone()).collect(),
-                absent_relations: operation
-                    .iter()
-                    .map(|operation| (operation.schema.clone(), operation.name.clone()))
-                    .collect(),
+                absent_relations,
                 authority_context: Some(BootstrapContext {
                     project_id: project.clone(),
                     scope_id: w::raw_core::identity(&registration.selected.scope)
@@ -325,12 +365,61 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
                 }),
             }),
         },
-        &*authority,
-        &codec,
-        &time,
-        &issue,
+        target,
+        read,
+    })
+}
+
+pub(crate) async fn observe<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    project: &ProjectId,
+    registration: &RegisteredSelection,
+    scope: &w::ArtifactRef,
+    profile: &w::domain::FixedRuntimeProfileRef,
+    operation: Option<&crate::plan_lowering::TableCreation>,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<TargetObservation, PortError> {
+    let absent = operation
+        .iter()
+        .map(|operation| (operation.schema.clone(), operation.name.clone()))
+        .collect();
+    let PreparedPostgres {
+        authority,
+        actor,
+        auth,
+        secret_auth,
+        lease,
+        registration,
+        codec,
+        call,
+        target,
+        read,
+        ..
+    } = prepare(
+        policy,
+        identity,
+        project,
+        registration,
+        scope,
+        profile,
+        absent,
+        None,
+        call,
+        publications,
     )
-    .map_err(|error| issue(error, &call))?;
+    .await?;
+    let time = |_: &CallContext| {
+        migra_host::clock::observe()
+            .map(|stamp| stamp.utc)
+            .map_err(|_| publications.error(ErrorCode::Unavailable, "plan.clock"))
+    };
+    let issue = |error: migra_adapter_postgres::inspection::InspectionFailure, _: &CallContext| {
+        publications.error(error.code(), "plan.postgresql-observation")
+    };
+    let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
+        .map_err(|error| issue(error, &call))?;
     let inspection = inspector
         .inspect_with_authority(InspectRequest {
             ctx: &call,
@@ -345,6 +434,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
             }),
         })
         .await?;
+    let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.credential-evidence");
     let credential_observation = read
         .observation
         .lock()

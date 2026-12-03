@@ -126,6 +126,57 @@ fn plan_create_refuses_an_unregistered_target_before_any_effect() {
 
 #[cfg(feature = "native-local")]
 #[test]
+fn apply_and_run_show_refuse_missing_originals_without_dispatching() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let init = run_with_home(&source, &["init", "--output", "json"], Some(&home));
+    assert_eq!(init.status.code(), Some(0), "{:?}", init);
+    let apply = run_with_home(
+        &source,
+        &[
+            "apply",
+            "--plan",
+            "absent-plan",
+            "--request-id",
+            "should-not-execute",
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    let view: serde_json::Value = serde_json::from_slice(&apply.stdout).unwrap();
+    assert_ne!(apply.status.code(), Some(0), "{view}");
+    assert_eq!(view["request_id"], "should-not-execute", "{view}");
+    assert_eq!(view["effect_status"], "none", "{view}");
+    assert_eq!(
+        view["diagnostics"][0]["code"], "migra.observation.unavailable",
+        "{view}"
+    );
+    let request = run_with_home(
+        &source,
+        &["request", "show", "should-not-execute", "--output", "json"],
+        Some(&home),
+    );
+    assert_ne!(request.status.code(), Some(0));
+    let shown = run_with_home(
+        &source,
+        &["run", "show", "absent-run", "--output", "json"],
+        Some(&home),
+    );
+    let view: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_ne!(shown.status.code(), Some(0), "{view}");
+    assert_eq!(view["effect_status"], "none", "{view}");
+    assert_eq!(
+        view["diagnostics"][0]["code"], "migra.observation.unavailable",
+        "{view}"
+    );
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn init_process_creates_project_and_restores_original_after_user_edit() {
     let fixture = Project::new();
     let source = fixture.0.join("checkout");

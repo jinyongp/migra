@@ -1,0 +1,696 @@
+use super::*;
+use crate::{
+    initialization_command,
+    local_initialization::LocalInitializationHost,
+    local_project_session::{self, Access},
+};
+use migra_app::management::target_read::TargetObservation as TargetRow;
+use migra_contracts::{
+    cli::{FormatRevisionOne, ScopeSnapshot, TargetRecord, TargetRecordKind, TargetState},
+    codec::sha256,
+    commands::ArtifactDocument,
+    diagnostic_archive::DiagnosticArchive,
+    diagnostics::DiagnosticCatalog,
+    storage as s,
+};
+use migra_core::{ScalarSemantics, StandardScalars};
+use migra_store::{admission::ContextualArtifactAdmission, catalog::CatalogChanges};
+use std::{fs, path::PathBuf, sync::Arc};
+
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn id<T>(value: &str) -> c::Id<T> {
+    StandardScalars.identity(value.into()).unwrap()
+}
+fn must<T>(result: Result<T, PortError>, publications: &Publications) -> T {
+    result.unwrap_or_else(|error| panic!("{:?} {:?}", error.code, publications.wire(&error)))
+}
+fn codec_error(failure: CodecFailure) -> CodecError {
+    CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    }
+}
+
+#[test]
+fn native_plan_publication_restores_original_and_fences_stale_target() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(scenario());
+}
+
+async fn scenario() {
+    let unique = migra_platform::unix::monotonic_ns();
+    let fixture = Fixture(
+        std::env::temp_dir().join(format!("migra-plan-record-{}-{unique}", std::process::id())),
+    );
+    let source = fixture.0.join("checkout");
+    let state = fixture.0.join("state");
+    fs::create_dir(&fixture.0).unwrap();
+    fs::create_dir(&source).unwrap();
+    let registry = BuiltinRegistry::load(codec_error).unwrap();
+    let invocation = OpaqueId("plan-publication-fixture".into());
+    let call = initialization_command::call(&invocation).unwrap();
+    let catalog = Arc::new(DiagnosticCatalog::builtin().unwrap());
+    let mut facts = catalog.input_facts(
+        invocation,
+        w::Program::Migra,
+        vec!["plan".into(), "create".into()],
+    );
+    facts.origin = w::DiagnosticOrigin::Builtin {
+        component: "migra-cli.plan-publication".into(),
+    };
+    let publications = Publications::new(
+        catalog,
+        Arc::new(DiagnosticArchive::new(4096, 8 * 1024 * 1024)),
+        facts,
+    )
+    .unwrap();
+    let host = LocalInitializationHost::open(
+        initialization_command::native(&source),
+        initialization_command::native(&state),
+        call.clone(),
+        None,
+        |_, _: &CallContext| publications.error(ErrorCode::Denied, "fixture.policy"),
+        |cause: migra_host::authorization::AuthorizationFault, _: &CallContext| {
+            publications.error(cause.code, "fixture.policy")
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("initialize fixture owner"));
+    let context = host
+        .authorize()
+        .await
+        .unwrap_or_else(|_| panic!("authorize fixture initialization"));
+    let diagnostics = must(
+        publications.store(&context.actor.policy, &call),
+        &publications,
+    );
+    let errors = publications.clone();
+    host.initialize(
+        crate::local_initialization::reservation::LocalProjectIntent {
+            request_id: id("fixture-initialize"),
+            requested_project_id: Some(id("plan-project")),
+            name: None,
+        },
+        "local",
+        diagnostics,
+        &migra_host::identities::RandomIdentities {
+            diagnostics: |_: migra_platform::PlatformError, _: &CallContext| {
+                publications.error(ErrorCode::Unavailable, "fixture.random")
+            },
+        },
+        ContextualArtifactAdmission {
+            registry: BuiltinRegistry::load(codec_error).unwrap(),
+            cache: Default::default(),
+            errors: move |_: CodecFailure, _: &c::ArtifactRef, _: &CallContext| {
+                errors.error(ErrorCode::IntegrityFailed, "fixture.artifact")
+            },
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("initialize isolated project"));
+    drop(host);
+    let local_project_session::Session {
+        owner,
+        context,
+        stores,
+    } = must(
+        local_project_session::open(
+            initialization_command::native(&source),
+            initialization_command::native(&state),
+            call.clone(),
+            &publications,
+            Access::PublishArtifact,
+        )
+        .await,
+        &publications,
+    );
+    let call = &context.call;
+    let mut progress = Progress::default();
+    let fixture_operation = id("fixture-plan-prerequisites");
+    let freeze = |kind, value| {
+        must(
+            objects::freeze(&registry, kind, value, &publications),
+            &publications,
+        )
+    };
+    let candidate = freeze(
+        "migra.data",
+        serde_json::json!({"purpose":"retained fixture candidate"}),
+    );
+    let provider = freeze(
+        "migra.data",
+        serde_json::json!({"purpose":"retained fixture provider"}),
+    );
+    let runtime_manifest = freeze(
+        "migra.data",
+        serde_json::json!({"purpose":"retained fixture provider runtime"}),
+    );
+    let scope = freeze(
+        "migra.data",
+        serde_json::json!({"type":"postgresql.schemas","version":1,"names":["fixture_scope"]}),
+    );
+    let scope_id = OpaqueId("fixture-scope".into());
+    let target_id = OpaqueId("fixture-target".into());
+    let graph_id = OpaqueId("fixture-graph".into());
+    let snapshot = ScopeSnapshot {
+        id: scope_id.clone(),
+        revision: w::Revision("scope:1".into()),
+        digest: scope.artifact().digest.clone(),
+    };
+    let target_record = TargetRecord {
+        kind: TargetRecordKind::TargetRecord,
+        format_revision: FormatRevisionOne(1),
+        id: target_id.clone(),
+        state: TargetState::Active {
+            name: "Fixture target".into(),
+            adapter_id: "postgresql".into(),
+            connection_ref: "fixture".into(),
+            connection_snapshot: provider.artifact().clone(),
+            connection_revision: w::Revision("connection:1".into()),
+            scope_snapshots: vec![snapshot.clone()],
+            identity_observation: None,
+        },
+    };
+    let target = freeze(
+        "migra.target_record",
+        serde_json::to_value(&target_record).unwrap(),
+    );
+    for object in [&candidate, &provider, &runtime_manifest, &target] {
+        must(
+            objects::publish(
+                &stores,
+                &registry,
+                &fixture_operation,
+                object,
+                call,
+                &publications,
+                &mut progress,
+            )
+            .await,
+            &publications,
+        );
+    }
+    let pin = must(
+        build_command::retain(
+            &stores,
+            &fixture_operation,
+            target.artifact(),
+            call,
+            &publications,
+            &mut progress,
+        )
+        .await,
+        &publications,
+    );
+    let target_row = must(
+        build_command::effect(
+            stores
+                .projects
+                .compare_put(ProjectRecordWrite {
+                    operation_id: id("fixture-target-record"),
+                    project_id: stores.project_id().clone(),
+                    key: ProjectRecordKey::Target {
+                        id: target_id.clone(),
+                    },
+                    schema: w::raw_core::schema(target.schema()).unwrap(),
+                    payload: w::raw_core::artifact(target.artifact()).unwrap(),
+                    references: ProtocolCodec::new(&registry)
+                        .artifact_references(target.artifact(), target.bytes(), objects::limits())
+                        .unwrap(),
+                    expected: c::ExpectedRevision::Absent,
+                    runtime_pin_ids: vec![pin],
+                    ctx: call.clone(),
+                })
+                .await,
+            &publications,
+            &mut progress,
+        ),
+        &publications,
+    );
+    let selected = RegisteredSelection {
+        selected: crate::plan_selection::DatabaseSelection {
+            target: target_id.clone(), scope: scope_id.clone(), graph: graph_id.clone(), environment: None,
+            binding: None, resource: "database".into(), goal: Some(candidate.artifact().clone()),
+        },
+        scope: snapshot,
+        target: TargetRow {
+            record: target_record, revision: target_row.revision.clone(), payload: target_row.payload,
+            name_index: s::TargetNameIndexRecord {
+                kind: s::TargetNameKind::TargetName, format_version: 1, name: "Fixture target".into(),
+                target_id: target_id.clone(), state: s::UniqueIndexState::Bound {},
+            },
+            name_index_revision: w::Revision("name:1".into()),
+        },
+        declaration: serde_json::from_value(serde_json::json!({
+            "id":scope_id,"adapter":"postgresql",
+            "selector":{"type":"postgresql.schemas","version":1,"names":["fixture_scope"]},
+        })).unwrap(),
+        connection: serde_json::from_value(serde_json::json!({
+            "id":"fixture","adapter":"postgresql",
+            "endpoint":{"kind":"tcp_database","host":"localhost","port":5432,"database":"fixture","user":"fixture","tls":{"kind":"verify_full","trust_ref":"fixture"}},
+            "credential":{"kind":"none"},
+        })).unwrap(),
+    };
+    let lock = must(
+        crate::lock_command::read_lock(&registry, owner.roots(), &stores, call, &publications)
+            .await,
+        &publications,
+    );
+    let profile = d::FixedRuntimeProfileRef {
+        adapter_id: OpaqueId("migra.postgres".into()),
+        descriptor: provider.artifact().clone(),
+        profile_id: OpaqueId("fixture-provider".into()),
+        runtime_manifest: runtime_manifest.artifact().clone(),
+    };
+    let runtime = s::RuntimeRequirement {
+        release_manifest: w::ArtifactRef {
+            kind: "migra.release".into(),
+            format_revision: 1,
+            digest: sha256(b"fixture release"),
+            byte_length: w::UInt64Decimal("15".into()),
+        },
+        executable_digest: sha256(b"fixture executable"),
+        native_target: "x86_64-unknown-linux-gnu".into(),
+    };
+    let request = id("native-fixed-plan");
+    let meaning = |name: &str| {
+        w::codec::canonical_json(MEANING, &serde_json::json!(name))
+            .unwrap()
+            .digest
+    };
+    let mut fields = SelectionInput {
+        target: Some(target_id),
+        scope: Some(scope_id),
+        graph: Some(graph_id.clone()),
+        ..Default::default()
+    };
+    let recipe = d::RecipeIr {
+        kind: d::RecipeKind::MigraIr,
+        ir_version: 1,
+        context: d::CandidateContext::Graph {
+            project_id: OpaqueId(stores.project_id().as_str().into()),
+            graph_id,
+        },
+        change_id: OpaqueId("fixture-change".into()),
+        resources: vec![],
+        inputs: vec![],
+        secrets: vec![],
+        steps: vec![],
+        obligations: vec![],
+        reverse: vec![],
+    };
+    let observed = || {
+        let stamp = c::ObservationStamp {
+            observed_at: StandardScalars
+                .timestamp("2026-12-04T00:00:00Z".into())
+                .unwrap(),
+            evidence: vec![],
+        };
+        let identity = c::ObservedTargetIdentity::Database {
+            physical_target_id: id("fixture-physical-target"),
+            target_incarnation: Some(id("fixture-incarnation")),
+            authority_presence: c::AuthorityPresence::Present,
+        };
+        let check = || c::CheckResult::Satisfied {
+            stamp: stamp.clone(),
+        };
+        TargetObservation {
+            inspection: c::Inspection {
+                target: c::InspectionTarget {
+                    registered_target_id: id("fixture-target"),
+                    binding: w::raw_core::artifact(target.artifact()).unwrap(),
+                    binding_revision: w::raw_core::revision(&target_row.revision).unwrap(),
+                    profile: w::raw_core::runtime_profile(&profile).unwrap(),
+                    expected_identity: Some(identity.clone()),
+                    requested_scope: Some(w::raw_core::artifact(scope.artifact()).unwrap()),
+                },
+                actual_identity: c::IdentityObservation::Observed {
+                    value: Box::new(identity),
+                    stamp: stamp.clone(),
+                },
+                identity: check(),
+                scope: check(),
+                profile_eligibility: check(),
+                facts: vec![],
+                coverage: c::Coverage {
+                    requested: vec![],
+                    checked: vec![],
+                    excluded: vec![],
+                    unsupported: vec![],
+                },
+                stamp,
+            },
+            authority_revision: Some(1),
+            policy: provider.artifact().clone(),
+            credential_observation: serde_json::json!({"kind":"fixture observed credentials"}),
+        }
+    };
+    macro_rules! prepared {
+        ($selection:expr, $meaning:expr) => {
+            ReadyPlan {
+                request_id: &request,
+                meaning: meaning($meaning),
+                requested: &fields,
+                selected: $selection,
+                candidate: candidate.artifact().clone(),
+                recipe: recipe.clone(),
+                operation: None,
+                lock: &lock.record,
+                worktree_lock: crate::lock_command::worktree_key(owner.roots()),
+                runtime: &runtime,
+                schema_bundle: provider.artifact(),
+                profile: &profile,
+                scope: &scope,
+                observed: observed(),
+                alias: None,
+            }
+        };
+    }
+    let missing = publish(
+        &registry,
+        &stores,
+        prepared!(&selected, "fixed"),
+        call,
+        &publications,
+        &mut progress,
+    )
+    .await;
+    assert!(
+        missing.is_err(),
+        "unretained runtime must block publication"
+    );
+    assert!(
+        must(
+            stores
+                .projects
+                .lookup_request(stores.project_id().clone(), request.clone(), call.clone())
+                .await,
+            &publications
+        )
+        .is_none()
+    );
+    let runtime_catalog = owner.runtime();
+    admit_fixture_runtime(runtime_catalog, &runtime, call);
+    let mut stale = selected;
+    let current_revision = stale.target.revision.clone();
+    stale.target.revision = w::Revision("stale-binding".into());
+    let conflict = publish(
+        &registry,
+        &stores,
+        prepared!(&stale, "fixed"),
+        call,
+        &publications,
+        &mut progress,
+    )
+    .await;
+    assert!(matches!(conflict, Err(error) if error.code == ErrorCode::Conflict));
+    stale.target.revision = current_revision;
+    let first = must(
+        publish(
+            &registry,
+            &stores,
+            prepared!(&stale, "fixed"),
+            call,
+            &publications,
+            &mut progress,
+        )
+        .await,
+        &publications,
+    );
+    let entry = must(
+        stores
+            .projects
+            .lookup_request(stores.project_id().clone(), request.clone(), call.clone())
+            .await,
+        &publications,
+    )
+    .unwrap();
+    assert_eq!(
+        must(
+            recover(&registry, &stores, &entry, call, &publications).await,
+            &publications
+        ),
+        first
+    );
+    fields.env = Some("Different environment".into());
+    let changed = publish(
+        &registry,
+        &stores,
+        prepared!(&stale, "changed"),
+        call,
+        &publications,
+        &mut progress,
+    )
+    .await;
+    assert!(matches!(changed, Err(error) if error.code == ErrorCode::Conflict));
+    let entry = must(
+        stores
+            .projects
+            .lookup_request(stores.project_id().clone(), request, call.clone())
+            .await,
+        &publications,
+    )
+    .unwrap();
+    assert_eq!(
+        must(
+            recover(&registry, &stores, &entry, call, &publications).await,
+            &publications
+        ),
+        first
+    );
+    exercise_original_run(
+        &registry,
+        &stores,
+        &first,
+        call,
+        &publications,
+        &mut progress,
+    )
+    .await;
+}
+
+async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    data: &PlanCreateData,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) {
+    use crate::run_store;
+    let PlanCreateData::Single { plan } = data else {
+        panic!("expected scalar fixture")
+    };
+    let shown = must(
+        plan_command::show(registry, stores, call, &plan.id, publications).await,
+        publications,
+    );
+    let Nullable::Value(execution) = shown.execution_manifest else {
+        panic!("expected fixed execution")
+    };
+    let ArtifactDocument::ExecutionManifest(execution) = must(
+        objects::document(stores, registry, &execution, call, publications).await,
+        publications,
+    ) else {
+        panic!("expected execution artifact")
+    };
+    let request_id = OpaqueId("fixture-apply".into());
+    let timestamp = d::Timestamp("2026-12-04T00:00:01Z".into());
+    let mut run = x::RetainedRun {
+        kind: x::RetainedRunKind::Run,
+        format_revision: 1,
+        project_id: OpaqueId(stores.project_id().as_str().into()),
+        run_id: run_store::run_id(&request_id),
+        request_id,
+        meaning_digest: sha256(b"original run meaning"),
+        plan_id: plan.id.clone(),
+        plan: plan.r#ref.clone(),
+        runtime: execution.runtime_closure,
+        attempt_id: OpaqueId("fixture-attempt".into()),
+        effect_id: Some(OpaqueId("fixture-committed-effect".into())),
+        accepted_at: timestamp.clone(),
+        updated_at: timestamp,
+        state: x::RetainedRunState::Dispatching {},
+    };
+    let original = must(
+        run_store::store(
+            registry,
+            stores,
+            &run,
+            None,
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    let before = must(
+        run_store::project(registry, stores, &original, false, call, publications).await,
+        publications,
+    );
+    assert_eq!(before.receipt_ref, Nullable::Null);
+    assert!(
+        matches!(before.run, Nullable::Value(run) if run.effect_status == w::EffectStatus::Unknown)
+    );
+    let receipt = must(
+        objects::freeze(
+            registry,
+            "migra.plan_run_receipt",
+            serde_json::json!({
+                "kind":"migra.plan_run_receipt","format_revision":1,
+                "request_id":run.request_id,"meaning_digest":run.meaning_digest,
+                "plan":run.plan,"runtime":run.runtime,"run_id":run.run_id,"attempt_id":run.attempt_id,
+                "effect_id":run.effect_id,"authority_revision":"2",
+            }),
+            publications,
+        ),
+        publications,
+    );
+    must(
+        objects::publish(
+            stores,
+            registry,
+            &id("fixture-run-receipt"),
+            &receipt,
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    run.state = x::RetainedRunState::Committed {
+        receipt: receipt.artifact().clone(),
+    };
+    let mut changed = run.clone();
+    changed.attempt_id = OpaqueId("different-attempt".into());
+    let invalid = run_store::store(
+        registry,
+        stores,
+        &changed,
+        Some(&original),
+        vec![],
+        call,
+        publications,
+        progress,
+    )
+    .await;
+    assert!(matches!(invalid, Err(error) if error.code == ErrorCode::Conflict));
+    let confirmed = must(
+        run_store::store(
+            registry,
+            stores,
+            &run,
+            Some(&original),
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    assert_eq!(confirmed.run, run);
+    let retained = must(
+        run_store::read(registry, stores, &run.run_id, call, publications).await,
+        publications,
+    )
+    .unwrap();
+    let replay = must(
+        run_store::project(registry, stores, &retained, true, call, publications).await,
+        publications,
+    );
+    assert_eq!(
+        replay.receipt_ref,
+        Nullable::Value(receipt.artifact().clone())
+    );
+    assert!(replay.replayed);
+    assert!(
+        matches!(replay.run, Nullable::Value(run) if run.status == w::cli::RunStatus::Succeeded && run.effect_status == w::EffectStatus::Complete)
+    );
+}
+
+fn admit_fixture_runtime(
+    catalog: &migra_store::native_catalog::OpenedNativeCatalog,
+    runtime: &s::RuntimeRequirement,
+    call: &CallContext,
+) {
+    let catalog = catalog.session();
+    let release = s::ResourceSubject::Artifact {
+        artifact: runtime.release_manifest.clone(),
+    };
+    for (index, (subject, dependencies)) in [
+        (release.clone(), vec![]),
+        (
+            s::ResourceSubject::RuntimeBytes {
+                requirement: runtime.clone(),
+            },
+            vec![release],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let operation = OpaqueId(format!("fixture-runtime-{index}"));
+        let begun = catalog.execute(
+            id(&operation.0),
+            CatalogChanges {
+                resources: vec![s::ResourceCommand::BeginPublication {
+                    subject: subject.clone(),
+                    original_operation_id: operation.clone(),
+                    expected: s::ExpectedRevision::Absent {},
+                    closure_members: dependencies,
+                    publication_pin: Box::new(s::PinAcquireRequestBody {
+                        operation_id: operation.clone(),
+                        pin_id: OpaqueId(format!("fixture-runtime-pin-{index}")),
+                        subject: subject.clone(),
+                        owner: s::PinOwner::Publication {
+                            operation_id: operation.clone(),
+                        },
+                        expected: s::ExpectedRevision::Absent {},
+                        evidence_refs: vec![runtime.release_manifest.clone()],
+                    }),
+                }],
+                ..Default::default()
+            },
+            call,
+        );
+        let s::CatalogCommitOutcome::Committed { value, .. } = begun else {
+            panic!("register the runtime fixture");
+        };
+        let expected = value
+            .changed
+            .iter()
+            .find(|row| matches!(row.body, s::CatalogBody::Resource { .. }))
+            .unwrap()
+            .revision
+            .clone();
+        let confirmed = catalog.execute(
+            id(&format!("fixture-runtime-confirm-{index}")),
+            CatalogChanges {
+                resources: vec![s::ResourceCommand::ConfirmPublication {
+                    subject,
+                    original_operation_id: operation,
+                    expected,
+                    materialization_evidence: vec![runtime.release_manifest.clone()],
+                }],
+                ..Default::default()
+            },
+            call,
+        );
+        assert!(matches!(
+            confirmed,
+            s::CatalogCommitOutcome::Committed { .. }
+        ));
+    }
+}

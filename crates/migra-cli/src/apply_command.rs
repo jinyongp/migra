@@ -1,0 +1,701 @@
+//! Foreground execution of one retained transaction-bound PostgreSQL plan.
+use crate::{
+    build_artifacts as objects, environment_outcome::Progress,
+    initialization_command::Publications, local_project::LocalProjectOwner, lock_command,
+    plan_command, plan_lowering, plan_observation, plan_selection, run_store,
+};
+use migra_adapter_postgres::{
+    credentials::{CredentialConnect, connect_with_credential},
+    guard::{DatabaseGuard, GuardAcquisition},
+    ledger::{
+        AuthorityIdentity, LedgerMutation, LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome,
+        ScopedLedgerTarget,
+    },
+    payload::{PayloadClass, PayloadCodec},
+    sql::SqlBuildLimits,
+};
+use migra_app::{
+    execution::*,
+    foundation::{CallContext, PortError, UseCaseContext},
+    management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
+};
+use migra_contracts::{
+    self as w, EffectStatus, Nullable, OpaqueId,
+    cli::{ApplyInput, BoundSelectionView, PlanRefInput, RunData},
+    codec::CodecFailure,
+    commands::{ArtifactDocument, CodecError},
+    domain as d, execution as x,
+    registry::BuiltinRegistry,
+    storage::ProjectRecordKey,
+};
+use migra_core::{self as c, ErrorCode};
+use migra_host::{
+    authorization::AuthorizationFault, cached_release::verify_cached_release,
+    connection_policy::RegisteredConnectionPolicy, local_authorization::LocalAuthorizationFault,
+};
+use migra_store::management::LocalManagementStore;
+use std::{sync::Arc, time::Instant};
+
+const EFFECT_MEANING: &str = "migra/execution_request_meaning/1/jcs-rfc8785-v1";
+
+pub(crate) async fn execute<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    host: &LocalProjectOwner<S, P>,
+    request: &ApplyInput,
+    request_id: &mut Option<OpaqueId>,
+    publications: &mut Publications,
+    progress: &mut Progress,
+) -> Result<RunData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
+    let invalid = |publications: &Publications| {
+        publications.error(ErrorCode::IntegrityFailed, "apply.fixed-plan")
+    };
+    let PlanRefInput::Stored { plan_id } = &request.plan else {
+        return Err(publications.error(ErrorCode::Unsupported, "apply.plan-file"));
+    };
+    if request.detach || request.runner.is_some() {
+        return Err(publications.error(ErrorCode::Unsupported, "apply.detached-runner"));
+    }
+    if request_id.is_none() {
+        let diagnostics = |fault: migra_platform::PlatformError, _: &CallContext| {
+            publications.error(crate::local_errors::native(&fault.code), "apply.request-id")
+        };
+        let AllocatedIdentity::Request(id) =
+            (migra_host::identities::RandomIdentities { diagnostics })
+                .allocate(call, IdentityPurpose::Request)?
+        else {
+            return Err(publications.error(ErrorCode::Internal, "apply.request-id"));
+        };
+        *request_id = Some(OpaqueId(id.as_str().into()));
+    }
+    let request_id = request_id.as_ref().expect("allocated request ID").clone();
+    let request_key: c::RequestId = w::raw_core::identity(&request_id)
+        .map_err(|_| publications.error(ErrorCode::InvalidInput, "apply.request-id"))?;
+    crate::environment_mutation::link(publications, &request_key, None, None);
+    let run_id = run_store::run_id(&request_id);
+    let meaning = w::codec::canonical_json(
+        crate::plan_publication::MEANING,
+        &serde_json::json!({
+            "command": "apply", "project_id": stores.project_id().as_str(), "body": request,
+        }),
+    )
+    .map_err(|_| invalid(publications))?
+    .digest;
+    if let Some(original) = run_store::read(registry, stores, &run_id, call, publications).await? {
+        if original.run.meaning_digest != meaning || original.run.request_id != request_id {
+            return Err(publications.error(ErrorCode::Conflict, "apply.request-meaning"));
+        }
+        return original_result(
+            registry,
+            stores,
+            &original,
+            true,
+            call,
+            publications,
+            progress,
+        )
+        .await;
+    }
+    if stores
+        .projects
+        .lookup_request(
+            stores.project_id().clone(),
+            request_key.clone(),
+            call.clone(),
+        )
+        .await?
+        .is_some()
+    {
+        return Err(publications.error(ErrorCode::Conflict, "apply.request-identity"));
+    }
+    let errors = publications.clone();
+    match host.initialization_request(&request_key, move |authority, call| errors.store(authority, call)).await
+        .map_err(|failure| crate::local_project_session::failure(publications, failure))?
+    {
+        migra_store::initialization::supersession::InitializationRequestObservation::NotRecorded => {}
+        migra_store::initialization::supersession::InitializationRequestObservation::Recorded { .. } =>
+            return Err(publications.error(ErrorCode::Conflict, "apply.request-identity")),
+        migra_store::initialization::supersession::InitializationRequestObservation::Unresolved { .. } =>
+            return Err(publications.error(ErrorCode::Unavailable, "apply.request-history")),
+    }
+    let view = plan_command::show(registry, stores, call, plan_id, publications).await?;
+    let (Nullable::Value(summary), Nullable::Value(core)) = (view.summary, view.core) else {
+        return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
+    };
+    if !summary.ready || !matches!(core.intent, d::PlanIntent::Forward { .. }) {
+        return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
+    }
+    let BoundSelectionView::Database { selection } = summary.selection else {
+        return Err(publications.error(ErrorCode::Unsupported, "apply.target-profile"));
+    };
+    let ArtifactDocument::ExecutionManifest(execution) =
+        objects::document(stores, registry, &core.execution, call, publications).await?
+    else {
+        return Err(invalid(publications));
+    };
+    let ArtifactDocument::ExecutionRuntimeClosure(runtime) = objects::document(
+        stores,
+        registry,
+        &execution.runtime_closure,
+        call,
+        publications,
+    )
+    .await?
+    else {
+        return Err(invalid(publications));
+    };
+    let ArtifactDocument::PostgresPlanObservation(observed) =
+        objects::document(stores, registry, &core.policy, call, publications).await?
+    else {
+        return Err(invalid(publications));
+    };
+    if observed.target != execution.admission_target {
+        return Err(invalid(publications));
+    }
+    let profile = &execution.admission_target.profile;
+    let roots = host.roots();
+    let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+    if runtime.project_lock != lock.record.payload
+        || lock_command::file_status(roots, &runtime.project_lock, call, publications)?
+            != w::ConditionStatus::Satisfied
+        || !lock.document.profiles.contains(profile)
+        || runtime.providers != [profile.descriptor.clone(), profile.runtime_manifest.clone()]
+    {
+        return Err(publications.error(ErrorCode::Conflict, "apply.original-runtime"));
+    }
+    let pin = lock
+        .document
+        .cli
+        .as_ref()
+        .ok_or_else(|| publications.error(ErrorCode::Conflict, "apply.original-runtime"))?;
+    let image = lock_command::running_image(call, publications)?;
+    let actual =
+        crate::version::build_identity(*image.sha256()).map_err(|_| invalid(publications))?;
+    let admitted = verify_cached_release(roots.state(), &pin.version, actual.target, call)
+        .map_err(|error| lock_command::cache_failure(publications, &error))?
+        .runtime_identity(1)
+        .map_err(|_| invalid(publications))?;
+    admitted
+        .admit_running_image(&lock.document, &image)
+        .map_err(|_| publications.error(ErrorCode::Conflict, "apply.original-runtime"))?;
+    if admitted.requirement() != &runtime.requirement
+        || admitted.schema_bundle() != &runtime.schema_bundle
+    {
+        return Err(invalid(publications));
+    }
+    let current = plan_selection::read(
+        registry,
+        stores,
+        context,
+        host.authorization(),
+        &selection.requested,
+        publications,
+    )
+    .await?;
+    let current_extent = objects::freeze(
+        registry,
+        "migra.data",
+        serde_json::to_value(&current.declaration.selector).map_err(|_| invalid(publications))?,
+        publications,
+    )?;
+    if current_extent.artifact() != &observed.management_scope
+        || current.target.payload != observed.target.binding
+        || current.target.revision != observed.target.binding_revision
+        || current.selected.scope != selection.scope_id
+        || current.scope.revision != selection.scope_revision
+        || match (&selection.binding_revision, &current.selected.binding) {
+            (Nullable::Null, None) => false,
+            (Nullable::Value(expected), Some((id, revision))) => {
+                expected != revision || selection.binding_id != Nullable::Value(id.clone())
+            }
+            _ => true,
+        }
+        || selection.graph_id != Nullable::Value(current.selected.graph.clone())
+    {
+        return Err(publications.error(ErrorCode::Conflict, "apply.binding-revision"));
+    }
+    let ArtifactDocument::Adapter(descriptor) =
+        objects::document(stores, registry, &profile.descriptor, call, publications).await?
+    else {
+        return Err(invalid(publications));
+    };
+    let operation = plan_lowering::lower(
+        registry,
+        stores,
+        &execution.recipe,
+        &lock.document,
+        &descriptor,
+        profile,
+        &current.declaration.selector,
+        call,
+        publications,
+    )
+    .await?;
+    let effect = match (operation, execution.units.as_slice()) {
+        (None, []) if observed.absent_relation.is_none() => None,
+        (Some(table), [unit]) => {
+            let Some(relation) = &observed.absent_relation else {
+                return Err(invalid(publications));
+            };
+            if table.schema != relation.schema
+                || table.name != relation.name
+                || &table.bind(
+                    observed.target.clone(),
+                    core.policy.clone(),
+                    plan_id,
+                    publications,
+                )? != unit
+            {
+                return Err(invalid(publications));
+            }
+            let x::UnitTemplate::Fixed {
+                effect_id,
+                unit: x::ExecutionUnit::Single { operation },
+            } = &unit.template
+            else {
+                return Err(invalid(publications));
+            };
+            Some((
+                effect_id.clone(),
+                operation.operation.payload.template.clone(),
+            ))
+        }
+        _ => return Err(invalid(publications)),
+    };
+    let accepted = clock(publications)?;
+    let mut run = x::RetainedRun {
+        kind: x::RetainedRunKind::Run,
+        format_revision: 1,
+        project_id: OpaqueId(stores.project_id().as_str().into()),
+        request_id,
+        meaning_digest: meaning,
+        plan_id: plan_id.clone(),
+        plan: summary.r#ref,
+        runtime: execution.runtime_closure.clone(),
+        run_id: run_id.clone(),
+        attempt_id: OpaqueId(format!("attempt:{}", &run_id.0[4..])),
+        accepted_at: accepted.clone(),
+        updated_at: accepted,
+        state: x::RetainedRunState::Dispatching {},
+        effect_id: effect.as_ref().map(|(id, _)| id.clone()),
+    };
+    let authorization_revision = observed
+        .authority_revision
+        .0
+        .parse::<i64>()
+        .ok()
+        .filter(|value| (1..i64::MAX).contains(value))
+        .ok_or_else(|| invalid(publications))?;
+    let receipt = freeze_receipt(
+        registry,
+        &run,
+        effect.as_ref().map(|_| authorization_revision + 1),
+        publications,
+    )?;
+    let statements = if let Some((id, template)) = effect {
+        let bytes = objects::read(stores, &template, call, publications).await?;
+        let statement = PayloadCodec
+            .decode(
+                PayloadClass::Transactional,
+                &bytes,
+                objects::limits(),
+                SqlBuildLimits {
+                    statement_bytes: 65_536,
+                    columns: 1600,
+                },
+            )
+            .map_err(|_| invalid(publications))?;
+        let target =
+            w::raw_core::identity(&current.selected.target).map_err(|_| invalid(publications))?;
+        let scope =
+            w::raw_core::identity(&current.selected.scope).map_err(|_| invalid(publications))?;
+        let policy = RegisteredConnectionPolicy::load(
+            Arc::clone(roots.state()),
+            stores.project_id(),
+            &target,
+            &scope,
+            call,
+        )
+        .map_err(|code| publications.error(code, "apply.connection-policy"))?;
+        let binding = target_binding(&observed.target, publications)?;
+        let relation = observed
+            .absent_relation
+            .ok_or_else(|| invalid(publications))?;
+        let prepared = plan_observation::prepare(
+            Arc::new(policy),
+            host.shared_policy_source(),
+            stores.project_id(),
+            &current,
+            &observed.management_scope,
+            profile,
+            vec![(relation.schema, relation.name)],
+            Some(&binding),
+            call,
+            publications,
+        )
+        .await?;
+        Some((statement, prepared, binding, id))
+    } else {
+        None
+    };
+    let mut fences = vec![
+        crate::plan_publication::exact(lock.record.key.clone(), lock.record.revision.clone()),
+        crate::plan_publication::exact(
+            ProjectRecordKey::Target {
+                id: current.selected.target.clone(),
+            },
+            current.target.revision,
+        ),
+    ];
+    if let Some((id, revision)) = current.selected.binding {
+        fences.push(crate::plan_publication::exact(
+            ProjectRecordKey::Binding { id },
+            revision,
+        ));
+    }
+    if let Some((id, revision)) = current.selected.environment {
+        fences.push(crate::plan_publication::exact(
+            ProjectRecordKey::Environment { id },
+            revision,
+        ));
+    }
+    publications.error_phase = w::Phase::Materialization;
+    let original = run_store::store(
+        registry,
+        stores,
+        &run,
+        None,
+        fences,
+        call,
+        publications,
+        progress,
+    )
+    .await?;
+    let result = if let Some((statement, prepared, binding, effect_id)) = statements {
+        dispatch(
+            prepared,
+            binding,
+            statement,
+            &run,
+            &receipt,
+            authorization_revision,
+            request_key,
+            effect_id,
+            publications,
+        )
+        .await
+    } else {
+        Ok(())
+    };
+    let may_have_committed = run.effect_id.is_some()
+        && result
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.retry == c::Retry::ReconcileFirst);
+    if may_have_committed {
+        progress.effect = Some(EffectStatus::Unknown);
+    }
+    run.updated_at = clock(publications)?;
+    let operation = w::raw_core::identity(&run_id).map_err(|_| invalid(publications))?;
+    match result {
+        Ok(()) => {
+            progress.effect = if run.effect_id.is_some() {
+                Some(EffectStatus::Unknown)
+            } else {
+                Some(EffectStatus::None)
+            };
+            let published = objects::publish(
+                stores,
+                registry,
+                &operation,
+                &receipt,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+            if published.is_err() && may_have_committed {
+                progress.effect = Some(EffectStatus::Unknown);
+            }
+            published?;
+            run.state = x::RetainedRunState::Committed {
+                receipt: receipt.artifact().clone(),
+            };
+        }
+        Err(error) if error.retry == c::Retry::ReconcileFirst => {
+            run.state = x::RetainedRunState::Unknown {
+                diagnostics: publications.wire(&error),
+            };
+        }
+        Err(error) => {
+            run.state = x::RetainedRunState::Rejected {
+                error: Box::new(migra_app::project_requests::retain_port_error(
+                    &error,
+                    publications.wire(&error),
+                )),
+            };
+        }
+    }
+    let native_effect_may_have_committed =
+        run.effect_id.is_some() && !matches!(run.state, x::RetainedRunState::Rejected { .. });
+    let stored = run_store::store(
+        registry,
+        stores,
+        &run,
+        Some(&original),
+        vec![],
+        call,
+        publications,
+        progress,
+    )
+    .await;
+    if stored.is_err() && native_effect_may_have_committed {
+        progress.effect = Some(EffectStatus::Unknown);
+    }
+    original_result(
+        registry,
+        stores,
+        &stored?,
+        false,
+        call,
+        publications,
+        progress,
+    )
+    .await
+}
+
+fn clock(publications: &Publications) -> Result<d::Timestamp, PortError> {
+    migra_host::clock::observe()
+        .map(|stamp| d::Timestamp(stamp.utc.as_str().into()))
+        .map_err(|_| publications.error(ErrorCode::Unavailable, "apply.clock"))
+}
+
+fn target_binding(
+    target: &x::TargetBinding,
+    publications: &Publications,
+) -> Result<TargetBinding, PortError> {
+    let build = || {
+        let mut budget = w::raw_core::ValueBudget {
+            nodes: 256,
+            max_depth: 12,
+            string_bytes: 32_768,
+        };
+        Ok::<_, CodecFailure>(TargetBinding {
+            binding: w::raw_core::artifact(&target.binding)?,
+            binding_revision: w::raw_core::revision(&target.binding_revision)?,
+            identity: w::raw_core::binding_identity(&target.identity, &mut budget)?,
+            resource_name: w::raw_core::name(&target.resource_name)?,
+            profile: w::raw_core::runtime_profile(&target.profile)?,
+        })
+    };
+    build().map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.binding"))
+}
+
+fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    run: &x::RetainedRun,
+    revision: Option<i64>,
+    publications: &Publications,
+) -> Result<w::protocol::FrozenProtocolArtifact, PortError> {
+    let value = serde_json::to_value(x::PlanRunReceipt {
+        kind: x::PlanRunReceiptKind::Receipt,
+        format_revision: 1,
+        request_id: run.request_id.clone(),
+        meaning_digest: run.meaning_digest.clone(),
+        plan: run.plan.clone(),
+        runtime: run.runtime.clone(),
+        run_id: run.run_id.clone(),
+        attempt_id: run.attempt_id.clone(),
+        effect_id: run.effect_id.clone(),
+        authority_revision: revision.map(|value| w::UInt64Decimal(value.to_string())),
+    })
+    .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.receipt"))?;
+    objects::freeze(registry, "migra.plan_run_receipt", value, publications)
+}
+
+async fn dispatch(
+    mut prepared: plan_observation::PreparedPostgres,
+    binding: TargetBinding,
+    statement: migra_adapter_postgres::sql::GeneratedStatement,
+    run: &x::RetainedRun,
+    receipt: &w::protocol::FrozenProtocolArtifact,
+    revision: i64,
+    request: RequestId,
+    effect_id: OpaqueId,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "apply.fixed-execution");
+    let registration = &prepared.registration;
+    let deadline = prepared.call.deadline.unwrap_or_else(Instant::now);
+    let deadline = deadline.min(Instant::now() + registration.endpoint.connect_timeout);
+    let error = |failure: migra_adapter_postgres::driver::DriverFailure, _: &CallContext| {
+        publications.error(
+            migra_adapter_postgres::inspection::InspectionFailure::Driver(failure).code(),
+            "apply.postgresql",
+        )
+    };
+    let session = connect_with_credential(
+        prepared.lease.as_mut(),
+        BuiltinSecretUse {
+            ctx: &prepared.call,
+            auth: &prepared.secret_auth,
+            purpose: prepared.purpose.clone(),
+            recipient: BuiltinSecretRecipient {
+                component: registration.component.clone(),
+                profile: registration.profile.clone(),
+                role: BuiltinSecretRole::Authentication,
+            },
+        },
+        CredentialConnect {
+            endpoint: registration.endpoint.clone(),
+            trust: registration.trust.clone(),
+            provider: registration.credential_provider.clone(),
+            requirement: registration.server,
+            limits: registration.limits,
+            deadline,
+        },
+        &error,
+    )
+    .await?
+    .session;
+    prepared.lease.close().await?;
+    let GuardAcquisition::Acquired(mut guarded) =
+        DatabaseGuard::acquire(session, deadline)
+            .await
+            .map_err(|failure| error(failure, &prepared.call))?
+    else {
+        return Err(publications.error(ErrorCode::Conflict, "apply.guard-busy"));
+    };
+    let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
+        return Err(invalid());
+    };
+    let scope = registration.scope.as_ref().ok_or_else(invalid)?;
+    let context = scope.authority_context.as_ref().ok_or_else(invalid)?;
+    let meaning = w::codec::canonical_json(EFFECT_MEANING, &serde_json::json!({
+        "plan": run.plan, "request_id": run.request_id, "run_id": run.run_id, "effect_id": effect_id,
+    })).map_err(|_| invalid())?;
+    let mutation = LedgerMutation {
+        request_id: request,
+        meaning_digest: w::raw_core::digest(&meaning.digest, EFFECT_MEANING)
+            .map_err(|_| invalid())?,
+        authority: AuthorityIdentity {
+            physical_target_id: history.physical_target_id.clone(),
+            target_incarnation: history.target_incarnation.clone(),
+        },
+        expected_authority_revision: revision,
+        expected_record_revision: None,
+        key: LedgerRecordKey::Effect {
+            run_id: w::raw_core::identity(&run.run_id).map_err(|_| invalid())?,
+            effect_id: w::raw_core::identity(&effect_id).map_err(|_| invalid())?,
+        },
+        record: receipt.bytes().to_vec(),
+    };
+    let original = match guarded
+        .prepare_scoped_mutation(
+            mutation,
+            ScopedLedgerTarget {
+                endpoint: &registration.endpoint,
+                context,
+                scope: &scope.reference,
+                schemas: &scope.schemas,
+                absent_relations: &scope.absent_relations,
+                codec: &prepared.codec,
+            },
+            deadline,
+        )
+        .await
+        .map_err(|failure| error(failure, &prepared.call))?
+    {
+        LedgerPreparation::Conflict => {
+            return Err(publications.error(ErrorCode::Conflict, "apply.guard-precondition"));
+        }
+        LedgerPreparation::Original(receipt) => receipt,
+        LedgerPreparation::Ready(mut transaction) => {
+            let rechecked = prepared
+                .authority
+                .revalidate(AuthorizationRecheck {
+                    ctx: &prepared.call,
+                    handle: &prepared.auth,
+                    scope: AuthorizationScope::Target { binding },
+                    actions: vec![AuthorizationAction::Dispatch],
+                })
+                .await;
+            if !matches!(rechecked, Ok(AuthorizationDecision::Allowed { snapshot, .. }) if snapshot.actor == prepared.actor)
+            {
+                let _ = transaction.rollback(deadline).await;
+                return Err(
+                    publications.error(ErrorCode::Denied, "apply.current-dispatch-permission")
+                );
+            }
+            let _ = transaction.execute_schema(&statement, deadline).await;
+            match transaction.commit(deadline).await {
+                LedgerWriteOutcome::Committed(receipt) => receipt,
+                LedgerWriteOutcome::NotCommitted { .. } => {
+                    return Err(
+                        publications.error(ErrorCode::Conflict, "apply.transaction-rejected")
+                    );
+                }
+                LedgerWriteOutcome::Unknown { .. } => {
+                    let mut error =
+                        publications.error(ErrorCode::Unavailable, "apply.commit-acknowledgement");
+                    error.retry = c::Retry::ReconcileFirst;
+                    return Err(error);
+                }
+            }
+        }
+    };
+    if original.record != receipt.bytes() || original.authority_revision != revision + 1 {
+        let mut error = invalid();
+        error.retry = c::Retry::ReconcileFirst;
+        return Err(error);
+    }
+    let _ = guarded.release(deadline).await;
+    Ok(())
+}
+
+async fn original_result<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    original: &run_store::StoredRun,
+    replayed: bool,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<RunData, PortError> {
+    progress.replayed = replayed;
+    match &original.run.state {
+        x::RetainedRunState::Committed { .. } => {
+            progress.completed = true;
+            progress.effect = Some(if original.run.effect_id.is_some() {
+                EffectStatus::Complete
+            } else {
+                EffectStatus::None
+            });
+            run_store::project(registry, stores, original, replayed, call, publications).await
+        }
+        x::RetainedRunState::Rejected { error } => {
+            progress.effect = Some(EffectStatus::None);
+            let diagnostics = publications
+                .archive
+                .import(&error.diagnostics)
+                .map_err(|_| {
+                    publications.error(ErrorCode::IntegrityFailed, "apply.original-diagnostics")
+                })?;
+            Err(migra_app::project_requests::restore_port_error(
+                error,
+                diagnostics,
+            ))
+        }
+        x::RetainedRunState::Dispatching {} | x::RetainedRunState::Unknown { .. } => {
+            progress.effect = Some(EffectStatus::Unknown);
+            run_store::project(registry, stores, original, replayed, call, publications).await
+        }
+    }
+}

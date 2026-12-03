@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod apply_command;
 pub mod argv;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod build_artifacts;
@@ -55,6 +57,8 @@ mod plan_publication;
 mod plan_selection;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod request_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod run_store;
 pub mod session;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod target_registration;

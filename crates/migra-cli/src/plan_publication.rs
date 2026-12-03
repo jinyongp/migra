@@ -23,9 +23,9 @@ use migra_contracts::{
     storage::{ExpectedRevision, ProjectReadCondition, ProjectRecordKey},
 };
 use migra_core::{self as c, ErrorCode};
-use migra_release::RuntimeReleaseIdentity;
 use migra_store::management::LocalManagementStore;
-use serde_json::json;
+#[cfg(all(test, feature = "bundled-sqlite"))]
+mod tests;
 
 macro_rules! wire {
     ($value:expr, $error:expr) => {
@@ -52,9 +52,10 @@ pub(crate) struct ReadyPlan<'a> {
     pub operation: Option<crate::plan_lowering::TableCreation>,
     pub lock: &'a w::storage::ProjectRecord,
     pub worktree_lock: ProjectRecordKey,
-    pub runtime: &'a RuntimeReleaseIdentity,
+    pub runtime: &'a w::storage::RuntimeRequirement,
+    pub schema_bundle: &'a w::ArtifactRef,
     pub profile: &'a d::FixedRuntimeProfileRef,
-    pub scope: FrozenProtocolArtifact,
+    pub scope: &'a FrozenProtocolArtifact,
     pub observed: TargetObservation,
     pub alias: Option<ProjectReadCondition>,
 }
@@ -68,6 +69,17 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
     progress: &mut Progress,
 ) -> Result<PlanCreateData, PortError> {
     let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.publication");
+    if stores
+        .observe_resource(
+            &w::storage::ResourceSubject::RuntimeBytes {
+                requirement: plan.runtime.clone(),
+            },
+            call,
+        )?
+        .is_none_or(|record| !matches!(record.state, w::storage::ResourceState::Available {}))
+    {
+        return Err(publications.error(ErrorCode::NotFound, "plan.retained-runtime"));
+    }
     let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
     let request_id = OpaqueId(plan.request_id.as_str().into());
     let plan_id = id(plan.request_id);
@@ -116,22 +128,28 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             graph_revision: graph_revision.clone(),
         },
     };
-    let mut observation = json!({
-            "kind": "migra.plan_authority_observation",
-            "policy_digest": plan.observed.policy.digest,
-            "project_id": project_id,
-            "target_id": selected.target,
-            "binding_revision": target.binding_revision,
-            "scope_digest": plan.selected.scope.digest,
-            "physical_target_id": physical,
-            "target_incarnation": incarnation,
-        "authority_revision": authority_revision.to_string(),
-            "observed_at": observed_at,
-    });
-    if let Some(operation) = &plan.operation {
-        observation["absent_relation"] = json!({"schema":operation.schema, "name":operation.name});
-    }
-    let policy = freeze("migra.data", observation)?;
+    let policy = freeze(
+        "migra.postgres_plan_observation",
+        wire!(
+            x::PostgresPlanObservation {
+                kind: x::PostgresPlanObservationKind::Observation,
+                format_revision: 1,
+                target: target.clone(),
+                management_scope: plan.scope.artifact().clone(),
+                authority_revision: w::UInt64Decimal(authority_revision.to_string()),
+                policy_digest: plan.observed.policy.digest,
+                observed_at: observed_at.clone(),
+                absent_relation: plan
+                    .operation
+                    .as_ref()
+                    .map(|operation| x::PostgresRelation {
+                        schema: operation.schema.clone(),
+                        name: operation.name.clone(),
+                    }),
+            },
+            corrupt
+        ),
+    )?;
     let has_changes = plan.operation.is_some();
     let units = plan
         .operation
@@ -165,9 +183,9 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             x::ExecutionRuntimeClosure {
                 kind: x::ExecutionRuntimeClosureKind::Closure,
                 format_revision: 1,
-                requirement: plan.runtime.requirement().clone(),
+                requirement: plan.runtime.clone(),
                 project_lock: plan.lock.payload.clone(),
-                schema_bundle: plan.runtime.schema_bundle().clone(),
+                schema_bundle: plan.schema_bundle.clone(),
                 providers: vec![
                     plan.profile.descriptor.clone(),
                     plan.profile.runtime_manifest.clone()
@@ -383,7 +401,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
     )?;
     for artifact in [
         &scope_schema,
-        &plan.scope,
+        plan.scope,
         &policy,
         &credential,
         &runtime,
