@@ -4,8 +4,9 @@ use crate::{
     initialization_command::Publications, squash_history, squash_package,
 };
 use migra_app::{
-    foundation::{CallContext, PortError},
-    storage::ProjectRecordRead,
+    foundation::{CallContext, PortError, UseCaseContext},
+    planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
+    storage::{ProjectRecordRead, ProjectRequestEntry, ProjectRequestReserve},
 };
 use migra_contracts::{
     self as w, ConditionStatus, Nullable, OpaqueId, Revision,
@@ -21,7 +22,8 @@ use migra_contracts::{
     registry::BuiltinRegistry,
     storage::{ProjectRecord, ProjectRecordKey, StoreOperationResult},
 };
-use migra_core::{self as c, ErrorCode};
+use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
+use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_store::management::LocalManagementStore;
 
 fn invalid(publications: &Publications) -> PortError {
@@ -394,22 +396,297 @@ async fn verified_archive<E: Fn(CodecFailure) -> CodecError>(
     Ok(archive)
 }
 
-pub(crate) async fn restore<E: Fn(CodecFailure) -> CodecError>(
+const RESTORE: &str = "squash_restore_source";
+
+pub(crate) fn is_restore(entry: &ProjectRequestEntry) -> bool {
+    matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == RESTORE)
+}
+
+fn restore_key(operation: &c::OperationId) -> ProjectRecordKey {
+    ProjectRecordKey::ArtifactNamedRef {
+        name: format!(
+            "migra.squash-restore.{}",
+            &w::codec::sha256(operation.as_str().as_bytes()).0[7..]
+        ),
+    }
+}
+
+async fn read_restore<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    id: &OpaqueId,
-    request_id: &mut Option<OpaqueId>,
+    entry: &ProjectRequestEntry,
     call: &CallContext,
     publications: &Publications,
-    progress: &mut Progress,
+) -> Result<
+    (
+        OpaqueId,
+        w::ArtifactRef,
+        c::OperationId,
+        Option<ProjectRecord>,
+    ),
+    PortError,
+> {
+    let bad = || invalid(publications);
+    let ProjectRequestState::Prepared {
+        operation_id,
+        closure,
+        compile_attempt: None,
+    } = &entry.record.state
+    else {
+        return Err(bad());
+    };
+    let reference = w::semantic_json::artifact_ref(closure).map_err(|_| bad())?;
+    let ArtifactDocument::SquashRecord(record) =
+        objects::document(stores, registry, &reference, call, publications).await?
+    else {
+        return Err(bad());
+    };
+    let initial = stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: restore_key(operation_id),
+            ctx: call.clone(),
+        })
+        .await?;
+    Ok((record.id, reference, operation_id.clone(), initial))
+}
+
+async fn restore_result<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    row: &ProjectRecord,
+    id: &OpaqueId,
+    original: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
 ) -> Result<w::cli::SquashRestoreData, PortError> {
-    let stored = require(registry, stores, id, call, publications).await?;
-    let archive = verified_archive(registry, stores, &stored.record, call, publications).await?;
+    let bad = || invalid(publications);
+    let ArtifactDocument::Data(document) =
+        objects::document(stores, registry, &row.payload, call, publications).await?
+    else {
+        return Err(bad());
+    };
+    let value = serde_json::to_value(document).map_err(|_| bad())?;
+    if value["kind"] != "migra.squash_restore_result"
+        || value["squash_id"] != id.0
+        || value["original"] != serde_json::to_value(original).map_err(|_| bad())?
+    {
+        return Err(bad());
+    }
+    Ok(w::cli::SquashRestoreData {
+        squash_id: id.clone(),
+        recovered: serde_json::from_value(value["recovered"].clone()).map_err(|_| bad())?,
+        reused: serde_json::from_value(value["reused"].clone()).map_err(|_| bad())?,
+        missing: vec![],
+        receipt_ref: Nullable::Value(row.payload.clone()),
+    })
+}
+
+pub(crate) async fn restore_view<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    entry: &ProjectRequestEntry,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<w::cli::RequestData, PortError> {
+    let (id, original, operation, result) =
+        read_restore(registry, stores, entry, call, publications).await?;
+    let (disposition, receipt_ref) = match result {
+        Some(row) => (
+            w::cli::RequestDisposition::Committed,
+            restore_result(registry, stores, &row, &id, &original, call, publications)
+                .await?
+                .receipt_ref,
+        ),
+        None => {
+            let ProjectRecordKey::ArtifactNamedRef { name } = restore_key(&operation) else {
+                return Err(invalid(publications));
+            };
+            let write = objects::address(&operation, "artifact-project-record", &name);
+            let status = match stores
+                .projects
+                .resolve_operation(write, call.clone())
+                .await?
+            {
+                migra_app::storage::StoreOperationObservation::NotRecorded => {
+                    w::cli::RequestDisposition::Accepted
+                }
+                migra_app::storage::StoreOperationObservation::Rejected { .. } => {
+                    w::cli::RequestDisposition::Rejected
+                }
+                _ => w::cli::RequestDisposition::Unknown,
+            };
+            (status, Nullable::Null)
+        }
+    };
+    let now = migra_host::clock::observe()
+        .map_err(|_| publications.error(ErrorCode::Unavailable, "squash.restore-clock"))?;
+    Ok(w::cli::RequestData {
+        request_id: OpaqueId(entry.record.request_id.as_str().into()),
+        semantic_digest: w::semantic_json::digest(
+            &entry.record.meaning_digest,
+            crate::plan_publication::MEANING,
+        )
+        .map_err(|_| invalid(publications))?,
+        resource_refs: vec![id.0],
+        run_id: Nullable::Null,
+        receipt_ref,
+        disposition,
+        observed_at: w::foundation::Timestamp(now.utc.as_str().into()),
+        replayed: false,
+    })
+}
+
+pub(crate) async fn restore<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    host: &crate::local_project::LocalProjectOwner<S, P>,
+    context: &UseCaseContext,
+    id: &OpaqueId,
+    request_id: &mut Option<OpaqueId>,
+    publications: &mut Publications,
+    progress: &mut Progress,
+) -> Result<w::cli::SquashRestoreData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
     let operation =
         artifact_command::operation(stores, "squash-restore", request_id, call, publications)?;
+    let request: c::RequestId = w::raw_core::identity(request_id.as_ref().expect("assigned"))
+        .map_err(|_| invalid(publications))?;
+    crate::environment_mutation::link(publications, &request, None, None);
+    let meaning = w::codec::canonical_json(
+        crate::plan_publication::MEANING,
+        &serde_json::json!({
+            "command": RESTORE, "project": stores.project_id().as_str(), "squash_id": id,
+        }),
+    )
+    .map_err(|_| invalid(publications))?
+    .digest;
+    let meaning = w::raw_core::digest(&meaning, crate::plan_publication::MEANING)
+        .map_err(|_| invalid(publications))?;
+    let address = crate::plan_set::writer_address(stores, request.as_str(), publications)?;
+    let _writer = host
+        .roots()
+        .state()
+        .acquire_resource_writer(&address.0[7..], &crate::local_initialization::native(call))
+        .map_err(|error| {
+            publications.error(
+                crate::local_errors::native(&error.code),
+                "squash.restore-writer",
+            )
+        })?;
+    let (original, archive) = if let Some(entry) = stores
+        .projects
+        .lookup_request(stores.project_id().clone(), request.clone(), call.clone())
+        .await?
+    {
+        if !is_restore(&entry) || entry.record.meaning_digest != meaning {
+            return Err(publications.error(ErrorCode::Conflict, "squash.restore-request"));
+        }
+        let (saved_id, original, prior, result) =
+            read_restore(registry, stores, &entry, call, publications).await?;
+        if saved_id != *id || prior != operation {
+            return Err(invalid(publications));
+        }
+        if let Some(row) = result {
+            let original =
+                restore_result(registry, stores, &row, id, &original, call, publications).await?;
+            progress.replayed = true;
+            progress.completed = true;
+            progress.effect = Some(w::EffectStatus::None);
+            return Ok(original);
+        }
+        let ArtifactDocument::SquashRecord(record) =
+            objects::document(stores, registry, &original, call, publications).await?
+        else {
+            return Err(invalid(publications));
+        };
+        let archive = verified_archive(registry, stores, &record, call, publications).await?;
+        (original, archive)
+    } else {
+        let errors = publications.clone();
+        use migra_store::initialization::supersession::InitializationRequestObservation as Init;
+        match host
+            .initialization_request(&request, move |authority, call| {
+                errors.store(authority, call)
+            })
+            .await
+            .map_err(|error| crate::local_project_session::failure(publications, error))?
+        {
+            Init::NotRecorded => {}
+            Init::Recorded { .. } => {
+                return Err(publications.error(ErrorCode::Conflict, "squash.restore-request"));
+            }
+            Init::Unresolved { .. } => {
+                return Err(publications.error(ErrorCode::Unavailable, "squash.restore-request"));
+            }
+        }
+        let stored = require(registry, stores, id, call, publications).await?;
+        let archive =
+            verified_archive(registry, stores, &stored.record, call, publications).await?;
+        let reference = stored.catalog.payload;
+        let closure = w::raw_core::artifact(&reference).map_err(|_| invalid(publications))?;
+        let reserved = crate::build_command::effect(
+            stores
+                .projects
+                .reserve_request(ProjectRequestReserve {
+                    project_id: stores.project_id().clone(),
+                    ctx: call.clone(),
+                    record: ProjectRequestRecord {
+                        request_id: request,
+                        meaning_digest: meaning,
+                        workflow: ProjectRequestWorkflow::Management {
+                            command_id: StandardScalars
+                                .name(RESTORE.into())
+                                .expect("registered command"),
+                        },
+                        state: ProjectRequestState::Prepared {
+                            operation_id: operation.clone(),
+                            closure: closure.clone(),
+                            compile_attempt: None,
+                        },
+                    },
+                })
+                .await,
+            publications,
+            progress,
+        )?;
+        if !matches!(reserved.record.state, ProjectRequestState::Prepared { operation_id, closure: original, compile_attempt: None }
+            if operation_id == operation && original == closure)
+        {
+            return Err(publications.error(ErrorCode::Conflict, "squash.restore-request"));
+        }
+        (reference, archive)
+    };
     let (recovered, reused) = archive
         .restore(registry, stores, &operation, call, publications, progress)
         .await?;
+    let result = objects::freeze(
+        registry,
+        "migra.data",
+        serde_json::json!({
+            "kind": "migra.squash_restore_result", "squash_id": id, "original": original,
+            "recovered": recovered, "reused": reused,
+        }),
+        publications,
+    )?;
+    let row = artifact_command::put(
+        registry,
+        stores,
+        &operation,
+        restore_key(&operation),
+        &result,
+        c::ExpectedRevision::Absent,
+        call,
+        publications,
+        progress,
+    )
+    .await?;
     progress.effect = Some(if recovered.is_empty() {
         w::EffectStatus::None
     } else {
@@ -422,7 +699,7 @@ pub(crate) async fn restore<E: Fn(CodecFailure) -> CodecError>(
         recovered,
         reused,
         missing: vec![],
-        receipt_ref: Nullable::Value(stored.catalog.payload),
+        receipt_ref: Nullable::Value(row.payload),
     })
 }
 
@@ -698,7 +975,20 @@ async fn read_record<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(invalid(publications));
     };
-    let content = objects::read(stores, &saved.manifest, call, publications).await?;
+    let content = match objects::read(stores, &saved.manifest, call, publications).await {
+        Ok(content) => content,
+        Err(error) if error.code == ErrorCode::NotFound && saved.archive.is_some() => {
+            verified_archive(registry, stores, &saved, call, publications)
+                .await?
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.artifact() == &saved.manifest)
+                .ok_or_else(|| invalid(publications))?
+                .bytes()
+                .to_vec()
+        }
+        Err(error) => return Err(error),
+    };
     let decoded = ProtocolCodec::new(registry)
         .verify_artifact(&saved.manifest, &content, objects::limits())
         .map_err(|_| invalid(publications))?;

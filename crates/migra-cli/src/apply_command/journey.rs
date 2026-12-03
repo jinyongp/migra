@@ -677,9 +677,21 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(published["data"]["resource"]["lifecycle"], "published");
     assert_eq!(cli.invoke(&publish)["data"]["replayed"], true);
     assert_eq!(cli.invoke(&squash_command)["data"], squash["data"]);
-    let reclaimed = cli.invoke(&["squash", "restore-source", manifest_id]);
+    let restore = [
+        "squash",
+        "restore-source",
+        manifest_id,
+        "--request-id",
+        "journey-restore-source",
+    ];
+    let reclaimed = cli.invoke(&restore);
     assert!(reclaimed["data"]["reused"].as_array().unwrap().len() > 2);
     assert_eq!(reclaimed["data"]["recovered"], json!([]));
+    assert_eq!(cli.invoke(&restore)["data"], reclaimed["data"]);
+    assert_eq!(
+        cli.invoke(&["request", "show", "journey-restore-source"])["data"]["receipt_ref"],
+        reclaimed["data"]["receipt_ref"]
+    );
     let explained = cli.invoke(&[
         "squash",
         "explain",

@@ -741,6 +741,16 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 )
                 .await;
             }
+            if crate::squash_command::is_restore(&entry) {
+                return crate::squash_command::restore_view(
+                    registry,
+                    &stores,
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if crate::adapter_command::is_install(&entry) {
                 return crate::adapter_command::install_view(
                     registry,

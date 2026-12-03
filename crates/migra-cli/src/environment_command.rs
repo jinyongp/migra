@@ -635,10 +635,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 return crate::squash_command::restore(
                     registry,
                     &stores,
+                    &host,
+                    &context,
                     &request.body.squash_id,
                     &mut request.request_id,
-                    &call,
-                    &publications,
+                    &mut publications,
                     &mut progress,
                 )
                 .await
