@@ -633,21 +633,15 @@ where
         .map_err(|_| problem(publications, ErrorCode::Unavailable))?;
     let mut cursor = None;
     let mut deferred = std::collections::BTreeSet::new();
-    let mut iteration = 0u64;
     loop {
         if cursor.is_none() {
             tokio::time::sleep(Duration::from_millis(150)).await;
         } else {
             tokio::task::yield_now().await;
         }
-        iteration = iteration
-            .checked_add(1)
-            .ok_or_else(|| problem(publications, ErrorCode::BudgetExceeded))?;
-        let call = crate::initialization_command::call(&OpaqueId(format!(
-            "{}:worker-tick:{iteration}",
-            call.correlation_id.as_str(),
-        )))
-        .map_err(|_| problem(publications, ErrorCode::IntegrityFailed))?;
+        let call =
+            crate::initialization_command::call(&OpaqueId(call.correlation_id.as_str().into()))
+                .map_err(|_| problem(publications, ErrorCode::IntegrityFailed))?;
         match Worker::load(host.roots(), host.project_id(), runner, &call, publications) {
             Ok(current) if current.probe == worker.probe => {}
             Ok(_) => break,

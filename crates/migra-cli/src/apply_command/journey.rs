@@ -882,7 +882,15 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(accepted["data"]["run"]["status"], "accepted");
     assert_eq!(accepted["effect_status"], "none");
     let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
-    let completed = cli.invoke(&["run", "wait", run_id, "--wait-timeout", "10s"]);
+    let completed = cli.invoke(&[
+        "run",
+        "wait",
+        run_id,
+        "--until",
+        "completed",
+        "--wait-timeout",
+        "10s",
+    ]);
     assert_eq!(completed["data"]["run"]["status"], "succeeded");
     fs::remove_file(enrollment).unwrap();
     let final_worker = worker.finish();
