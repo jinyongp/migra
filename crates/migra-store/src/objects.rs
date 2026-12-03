@@ -175,10 +175,7 @@ fn relative(name: &str) -> RelativePath {
     }
 }
 fn subject_name(subject: &ResourceSubject) -> Result<String, V> {
-    let value = serde_json::to_value(subject).map_err(|_| V::InvalidDescriptor)?;
-    let document = codec::canonical_json("migra/resource-subject/1/jcs-rfc8785-v1", &value)
-        .map_err(|_| V::InvalidDescriptor)?;
-    Ok(format!("object-{}", &document.digest.0[7..]))
+    storage_codec::retained_object_name(subject).map_err(|_| V::InvalidDescriptor)
 }
 pub(crate) fn marker_document(
     marker: &MaterializationMarker,

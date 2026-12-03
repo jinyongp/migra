@@ -255,13 +255,16 @@ fn reviewed_product_target(package: &str, target: &Value, manifest: &Path) -> bo
     }
     let directory = manifest.parent().unwrap();
     let source = target["src_path"].as_str().map(Path::new);
+    if kinds == &[json!("bin")] && source == Some(directory.join("src/main.rs").as_path()) {
+        return matches!(
+            (package, target["name"].as_str()),
+            ("migra-cli", Some("migra")) | ("migra-installer", Some("migra-install"))
+        );
+    }
     package == "migra-cli"
-        && ((kinds == &[json!("bin")]
-            && target["name"] == "migra"
-            && source == Some(directory.join("src/main.rs").as_path()))
-            || (kinds == &[json!("custom-build")]
-                && target["name"] == "build-script-build"
-                && source == Some(directory.join("build.rs").as_path())))
+        && kinds == &[json!("custom-build")]
+        && target["name"] == "build-script-build"
+        && source == Some(directory.join("build.rs").as_path())
 }
 
 /// Resolved features can put an approved provider into its callers' closure.
@@ -642,6 +645,12 @@ fn dependency_guard_rejects_unreviewed_sources_versions_and_build_side_channels(
             "migra-cli",
             json!({
                 "kind": ["proc-macro"], "name": "migra_macro", "src_path": root().join("crates/migra-cli/src/lib.rs")
+            }),
+        ),
+        (
+            "migra-installer",
+            json!({
+                "kind": ["bin"], "name": "migra-install", "src_path": root().join("crates/migra-installer/src/alternate.rs")
             }),
         ),
     ] {

@@ -776,6 +776,103 @@ impl ManagedDirectory {
     }
 }
 
+/// A cooperating selection writer can compare and publish only its exact link.
+/// Foreign entries are never opened as executable code or used as targets.
+pub struct ManagedExecutableLink {
+    root: Directory,
+    _guard: File,
+    ctx: PlatformContext,
+}
+
+impl ManagedExecutableLink {
+    pub fn lock(root: Directory, ctx: PlatformContext) -> Result<Self, PlatformError> {
+        root_current(&root, &ctx)?;
+        let stat = fs::fstat(&root.fd)
+            .map_err(|cause| native_error(&ctx, cause, PlatformPhase::Opened, false))?;
+        if !root.writable
+            || stat.st_uid != rustix::process::geteuid().as_raw()
+            || stat.st_mode & 0o022 != 0
+        {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let guard = guard_file(&root, OsStr::new(".migra-selector.guard"), true, true, &ctx)?;
+        Ok(Self {
+            root,
+            _guard: guard,
+            ctx,
+        })
+    }
+
+    pub fn matches(&self, target: Option<&std::path::Path>) -> Result<bool, PlatformError> {
+        root_current(&self.root, &self.ctx)?;
+        match fs::readlinkat(&self.root.fd, "migra", Vec::new()) {
+            Ok(link) => {
+                Ok(target.is_some_and(|target| link.as_bytes() == target.as_os_str().as_bytes()))
+            }
+            Err(rustix::io::Errno::NOENT) => Ok(target.is_none()),
+            Err(rustix::io::Errno::INVAL) => Ok(false),
+            Err(cause) => Err(native_error(&self.ctx, cause, PlatformPhase::Opened, false)),
+        }
+    }
+
+    pub fn publish(
+        &self,
+        previous: Option<&std::path::Path>,
+        target: &std::path::Path,
+    ) -> Result<(), PlatformError> {
+        let ctx = &self.ctx;
+        if !target.is_absolute() || ctx.max_write_bytes == 0 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::InvalidPath,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        if self.matches(Some(target))? {
+            return fs::fsync(&self.root.fd)
+                .map_err(|cause| native_error(ctx, cause, PlatformPhase::NameChanged, true));
+        }
+        if !self.matches(previous)? {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = format!(
+            ".migra-link-{:x}-{:x}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        fs::symlinkat(target, &self.root.fd, path.as_str())
+            .map_err(|cause| native_error(ctx, cause, PlatformPhase::Opened, false))?;
+        let flags = if previous.is_some() {
+            fs::RenameFlags::empty()
+        } else {
+            fs::RenameFlags::NOREPLACE
+        };
+        let moved = fs::renameat_with(&self.root.fd, path.as_str(), &self.root.fd, "migra", flags);
+        if let Err(cause) = moved {
+            let _ = fs::unlinkat(&self.root.fd, path.as_str(), fs::AtFlags::empty());
+            return Err(native_error(ctx, cause, PlatformPhase::Opened, false));
+        }
+        root_current(&self.root, ctx).map_err(|mut cause| {
+            cause.may_have_mutated = true;
+            cause
+        })?;
+        fs::fsync(&self.root.fd)
+            .map_err(|cause| native_error(ctx, cause, PlatformPhase::NameChanged, true))
+    }
+}
+
 /// Observation shared by private managed storage and ordinary source roots.
 /// Source admission does not inherit private-directory or durability claims.
 pub(super) fn local_profile(

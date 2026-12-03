@@ -4,6 +4,19 @@ use std::sync::OnceLock;
 
 pub const STORED_CLOSURE_DOMAIN: &str = "migra/stored-closure/1/jcs-rfc8785-v1";
 
+/// Shared native location for a retained resource. Addressing grants no I/O authority.
+pub fn retained_object_name(
+    subject: &crate::storage::ResourceSubject,
+) -> Result<String, JsonBoundaryError> {
+    let value = serde_json::to_value(subject).map_err(|_| JsonBoundaryError {
+        code: crate::commands::CodecErrorCode::InvalidValue,
+        line: 0,
+        column: 0,
+    })?;
+    let encoded = codec::canonical_json("migra/resource-subject/1/jcs-rfc8785-v1", &value)?;
+    Ok(format!("object-{}", &encoded.digest.0[7..]))
+}
+
 /// The exact closed schema used by native catalog record admission. Exporting
 /// its bytes does not attest to a database, filesystem or a running build.
 pub fn catalog_record_schema() -> Result<crate::commands::CanonicalDocument, JsonBoundaryError> {

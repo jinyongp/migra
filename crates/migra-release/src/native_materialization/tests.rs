@@ -127,20 +127,18 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
                 },
                 accepted_verifier: crate::offline_verifier_profile(),
             },
+            bundle: None,
         };
         materialize_native_release(NativeInstallRequest {
             root: &root,
-            verified: token,
+            verified: &token,
             archive: ctx(),
             stage: ctx(),
         })
     };
     let original = install().unwrap();
     assert!(!original.reused);
-    let installed = temporary
-        .0
-        .join("installations")
-        .join(&original.directory_name);
+    let installed = temporary.0.join(&original.directory_name);
     let binary = installed.join("bin/migra");
     assert_eq!(fs::read(&binary).unwrap(), payload);
     assert_eq!(

@@ -55,16 +55,14 @@ fn host_identity(owner: &OwnerObservation) -> Result<HostId, codec::CodecFailure
     else {
         return Err(CodecErrorCode::InvalidValue.into());
     };
-    let document = codec::canonical_json(
-        "migra/local-host-identity/1/jcs-rfc8785-v1",
-        &serde_json::json!({
-            "effective_uid": owner.effective_uid.to_string(),
-            "device": device.to_string(), "inode": inode.to_string(),
-            "birthtime_ns": birthtime.to_string()
-        }),
+    let identity = migra_contracts::initialization_journal::local_host_id(
+        owner.effective_uid,
+        device,
+        inode,
+        birthtime,
     )
     .map_err(|cause| codec::CodecFailure::from(cause.code))?;
-    raw_core::identity(&OpaqueId(format!("local-host:{}", &document.digest.0[7..])))
+    raw_core::identity(&identity)
 }
 fn source_identity(root: &SourceDirectory) -> Result<SourceRootId, codec::CodecFailure> {
     let digest = root.root_identity();

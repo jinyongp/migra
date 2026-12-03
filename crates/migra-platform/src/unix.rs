@@ -644,6 +644,28 @@ fn observation(file: &File, ctx: &PlatformContext) -> Result<Observation, Platfo
 }
 
 impl OpenFile {
+    /// Check the opened file's current owner and exact private access mode.
+    pub fn require_private_mode(&self, executable: bool) -> Result<(), PlatformError> {
+        live(&self.ctx, PlatformPhase::Opened)?;
+        let metadata = self
+            .file
+            .metadata()
+            .map_err(|cause| io_error(&self.ctx, cause, PlatformPhase::Opened, false))?;
+        let expected = if executable { 0o700 } else { 0o600 };
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o7777 != expected
+        {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.observe()?;
+        Ok(())
+    }
+
     /// Charge a new caller-supplied read budget to the same previously opened
     /// file. Reopening a path after verification could select unrelated bytes.
     pub fn duplicate_reader(

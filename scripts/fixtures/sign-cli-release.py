@@ -10,7 +10,9 @@ from pathlib import Path
 from base64 import b64encode
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import BytesIO
 import json
+import tarfile
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -68,18 +70,30 @@ def cert_base(issuer, subject, key, serial):
     return x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key.public_key()).serial_number(serial).not_valid_before(date(2025)).not_valid_after(date(2035))
 
 
+arguments = argparse.ArgumentParser(description="Issue disposable release evidence for a built CLI")
+arguments.add_argument("executable", type=Path)
+arguments.add_argument("profiles", type=Path)
+arguments.add_argument("--version", default="1.2.3")
+arguments.add_argument("--installer", type=Path)
+arguments.add_argument("--bundle-dir", type=Path)
+arguments.add_argument("--state-dir", type=Path)
+args = arguments.parse_args()
+if any((args.installer, args.bundle_dir, args.state_dir)) and not all((args.installer, args.bundle_dir, args.state_dir)):
+    arguments.error("--installer, --bundle-dir and --state-dir must be provided together")
+
+version = args.version
 ca, leaf, ct, log = (signer() for _ in range(4))
 root_name = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Migra test'), x509.NameAttribute(NameOID.COMMON_NAME, 'Offline release fixture')])
 root = cert_base(root_name, root_name, ca, 1).add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True).add_extension(key_usage(True), critical=True).sign(ca, hashes.SHA256())
 repository = 'https://repo.example.invalid/migra'
 workflow = '.github/workflows/release.toml-fixture.yml'
-git_ref = 'refs/tags/v1.2.3'
+git_ref = f'refs/tags/v{version}'
 workflow_uri = f'{repository}/{workflow}@{git_ref}'
 issuer = 'https://issuer.example.invalid'
 commit = 'a' * 40
 workflow_commit = 'b' * 40
 when = int(date(2025, 6, 2).timestamp())
-source = dict(repository=repository, commit=commit, tag='v1.2.3', workflow_repository=repository, workflow_path=workflow, workflow_commit=workflow_commit)
+source = dict(repository=repository, commit=commit, tag=f'v{version}', workflow_repository=repository, workflow_path=workflow, workflow_commit=workflow_commit)
 leaf_builder = cert_base(root_name, x509.Name([]), leaf, 2).add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True).add_extension(key_usage(False), critical=True).add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CODE_SIGNING]), critical=True).add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(workflow_uri)]), critical=True)
 for suffix, claim in {8: issuer, 9: workflow_uri, 10: workflow_commit, 12: repository, 13: commit, 14: git_ref}.items():
     leaf_builder = leaf_builder.add_extension(x509.UnrecognizedExtension(ObjectIdentifier(f'1.3.6.1.4.1.57264.1.{suffix}'), der(12, claim.encode())), critical=False)
@@ -108,22 +122,29 @@ def asset(role, data):
     return dict(id='fixture-' + role, role=role, filename=role + '.fixture', blob=blob(data), locations=['https://release.example.invalid/' + role])
 
 
-arguments = argparse.ArgumentParser(description="Issue disposable release evidence for a built CLI")
-arguments.add_argument("executable", type=Path)
-arguments.add_argument("profiles", type=Path)
-args = arguments.parse_args()
-
 member_paths = [
     ("migra", "executable"),
     ("schema.json", "schema"),
     ("completion.sh", "completion"),
     ("LICENSE", "license"),
 ]
+member_bytes = {path: args.executable.read_bytes() if role == "executable" else path.encode() for path, role in member_paths}
+if args.installer:
+    installer = args.installer.read_bytes()
+    stream = BytesIO()
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as package:
+        for path, role in member_paths:
+            member = tarfile.TarInfo(path)
+            member.size = len(member_bytes[path])
+            member.mode = 0o700 if role == "executable" else 0o600
+            package.addfile(member, BytesIO(member_bytes[path]))
+    archive = stream.getvalue()
+
 members = [
     dict(
         path=path,
         role=role,
-        blob=blob(args.executable.read_bytes() if role == "executable" else path.encode()),
+        blob=blob(member_bytes[path]),
         executable=role == "executable",
     )
     for path, role in member_paths
@@ -131,9 +152,9 @@ members = [
 manifest = dict(
     kind="migra.release",
     format_revision=1,
-    id="fixture-1.2.3",
+    id=f"fixture-{version}",
     product="migra",
-    version="1.2.3",
+    version=version,
     source=source,
     published_at="2025-06-01T00:00:00Z",
     profiles=json.loads(args.profiles.read_text(encoding="utf-8")),
@@ -180,4 +201,49 @@ def bundle(index, content):
     return dict(mediaType='application/vnd.dev.sigstore.bundle.v0.3+json', verificationMaterial=dict(certificate={'rawBytes': cert_der}, tlogEntries=[entry]), **content)
 
 
-print(json.dumps(dict(manifest=manifest, trusted_root=trusted_root, signature=bundle(0, {'messageSignature': {'messageDigest': {'algorithm': 'SHA2_256', 'digest': b64(sha256(manifest_bytes).digest())}, 'signature': msg_signature}}), provenance_bundle=bundle(1, {'dsseEnvelope': envelope}), statement=statement.decode(), assets=[archive.decode(), installer.decode(), sbom.decode()], issuer=issuer, signer=workflow_uri, build=build), indent=2, ensure_ascii=False))
+signature = bundle(0, {'messageSignature': {'messageDigest': {'algorithm': 'SHA2_256', 'digest': b64(sha256(manifest_bytes).digest())}, 'signature': msg_signature}})
+provenance_bundle = bundle(1, {'dsseEnvelope': envelope})
+
+if not args.installer:
+    print(json.dumps(dict(manifest=manifest, trusted_root=trusted_root, signature=signature, provenance_bundle=provenance_bundle, statement=statement.decode(), assets=[archive.decode(), installer.decode(), sbom.decode()], issuer=issuer, signer=workflow_uri, build=build), indent=2, ensure_ascii=False))
+else:
+    def private_file(path, data):
+        path.write_bytes(data)
+        path.chmod(0o600)
+
+    def canonical_reference(kind, domain, content):
+        return dict(kind=kind, format_revision=1, digest=digest(domain.encode() + b'\0' + content), byte_length=str(len(content)))
+
+    profile = dict(id="migra.sigstore.offline", revision=1, digest=digest(b"migra.sigstore.offline/1: sigstore-verify 0.18.0, Fulcio CI claims, SCT, Rekor, SLSA build provenance, offline revocation"))
+    manifest_ref = canonical_reference("migra.release", "migra/release/1/jcs-rfc8785-v1", manifest_bytes)
+    root = encode(trusted_root)
+    clock = "2025-06-03T00:00:00Z"
+    revocation = encode(dict(kind="migra.revocation", format_revision=1, as_of=clock, revoked=[]))
+    trust = args.state_dir / "release-trust"
+    trust_version = trust / version
+    for path in (args.state_dir, trust, trust_version, args.bundle_dir):
+        path.mkdir(mode=0o700, exist_ok=True)
+    private_file(trust / f"{sha256(root).hexdigest()}.json", root)
+    private_file(trust_version / "revocation.json", revocation)
+    policy = dict(
+        trust=dict(policy_id="test-policy", revision="trusted-fixture", digest=digest(b"fixture policy"),
+                   allowed_signers=[dict(subject=workflow_uri, issuer=issuer)],
+                   allowed_sources=[dict(repository=repository, workflow_path=workflow, workflow_ref=dict(type="exact", ref=git_ref, commit=workflow_commit))],
+                   roots=[blob(root)], accepted_verifier=profile,
+                   revocation=dict(type="offline_snapshot", as_of=clock, evidence=canonical_reference("migra.revocation", "migra/revocation/1/jcs-rfc8785-v1", revocation))),
+        target=platform, support_policy=manifest["support_policy"], native_results=[manifest["platforms"][0]["native_conformance"]],
+        installer_digest=digest(installer), **build,
+    )
+    private_file(trust_version / "policy.json", encode(policy))
+    assets = []
+    for index, data in enumerate((archive, installer, sbom, encode(signature), statement, encode(provenance_bundle))):
+        name = f"asset-{index}"
+        private_file(args.bundle_dir / name, data)
+        assets.append(dict(path=name, role="other_evidence", blob=blob(data)))
+    descriptor = dict(kind="migra.install_bundle", format_revision=1, targets=[platform], assets=assets,
+                      verifier_profile=profile, minimum_installer=version, release_manifest=manifest,
+                      release_evidence=dict(manifest_ref=manifest_ref,
+                                            signatures=[dict(subject=manifest_ref["digest"], sigstore_bundle=assets[3]["blob"])],
+                                            provenance=[dict(subject=manifest_ref["digest"], statement=assets[4]["blob"], signature_bundle=assets[5]["blob"])],
+                                            native_results=[dict(target=platform, evidence=manifest["platforms"][0]["native_conformance"])]))
+    private_file(args.bundle_dir / "bundle.json", encode(descriptor))

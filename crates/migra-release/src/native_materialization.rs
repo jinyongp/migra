@@ -21,7 +21,7 @@ const MANIFEST: &str = "release.json";
 
 pub struct NativeInstallRequest<'a> {
     pub root: &'a ManagedDirectory,
-    pub verified: VerifiedReleaseToken<ReadOnlyTypes>,
+    pub verified: &'a VerifiedReleaseToken<ReadOnlyTypes>,
     pub archive: PlatformContext,
     pub stage: PlatformContext,
 }
@@ -81,12 +81,9 @@ pub fn materialize_native_release(
     {
         return Err(Error::Integrity);
     }
-    let identity = canonical_json("migra/native-installation/1/jcs-rfc8785-v1", &serde_json::json!({
-        "manifest": summary.manifest_ref, "target": summary.target, "archive": summary.archive, "executable": summary.executable,
-    })).map_err(|_| Error::Integrity)?;
-    let name = &identity.digest.0[7..];
-    let installations =
-        root.open_private_child("installations", RootMode::CreatePrivateIfAbsent, &stage_ctx)?;
+    let directory_name = installation_name(summary)?;
+    let name = directory_name.as_str();
+    let installations = root;
     let _writer = installations.acquire_resource_writer(name, &stage_ctx)?;
     let sound = |reused| NativeMaterialization {
         directory_name: name.into(),
@@ -139,23 +136,12 @@ pub fn materialize_native_release(
             let relative = relative(&member.path.0);
             let mut write = || {
                 if offset == 0 {
-                    let mut prefixes = member.path.0.split('/').collect::<Vec<_>>();
-                    prefixes.pop();
-                    for depth in 1..=prefixes.len() {
-                        let name = prefixes[..depth].join("/");
-                        if directories.insert(name.clone()) {
-                            stage.create_entry(StageEntry {
-                                relative: self::relative(&name),
-                                kind: StageKind::Directory,
-                                private_executable: false,
-                            })?;
-                        }
-                    }
-                    stage.create_entry(StageEntry {
-                        relative: self::relative(&member.path.0),
-                        kind: StageKind::RegularFile,
-                        private_executable: member.executable,
-                    })?;
+                    stage_member(
+                        &mut stage,
+                        &mut directories,
+                        &member.path.0,
+                        member.executable,
+                    )?;
                 }
                 stage.append(&relative, offset, bytes)
             };
@@ -210,10 +196,42 @@ pub fn materialize_native_release(
     }
 }
 
-struct SnapshotReader {
-    reader: OpenFile,
-    offset: u64,
-    size: u64,
+pub(crate) fn installation_name(
+    summary: &VerifiedReleaseSummary,
+) -> Result<String, NativeMaterializationError> {
+    let identity = canonical_json("migra/native-installation/1/jcs-rfc8785-v1", &serde_json::json!({
+        "manifest": summary.manifest_ref, "target": summary.target, "archive": summary.archive, "executable": summary.executable,
+    })).map_err(|_| NativeMaterializationError::Integrity)?;
+    Ok(identity.digest.0[7..].into())
+}
+
+pub(crate) fn stage_member(
+    stage: &mut migra_platform::unix::StagedDirectory,
+    directories: &mut BTreeSet<String>,
+    name: &str,
+    executable: bool,
+) -> Result<(), PlatformError> {
+    for (end, _) in name.match_indices('/') {
+        let prefix = &name[..end];
+        if directories.insert(prefix.to_owned()) {
+            stage.create_entry(StageEntry {
+                relative: relative(prefix),
+                kind: StageKind::Directory,
+                private_executable: false,
+            })?;
+        }
+    }
+    stage.create_entry(StageEntry {
+        relative: relative(name),
+        kind: StageKind::RegularFile,
+        private_executable: executable,
+    })
+}
+
+pub(crate) struct SnapshotReader {
+    pub(crate) reader: OpenFile,
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
 }
 impl Read for SnapshotReader {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
@@ -239,7 +257,7 @@ impl Read for SnapshotReader {
     }
 }
 
-fn verify_existing(
+pub(crate) fn verify_existing(
     directory: &ManagedDirectory,
     members: &[ArchiveMember],
     manifest: &[u8],
@@ -254,22 +272,34 @@ fn verify_existing(
                 member.path.0.as_str(),
                 length(&member.blob.byte_length)?,
                 member.blob.digest.clone(),
+                member.executable,
             ))
         })
         .chain(std::iter::once(Ok((
             MANIFEST,
             manifest.len() as u64,
             sha256(manifest),
+            false,
         ))))
     {
-        let (name, bytes, expected) = record?;
+        let (name, bytes, expected, executable) = record?;
         remaining = remaining.checked_sub(bytes).ok_or(Error::Budget)?;
-        let input = directory.read_file(ReadOpen {
-            relative: relative(name),
-            expected_identity: None,
-            max_bytes: bytes,
-            ctx: context(ctx),
-        })?;
+        let input = directory
+            .read_file(ReadOpen {
+                relative: relative(name),
+                expected_identity: None,
+                max_bytes: bytes,
+                ctx: context(ctx),
+            })
+            .map_err(|cause| match cause.code {
+                PlatformErrorCode::BudgetExceeded
+                | PlatformErrorCode::IdentityChanged
+                | PlatformErrorCode::Missing => Error::Integrity,
+                _ => cause.into(),
+            })?;
+        input
+            .require_private_mode(executable)
+            .map_err(|_| Error::Integrity)?;
         if input.observe()?.byte_length != bytes || digest(input.digest()?) != expected {
             return Err(Error::Integrity);
         }
@@ -277,7 +307,7 @@ fn verify_existing(
     Ok(())
 }
 
-fn length(length: &UInt64Decimal) -> Result<u64, NativeMaterializationError> {
+pub(crate) fn length(length: &UInt64Decimal) -> Result<u64, NativeMaterializationError> {
     length
         .0
         .parse::<u64>()
@@ -286,7 +316,7 @@ fn length(length: &UInt64Decimal) -> Result<u64, NativeMaterializationError> {
         .ok_or(NativeMaterializationError::Integrity)
 }
 
-fn relative(path: &str) -> RelativePath {
+pub(crate) fn relative(path: &str) -> RelativePath {
     RelativePath {
         segments: path
             .split('/')
@@ -297,7 +327,7 @@ fn relative(path: &str) -> RelativePath {
     }
 }
 
-fn context(original: &PlatformContext) -> PlatformContext {
+pub(crate) fn context(original: &PlatformContext) -> PlatformContext {
     PlatformContext {
         operation_id: migra_platform::NativeOperationId(original.operation_id.0.clone()),
         deadline_monotonic_ns: original.deadline_monotonic_ns,
@@ -308,7 +338,7 @@ fn context(original: &PlatformContext) -> PlatformContext {
     }
 }
 
-fn digest(bytes: [u8; 32]) -> Digest {
+pub(crate) fn digest(bytes: [u8; 32]) -> Digest {
     use std::fmt::Write as _;
     let mut value = String::from("sha256:");
     for byte in bytes {

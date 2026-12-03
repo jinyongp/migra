@@ -6,6 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Release verification and installation boundary"
 
+[features]
+native-install = ["migra-catalog/sqlite"]
+bundled-sqlite = ["native-install", "migra-catalog/sqlite-bundled"]
+
 [dependencies]
 migra-core = { path = "../migra-core" }
 migra-contracts = { path = "../migra-contracts" }

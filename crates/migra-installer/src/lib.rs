@@ -1,4 +1,4 @@
-//! Native installer and offline selector interfaces, without an executable.
+//! Native installer and offline selector interfaces.
 #![forbid(unsafe_code)]
 
 use migra_contracts::installer::{InstallerEnvelope, InstallerRequest};

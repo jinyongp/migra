@@ -75,7 +75,7 @@ impl OfflineReleaseVerifier<'_> {
             .checked_sub(descriptor_bytes)
             .ok_or(Error::Budget)?;
         let mut available_assets = Vec::with_capacity(bundle.assets.len());
-        for asset in bundle.assets {
+        for asset in &bundle.assets {
             let length = asset
                 .blob
                 .byte_length
@@ -109,25 +109,28 @@ impl OfflineReleaseVerifier<'_> {
             available_assets.push(AssetSnapshot {
                 blob: asset.blob.clone(),
                 snapshot: FileSnapshot {
-                    blob: asset.blob,
+                    blob: asset.blob.clone(),
                     read,
                     source_display_path: None,
                 },
             });
         }
 
-        self.verify_release(VerifyReleaseRequest {
-            context,
-            manifest: bundle.release_manifest,
-            manifest_ref: bundle.release_evidence.manifest_ref.clone(),
-            evidence: bundle.release_evidence,
-            available_assets,
-            trust: trust.clone(),
-            requested_version: version,
-            target,
-            installer_identity: installer,
-        })
-        .map_err(Error::Admission)
+        let mut verified = self
+            .verify_release(VerifyReleaseRequest {
+                context,
+                manifest: bundle.release_manifest.clone(),
+                manifest_ref: bundle.release_evidence.manifest_ref.clone(),
+                evidence: bundle.release_evidence.clone(),
+                available_assets,
+                trust: trust.clone(),
+                requested_version: version,
+                target,
+                installer_identity: installer,
+            })
+            .map_err(Error::Admission)?;
+        verified.bundle = Some(bundle);
+        Ok(verified)
     }
 }
 

@@ -114,15 +114,9 @@ fn actions(read_only: bool) -> Vec<AuthorizationAction> {
     ]
 }
 fn runtime_creation(host: &migra_core::HostId) -> Result<OperationId, codec::CodecFailure> {
-    let value = codec::canonical_json(
-        "migra/local-runtime-create/1/jcs-rfc8785-v1",
-        &serde_json::json!({"host_id": host.as_str()}),
-    )
-    .map_err(|cause| codec::CodecFailure::from(cause.code))?;
-    raw_core::identity(&OpaqueId(format!(
-        "runtime-create:{}",
-        &value.digest.0[7..]
-    )))
+    let identity = migra_contracts::initialization_journal::local_runtime_creation(host.as_str())
+        .map_err(|cause| codec::CodecFailure::from(cause.code))?;
+    raw_core::identity(&identity)
 }
 impl<S, P> LocalInitializationHost<S, P>
 where

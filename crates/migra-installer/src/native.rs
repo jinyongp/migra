@@ -1,0 +1,458 @@
+use super::{CommandResult, Failure};
+use migra_contracts::{
+    Digest, EffectStatus, Nullable, OpaqueId, Retry, installer::*, release::*,
+    storage::CatalogErrorCode,
+};
+use migra_platform::{
+    NativeOperationId, NativePath, PlatformContext, PlatformErrorCode, RelativePath, RootMode,
+    RootOpen,
+    unix::{Directory, catalog::ManagedDirectory, executable::RunningImage},
+};
+use migra_release::{
+    CachedReleaseError, InstallerIdentity, LocalReleaseSource, NativeMaterializationError,
+    ReleaseContext, bundle_version,
+    native_installation::{ActivationRequest, InstallCatalog, InstallCatalogError},
+    retain_verified_bundle, verify_release_for_install,
+};
+use std::{
+    fmt::Write,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub(super) fn execute(request: InstallerRequest, id: &OpaqueId) -> CommandResult {
+    let runtime = Runtime::new(id).map_err(rejected)?;
+    let request_id = request.request_id.as_ref().unwrap_or(id);
+    match request.body {
+        InstallerBody::Install(input) => runtime.install(input, request_id),
+        InstallerBody::List(input) => runtime.list(input),
+        InstallerBody::Activate(input) => runtime.activate(input, request_id),
+    }
+}
+
+struct Runtime {
+    home: PathBuf,
+    state_path: PathBuf,
+    state: Arc<ManagedDirectory>,
+    call: ReleaseContext,
+    id: OpaqueId,
+}
+
+impl Runtime {
+    fn new(id: &OpaqueId) -> Result<Self, Failure> {
+        let home = std::env::home_dir()
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| Failure::unavailable("home-directory"))?;
+        let state_path = home.join(".migra");
+        let context = native(id);
+        let directory = open(&state_path, RootMode::ExistingReadWrite, id)
+            .map_err(|_| Failure::unavailable("owner-runtime-root"))?;
+        let state = ManagedDirectory::admit(directory, &context)
+            .map_err(|_| Failure::unavailable("owner-runtime-root"))?;
+        let call = ReleaseContext::installation(id)
+            .map_err(|_| Failure::unavailable("release-context"))?;
+        Ok(Self {
+            home,
+            state_path,
+            state: Arc::new(state),
+            call,
+            id: id.clone(),
+        })
+    }
+
+    fn install(&self, input: InstallInput, request_id: &OpaqueId) -> CommandResult {
+        let target =
+            host_target().ok_or_else(|| rejected(Failure::unavailable("native-target")))?;
+        let context = native(&self.id);
+        let image = RunningImage::observe(&context)
+            .map_err(|_| rejected(Failure::unavailable("running-installer-image")))?;
+        let mut executable_digest = String::from("sha256:");
+        for byte in image.sha256() {
+            write!(&mut executable_digest, "{byte:02x}").expect("String write");
+        }
+        let installer = InstallerIdentity {
+            version: ExactVersion(env!("CARGO_PKG_VERSION").into()),
+            executable_digest: Digest(executable_digest),
+        };
+        let external = matches!(&input.source, InstallSourceInput::Bundle { .. });
+        let directory;
+        let (version, source) = match input.source {
+            InstallSourceInput::Version { version } => (version, LocalReleaseSource::Cache),
+            InstallSourceInput::Bundle { bundle } => {
+                let path = std::path::absolute(&bundle)
+                    .map_err(|_| rejected(Failure::invalid("--bundle")))?;
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| rejected(Failure::invalid("--bundle")))?;
+                let filename = path
+                    .file_name()
+                    .ok_or_else(|| rejected(Failure::invalid("--bundle")))?;
+                directory = open(parent, RootMode::ExistingReadOnly, &self.id)
+                    .map_err(|_| rejected(Failure::unavailable("offline-release-bundle")))?;
+                let descriptor = || RelativePath {
+                    segments: vec![NativePath::Unix {
+                        bytes: filename.as_bytes().to_vec(),
+                    }],
+                };
+                let version = bundle_version(&directory, descriptor(), &self.call)
+                    .map_err(|_| rejected(trust_failure("migra.release.signature_invalid")))?;
+                (
+                    version,
+                    LocalReleaseSource::Bundle {
+                        root: &directory,
+                        descriptor: descriptor(),
+                    },
+                )
+            }
+        };
+        let verified = verify_release_for_install(
+            &self.state,
+            &version,
+            target,
+            source,
+            installer,
+            &self.call,
+        )
+        .map_err(|error| rejected(release_failure(error)))?;
+        let root_path = self.root(input.install_root.as_deref()).map_err(rejected)?;
+        self.prepare_path(
+            input.install_root.as_deref(),
+            &root_path,
+            &[".local", "share", "migra", "installations"],
+        )
+        .map_err(rejected)?;
+        let root = open(&root_path, RootMode::ExistingReadWrite, &self.id)
+            .and_then(|directory| {
+                ManagedDirectory::admit(directory, &context).map_err(|error| error.code)
+            })
+            .map_err(|_| rejected(Failure::unavailable("private-install-root")))?;
+        if external {
+            retain_verified_bundle(&self.state, &verified, &context).map_err(|error| {
+                publication_error(InstallCatalogError::Materialization(error), request_id)
+            })?;
+        }
+        let mut catalog = InstallCatalog::open(self.state.clone(), true, true, &context)
+            .map_err(|error| publication_error(error, request_id))?;
+        let (installed, reused) = catalog
+            .install(&root, &root_path, &verified, &context)
+            .map_err(|error| publication_error(error, request_id))?;
+        let mut data = install_data(installed, reused);
+        if input.activate {
+            let activated = self
+                .activation_paths(input.bin_dir.as_deref())
+                .and_then(|bin_dir| {
+                    let Nullable::Value(id) = &data.installation_id else {
+                        return Err(Failure::unavailable("installation-id"));
+                    };
+                    match catalog.activate(ActivationRequest {
+                        installation_id: id,
+                        expected_selection: input.expected_selection_revision.as_ref(),
+                        install_root: &root_path,
+                        bin_dir: &bin_dir,
+                        release: &self.call,
+                        native: &context,
+                    }) {
+                        Ok(value) => {
+                            data.activation_status = if value.reused {
+                                ActivationStatus::AlreadySelected
+                            } else {
+                                ActivationStatus::Activated
+                            };
+                            data.selection_revision = Nullable::Value(value.selected.revision);
+                            data.previous_selection = nullable(value.previous);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            data.recovery = nullable(recovery(&error, request_id));
+                            Err(catalog_failure(error))
+                        }
+                    }
+                });
+            if let Err(mut failure) = activated {
+                data.activation_status = if failure.effect == EffectStatus::Unknown {
+                    ActivationStatus::Unknown
+                } else {
+                    ActivationStatus::Rejected
+                };
+                if failure.effect != EffectStatus::Unknown {
+                    failure.effect = EffectStatus::Partial;
+                }
+                return Err((failure, Some(InstallerData::Install(data))));
+            }
+        }
+        Ok((InstallerData::Install(data), EffectStatus::Complete))
+    }
+
+    fn list(&self, input: InstallListInput) -> CommandResult {
+        let root = self.root(input.install_root.as_deref()).map_err(rejected)?;
+        let context = native(&self.id);
+        let catalog = InstallCatalog::open(self.state.clone(), false, false, &context)
+            .map_err(|error| rejected(catalog_failure(error)))?;
+        let list = catalog
+            .list(&self.state_path, &root, &context)
+            .map_err(|error| rejected(catalog_failure(error)))?;
+        Ok((InstallerData::List(list), EffectStatus::None))
+    }
+
+    fn activate(&self, input: ActivateInput, request_id: &OpaqueId) -> CommandResult {
+        let root_path = self.root(input.install_root.as_deref()).map_err(rejected)?;
+        let context = native(&self.id);
+        let mut catalog = InstallCatalog::open(self.state.clone(), true, false, &context)
+            .map_err(|error| rejected(catalog_failure(error)))?;
+        let bin_dir = self
+            .activation_paths(input.bin_dir.as_deref())
+            .map_err(rejected)?;
+        match catalog.activate(ActivationRequest {
+            installation_id: &input.installation_id,
+            expected_selection: Some(&input.if_revision),
+            install_root: &root_path,
+            bin_dir: &bin_dir,
+            release: &self.call,
+            native: &context,
+        }) {
+            Ok(value) => {
+                let status = if value.reused {
+                    ActivateStatus::AlreadySelected
+                } else {
+                    ActivateStatus::Activated
+                };
+                Ok((
+                    InstallerData::Activate(ActivateData {
+                        installation_id: input.installation_id,
+                        activation_status: status,
+                        selection: Nullable::Value(value.selected),
+                        previous_selection: nullable(value.previous),
+                        recovery: Nullable::Null,
+                    }),
+                    if value.reused {
+                        EffectStatus::None
+                    } else {
+                        EffectStatus::Complete
+                    },
+                ))
+            }
+            Err(error) => {
+                let recovery = recovery(&error, request_id);
+                let failure = catalog_failure(error);
+                let activation_status = if failure.effect == EffectStatus::Unknown {
+                    ActivateStatus::Unknown
+                } else {
+                    ActivateStatus::Rejected
+                };
+                Err((
+                    failure,
+                    Some(InstallerData::Activate(ActivateData {
+                        installation_id: input.installation_id,
+                        activation_status,
+                        selection: Nullable::Null,
+                        previous_selection: Nullable::Null,
+                        recovery: nullable(recovery),
+                    })),
+                ))
+            }
+        }
+    }
+
+    fn root(&self, supplied: Option<&str>) -> Result<PathBuf, Failure> {
+        supplied.map_or_else(
+            || Ok(self.home.join(".local/share/migra/installations")),
+            |path| std::path::absolute(path).map_err(|_| Failure::invalid("--install-root")),
+        )
+    }
+
+    fn activation_paths(&self, supplied: Option<&str>) -> Result<PathBuf, Failure> {
+        let path = supplied.map_or_else(
+            || Ok(self.home.join(".local/bin")),
+            |path| std::path::absolute(path).map_err(|_| Failure::invalid("--bin-dir")),
+        )?;
+        self.prepare_path(supplied, &path, &[".local", "bin"])?;
+        Ok(path)
+    }
+
+    fn prepare_path(
+        &self,
+        supplied: Option<&str>,
+        path: &Path,
+        default_parts: &[&str],
+    ) -> Result<(), Failure> {
+        let prepare = |path: &Path| match open(path, RootMode::ExistingReadWrite, &self.id) {
+            Ok(_) => Ok(()),
+            Err(PlatformErrorCode::Missing) => {
+                open(path, RootMode::CreatePrivateIfAbsent, &self.id).map(|_| ())
+            }
+            Err(error) => Err(error),
+        };
+        if supplied.is_none() {
+            let mut current = self.home.clone();
+            for component in default_parts {
+                current.push(component);
+                prepare(&current)
+                    .map_err(|_| Failure::unavailable("private-installation-directory"))?;
+            }
+        } else {
+            prepare(path).map_err(|_| Failure::unavailable("private-installation-directory"))?;
+        }
+        Ok(())
+    }
+}
+
+fn nullable<T>(value: Option<T>) -> Nullable<T> {
+    value.map_or(Nullable::Null, Nullable::Value)
+}
+
+fn open(path: &Path, mode: RootMode, id: &OpaqueId) -> Result<Directory, PlatformErrorCode> {
+    Directory::open(RootOpen {
+        path: NativePath::Unix {
+            bytes: path.as_os_str().as_bytes().to_vec(),
+        },
+        mode,
+        ctx: native(id),
+    })
+    .map_err(|error| error.code)
+}
+
+fn native(id: &OpaqueId) -> PlatformContext {
+    const PACKAGE_BUDGET: u64 = 512 * 1024 * 1024;
+    PlatformContext {
+        operation_id: NativeOperationId(id.0.as_bytes().to_vec()),
+        deadline_monotonic_ns: None,
+        max_entries: 512,
+        max_read_bytes: PACKAGE_BUDGET,
+        max_write_bytes: PACKAGE_BUDGET,
+        max_processes: 0,
+    }
+}
+
+fn host_target() -> Option<NativeTarget> {
+    if cfg!(all(target_arch = "x86_64", target_env = "gnu")) {
+        Some(NativeTarget::X86_64UnknownLinuxGnu)
+    } else if cfg!(all(target_arch = "aarch64", target_env = "gnu")) {
+        Some(NativeTarget::Aarch64UnknownLinuxGnu)
+    } else {
+        None
+    }
+}
+
+fn install_data(record: InstallationRecord, replayed: bool) -> InstallData {
+    InstallData {
+        installation_id: Nullable::Value(record.installation_id),
+        version: Nullable::Value(record.version),
+        target: Nullable::Value(record.target),
+        digest: Nullable::Value(record.release_manifest_ref.digest.clone()),
+        archive_digest: Nullable::Value(record.archive_digest),
+        executable_digest: Nullable::Value(record.executable_digest),
+        executable_path: Nullable::Value(record.executable_path),
+        release_manifest_ref: Nullable::Value(record.release_manifest_ref),
+        release_manifest_path: Nullable::Value(record.release_manifest_path),
+        installation_status: InstallationStatus::Installed,
+        activation_status: ActivationStatus::NotRequested,
+        selection_revision: Nullable::Null,
+        previous_selection: Nullable::Null,
+        replayed,
+        staging_evidence: vec![record.owner_receipt],
+        recovery: Nullable::Null,
+    }
+}
+
+fn rejected(error: Failure) -> (Failure, Option<InstallerData>) {
+    (error, None)
+}
+
+fn trust_failure(code: &'static str) -> Failure {
+    Failure::phase(code, Retry::Never, 3, EffectStatus::None)
+}
+
+fn release_failure(error: CachedReleaseError) -> Failure {
+    match error {
+        CachedReleaseError::Denied => trust_failure("migra.release.trust_denied"),
+        CachedReleaseError::Signing(_)
+        | CachedReleaseError::Bundle(_)
+        | CachedReleaseError::Changed => trust_failure("migra.release.signature_invalid"),
+        CachedReleaseError::Revocation(_) => Failure::phase(
+            "migra.release.revocation_unknown",
+            Retry::AfterDependency,
+            8,
+            EffectStatus::None,
+        ),
+        CachedReleaseError::InvalidPolicy => trust_failure("migra.release.trust_denied"),
+        _ => Failure::unavailable("verified-release-inputs"),
+    }
+}
+
+fn catalog_failure(error: InstallCatalogError) -> Failure {
+    match error {
+        InstallCatalogError::Conflict
+        | InstallCatalogError::Catalog(CatalogErrorCode::Conflict)
+        | InstallCatalogError::Native(
+            PlatformErrorCode::IdentityChanged | PlatformErrorCode::AlreadyExists,
+        ) => Failure::phase(
+            "migra.release.activation_conflict",
+            Retry::AfterInput,
+            4,
+            EffectStatus::None,
+        ),
+        InstallCatalogError::Unknown { .. }
+        | InstallCatalogError::Materialization(NativeMaterializationError::Unknown { .. }) => {
+            Failure::phase(
+                "migra.release.install_publish_unknown",
+                Retry::ReconcileFirst,
+                6,
+                EffectStatus::Unknown,
+            )
+        }
+        InstallCatalogError::Materialization(
+            NativeMaterializationError::Archive(_) | NativeMaterializationError::Integrity,
+        )
+        | InstallCatalogError::Integrity => trust_failure("migra.release.archive_invalid"),
+        _ => Failure::unavailable("native-installation-catalog"),
+    }
+}
+
+fn recovery(error: &InstallCatalogError, request_id: &OpaqueId) -> Option<RecoveryHint> {
+    let (operation_id, reconcile_key) = match error {
+        InstallCatalogError::Unknown {
+            operation_id,
+            reconcile_key,
+        } => (Nullable::Value(operation_id.clone()), reconcile_key.clone()),
+        InstallCatalogError::Materialization(NativeMaterializationError::Unknown {
+            directory_name,
+        }) => (Nullable::Null, directory_name.clone()),
+        _ => return None,
+    };
+    Some(RecoveryHint {
+        request_id: request_id.clone(),
+        operation_id,
+        evidence_refs: vec![],
+        reconcile_key,
+    })
+}
+
+fn publication_error(
+    error: InstallCatalogError,
+    request_id: &OpaqueId,
+) -> (Failure, Option<InstallerData>) {
+    let recovery = recovery(&error, request_id);
+    let failure = catalog_failure(error);
+    let data = recovery.map(|hint| {
+        InstallerData::Install(InstallData {
+            installation_id: Nullable::Null,
+            version: Nullable::Null,
+            target: Nullable::Null,
+            digest: Nullable::Null,
+            archive_digest: Nullable::Null,
+            executable_digest: Nullable::Null,
+            executable_path: Nullable::Null,
+            release_manifest_ref: Nullable::Null,
+            release_manifest_path: Nullable::Null,
+            installation_status: InstallationStatus::Unknown,
+            activation_status: ActivationStatus::NotRequested,
+            selection_revision: Nullable::Null,
+            previous_selection: Nullable::Null,
+            replayed: false,
+            staging_evidence: vec![],
+            recovery: Nullable::Value(hint),
+        })
+    });
+    (failure, data)
+}

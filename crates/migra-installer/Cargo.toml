@@ -4,7 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Installer frontend and selector contracts; no executable or installation runtime"
+description = "Native installer frontend and selector contracts"
+
+[features]
+default = []
+native-install = ["migra-release/native-install"]
+bundled-sqlite = ["native-install", "migra-release/bundled-sqlite"]
+
+[[bin]]
+name = "migra-install"
+path = "src/main.rs"
 
 [dependencies]
 migra-contracts = { path = "../migra-contracts" }

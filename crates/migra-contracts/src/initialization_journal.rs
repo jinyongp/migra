@@ -12,6 +12,35 @@ pub const LOCK_REFERENCE: &str = "migra.lock";
 pub const CATALOG_REFERENCE: &str = "migra.catalog";
 pub const CREATION_REFERENCE: &str = "migra.creation";
 
+/// Derive the shared runtime owner address from an already admitted local root.
+pub fn local_host_id(
+    uid: u32,
+    device: u64,
+    inode: u64,
+    birthtime: u64,
+) -> Result<OpaqueId, JsonBoundaryError> {
+    let document = codec::canonical_json(
+        "migra/local-host-identity/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "effective_uid": uid.to_string(),
+            "device": device.to_string(), "inode": inode.to_string(),
+            "birthtime_ns": birthtime.to_string()
+        }),
+    )?;
+    Ok(OpaqueId(format!("local-host:{}", &document.digest.0[7..])))
+}
+
+pub fn local_runtime_creation(host: &str) -> Result<OpaqueId, JsonBoundaryError> {
+    let document = codec::canonical_json(
+        "migra/local-runtime-create/1/jcs-rfc8785-v1",
+        &serde_json::json!({"host_id": host}),
+    )?;
+    Ok(OpaqueId(format!(
+        "runtime-create:{}",
+        &document.digest.0[7..]
+    )))
+}
+
 /// Host-local placement only. Opaque project IDs are never interpreted as paths.
 pub fn project_catalog_location(
     project_id: &OpaqueId,

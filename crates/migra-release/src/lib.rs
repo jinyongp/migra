@@ -5,6 +5,10 @@ mod archive;
 #[cfg(target_os = "linux")]
 mod cached_policy;
 #[cfg(target_os = "linux")]
+mod native_cache;
+#[cfg(all(target_os = "linux", feature = "native-install"))]
+pub mod native_installation;
+#[cfg(target_os = "linux")]
 mod native_materialization;
 mod release_admission;
 mod release_assets;
@@ -20,6 +24,8 @@ pub use archive::{ArchiveError, unpack_ustar};
 pub use cached_policy::{
     CachedReleaseError, LocalReleaseSource, verify_cached_release, verify_release_for_install,
 };
+#[cfg(target_os = "linux")]
+pub use native_cache::retain_verified_bundle;
 #[cfg(target_os = "linux")]
 pub use native_materialization::{
     NativeInstallRequest, NativeMaterialization, NativeMaterializationError,
@@ -38,7 +44,9 @@ pub use unix_bundle::{OfflineBundleError, bundle_version};
 
 use migra_contracts::release::*;
 use migra_contracts::{ArtifactRef, BlobRef, Digest, OpaqueId, Revision, SchemaRef};
-use migra_core::{ActorId, Budget, ExpectedRevision, InvocationId, OperationId, RequestId};
+use migra_core::{
+    ActorId, Budget, ExpectedRevision, InvocationId, OperationId, RequestId, ScalarSemantics,
+};
 use migra_platform::PlatformTypes;
 use std::{future::Future, pin::Pin, time::Instant};
 
@@ -57,6 +65,33 @@ pub struct ReleaseContext {
     pub correlation_id: InvocationId,
     pub deadline: Option<Instant>,
     pub budget: Budget,
+}
+
+impl ReleaseContext {
+    /// Fixed interactive package limits. The installer never derives its
+    /// allocation limits from metadata supplied by an untrusted package.
+    pub fn installation(
+        invocation: &OpaqueId,
+    ) -> Result<Self, migra_contracts::codec::CodecFailure> {
+        let correlation_id = migra_contracts::raw_core::identity(invocation)?;
+        let limits = [
+            ("release.asset_bytes", 512 * 1024 * 1024),
+            ("release.asset_count", 128),
+        ]
+        .into_iter()
+        .map(|(name, value)| {
+            migra_core::StandardScalars
+                .name(name.into())
+                .map(|name| (name, value))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|_| migra_contracts::commands::CodecErrorCode::InvalidValue)?;
+        Ok(Self {
+            correlation_id,
+            deadline: None,
+            budget: Budget { limits },
+        })
+    }
 }
 
 pub struct ReleasePermissionQuery {
@@ -140,6 +175,8 @@ pub struct VerifiedReleaseToken<P: PlatformTypes> {
     manifest: ReleaseManifest,
     _assets: Vec<AssetSnapshot<P>>,
     _trust: TrustSnapshot,
+    #[cfg(unix)]
+    bundle: Option<InstallBundle>,
 }
 
 impl<P: PlatformTypes> VerifiedReleaseToken<P> {

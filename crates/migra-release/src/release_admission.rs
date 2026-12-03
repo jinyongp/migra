@@ -198,6 +198,8 @@ impl<'a> OfflineReleaseVerifier<'a> {
             manifest: request.manifest,
             _assets: request.available_assets,
             _trust: request.trust,
+            #[cfg(unix)]
+            bundle: None,
         })
     }
 }
