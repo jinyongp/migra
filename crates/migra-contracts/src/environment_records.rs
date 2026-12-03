@@ -79,6 +79,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             ArtifactDocument::WorktreeContext(record) => self.worktree_context(&record, limits)?,
             ArtifactDocument::TargetRecord(record) => self.target(&record, limits)?,
             ArtifactDocument::TargetName(record) => self.target_name(&record, limits)?,
+            ArtifactDocument::BindingRecord(record) => self.binding(&record, limits)?,
+            ArtifactDocument::BindingName(record) => self.binding_name(&record, limits)?,
             _ => return Err(self.invalid(CodecErrorCode::InvalidType)),
         };
         if frozen.key != value.key
@@ -184,6 +186,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
                 )
                 | (ArtifactDocument::TargetRecord(_), "migra.target_record")
                 | (ArtifactDocument::TargetName(_), "migra.target_name")
+                | (ArtifactDocument::BindingRecord(_), "migra.binding_record")
+                | (ArtifactDocument::BindingName(_), "migra.binding_name")
         ) || admitted.canonical_digest != canonical.digest
             || self
                 .registry
@@ -298,6 +302,35 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             record,
             || ProjectRecordKey::TargetName {
                 name: record.name.clone(),
+            },
+            limits,
+        )
+    }
+    pub fn binding(
+        &self,
+        record: &crate::cli::BindingRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        self.freeze(
+            "migra.binding_record",
+            record,
+            || ProjectRecordKey::Binding {
+                id: record.id.clone(),
+            },
+            limits,
+        )
+    }
+    pub fn binding_name(
+        &self,
+        record: &crate::storage::BindingNameIndexRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        self.freeze(
+            "migra.binding_name",
+            record,
+            || ProjectRecordKey::BindingName {
+                environment_id: record.environment_id.clone(),
+                resource: record.resource.clone(),
             },
             limits,
         )

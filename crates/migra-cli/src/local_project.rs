@@ -177,6 +177,29 @@ where
         )
         .await
     }
+    pub(crate) async fn open_binding_management<E, D>(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        source_errors: S,
+        policy_errors: P,
+        diagnostics: D,
+    ) -> Result<Self, LocalProjectReadFailure>
+    where
+        E: StoreDiagnostics,
+        D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
+    {
+        Self::open_access(
+            source_path,
+            state_path,
+            call,
+            source_errors,
+            policy_errors,
+            diagnostics,
+            ProjectAccess::Manage(ManagementAction::ManageBinding),
+        )
+        .await
+    }
     pub(crate) async fn open_draft_management<E, D>(
         source_path: NativePath,
         state_path: NativePath,

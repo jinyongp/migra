@@ -21,6 +21,8 @@ pub enum ManagementResultCommand {
     EnvCreate,
     EnvUpdate,
     EnvRemove,
+    EnvBind,
+    EnvUnbind,
     ContextSet,
     ContextClear,
     TargetRegister,
@@ -35,6 +37,7 @@ impl ManagementResultCommand {
             Self::EnvCreate | Self::EnvUpdate | Self::EnvRemove => {
                 migra_core::ManagementAction::ManageEnvironment
             }
+            Self::EnvBind | Self::EnvUnbind => migra_core::ManagementAction::ManageBinding,
             Self::ContextSet | Self::ContextClear => migra_core::ManagementAction::ManageContext,
             Self::TargetRegister | Self::TargetUpdate | Self::TargetRemove => {
                 migra_core::ManagementAction::ManageTarget
@@ -47,6 +50,8 @@ impl ManagementResultCommand {
             Self::EnvCreate => "env_create",
             Self::EnvUpdate => "env_update",
             Self::EnvRemove => "env_remove",
+            Self::EnvBind => "env_bind",
+            Self::EnvUnbind => "env_unbind",
             Self::ContextSet => "context_set",
             Self::ContextClear => "context_clear",
             Self::TargetRegister => "target_register",
@@ -71,14 +76,34 @@ pub struct ManagementWrittenRecord {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ManagementRecordKey {
-    Environment { id: OpaqueId },
-    EnvironmentName { name: String },
-    Binding { id: OpaqueId },
-    Context { id: OpaqueId },
-    ContextForWorktree { worktree_id: OpaqueId },
-    Target { id: OpaqueId },
-    TargetName { name: String },
-    Draft { id: OpaqueId },
+    Environment {
+        id: OpaqueId,
+    },
+    EnvironmentName {
+        name: String,
+    },
+    Binding {
+        id: OpaqueId,
+    },
+    BindingName {
+        environment_id: OpaqueId,
+        resource: String,
+    },
+    Context {
+        id: OpaqueId,
+    },
+    ContextForWorktree {
+        worktree_id: OpaqueId,
+    },
+    Target {
+        id: OpaqueId,
+    },
+    TargetName {
+        name: String,
+    },
+    Draft {
+        id: OpaqueId,
+    },
 }
 impl ManagementRecordKey {
     pub fn native(&self) -> crate::storage::ProjectRecordKey {
@@ -87,6 +112,13 @@ impl ManagementRecordKey {
             Self::Environment { id } => K::Environment { id: id.clone() },
             Self::EnvironmentName { name } => K::EnvironmentName { name: name.clone() },
             Self::Binding { id } => K::Binding { id: id.clone() },
+            Self::BindingName {
+                environment_id,
+                resource,
+            } => K::BindingName {
+                environment_id: environment_id.clone(),
+                resource: resource.clone(),
+            },
             Self::Context { id } => K::Context { id: id.clone() },
             Self::ContextForWorktree { worktree_id } => K::ContextForWorktree {
                 worktree_id: worktree_id.clone(),
@@ -151,6 +183,12 @@ pub enum ManagementResourceSnapshot {
         connection_ref: String,
         connection_revision: Revision,
         scope_snapshots: Vec<crate::cli::ScopeSnapshot>,
+    },
+    Binding {
+        id: OpaqueId,
+        environment_id: OpaqueId,
+        resource: String,
+        binding: Box<crate::cli::PersistentBinding>,
     },
     Context {
         id: OpaqueId,

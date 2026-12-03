@@ -60,6 +60,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
+            | CommandInput::EnvBind(_)
+            | CommandInput::EnvUnbind(_)
             | CommandInput::ContextSet(_)
             | CommandInput::TargetRegister(_)
             | CommandInput::TargetUpdate(_)
@@ -193,6 +195,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                         | CommandInput::TargetRemove(_)
                 ) {
                     Access::ManageTarget
+                } else if matches!(
+                    invocation.request,
+                    CommandInput::EnvBind(_) | CommandInput::EnvUnbind(_)
+                ) {
+                    Access::ManageBinding
                 } else if matches!(
                     invocation.request,
                     CommandInput::ChangeNew(_) | CommandInput::ChangeRemove(_)
@@ -572,6 +579,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::TargetRegister(_) => "Target registered",
                     CommandData::TargetUpdate(_) => "Target updated",
                     CommandData::TargetRemove(_) => "Target removed",
+                    CommandData::EnvBind(_) => "Environment binding saved",
+                    CommandData::EnvUnbind(_) => "Environment binding removed",
                     CommandData::ContextShow(_) => "Worktree context",
                     CommandData::ContextSet(_) => "Worktree selection saved",
                     CommandData::ContextClear(_) => "Worktree selection cleared",

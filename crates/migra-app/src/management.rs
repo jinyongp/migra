@@ -3,6 +3,7 @@ pub mod commit;
 pub mod context_plan;
 pub mod context_read;
 pub mod drafts;
+pub mod environment_binding;
 pub mod environment_plan;
 pub mod environment_read;
 pub mod environments;

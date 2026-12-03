@@ -143,6 +143,17 @@ pub(super) fn freeze<E: Fn(CodecFailure) -> CodecError>(
         .iter()
         .map(|(document, expected)| {
             let key = match document.key() {
+                ProjectRecordKey::Environment { id } => {
+                    ManagementRecordKey::Environment { id: id.clone() }
+                }
+                ProjectRecordKey::Binding { id } => ManagementRecordKey::Binding { id: id.clone() },
+                ProjectRecordKey::BindingName {
+                    environment_id,
+                    resource,
+                } => ManagementRecordKey::BindingName {
+                    environment_id: environment_id.clone(),
+                    resource: resource.clone(),
+                },
                 ProjectRecordKey::Target { id } => ManagementRecordKey::Target { id: id.clone() },
                 ProjectRecordKey::TargetName { name } => {
                     ManagementRecordKey::TargetName { name: name.clone() }

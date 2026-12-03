@@ -11503,6 +11503,27 @@
         {
           "additionalProperties": false,
           "properties": {
+            "environment_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "binding_name",
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "environment_id",
+            "resource"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "id": {
               "$ref": "#/$defs/OpaqueId"
             },
@@ -11668,6 +11689,35 @@
         {
           "additionalProperties": false,
           "properties": {
+            "binding": {
+              "$ref": "#/$defs/PersistentBinding"
+            },
+            "environment_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "binding",
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "environment_id",
+            "resource",
+            "binding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "id": {
               "$ref": "#/$defs/OpaqueId"
             },
@@ -11742,6 +11792,8 @@
         "env_create",
         "env_update",
         "env_remove",
+        "env_bind",
+        "env_unbind",
         "context_set",
         "context_clear",
         "target_register",

@@ -31,6 +31,7 @@ use migra_contracts::{
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_store::management::{LocalManagementStore, preparation::*};
+mod bindings;
 
 const MEANING: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
 pub(crate) use crate::environment_outcome::Progress;
@@ -83,6 +84,8 @@ pub(crate) fn is_mutation(input: &CommandInput) -> bool {
         CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
+            | CommandInput::EnvBind(_)
+            | CommandInput::EnvUnbind(_)
             | CommandInput::ContextSet(_)
             | CommandInput::ContextClear(_)
             | CommandInput::TargetRegister(_)
@@ -129,6 +132,8 @@ fn finish<E: Fn(CodecFailure) -> CodecError>(
             let replayed = match &data {
                 CommandData::EnvCreate(value) | CommandData::EnvUpdate(value) => value.replayed,
                 CommandData::EnvRemove(value) => value.replayed,
+                CommandData::EnvBind(value) => value.replayed,
+                CommandData::EnvUnbind(value) => value.replayed,
                 CommandData::ContextSet(value) => value.replayed,
                 CommandData::ContextClear(value) => value.replayed,
                 CommandData::TargetRegister(value) | CommandData::TargetUpdate(value) => {
@@ -233,6 +238,8 @@ where
         CommandInput::EnvCreate(request) => &mut request.request_id,
         CommandInput::EnvUpdate(request) => &mut request.request_id,
         CommandInput::EnvRemove(request) => &mut request.request_id,
+        CommandInput::EnvBind(request) => &mut request.request_id,
+        CommandInput::EnvUnbind(request) => &mut request.request_id,
         CommandInput::ContextSet(request) => &mut request.request_id,
         CommandInput::ContextClear(request) => &mut request.request_id,
         CommandInput::TargetRegister(request) => &mut request.request_id,
@@ -277,6 +284,14 @@ where
         ),
         CommandInput::EnvRemove(request) => (
             ManagementResultCommand::EnvRemove,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::EnvBind(request) => (
+            ManagementResultCommand::EnvBind,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::EnvUnbind(request) => (
+            ManagementResultCommand::EnvUnbind,
             serde_json::to_value(&request.body),
         ),
         CommandInput::ContextSet(request) => (
@@ -690,6 +705,33 @@ where
             }
             _ => publications.error(c::ErrorCode::IntegrityFailed, "target.preparation"),
         })?
+    } else if bindings::selection(&invocation.request).is_some() {
+        let (environment, change) = bindings::resolve(
+            &reader,
+            &management.use_case,
+            host.project_id(),
+            &invocation.request,
+            publications,
+        )
+        .await?;
+        migra_app::management::environment_binding::prepare(
+            registry,
+            &codec,
+            &expected,
+            &entry,
+            environment,
+            change,
+            &context.call,
+        )
+        .map_err(|failure| match failure {
+            EnvironmentPlanFailure::BudgetExceeded => {
+                publications.error(c::ErrorCode::BudgetExceeded, "binding.preparation")
+            }
+            EnvironmentPlanFailure::InvalidChange => {
+                publications.error(c::ErrorCode::Conflict, "binding.preparation")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "binding.preparation"),
+        })?
     } else if let Some((target, revision)) = lifecycle_selection(&invocation.request) {
         let observed = crate::target_registration::current_target(
             reader.project,
@@ -977,6 +1019,10 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
     input: &CommandInput,
     publications: &Publications,
 ) -> Result<(), PortError> {
+    if bindings::selection(input).is_some() {
+        bindings::resolve(reader, context, project, input, publications).await?;
+        return Ok(());
+    }
     if let Some((target, revision)) = lifecycle_selection(input) {
         if matches!(input, CommandInput::TargetUpdate(request)
             if request.body.name.is_none() && request.body.connection_ref.is_none() && request.body.scope_refs.is_none())

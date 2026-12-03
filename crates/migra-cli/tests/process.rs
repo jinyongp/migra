@@ -660,7 +660,11 @@ fn target_registration_freezes_declarations_and_replays_without_the_current_conf
             .iter()
             .map(|item| (&item["code"], &item["message"]))
             .collect();
-        (output.status.code(), value.clone(), format!("{detail:?}"))
+        (
+            output.status.code(),
+            value.clone(),
+            format!("{detail:?} {}", String::from_utf8_lossy(&output.stderr)),
+        )
     };
     let (status, initial, detail) = invoke(&["init"]);
     assert_eq!(status, Some(0), "{detail}");
@@ -748,6 +752,96 @@ credential = {{ kind = "none" }}
     assert_eq!(replay["effect_status"], "none");
     let target = &scoped["data"]["resource"];
     let revision = target["revision"].as_str().unwrap();
+    let env_a = "고객/서울";
+    let env_b = "preview/継続";
+    for env in [env_a, env_b] {
+        let (status, _, detail) = invoke(&["env", "create", env]);
+        assert_eq!(status, Some(0), "{detail}");
+    }
+    let bind = |env, scope, request| {
+        [
+            "env",
+            "bind",
+            env,
+            "--resource",
+            "orders-db",
+            "--target",
+            id,
+            "--scope",
+            scope,
+            "--graph",
+            "orders-graph",
+            "--request-id",
+            request,
+        ]
+    };
+    let binding_a = bind(env_a, "orders", "orders-binding");
+    let binding_b = bind(env_b, "billing", "billing-binding");
+    let (status, a, detail) = invoke(&binding_a);
+    assert_eq!(status, Some(0), "{detail}");
+    let (status, b, detail) = invoke(&binding_b);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_ne!(a["data"]["resource"]["id"], b["data"]["resource"]["id"]);
+    for (env, scope) in [(env_a, "orders"), (env_b, "billing")] {
+        let (status, current, detail) = invoke(&["env", "show", env]);
+        assert_eq!(status, Some(0), "{detail}");
+        assert_eq!(current["data"]["bindings"].as_array().unwrap().len(), 1);
+        assert_eq!(current["data"]["bindings"][0]["scope_ref"], scope);
+    }
+    let (status, protected, detail) = invoke(&[
+        "target",
+        "remove",
+        id,
+        "--if-revision",
+        revision,
+        "--request-id",
+        "target-still-bound",
+    ]);
+    assert_eq!(status, Some(4), "{detail}");
+    assert_eq!(protected["effect_status"], "none");
+    let (status, duplicate, detail) = invoke(&bind(env_a, "orders", "binding-absent-only"));
+    assert_eq!(status, Some(4), "{detail}");
+    assert_eq!(duplicate["effect_status"], "none");
+    let prior_b = b["data"]["revision"].as_str().unwrap();
+    let mut replace_b = bind(env_b, "orders", "binding-replacement").to_vec();
+    replace_b.extend(["--if-revision", prior_b]);
+    let (status, replacement, detail) = invoke(&replace_b);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(
+        replacement["data"]["resource"]["id"],
+        b["data"]["resource"]["id"]
+    );
+    assert_ne!(replacement["data"]["revision"], prior_b);
+    let (status, stale_unbind, detail) = invoke(&[
+        "env",
+        "unbind",
+        env_b,
+        "--resource",
+        "orders-db",
+        "--if-revision",
+        prior_b,
+    ]);
+    assert_eq!(status, Some(4), "{detail}");
+    assert_eq!(stale_unbind["effect_status"], "none");
+    for (env, binding) in [(env_a, &a), (env_b, &replacement)] {
+        let (status, _, detail) = invoke(&[
+            "env",
+            "unbind",
+            env,
+            "--resource",
+            "orders-db",
+            "--if-revision",
+            binding["data"]["revision"].as_str().unwrap(),
+        ]);
+        assert_eq!(status, Some(0), "{detail}");
+    }
+    let (status, replayed_binding, detail) = invoke(&binding_a);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(replayed_binding["data"]["resource"], a["data"]["resource"]);
+    assert_eq!(replayed_binding["data"]["replayed"], true);
+    let (status, current, detail) = invoke(&["env", "show", env_a]);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(current["data"]["bindings"], serde_json::json!([]));
     let update = [
         "target",
         "update",

@@ -196,6 +196,81 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             }
             documents.push(document);
         }
+        let original = result.record();
+        if matches!(
+            original.command,
+            ManagementResultCommand::EnvBind | ManagementResultCommand::EnvUnbind
+        ) {
+            let [binding, name, environment] = documents.as_slice() else {
+                return Err(invalid());
+            };
+            let admit = |doc: &FrozenEnvironmentRecord| {
+                self.codec
+                    .verify_artifact(doc.artifact(), doc.bytes(), limits.clone())
+                    .map(|decoded| decoded.value)
+            };
+            let ArtifactDocument::BindingRecord(binding) = admit(binding)? else {
+                return Err(invalid());
+            };
+            let ArtifactDocument::BindingName(name) = admit(name)? else {
+                return Err(invalid());
+            };
+            let ArtifactDocument::EnvironmentRecord(environment) = admit(environment)? else {
+                return Err(invalid());
+            };
+            let crate::cli::EnvironmentState::Active { binding_ids, .. } = &environment.state
+            else {
+                return Err(invalid());
+            };
+            if binding.environment_id != environment.id
+                || name.environment_id != environment.id
+                || name.binding_id != binding.id
+                || name.resource != binding.resource
+            {
+                return Err(invalid());
+            }
+            let valid = match (&binding.state, &name.state, &original.resource) {
+                (
+                    crate::cli::BindingState::Active {
+                        binding: persistent,
+                    },
+                    crate::storage::UniqueIndexState::Bound {},
+                    Nullable::Value(ManagementResourceSnapshot::Binding {
+                        id,
+                        environment_id,
+                        resource,
+                        binding: view,
+                    }),
+                ) if original.command == ManagementResultCommand::EnvBind => {
+                    binding.id == *id
+                        && binding.environment_id == *environment_id
+                        && binding.resource == *resource
+                        && persistent == view
+                        && binding_ids
+                            .iter()
+                            .filter(|member| **member == binding.id)
+                            .count()
+                            == 1
+                }
+                (
+                    crate::cli::BindingState::Removed { removal },
+                    crate::storage::UniqueIndexState::Released { operation_id },
+                    Nullable::Value(ManagementResourceSnapshot::Removed { id }),
+                ) if original.command == ManagementResultCommand::EnvUnbind => {
+                    binding.id == *id
+                        && !binding_ids.contains(id)
+                        && operation_id == &original.operation_id
+                        && removal.operation_id == original.operation_id
+                        && removal.request_id == original.request_id
+                        && removal.previous.kind == "migra.binding_record"
+                        && removal.evidence_refs.contains(&original.input_closure)
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(invalid());
+            }
+        }
         if let Nullable::Value(ManagementResourceSnapshot::Target {
             id,
             name,

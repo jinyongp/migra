@@ -3224,7 +3224,7 @@
       "definition": "ManagementResultRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e7a57abcb3855ff49a509d114fa3a29bc274e13ec8da45f2b7342114377e9cfa",
+        "digest": "sha256:6b883cba4408329beede7e2c40a0ce0b3e3c4b70783435305fe8baacbc325fe4",
         "id": "migra.management_result",
         "revision": 1
       },

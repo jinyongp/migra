@@ -188,9 +188,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'a, E> {
                 ManagementRecordKey::Target { .. } => "migra.target_record",
                 ManagementRecordKey::TargetName { .. } => "migra.target_name",
                 ManagementRecordKey::Draft { .. } => "migra.draft",
-                ManagementRecordKey::Binding { .. } => {
-                    return Err(self.registry.rejection(CodecErrorCode::InvalidValue));
-                }
+                ManagementRecordKey::Binding { .. } => "migra.binding_record",
+                ManagementRecordKey::BindingName { .. } => "migra.binding_name",
             };
             let contract = ContractId {
                 kind: kind.into(),

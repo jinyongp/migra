@@ -71,6 +71,12 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
     let mut keys = BTreeSet::new();
     for write in &record.writes {
         let allowed = match record.command {
+            ManagementResultCommand::EnvBind | ManagementResultCommand::EnvUnbind => matches!(
+                write.key,
+                ManagementRecordKey::Environment { .. }
+                    | ManagementRecordKey::Binding { .. }
+                    | ManagementRecordKey::BindingName { .. }
+            ),
             ManagementResultCommand::EnvCreate
             | ManagementResultCommand::EnvUpdate
             | ManagementResultCommand::EnvRemove => matches!(
@@ -134,6 +140,58 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
             key
         }
     };
+    if matches!(
+        record.command,
+        ManagementResultCommand::EnvBind | ManagementResultCommand::EnvUnbind
+    ) {
+        let (ManagementRecordKey::Binding { id }, [binding, name, environment]) =
+            (result_key, record.writes.as_slice())
+        else {
+            return Err(invalid());
+        };
+        let ManagementRecordKey::BindingName {
+            environment_id,
+            resource,
+        } = &name.key
+        else {
+            return Err(invalid());
+        };
+        if binding.key != *result_key
+            || environment.key
+                != (ManagementRecordKey::Environment {
+                    id: environment_id.clone(),
+                })
+            || !matches!(
+                environment.expected,
+                ManagementExpectedRevision::Exact { .. }
+            )
+            || resource.is_empty()
+            || resource.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        return match (&record.resource, record.command) {
+            (
+                Nullable::Value(ManagementResourceSnapshot::Binding {
+                    id: actual,
+                    environment_id: env,
+                    resource: name,
+                    ..
+                }),
+                ManagementResultCommand::EnvBind,
+            ) if id == actual && env == environment_id && name == resource => Ok(()),
+            (
+                Nullable::Value(ManagementResourceSnapshot::Removed { id: actual }),
+                ManagementResultCommand::EnvUnbind,
+            ) if id == actual
+                && matches!(binding.expected, ManagementExpectedRevision::Exact { .. })
+                && matches!(name.expected, ManagementExpectedRevision::Exact { .. }) =>
+            {
+                Ok(())
+            }
+            _ => Err(invalid()),
+        };
+    }
     if matches!(
         record.command,
         ManagementResultCommand::ChangeNew | ManagementResultCommand::ChangeRemove
@@ -553,7 +611,9 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
         }
         if matches!(
             record.command,
-            ManagementResultCommand::ChangeRemove | ManagementResultCommand::TargetRemove
+            ManagementResultCommand::ChangeRemove
+                | ManagementResultCommand::TargetRemove
+                | ManagementResultCommand::EnvUnbind
         ) {
             let Nullable::Value(ManagementResourceSnapshot::Removed { id }) = &record.resource
             else {
@@ -570,11 +630,64 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 receipt_ref: Nullable::Value(frozen.reference.clone()),
                 recovery: Nullable::Null,
             });
-            return Ok(if record.command == ManagementResultCommand::TargetRemove {
-                CommandData::TargetRemove(value)
-            } else {
-                CommandData::ChangeRemove(value)
+            return Ok(match record.command {
+                ManagementResultCommand::TargetRemove => CommandData::TargetRemove(value),
+                ManagementResultCommand::EnvUnbind => CommandData::EnvUnbind(value),
+                _ => CommandData::ChangeRemove(value),
             });
+        }
+        if let Nullable::Value(ManagementResourceSnapshot::Binding {
+            id,
+            resource,
+            binding,
+            ..
+        }) = &record.resource
+        {
+            use cli::{BindingView, PersistentBinding};
+            let projection = match binding.as_ref() {
+                PersistentBinding::Database {
+                    target_ref,
+                    scope_ref,
+                    graph_ref,
+                    goal_ref,
+                } => BindingView::Database {
+                    id: id.clone(),
+                    resource: resource.clone(),
+                    target_ref: target_ref.clone(),
+                    scope_ref: scope_ref.clone(),
+                    graph_ref: graph_ref.clone(),
+                    revision: revision.clone(),
+                    goal_ref: goal_ref
+                        .clone()
+                        .map(Nullable::Value)
+                        .unwrap_or(Nullable::Null),
+                },
+                PersistentBinding::Resource {
+                    binding_ref,
+                    binding_revision,
+                    profile,
+                    goal_ref,
+                } => BindingView::Resource {
+                    id: id.clone(),
+                    resource: resource.clone(),
+                    binding_ref: binding_ref.clone(),
+                    binding_revision: binding_revision.clone(),
+                    profile: profile.clone(),
+                    revision: revision.clone(),
+                    goal_ref: goal_ref
+                        .clone()
+                        .map(Nullable::Value)
+                        .unwrap_or(Nullable::Null),
+                },
+            };
+            return Ok(CommandData::EnvBind(Box::new(MutationResult {
+                resource: Nullable::Value(projection),
+                revision: Nullable::Value(revision),
+                disposition,
+                replayed,
+                receipt_ref: Nullable::Value(frozen.reference.clone()),
+                recovery: Nullable::Null,
+            })));
         }
         if let Nullable::Value(ManagementResourceSnapshot::Target {
             id,
@@ -669,6 +782,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             Nullable::Value(ManagementResourceSnapshot::Context { .. }) => return Err(fail()),
             Nullable::Value(ManagementResourceSnapshot::Target { .. }) => return Err(fail()),
             Nullable::Value(ManagementResourceSnapshot::Draft { .. }) => return Err(fail()),
+            Nullable::Value(ManagementResourceSnapshot::Binding { .. }) => return Err(fail()),
         };
         let value = MutationResult {
             resource,
@@ -705,6 +819,8 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             | ManagementResultCommand::TargetRegister
             | ManagementResultCommand::TargetUpdate
             | ManagementResultCommand::TargetRemove
+            | ManagementResultCommand::EnvBind
+            | ManagementResultCommand::EnvUnbind
             | ManagementResultCommand::ChangeNew
             | ManagementResultCommand::ChangeRemove => {
                 return Err(fail());
