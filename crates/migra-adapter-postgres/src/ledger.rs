@@ -4,6 +4,7 @@
 use crate::{
     driver::*,
     guard::{DatabaseGuard, GuardedTransaction},
+    observation::{physical_identity, scope_matches},
 };
 use migra_app::execution::{
     Digest, DigestAlgorithm, IncarnationId, PhysicalTargetId, RequestId, ScalarSemantics,
@@ -72,11 +73,17 @@ pub enum BootstrapFailure {
     Driver(DriverFailure),
     Finalization(TransactionEndFailure),
 }
+pub struct BootstrapDestination<'a> {
+    pub endpoint: &'a Endpoint,
+    pub required_schemas: &'a [String],
+}
 pub enum AuthorityBootstrapOutcome {
     Created(AuthorityMetadata),
     Existing(AuthorityMetadata),
     /// An existing namespace/record is preserved; no IF NOT EXISTS adoption.
     Conflict,
+    IdentityMismatch,
+    ScopeMismatch,
     /// No bootstrap metadata write was attempted. This is not a statement about
     /// unrelated or previous requests, physical target identity or other effects.
     NotSent {
@@ -293,10 +300,12 @@ impl DatabaseGuard {
             .map_err(BootstrapFailure::Finalization)?;
         Ok(observed)
     }
-    /// Explicit metadata-only bootstrap. The owning app must first authenticate
-    /// its fixed record, absent precondition, physical identity and permission.
+    /// The owning app authenticates the fixed record, absent precondition and
+    /// permission. This transaction verifies its expected physical database
+    /// again before reading an original receipt or creating authority.
     pub async fn bootstrap_authority_metadata(
         &mut self,
+        destination: BootstrapDestination<'_>,
         original: BootstrapMetadata,
         deadline: Instant,
     ) -> AuthorityBootstrapOutcome {
@@ -306,6 +315,7 @@ impl DatabaseGuard {
                 failure: BootstrapFailure::Driver(error),
             };
         }
+        let original_pid = self.facts().backend_pid;
         let mut transaction = match self.transaction(mode(false), deadline).await {
             Ok(value) => value,
             Err(error) => {
@@ -315,6 +325,28 @@ impl DatabaseGuard {
                 };
             }
         };
+        match physical_identity(
+            &mut transaction.transaction,
+            destination.endpoint,
+            original_pid,
+            deadline,
+        )
+        .await
+        {
+            Ok(observed) if observed == original.physical_target_id => {}
+            Ok(_) => {
+                // No write has been sent. A cleanup failure poisons this
+                // connection without changing the rejection's effect state.
+                let _ = transaction.rollback(deadline).await;
+                return AuthorityBootstrapOutcome::IdentityMismatch;
+            }
+            Err(error) => {
+                return AuthorityBootstrapOutcome::NotSent {
+                    original,
+                    failure: BootstrapFailure::Driver(error),
+                };
+            }
+        }
         match transaction.observe_metadata(deadline).await {
             Ok(AuthorityMetadataObservation::Found(metadata)) if metadata.bootstrap == original => {
                 return match transaction.commit(deadline).await {
@@ -330,6 +362,25 @@ impl DatabaseGuard {
                 | AuthorityMetadataObservation::OccupiedNamespace,
             ) => return AuthorityBootstrapOutcome::Conflict,
             Ok(AuthorityMetadataObservation::AbsentNamespace) => {}
+            Err(error) => {
+                return AuthorityBootstrapOutcome::NotSent {
+                    original,
+                    failure: BootstrapFailure::Driver(error),
+                };
+            }
+        }
+        match scope_matches(
+            &mut transaction.transaction,
+            destination.required_schemas,
+            deadline,
+        )
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = transaction.rollback(deadline).await;
+                return AuthorityBootstrapOutcome::ScopeMismatch;
+            }
             Err(error) => {
                 return AuthorityBootstrapOutcome::NotSent {
                     original,

@@ -73,24 +73,12 @@ fn finalize(error: TransactionEndFailure) -> DriverFailure {
     }
 }
 
-pub(crate) async fn read(
-    session: &mut PgSession,
+pub(crate) async fn physical_identity(
+    transaction: &mut PgTransaction<'_>,
     endpoint: &Endpoint,
-    scope: Option<&[String]>,
-    codec: &PostgresRecordCodec,
+    original_pid: i32,
     deadline: Instant,
-) -> Result<ObservedDatabase, DriverFailure> {
-    let original_pid = session.facts().backend_pid;
-    let mut transaction = session
-        .transaction(
-            TransactionMode {
-                isolation: TransactionIsolation::RepeatableRead,
-                read_only: true,
-                deferrable: false,
-            },
-            deadline,
-        )
-        .await?;
+) -> Result<PhysicalTargetId, DriverFailure> {
     let statement = transaction.prepare(IDENTITY, &[], deadline).await?;
     let reply = transaction.query(&statement, &[], LIMITS, deadline).await?;
     let [row] = reply.rows() else {
@@ -109,24 +97,53 @@ pub(crate) async fn read(
     if database != &endpoint.database || role != &endpoint.user || *pid != original_pid {
         return Err(invalid());
     }
-    let physical = physical(*cluster, *oid)?;
+    physical(*cluster, *oid)
+}
+
+pub(crate) async fn scope_matches(
+    transaction: &mut PgTransaction<'_>,
+    schemas: &[String],
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    let statement = transaction
+        .prepare(SCOPE, &[Type::TEXT_ARRAY], deadline)
+        .await?;
+    let reply = transaction
+        .query(&statement, &[&schemas], LIMITS, deadline)
+        .await?;
+    let [row] = reply.rows() else {
+        return Err(invalid());
+    };
+    let [QueryValue::Int64(present)] = row.as_slice() else {
+        return Err(invalid());
+    };
+    if *present < 0 || *present as usize > schemas.len() {
+        return Err(invalid());
+    }
+    Ok(*present as usize == schemas.len())
+}
+
+pub(crate) async fn read(
+    session: &mut PgSession,
+    endpoint: &Endpoint,
+    scope: Option<&[String]>,
+    codec: &PostgresRecordCodec,
+    deadline: Instant,
+) -> Result<ObservedDatabase, DriverFailure> {
+    let original_pid = session.facts().backend_pid;
+    let mut transaction = session
+        .transaction(
+            TransactionMode {
+                isolation: TransactionIsolation::RepeatableRead,
+                read_only: true,
+                deferrable: false,
+            },
+            deadline,
+        )
+        .await?;
+    let physical = physical_identity(&mut transaction, endpoint, original_pid, deadline).await?;
     let scope_matches = if let Some(schemas) = scope {
-        let statement = transaction
-            .prepare(SCOPE, &[Type::TEXT_ARRAY], deadline)
-            .await?;
-        let reply = transaction
-            .query(&statement, &[&schemas], LIMITS, deadline)
-            .await?;
-        let [row] = reply.rows() else {
-            return Err(invalid());
-        };
-        let [QueryValue::Int64(present)] = row.as_slice() else {
-            return Err(invalid());
-        };
-        if *present < 0 || *present as usize > schemas.len() {
-            return Err(invalid());
-        }
-        Some(*present as usize == schemas.len())
+        Some(scope_matches(&mut transaction, schemas, deadline).await?)
     } else {
         None
     };

@@ -8,13 +8,13 @@ use migra_adapter_postgres::{
     },
     guard::{DatabaseGuard, GuardAcquisition},
     ledger::{
-        AuthorityBootstrapOutcome, AuthorityIdentity, BootstrapFailure, BootstrapMetadata,
-        LedgerMutation, LedgerPreparation, LedgerRecordKey, LedgerRecordObservation,
-        LedgerWriteOutcome,
+        AuthorityBootstrapOutcome, AuthorityIdentity, BootstrapDestination, BootstrapFailure,
+        BootstrapMetadata, LedgerMutation, LedgerPreparation, LedgerRecordKey,
+        LedgerRecordObservation, LedgerWriteOutcome,
     },
     sql::{Identifier, SchemaCommand, SqlBuildLimits, generate},
 };
-use migra_app::execution::{Digest, ScalarSemantics, StandardScalars};
+use migra_app::execution::{Digest, PhysicalTargetId, ScalarSemantics, StandardScalars};
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
@@ -30,6 +30,18 @@ struct Fixture {
 mod inspection;
 
 impl Fixture {
+    fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            address: Ipv4Addr::LOCALHOST.into(),
+            port: self.port,
+            server_name: "localhost".into(),
+            database: "migra_fixture".into(),
+            user: "migra_fixture".into(),
+            application_name: "migra isolated migration test".into(),
+            connect_timeout: Duration::from_secs(5),
+        }
+    }
+
     async fn connect(&self, deadline: Instant) -> PgSession {
         let trust = TlsTrust::new(
             vec![std::fs::read(self.files.join("ca.der")).expect("fixture certificate")],
@@ -37,15 +49,7 @@ impl Fixture {
         )
         .expect("fixture trust");
         PgSession::connect(
-            Endpoint {
-                address: Ipv4Addr::LOCALHOST.into(),
-                port: self.port,
-                server_name: "localhost".into(),
-                database: "migra_fixture".into(),
-                user: "migra_fixture".into(),
-                application_name: "migra isolated migration test".into(),
-                connect_timeout: Duration::from_secs(5),
-            },
+            self.endpoint(),
             Password::new(std::fs::read(self.files.join("password")).expect("fixture password"))
                 .expect("valid fixture password"),
             trust,
@@ -64,6 +68,58 @@ impl Fixture {
         )
         .await
         .expect("connect to private PG18 over TLS")
+    }
+
+    async fn expected_database(&self, deadline: Instant) -> PhysicalTargetId {
+        let mut session = self.connect(deadline).await;
+        let statement = session.prepare(
+            "SELECT c.system_identifier, d.oid::bigint FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d WHERE d.datname = 'migra_fixture'",
+            &[], deadline,
+        ).await.unwrap();
+        let reply = session
+            .query(
+                &statement,
+                &[],
+                QueryLimits {
+                    rows: 1,
+                    cell_bytes: 8,
+                    total_bytes: 2048,
+                },
+                deadline,
+            )
+            .await
+            .unwrap();
+        let [row] = reply.rows() else {
+            panic!("fixture database must exist");
+        };
+        let [QueryValue::Int64(cluster), QueryValue::Int64(database)] = row.as_slice() else {
+            panic!("fixture database must have an identity");
+        };
+        let bytes = [
+            cluster.to_be_bytes().as_slice(),
+            u32::try_from(*database).unwrap().to_be_bytes().as_slice(),
+        ]
+        .concat();
+        let hash =
+            migra_contracts::codec::domain_digest("migra/postgresql-database-identity/1", &bytes)
+                .unwrap();
+        StandardScalars
+            .identity(format!(
+                "postgresql:{}",
+                hash.0.strip_prefix("sha256:").unwrap()
+            ))
+            .unwrap()
+    }
+
+    async fn guard(&self, deadline: Instant) -> DatabaseGuard {
+        let GuardAcquisition::Acquired(writer) =
+            DatabaseGuard::acquire(self.connect(deadline).await, deadline)
+                .await
+                .expect("take writer guard")
+        else {
+            panic!("isolated database must have no competing writer")
+        };
+        writer
     }
 }
 
@@ -108,13 +164,10 @@ fn schema_effect_and_original_result_survive_new_sessions() {
 
 async fn scenario(fixture: Fixture) {
     let deadline = Instant::now() + Duration::from_secs(25);
-    let GuardAcquisition::Acquired(mut writer) =
-        DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
-            .await
-            .expect("take writer guard")
-    else {
-        panic!("fresh database must have no competing writer")
-    };
+    let endpoint = fixture.endpoint();
+    let schemas = ["public".into()];
+    let physical = fixture.expected_database(deadline).await;
+    let mut writer = fixture.guard(deadline).await;
     assert!(matches!(
         DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
             .await
@@ -123,7 +176,7 @@ async fn scenario(fixture: Fixture) {
     ));
 
     let bootstrap = BootstrapMetadata {
-        physical_target_id: StandardScalars.identity("fixture-database".into()).unwrap(),
+        physical_target_id: physical,
         target_incarnation: StandardScalars
             .identity("fixture-incarnation".into())
             .unwrap(),
@@ -137,8 +190,33 @@ async fn scenario(fixture: Fixture) {
         physical_target_id: bootstrap.physical_target_id.clone(),
         target_incarnation: bootstrap.target_incarnation.clone(),
     };
+    let mut wrong_identity = bootstrap.clone();
+    wrong_identity.physical_target_id = StandardScalars.identity("other-database".into()).unwrap();
+    let destination = || BootstrapDestination {
+        endpoint: &endpoint,
+        required_schemas: &schemas,
+    };
+    assert!(matches!(
+        writer
+            .bootstrap_authority_metadata(destination(), wrong_identity, deadline)
+            .await,
+        AuthorityBootstrapOutcome::IdentityMismatch
+    ));
+    assert!(matches!(
+        writer
+            .bootstrap_authority_metadata(
+                BootstrapDestination {
+                    endpoint: &endpoint,
+                    required_schemas: &["missing_scope".into()]
+                },
+                bootstrap.clone(),
+                deadline
+            )
+            .await,
+        AuthorityBootstrapOutcome::ScopeMismatch
+    ));
     match writer
-        .bootstrap_authority_metadata(bootstrap, deadline)
+        .bootstrap_authority_metadata(destination(), bootstrap.clone(), deadline)
         .await
     {
         AuthorityBootstrapOutcome::Created(value) => assert_eq!(value.revision, 1),
@@ -198,6 +276,16 @@ async fn scenario(fixture: Fixture) {
     else {
         panic!("original guard was released")
     };
+    match replay_writer
+        .bootstrap_authority_metadata(destination(), bootstrap.clone(), deadline)
+        .await
+    {
+        AuthorityBootstrapOutcome::Existing(metadata) => {
+            assert_eq!(metadata.revision, 2);
+            assert!(metadata.bootstrap == bootstrap);
+        }
+        _ => panic!("an identical bootstrap returns the original creation record"),
+    }
     let replay = match replay_writer
         .prepare_ledger_mutation(request.clone(), deadline)
         .await
