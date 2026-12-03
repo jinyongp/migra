@@ -28,6 +28,20 @@ pub struct RuntimeReleaseIdentity {
     schema_bundle: ArtifactRef,
 }
 
+/// Runtime evidence for the current invocation, backed by a verified release,
+/// the kernel's executing image and the exact project lock.
+#[cfg(target_os = "linux")]
+pub struct AdmittedCliRuntime<'a> {
+    release: &'a RuntimeReleaseIdentity,
+}
+
+#[cfg(target_os = "linux")]
+impl AdmittedCliRuntime<'_> {
+    pub fn release(&self) -> &RuntimeReleaseIdentity {
+        self.release
+    }
+}
+
 /// The writer fences this exact revision when it adopts the replacement and
 /// retains the release and schema dependencies before changing the live lock.
 pub struct PreparedRuntimePin {
@@ -171,6 +185,17 @@ impl RuntimeReleaseIdentity {
             return Err(RuntimePinError::UnsupportedTarget);
         };
         self.check_image(target, image.sha256())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn admit_running_image(
+        &self,
+        lock: &LockDocument,
+        image: &migra_platform::unix::executable::RunningImage,
+    ) -> Result<AdmittedCliRuntime<'_>, RuntimePinError> {
+        self.verify_lock(lock)?;
+        self.verify_running_image(image)?;
+        Ok(AdmittedCliRuntime { release: self })
     }
 
     #[cfg(target_os = "linux")]

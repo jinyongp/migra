@@ -13,7 +13,10 @@ use migra_contracts::{
     storage::{ProjectRecordKey, ResourceSubject},
 };
 use migra_core::ErrorCode;
-use migra_host::local_roots::RegisteredLocalRoots;
+use migra_host::{
+    cached_release::{CachedReleaseError, verify_cached_release},
+    local_roots::RegisteredLocalRoots,
+};
 use migra_platform::{NativePath, PlatformErrorCode, RelativePath, unix::executable::RunningImage};
 use migra_store::management::LocalManagementStore;
 
@@ -100,8 +103,9 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
             "lock.running-image",
         )
     })?;
-    let actual = crate::version::build_identity(*image.sha256())
+    let mut actual = crate::version::build_identity(*image.sha256())
         .map_err(|_| publications.error(ErrorCode::Unavailable, "lock.running-image"))?;
+    let mut closure = vec![record.payload.clone()];
     let pin_status = match &lock.cli {
         None => Status::Unsatisfied,
         Some(pin)
@@ -109,7 +113,29 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
                 p.target == actual.target && p.executable_digest == actual.executable_digest
             }) =>
         {
-            Status::Unknown
+            match verify_cached_release(roots.state(), &pin.version, actual.target, call) {
+                Ok(token) => {
+                    let verified = token.runtime_identity(1).map_err(|_| {
+                        publications.error(ErrorCode::Unsupported, "lock.release-cli-api")
+                    })?;
+                    if verified.admit_running_image(&lock, &image).is_ok() {
+                        actual.version = verified.version().version.clone();
+                        actual.release_manifest_ref =
+                            w::Nullable::Value(verified.version().release_manifest_ref.clone());
+                        actual.source_commit = token.manifest().source.commit.clone();
+                        closure.push(verified.requirement().release_manifest.clone());
+                        Status::Satisfied
+                    } else {
+                        Status::Unsatisfied
+                    }
+                }
+                Err(CachedReleaseError::Missing | CachedReleaseError::Unavailable) => {
+                    Status::Unknown
+                }
+                Err(error) => {
+                    return Err(publications.error(cache_error(&error), "lock.cached-release"));
+                }
+            }
         }
         Some(_) => Status::Unsatisfied,
     };
@@ -125,7 +151,10 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
             })
             .collect(),
         checked_layers: vec!["project.lock_file".into(), "cli.pin".into()],
-        unchecked_layers: vec![],
+        unchecked_layers: vec![UncheckedLayer {
+            layer: "runtime.installation_inventory".into(),
+            reason: "Only the executing image and its selected release were checked.".into(),
+        }],
     };
     for check in &mut gate.checks {
         if matches!(check.status, Status::Unsatisfied | Status::Unknown) {
@@ -140,7 +169,6 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
             reason: "Release verification is required for the exact running image.".into(),
         });
     }
-    let mut closure = vec![record.payload.clone()];
     if matches!(selector, LockSelector::All) {
         let references = protocol
             .artifact_references(&record.payload, &bytes, build_artifacts::limits())
@@ -173,6 +201,28 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
         local_installations: vec![],
         locked_closure: closure,
     })
+}
+
+fn cache_error(error: &CachedReleaseError) -> ErrorCode {
+    use CachedReleaseError as Cache;
+    use migra_release::{OfflineBundleError as Bundle, OfflineReleaseError as Release};
+    match error {
+        Cache::Missing | Cache::Bundle(Bundle::MissingFile) => ErrorCode::NotFound,
+        Cache::Denied
+        | Cache::Bundle(Bundle::PermissionDenied)
+        | Cache::Bundle(Bundle::Admission(Release::Revoked)) => ErrorCode::Denied,
+        Cache::Changed | Cache::Bundle(Bundle::ChangedFile) => ErrorCode::Conflict,
+        Cache::Budget | Cache::Bundle(Bundle::Budget) => ErrorCode::BudgetExceeded,
+        Cache::Bundle(
+            Bundle::UnsupportedTarget | Bundle::UnsupportedVerifier | Bundle::IncompatibleInstaller,
+        ) => ErrorCode::Unsupported,
+        Cache::Unavailable
+        | Cache::Revocation(Release::RevocationUnavailable)
+        | Cache::Bundle(
+            Bundle::UnavailableFile | Bundle::Admission(Release::NativeConformanceUnavailable),
+        ) => ErrorCode::Unavailable,
+        _ => ErrorCode::IntegrityFailed,
+    }
 }
 
 fn digest(bytes: &[u8; 32]) -> w::Digest {

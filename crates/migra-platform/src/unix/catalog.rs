@@ -304,6 +304,14 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    pub fn private_input(
+        &self,
+        request: ReadOpen<Identity>,
+    ) -> Result<super::private_input::PrivateFileRead, PlatformError> {
+        root_current(&self.root, &request.ctx)?;
+        self.root.private_input(request)
+    }
+
     /// Register one private child relative to this already opened owner. Only
     /// explicit create mode may add it; existing paths are never repaired.
     pub fn open_private_child(

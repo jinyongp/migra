@@ -186,7 +186,14 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "serde_json_canonicalizer",
         ],
         "migra-platform" => &["serde", "schemars", "sha2", "rustix"],
-        "migra-release" => &["serde", "serde_json", "sha2", "sigstore-verify", "jiff"],
+        "migra-release" => &[
+            "serde",
+            "serde_json",
+            "sha2",
+            "sigstore-verify",
+            "jiff",
+            "semver",
+        ],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
             "tokio",
@@ -203,7 +210,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "log",
         ],
         "migra-store" => &["serde_json"],
-        "migra-host" => &["zeroize", "serde_json"],
+        "migra-host" => &["zeroize", "serde", "serde_json"],
         "migra-authoring" => &["serde", "serde_json", "taplo", "jsonschema"],
         "migra-cli" => &[
             "serde_json",

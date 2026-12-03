@@ -258,6 +258,98 @@ fn offline_admission_authenticates_exact_manifest_provenance_and_assets() {
             ReleaseAssetError::Unavailable(missing)
         )))
     );
+    #[cfg(unix)]
+    verify_directory(&verifier, &profile, request);
+}
+
+#[cfg(unix)]
+fn verify_directory(
+    verifier: &OfflineReleaseVerifier<'_>,
+    profile: &ProfileRef,
+    request: impl Fn() -> VerifyReleaseRequest<FixturePlatform>,
+) {
+    use std::{fs, os::unix::ffi::OsStrExt, time::SystemTime};
+    const FILE: &str = "bundle.json";
+    struct FixtureDirectory(std::path::PathBuf);
+    impl Drop for FixtureDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory = FixtureDirectory(std::env::temp_dir().join(format!(
+        "migra-release-{}-{}", std::process::id(),
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos(),
+    )));
+    fs::create_dir(&directory.0).unwrap();
+    let input = request();
+    let mut assets = Vec::new();
+    for (index, asset) in input.available_assets.into_iter().enumerate() {
+        let filename = format!("asset-{index}");
+        fs::write(directory.0.join(&filename), asset.snapshot.read.0).unwrap();
+        assets.push(BundleAsset {
+            blob: asset.blob,
+            path: migra_contracts::release::RelativePath(filename),
+            role: ReleaseAssetRole::OtherEvidence,
+        });
+    }
+    let mut descriptor = InstallBundle {
+        kind: InstallBundleKind::InstallBundle,
+        format_revision: 1,
+        release_manifest: input.manifest,
+        release_evidence: input.evidence,
+        targets: vec![TARGET],
+        assets,
+        minimum_installer: input.requested_version.clone(),
+        verifier_profile: profile.clone(),
+    };
+    let path = directory.0.join(FILE);
+    fs::write(&path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    let root = unix::Directory::open(RootOpen {
+        path: NativePath::Unix {
+            bytes: directory.0.as_os_str().as_bytes().to_vec(),
+        },
+        mode: RootMode::ExistingReadOnly,
+        ctx: PlatformContext {
+            operation_id: NativeOperationId(b"release-fixture".to_vec()),
+            deadline_monotonic_ns: None,
+            max_read_bytes: 262144,
+            max_write_bytes: 0,
+            max_entries: 128,
+            max_processes: 0,
+        },
+    })
+    .unwrap_or_else(|error| panic!("fixture root: {:?}", error.code));
+    let verify = || {
+        let input = request();
+        let locator = migra_platform::RelativePath {
+            segments: vec![NativePath::Unix {
+                bytes: FILE.as_bytes().to_vec(),
+            }],
+        };
+        verifier.verify_bundle_directory(
+            &root,
+            locator,
+            input.context,
+            input.requested_version,
+            input.target,
+            input.installer_identity,
+        )
+    };
+    assert_eq!(verify().unwrap().summary().manifest_ref, input.manifest_ref);
+
+    descriptor.minimum_installer = ExactVersion("2.0.0".into());
+    fs::write(&path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    assert_eq!(
+        verify().err(),
+        Some(OfflineBundleError::IncompatibleInstaller)
+    );
+    descriptor.minimum_installer = ExactVersion("1.2.3".into());
+    descriptor.assets[0].path.0 = "../asset-0".into();
+    fs::write(&path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    assert_eq!(
+        verify().err(),
+        Some(OfflineBundleError::InvalidAssetInventory)
+    );
 }
 
 fn blob(bytes: &[u8]) -> BlobRef {

@@ -45,6 +45,11 @@ pub struct OfflineReleaseVerifier<'a> {
 }
 
 impl<'a> OfflineReleaseVerifier<'a> {
+    #[cfg(unix)]
+    pub(crate) fn trust_snapshot(&self) -> &migra_contracts::release::TrustSnapshot {
+        self.signing.snapshot()
+    }
+
     pub fn load(
         signing: &'a OfflineSigningTrust,
         build: &'a SlsaBuildExpectation,

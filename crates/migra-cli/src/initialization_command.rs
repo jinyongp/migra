@@ -384,6 +384,8 @@ pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
                 ("source.manifest_bytes", 1024 * 1024),
                 ("source.read_bytes", 16 * 1024 * 1024),
                 ("source.write_bytes", 16 * 1024 * 1024),
+                ("release.asset_bytes", 512 * 1024 * 1024),
+                ("release.asset_count", 128),
                 ("output.read_bytes", 16 * 1024 * 1024),
                 ("output.write_bytes", 16 * 1024 * 1024),
                 ("output.path_segments", 32),

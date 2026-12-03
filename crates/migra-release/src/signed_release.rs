@@ -13,6 +13,14 @@ const MAX_ROOTS: usize = 8;
 const MAX_SIGNERS: usize = 16;
 const MAX_SOURCES: usize = 32;
 
+pub fn offline_verifier_profile() -> ProfileRef {
+    ProfileRef {
+        id: migra_contracts::OpaqueId("migra.sigstore.offline".into()),
+        revision: 1,
+        digest: sha256(b"migra.sigstore.offline/1: sigstore-verify 0.18.0, Fulcio CI claims, SCT, Rekor, SLSA build provenance, offline revocation"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SignedReleaseError {
     UnsupportedVerifier,

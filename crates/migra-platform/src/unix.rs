@@ -33,6 +33,7 @@ pub mod flat_removal;
 pub mod private_input;
 #[cfg(target_os = "linux")]
 pub mod process;
+pub mod read_only;
 #[cfg(target_os = "linux")]
 pub mod source;
 pub use directory_stage::StagedDirectory;
