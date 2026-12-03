@@ -152,7 +152,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::PlanCreate(_) => (0, None, None),
             CommandInput::PolicyShow(_) | CommandInput::PolicyCheck(_) => (0, None, None),
             CommandInput::ReportCreate(_) => (0, None, None),
-            CommandInput::Inspect(_) | CommandInput::Diff(_) => (0, None, None),
+            CommandInput::Inspect(_) | CommandInput::Diff(_) | CommandInput::Verify(_) => {
+                (0, None, None)
+            }
             CommandInput::WaiverRequest(_)
             | CommandInput::WaiverShow(_)
             | CommandInput::WaiverIssue(_)
@@ -293,8 +295,10 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     );
     let waiver_mutation = crate::waiver_command::mutation(&invocation.request);
     let creating_report = matches!(invocation.request, CommandInput::ReportCreate(_));
-    let observes_target = matches!(invocation.request, CommandInput::Inspect(_))
-        || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
+    let observes_target = matches!(
+        invocation.request,
+        CommandInput::Inspect(_) | CommandInput::Verify(_)
+    ) || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
         || planning
         || applying
@@ -368,6 +372,18 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .await
             .map(|data| CommandData::Inspect(Box::new(data)));
+        }
+        if let CommandInput::Verify(request) = &invocation.request {
+            return crate::state_query::verify(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body,
+                &publications,
+            )
+            .await
+            .map(|data| CommandData::Verify(Box::new(data)));
         }
         if let CommandInput::Diff(request) = &invocation.request {
             return crate::state_query::diff(
@@ -956,11 +972,21 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
         }
     }
-    if matches!(invocation.request, CommandInput::PolicyCheck(_)) {
+    if matches!(
+        invocation.request,
+        CommandInput::PolicyCheck(_) | CommandInput::Verify(_)
+    ) {
         facts.contract = CompletionContract::Gate;
         facts.required_condition = true;
-        if let Some(CommandData::PolicyCheck(view)) = &data {
-            facts.condition = crate::policy_command::condition(view);
+        let condition = match &data {
+            Some(CommandData::PolicyCheck(view)) => Some(crate::policy_command::condition(view)),
+            Some(CommandData::Verify(view)) => Some(crate::state_query::condition(
+                view.gate.checks.iter().map(|check| check.status),
+            )),
+            _ => None,
+        };
+        if let Some(condition) = condition {
+            facts.condition = condition;
             match facts.condition {
                 ConditionStatus::Unsatisfied | ConditionStatus::Unknown => {
                     let unknown = facts.condition == ConditionStatus::Unknown;
@@ -1087,6 +1113,19 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
         ],
         Some(CommandData::Diff(view)) => vec![format!("{} changed fields", view.changes.len())],
+        Some(CommandData::Verify(view)) => view
+            .gate
+            .checks
+            .iter()
+            .map(|check| {
+                let state = match check.status {
+                    ConditionStatus::Satisfied => "satisfied",
+                    ConditionStatus::Unsatisfied => "unsatisfied",
+                    ConditionStatus::Unknown | ConditionStatus::NotChecked => "unknown",
+                };
+                format!("{}  {state}", check.code)
+            })
+            .collect(),
         Some(CommandData::LockUpdate(view)) => {
             let mut lines = Vec::new();
             if view.mutation.replayed {
@@ -1315,6 +1354,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ReportCreate(_) => "Report saved",
                     CommandData::Inspect(_) => "Target observation",
                     CommandData::Diff(_) => "State comparison",
+                    CommandData::Verify(_) => "Target verification",
                     CommandData::Apply(_) => "Migration run",
                     CommandData::RunShow(_)
                     | CommandData::RunWait(_)

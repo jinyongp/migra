@@ -720,7 +720,7 @@ summary="Evaluate explicit current predicates and preserve insufficient coverage
 profile="verify"
 output_modes=["text","json"]
 parameter_sets=["selection"]
-parameters=[{field_path="/body/contract_ref",binding={type="registered_artifact"},spelling={type="flag",long="--contract-ref"},kind="id",required=true}]
+parameters=[{field_path="/body/contract_ref",binding={type="registered_artifact"},spelling={type="flag",long="--contract-ref"},kind="id",required=true},{field_path="/body/predicates",spelling={type="flag",long="--predicate"},kind="id",repeated=true,required=true}]
 constraints=[{type="semantic_check",code="required_gate",description="Unsatisfied predicate exits5; performed but unknown gate6; unavailable start dependency8; target effect remains none."}]
 
 [[commands]]

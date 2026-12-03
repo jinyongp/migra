@@ -4,15 +4,19 @@ use crate::{
     initialization_command::Publications, local_project::LocalProjectOwner, lock_command,
     plan_observation, plan_selection,
 };
-use migra_app::foundation::{CallContext, PortError, UseCaseContext};
+use migra_app::{
+    foundation::{CallContext, PortError, UseCaseContext},
+    storage::ProjectRecordRead,
+};
 use migra_contracts::{
     self as w, ArtifactRef, ConditionStatus, Nullable, OpaqueId,
     cli::{
-        BoundSelectionView, CheckResult, DiffData, DiffInput, GateResult, InspectData,
-        InspectInput, MeaningChange, MeaningDiff, SelectionResolved, StateRef, UncheckedLayer,
+        ArtifactInput, BoundSelectionView, CheckResult, DiffData, DiffInput, GateResult,
+        InspectData, InspectInput, MeaningChange, MeaningDiff, SelectionResolved, StateRef,
+        UncheckedLayer, VerifyData, VerifyInput,
     },
     codec::CodecFailure,
-    commands::CodecError,
+    commands::{ArtifactDocument, CodecError},
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
 };
@@ -26,6 +30,193 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
 
 const OBSERVATION: &str = "migra.target_observation";
+
+pub(crate) async fn verify<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    host: &LocalProjectOwner<S, P>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    input: &VerifyInput,
+    publications: &Publications,
+) -> Result<VerifyData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
+    let contract = match &input.contract_ref {
+        ArtifactInput::Exact { artifact } => artifact.clone(),
+        ArtifactInput::Registered {
+            id,
+            expected_revision,
+        } => {
+            let row = stores
+                .projects
+                .read(ProjectRecordRead {
+                    project_id: stores.project_id().clone(),
+                    key: crate::plan_command::key(&OpaqueId(id.clone())),
+                    ctx: call.clone(),
+                })
+                .await?
+                .ok_or_else(|| publications.error(ErrorCode::NotFound, "verify.contract"))?;
+            if expected_revision
+                .as_ref()
+                .is_some_and(|revision| row.revision != *revision)
+            {
+                return Err(publications.error(ErrorCode::Conflict, "verify.contract-revision"));
+            }
+            let view = crate::plan_command::show_exact(
+                registry,
+                stores,
+                call,
+                &OpaqueId(id.clone()),
+                Some(&row.payload),
+                publications,
+            )
+            .await?;
+            let Nullable::Value(summary) = view.summary else {
+                return Err(publications.error(ErrorCode::InvalidInput, "verify.contract-kind"));
+            };
+            summary.r#ref
+        }
+    };
+    let ArtifactDocument::Plan(plan) =
+        objects::document(stores, registry, &contract, call, publications).await?
+    else {
+        return Err(publications.error(ErrorCode::InvalidInput, "verify.contract-kind"));
+    };
+    let [binding] = plan.bindings.as_slice() else {
+        return Err(publications.error(ErrorCode::Unsupported, "verify.contract-extent"));
+    };
+    let w::BindingIdentity::DatabaseGraph {
+        history,
+        scope_revision,
+        ..
+    } = &binding.identity
+    else {
+        return Err(publications.error(ErrorCode::Unsupported, "verify.contract-binding"));
+    };
+    if plan.project_id.0 != stores.project_id().as_str() || history.project_id != plan.project_id {
+        return Err(publications.error(ErrorCode::Conflict, "verify.contract-project"));
+    }
+    let predicates = input.predicates.iter().collect::<BTreeSet<_>>();
+    if predicates.is_empty()
+        || predicates.len() != input.predicates.len()
+        || predicates.iter().any(|id| {
+            !plan
+                .observations
+                .iter()
+                .any(|check| check.id.0 == id.as_str())
+        })
+    {
+        return Err(publications.error(ErrorCode::InvalidInput, "verify.predicate"));
+    }
+    let observed = inspect(
+        registry,
+        host,
+        stores,
+        context,
+        &InspectInput {
+            selection: input.selection.clone(),
+            coverage: vec![],
+        },
+        publications,
+    )
+    .await?;
+    let BoundSelectionView::Database { selection } = &observed.selection else {
+        return Err(publications.error(ErrorCode::Unsupported, "verify.observed-binding"));
+    };
+    let observation_bytes =
+        objects::read(stores, &observed.observation_ref, call, publications).await?;
+    let document = w::codec::parse_json(&observation_bytes, &objects::limits())
+        .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "verify.observation"))?;
+    let live_profile =
+        serde_json::from_value::<w::domain::FixedRuntimeProfileRef>(document["profile"].clone())
+            .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "verify.reader-profile"))?;
+    let history_status = if selection.scope_id != history.scope_id
+        || &selection.scope_revision != scope_revision
+        || selection.graph_id != Nullable::Value(history.graph_id.clone())
+        || live_profile != binding.profile
+        || selection.resolved_extent != Nullable::Value(binding.selector.value.clone())
+    {
+        ConditionStatus::Unsatisfied
+    } else {
+        match (&selection.physical_target_id, &selection.target_incarnation) {
+            (Nullable::Value(target), Nullable::Value(incarnation))
+                if target == &history.physical_target_id
+                    && incarnation == &history.target_incarnation =>
+            {
+                ConditionStatus::Satisfied
+            }
+            (Nullable::Value(_), _)
+                if selection.physical_target_id
+                    != Nullable::Value(history.physical_target_id.clone()) =>
+            {
+                ConditionStatus::Unsatisfied
+            }
+            (_, Nullable::Value(_)) => ConditionStatus::Unsatisfied,
+            _ => ConditionStatus::Unknown,
+        }
+    };
+    let state = condition(
+        observed
+            .gate
+            .checks
+            .iter()
+            .map(|check| check.status)
+            .chain([history_status]),
+    );
+    let checks = input
+        .predicates
+        .iter()
+        .map(|id| CheckResult {
+            code: id.clone(),
+            status: match id.as_str() {
+                "target.identity_scope_and_profile" => state,
+                _ => ConditionStatus::Unknown,
+            },
+            subject_ref: contract.digest.0.clone(),
+            evidence_refs: vec![contract.clone(), observed.observation_ref.clone()],
+            diagnostics: vec![],
+        })
+        .collect::<Vec<_>>();
+    let gate = GateResult {
+        checked_layers: checks
+            .iter()
+            .filter(|check| check.status != ConditionStatus::Unknown)
+            .map(|check| check.code.clone())
+            .collect(),
+        unchecked_layers: checks
+            .iter()
+            .filter(|check| check.status == ConditionStatus::Unknown)
+            .map(|check| UncheckedLayer {
+                layer: check.code.clone(),
+                reason: "The current reader did not establish this contract predicate.".into(),
+            })
+            .collect(),
+        checks,
+    };
+    Ok(VerifyData {
+        selection: observed.selection,
+        gate,
+        observation_refs: vec![observed.observation_ref],
+    })
+}
+
+pub(crate) fn condition(checks: impl IntoIterator<Item = ConditionStatus>) -> ConditionStatus {
+    let mut result = ConditionStatus::Satisfied;
+    for status in checks {
+        match status {
+            ConditionStatus::Unknown | ConditionStatus::NotChecked => {
+                return ConditionStatus::Unknown;
+            }
+            ConditionStatus::Unsatisfied => result = ConditionStatus::Unsatisfied,
+            ConditionStatus::Satisfied => {}
+        }
+    }
+    result
+}
 
 pub(crate) async fn inspect<E, S, P>(
     registry: &BuiltinRegistry<E>,
@@ -446,6 +637,18 @@ fn nullable<T>(value: Option<T>) -> Nullable<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_preserves_unobserved_predicates_alongside_a_mismatch() {
+        assert_eq!(
+            condition([ConditionStatus::Unsatisfied, ConditionStatus::NotChecked]),
+            ConditionStatus::Unknown,
+        );
+        assert_eq!(
+            condition([ConditionStatus::Satisfied, ConditionStatus::Unsatisfied]),
+            ConditionStatus::Unsatisfied,
+        );
+    }
 
     #[test]
     fn diff_paths_are_sorted_escaped_and_bounded_without_exposing_values() {

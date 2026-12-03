@@ -356,6 +356,22 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     ]);
     assert_eq!(inspection["effect_status"], "none");
     assert!(inspection["data"]["observation_ref"]["digest"].is_string());
+    let verified = cli.invoke(&[
+        "verify",
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+        "--contract-ref",
+        plan_id,
+        "--predicate",
+        "target.identity_scope_and_profile",
+    ]);
+    assert_eq!(verified["condition_status"], "satisfied");
+    assert_eq!(verified["effect_status"], "none");
+    assert_eq!(verified["data"]["gate"]["checks"][0]["status"], "satisfied");
     let applied = cli.invoke(&["apply", "--plan", plan_id, "--request-id", "journey-apply"]);
     let run_id = applied["data"]["run"]["id"].as_str().expect("original run");
     let shown = cli.invoke(&["run", "show", run_id]);
