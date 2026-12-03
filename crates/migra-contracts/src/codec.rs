@@ -297,13 +297,12 @@ pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryErr
     let mut definitions = Map::new();
     let entry = format!("#/$defs/{root}");
     let mut pending = vec![entry.as_str()];
-    let mut seen = std::collections::BTreeSet::new();
     while let Some(reference) = pending.pop() {
         let name = reference
             .strip_prefix("#/$defs/")
             .and_then(|v| v.split('/').next())
             .ok_or_else(|| error(CodecErrorCode::UnresolvedSchema))?;
-        if !seen.insert(name) {
+        if definitions.contains_key(name) {
             continue;
         }
         let definition = source["$defs"]

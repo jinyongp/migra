@@ -340,25 +340,32 @@ impl<E: Fn(CodecFailure) -> CodecError> CommandRegistry for BuiltinRegistry<E> {
 
 pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        output.push(ALPHABET[((n >> 18) & 63) as usize] as char);
-        output.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-        output.push(if chunk.len() > 1 {
-            ALPHABET[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            ALPHABET[(n & 63) as usize] as char
-        } else {
-            '='
-        });
+    let mut output = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    let (triples, tail) = bytes.as_chunks::<3>();
+    let encode = |[a, b, c]: [u8; 3]| {
+        [
+            ALPHABET[(a >> 2) as usize],
+            ALPHABET[(((a & 3) << 4) | (b >> 4)) as usize],
+            ALPHABET[(((b & 15) << 2) | (c >> 6)) as usize],
+            ALPHABET[(c & 63) as usize],
+        ]
+    };
+    for triple in triples {
+        output.extend_from_slice(&encode(*triple));
     }
-    output
+    match tail {
+        [] => {}
+        [a] => {
+            let [a, b, ..] = encode([*a, 0, 0]);
+            output.extend_from_slice(&[a, b, b'=', b'=']);
+        }
+        [a, b] => {
+            let [a, b, c, _] = encode([*a, *b, 0]);
+            output.extend_from_slice(&[a, b, c, b'=']);
+        }
+        _ => unreachable!("remainder of triplets"),
+    }
+    String::from_utf8(output).expect("base64 alphabet is ASCII")
 }
 
 #[cfg(test)]
