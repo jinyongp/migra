@@ -34,6 +34,8 @@ pub mod pipeline;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod request_command;
 pub mod session;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod target_registration;
 pub mod text;
 pub mod version;
 pub mod views;

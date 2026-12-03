@@ -19,6 +19,7 @@ pub(crate) enum Access {
     Read,
     ManageEnvironment,
     ManageContext,
+    ManageTarget,
 }
 pub(crate) struct Session<S, P> {
     pub owner: LocalProjectOwner<S, P>,
@@ -105,6 +106,17 @@ pub(crate) async fn open(
         }
         Access::ManageEnvironment => {
             LocalProjectOwner::open_management(
+                source,
+                state,
+                call,
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+            )
+            .await
+        }
+        Access::ManageTarget => {
+            LocalProjectOwner::open_target_management(
                 source,
                 state,
                 call,

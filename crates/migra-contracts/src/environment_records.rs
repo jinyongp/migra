@@ -76,6 +76,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             ArtifactDocument::EnvironmentName(record) => self.name(&record, limits)?,
             ArtifactDocument::ContextRecord(record) => self.context(&value.key, &record, limits)?,
             ArtifactDocument::WorktreeContext(record) => self.worktree_context(&record, limits)?,
+            ArtifactDocument::TargetRecord(record) => self.target(&record, limits)?,
+            ArtifactDocument::TargetName(record) => self.target_name(&record, limits)?,
             _ => return Err(self.invalid(CodecErrorCode::InvalidType)),
         };
         if frozen.key != value.key
@@ -178,6 +180,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
                     ArtifactDocument::WorktreeContext(_),
                     "migra.worktree_context"
                 )
+                | (ArtifactDocument::TargetRecord(_), "migra.target_record")
+                | (ArtifactDocument::TargetName(_), "migra.target_name")
         ) || admitted.canonical_digest != canonical.digest
             || self
                 .registry
@@ -250,6 +254,34 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             record,
             || ProjectRecordKey::ContextForWorktree {
                 worktree_id: record.worktree_id.clone(),
+            },
+            limits,
+        )
+    }
+    pub fn target(
+        &self,
+        record: &crate::cli::TargetRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        self.freeze(
+            "migra.target_record",
+            record,
+            || ProjectRecordKey::Target {
+                id: record.id.clone(),
+            },
+            limits,
+        )
+    }
+    pub fn target_name(
+        &self,
+        record: &crate::storage::TargetNameIndexRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        self.freeze(
+            "migra.target_name",
+            record,
+            || ProjectRecordKey::TargetName {
+                name: record.name.clone(),
             },
             limits,
         )

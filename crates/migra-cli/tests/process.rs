@@ -643,6 +643,89 @@ fn environment_crud_preserves_arbitrary_names_cas_history_and_original_results()
 
 #[cfg(feature = "native-local")]
 #[test]
+fn target_registration_freezes_declarations_and_replays_without_the_current_config() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    let source = fixture.0.join("source");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&source).unwrap();
+    let invoke = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        let output = run_with_home(&source, &args, Some(&home));
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let detail: Vec<_> = value["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| (&item["code"], &item["message"]))
+            .collect();
+        (output.status.code(), value.clone(), format!("{detail:?}"))
+    };
+    let (status, initial, detail) = invoke(&["init"]);
+    assert_eq!(status, Some(0), "{detail}");
+    let project = initial["data"]["project_id"].as_str().unwrap();
+    let config = source.join("migra.toml");
+    fs::write(&config, format!(r#"kind = "migra.project"
+project_id = "{project}"
+store_ref = "local"
+sources = []
+graphs = []
+environments = []
+
+[[scopes]]
+id = "orders"
+adapter = "postgresql"
+selector = {{ type = "postgresql.schemas", version = 1, names = ["first_change"] }}
+
+[[connections]]
+id = "local-orders"
+adapter = "postgresql"
+endpoint = {{ kind = "tcp_database", host = "127.0.0.1", port = 1, database = "not_connected", user = "migration", tls = {{ kind = "verify_full", trust_ref = "ca" }} }}
+credential = {{ kind = "none" }}
+"#)).unwrap();
+    let registration = [
+        "target",
+        "register",
+        "orders/서울",
+        "--adapter",
+        "postgresql",
+        "--connection-ref",
+        "local-orders",
+        "--scope-ref",
+        "orders",
+        "--request-id",
+        "target-original",
+    ];
+    let (status, first, detail) = invoke(&registration);
+    assert_eq!(status, Some(0), "{detail}");
+    let target = &first["data"]["resource"];
+    assert_eq!(target["name"], "orders/서울");
+    assert_eq!(target["scope_refs"], serde_json::json!(["orders"]));
+    assert!(target["observed_identity"].is_null());
+    assert_eq!(
+        target["scope_snapshots"][0]["revision"],
+        target["connection_revision"]
+    );
+    let id = target["id"].as_str().unwrap();
+    let (status, observed, detail) = invoke(&["target", "show", id]);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(observed["data"], *target);
+
+    fs::write(&config, "# replaced after registration\n").unwrap();
+    let (status, replay, detail) = invoke(&registration);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(replay["data"]["resource"], *target);
+    assert_eq!(replay["data"]["replayed"], true);
+    assert_eq!(replay["effect_status"], "none");
+    assert_eq!(
+        fs::read_to_string(config).unwrap(),
+        "# replaced after registration\n"
+    );
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn worktree_context_changes_retain_clear_revision_and_original_request_results() {
     let fixture = Project::new();
     let home = fixture.0.join("home");

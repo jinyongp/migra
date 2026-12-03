@@ -85,6 +85,10 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
                         | ManagementRecordKey::ContextForWorktree { .. }
                 )
             }
+            ManagementResultCommand::TargetRegister => matches!(
+                write.key,
+                ManagementRecordKey::Target { .. } | ManagementRecordKey::TargetName { .. }
+            ),
         };
         if !allowed || !keys.insert(key_bytes(&write.key)?) {
             return Err(invalid());
@@ -125,6 +129,46 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
             key
         }
     };
+    if record.command == ManagementResultCommand::TargetRegister {
+        let ManagementRecordKey::Target { id } = result_key else {
+            return Err(invalid());
+        };
+        let Nullable::Value(ManagementResourceSnapshot::Target {
+            id: resource_id,
+            name,
+            adapter_id,
+            connection_ref,
+            connection_revision,
+            scope_snapshots,
+        }) = &record.resource
+        else {
+            return Err(invalid());
+        };
+        let [entity, index] = record.writes.as_slice() else {
+            return Err(invalid());
+        };
+        if id != resource_id
+            || entity.key != *result_key
+            || entity.expected != (ManagementExpectedRevision::Absent {})
+            || index.key != (ManagementRecordKey::TargetName { name: name.clone() })
+            || index.expected != (ManagementExpectedRevision::Absent {})
+            || [name, adapter_id, connection_ref]
+                .iter()
+                .any(|text| text.is_empty() || text.contains('\0'))
+            || (adapter_id == "postgresql" && scope_snapshots.is_empty())
+        {
+            return Err(invalid());
+        }
+        raw_core::revision(connection_revision)?;
+        let mut ids = BTreeSet::new();
+        for scope in scope_snapshots {
+            raw_core::identity::<migra_core::identity::Scope>(&scope.id)?;
+            if !ids.insert(&scope.id) || &scope.revision != connection_revision {
+                return Err(invalid());
+            }
+        }
+        return Ok(());
+    }
     if matches!(
         record.command,
         ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
@@ -370,6 +414,37 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 (revision.clone(), MutationDisposition::Unchanged)
             }
         };
+        if let Nullable::Value(ManagementResourceSnapshot::Target {
+            id,
+            name,
+            adapter_id,
+            connection_ref,
+            connection_revision,
+            scope_snapshots,
+        }) = &record.resource
+        {
+            return Ok(CommandData::TargetRegister(Box::new(MutationResult {
+                resource: Nullable::Value(cli::TargetView {
+                    id: id.clone(),
+                    name: name.clone(),
+                    adapter_id: adapter_id.clone(),
+                    connection_ref: connection_ref.clone(),
+                    connection_revision: connection_revision.clone(),
+                    scope_refs: scope_snapshots
+                        .iter()
+                        .map(|scope| scope.id.clone())
+                        .collect(),
+                    revision: revision.clone(),
+                    scope_snapshots: scope_snapshots.clone(),
+                    observed_identity: Nullable::Null,
+                }),
+                revision: Nullable::Value(revision),
+                disposition,
+                replayed,
+                receipt_ref: Nullable::Value(frozen.reference.clone()),
+                recovery: Nullable::Null,
+            })));
+        }
         if matches!(
             record.command,
             ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
@@ -425,6 +500,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             }
             Nullable::Value(ManagementResourceSnapshot::Removed { .. }) => Nullable::Null,
             Nullable::Value(ManagementResourceSnapshot::Context { .. }) => return Err(fail()),
+            Nullable::Value(ManagementResourceSnapshot::Target { .. }) => return Err(fail()),
         };
         let value = MutationResult {
             resource,
@@ -456,7 +532,9 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                     recovery: Nullable::Null,
                 }))
             }
-            ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear => {
+            ManagementResultCommand::ContextSet
+            | ManagementResultCommand::ContextClear
+            | ManagementResultCommand::TargetRegister => {
                 return Err(fail());
             }
         })

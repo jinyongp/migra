@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     codec::CodecFailure,
-    commands::{CodecError, CodecErrorCode, CodecLimits},
+    commands::{ArtifactDocument, CodecError, CodecErrorCode, CodecLimits},
     environment_records::{EnvironmentRecordCodec, FrozenEnvironmentRecord},
     storage::{ManagementPreparation, ManagementPreparedDocument},
 };
@@ -195,6 +195,47 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 return Err(invalid());
             }
             documents.push(document);
+        }
+        if let Nullable::Value(ManagementResourceSnapshot::Target {
+            id,
+            name,
+            adapter_id,
+            connection_ref,
+            connection_revision,
+            scope_snapshots,
+        }) = &result.record().resource
+        {
+            let [entity, index] = documents.as_slice() else {
+                return Err(invalid());
+            };
+            let ArtifactDocument::TargetRecord(target) = self
+                .codec
+                .verify_artifact(entity.artifact(), entity.bytes(), limits.clone())?
+                .value
+            else {
+                return Err(invalid());
+            };
+            let ArtifactDocument::TargetName(claim) = self
+                .codec
+                .verify_artifact(index.artifact(), index.bytes(), limits.clone())?
+                .value
+            else {
+                return Err(invalid());
+            };
+            if &target.id != id
+                || &claim.target_id != id
+                || &claim.name != name
+                || !matches!(claim.state, crate::storage::UniqueIndexState::Bound {})
+                || !matches!(&target.state, crate::cli::TargetState::Active {
+                    name: actual_name, adapter_id: actual_adapter, connection_ref: actual_connection,
+                    connection_snapshot, connection_revision: actual_revision, scope_snapshots: actual_scopes,
+                    identity_observation: None,
+                } if actual_name == name && actual_adapter == adapter_id && actual_connection == connection_ref
+                    && connection_snapshot.kind == "migra.source_snapshot" && connection_snapshot.format_revision == 1
+                    && actual_revision == connection_revision && actual_scopes == scope_snapshots)
+            {
+                return Err(invalid());
+            }
         }
         let completed_at = StandardScalars
             .timestamp(value.completed_at.0.clone())

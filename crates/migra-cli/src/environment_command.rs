@@ -60,6 +60,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
             | CommandInput::ContextSet(_)
+            | CommandInput::TargetRegister(_)
             | CommandInput::ContextClear(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
@@ -150,7 +151,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             call.clone(),
             &publications,
             if mutation {
-                if matches!(
+                if matches!(invocation.request, CommandInput::TargetRegister(_)) {
+                    Access::ManageTarget
+                } else if matches!(
                     invocation.request,
                     CommandInput::ContextSet(_) | CommandInput::ContextClear(_)
                 ) {
@@ -310,6 +313,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::TargetRegister(value)) => vec![if value.replayed {
+            "Original target registration restored.".into()
+        } else {
+            "Connection and scopes saved.".into()
+        }],
         Some(CommandData::ContextSet(value)) => vec![if value.replayed {
             "Original worktree selection restored.".into()
         } else {
@@ -453,6 +461,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::EnvShow(_) => "Environment",
                     CommandData::TargetShow(_) => "Target",
                     CommandData::TargetList(_) => "Targets",
+                    CommandData::TargetRegister(_) => "Target registered",
                     CommandData::ContextShow(_) => "Worktree context",
                     CommandData::ContextSet(_) => "Worktree selection saved",
                     CommandData::ContextClear(_) => "Worktree selection cleared",

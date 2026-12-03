@@ -23,6 +23,7 @@ pub enum ManagementResultCommand {
     EnvRemove,
     ContextSet,
     ContextClear,
+    TargetRegister,
 }
 impl ManagementResultCommand {
     pub fn action(self) -> migra_core::ManagementAction {
@@ -31,6 +32,7 @@ impl ManagementResultCommand {
                 migra_core::ManagementAction::ManageEnvironment
             }
             Self::ContextSet | Self::ContextClear => migra_core::ManagementAction::ManageContext,
+            Self::TargetRegister => migra_core::ManagementAction::ManageTarget,
         }
     }
     pub fn id(self) -> &'static str {
@@ -40,6 +42,7 @@ impl ManagementResultCommand {
             Self::EnvRemove => "env_remove",
             Self::ContextSet => "context_set",
             Self::ContextClear => "context_clear",
+            Self::TargetRegister => "target_register",
         }
     }
 }
@@ -62,6 +65,8 @@ pub enum ManagementRecordKey {
     Binding { id: OpaqueId },
     Context { id: OpaqueId },
     ContextForWorktree { worktree_id: OpaqueId },
+    Target { id: OpaqueId },
+    TargetName { name: String },
 }
 impl ManagementRecordKey {
     pub fn native(&self) -> crate::storage::ProjectRecordKey {
@@ -74,6 +79,8 @@ impl ManagementRecordKey {
             Self::ContextForWorktree { worktree_id } => K::ContextForWorktree {
                 worktree_id: worktree_id.clone(),
             },
+            Self::Target { id } => K::Target { id: id.clone() },
+            Self::TargetName { name } => K::TargetName { name: name.clone() },
         }
     }
 }
@@ -117,6 +124,14 @@ pub enum ManagementRevisionSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ManagementResourceSnapshot {
+    Target {
+        id: OpaqueId,
+        name: String,
+        adapter_id: String,
+        connection_ref: String,
+        connection_revision: Revision,
+        scope_snapshots: Vec<crate::cli::ScopeSnapshot>,
+    },
     Context {
         id: OpaqueId,
         worktree_id: OpaqueId,

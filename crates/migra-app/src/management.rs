@@ -8,6 +8,7 @@ pub mod environments;
 pub mod journal;
 pub mod publication;
 pub mod record_read;
+pub mod target_plan;
 pub mod target_read;
 use crate::execution::{ActorScope, AuthHandle};
 use crate::foundation::*;

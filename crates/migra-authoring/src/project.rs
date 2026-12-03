@@ -3,6 +3,56 @@ use crate::AuthoringBoundaryFailure as Failure;
 use migra_contracts::documents as d;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Resolve registration inputs against one frozen project config. This admits
+/// declaration metadata only. The target adapter still checks live scope and
+/// connection eligibility when a later command needs them.
+pub fn target_scopes(
+    document: &d::ProjectDocument,
+    input: &migra_contracts::cli::TargetRegisterInput,
+    source_revision: &migra_contracts::Revision,
+) -> Result<Vec<migra_contracts::cli::ScopeSnapshot>, Failure> {
+    use migra_contracts::{cli::ScopeSnapshot, codec};
+    let connection = document
+        .connections
+        .iter()
+        .find(|connection| connection.id.0 == input.connection_ref)
+        .ok_or(Failure::UnresolvedReference)?;
+    if connection.adapter.0 != input.adapter {
+        return Err(Failure::TypeMismatch);
+    }
+    let mut seen = BTreeSet::new();
+    if input.scope_refs.is_empty() && input.adapter == "postgresql" {
+        return Err(Failure::UnresolvedReference);
+    }
+    let scopes = document
+        .scopes
+        .iter()
+        .map(|scope| (&scope.id, scope))
+        .collect::<BTreeMap<_, _>>();
+    input
+        .scope_refs
+        .iter()
+        .map(|id| {
+            if !seen.insert(id) {
+                return Err(Failure::DuplicateIdentity);
+            }
+            let scope = scopes.get(id).ok_or(Failure::UnresolvedReference)?;
+            if scope.adapter.0 != input.adapter {
+                return Err(Failure::TypeMismatch);
+            }
+            let value = serde_json::to_value(scope).map_err(|_| Failure::TypeMismatch)?;
+            let digest = codec::canonical_json("migra/target-scope/1/jcs-rfc8785-v1", &value)
+                .map_err(|_| Failure::TypeMismatch)?
+                .digest;
+            Ok(ScopeSnapshot {
+                id: id.clone(),
+                revision: source_revision.clone(),
+                digest,
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeclarationIssue {
     pub kind: Failure,

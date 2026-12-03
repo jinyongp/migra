@@ -85,6 +85,7 @@ pub(crate) fn is_mutation(input: &CommandInput) -> bool {
             | CommandInput::EnvRemove(_)
             | CommandInput::ContextSet(_)
             | CommandInput::ContextClear(_)
+            | CommandInput::TargetRegister(_)
     )
 }
 fn bounds() -> CodecLimits {
@@ -126,6 +127,7 @@ fn finish<E: Fn(CodecFailure) -> CodecError>(
                 CommandData::EnvRemove(value) => value.replayed,
                 CommandData::ContextSet(value) => value.replayed,
                 CommandData::ContextClear(value) => value.replayed,
+                CommandData::TargetRegister(value) => value.replayed,
                 _ => false,
             };
             progress.completed = true;
@@ -224,6 +226,7 @@ where
         CommandInput::EnvRemove(request) => &mut request.request_id,
         CommandInput::ContextSet(request) => &mut request.request_id,
         CommandInput::ContextClear(request) => &mut request.request_id,
+        CommandInput::TargetRegister(request) => &mut request.request_id,
         _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
     };
     if request_slot.is_none() {
@@ -271,6 +274,10 @@ where
             ManagementResultCommand::ContextClear,
             serde_json::to_value(&request.body),
         ),
+        CommandInput::TargetRegister(request) => (
+            ManagementResultCommand::TargetRegister,
+            serde_json::to_value(&request.body),
+        ),
         _ => unreachable!("admitted mutation"),
     };
     let body =
@@ -278,7 +285,9 @@ where
     let mut input = serde_json::json!({"api_version":invocation.request.header().api_version,"command":invocation.request.header().command,"project_id":host.project_id().as_str(),"body":body});
     if matches!(
         command,
-        ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
+        ManagementResultCommand::ContextSet
+            | ManagementResultCommand::ContextClear
+            | ManagementResultCommand::TargetRegister
     ) {
         input["worktree_id"] =
             serde_json::Value::String(host.roots().worktree_id().as_str().into());
@@ -567,7 +576,40 @@ where
         command,
         input_closure: &input_ref,
     };
-    let plan = if matches!(
+    let plan = if let CommandInput::TargetRegister(request) = &invocation.request {
+        crate::target_registration::check_name(
+            reader.project,
+            host.project_id(),
+            &management.use_case,
+            &request.body,
+            publications,
+        )
+        .await?;
+        let captured = crate::target_registration::capture(
+            stores,
+            host.roots(),
+            &management.use_case,
+            operation_id,
+            &request.body,
+            publications,
+            progress,
+        )
+        .await?;
+        migra_app::management::target_plan::prepare(
+            registry,
+            &codec,
+            &expected,
+            &entry,
+            captured,
+            &context.call,
+        )
+        .map_err(|failure| match failure {
+            EnvironmentPlanFailure::BudgetExceeded => {
+                publications.error(c::ErrorCode::BudgetExceeded, "target.preparation")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "target.preparation"),
+        })?
+    } else if matches!(
         command,
         ManagementResultCommand::ContextSet | ManagementResultCommand::ContextClear
     ) {
@@ -804,6 +846,16 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
     publications: &Publications,
 ) -> Result<(), PortError> {
     match input {
+        CommandInput::TargetRegister(request) => {
+            crate::target_registration::check_name(
+                reader.project,
+                project,
+                context,
+                &request.body,
+                publications,
+            )
+            .await?;
+        }
         CommandInput::ContextSet(_) | CommandInput::ContextClear(_) => {
             let reader = migra_app::management::context_read::ContextReader {
                 project: reader.project,

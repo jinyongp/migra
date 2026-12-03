@@ -11304,11 +11304,85 @@
             "worktree_id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "target",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "target_name",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },
     "ManagementResourceSnapshot": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "adapter_id": {
+              "type": "string"
+            },
+            "connection_ref": {
+              "type": "string"
+            },
+            "connection_revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "target",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "scope_snapshots": {
+              "items": {
+                "$ref": "#/$defs/ScopeSnapshot"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name",
+            "adapter_id",
+            "connection_ref",
+            "connection_revision",
+            "scope_snapshots"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -11387,7 +11461,8 @@
         "env_update",
         "env_remove",
         "context_set",
-        "context_clear"
+        "context_clear",
+        "target_register"
       ],
       "type": "string"
     },
