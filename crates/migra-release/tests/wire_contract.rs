@@ -51,6 +51,86 @@ fn evidence_value() -> Value {
     json!({"manifest_ref":artifact("migra.release",'c'),"signatures":[{"subject":digest('c'),"sigstore_bundle":blob('d')}],"provenance":[{"subject":digest('c'),"statement":blob('e'),"signature_bundle":blob('f')}],"native_results":[{"target":"x86_64-unknown-linux-gnu","evidence":artifact("migra.native_result",'9')}]})
 }
 
+#[test]
+fn selected_release_binds_exact_manifest_to_platform_and_evidence() {
+    use migra_contracts::codec::canonical_json;
+    use migra_contracts::{ArtifactRef, UInt64Decimal};
+    use migra_release::{ReleaseSelection, ReleaseSelectionError as Error};
+
+    let value = manifest_value();
+    let canonical = canonical_json("migra/release/1/jcs-rfc8785-v1", &value).unwrap();
+    let manifest_ref = ArtifactRef {
+        kind: "migra.release".into(),
+        format_revision: 1,
+        digest: canonical.digest,
+        byte_length: UInt64Decimal(canonical.bytes.len().to_string()),
+    };
+    let manifest: ReleaseManifest = serde_json::from_value(value).unwrap();
+    let mut evidence: ReleaseEvidence = serde_json::from_value(evidence_value()).unwrap();
+    evidence.manifest_ref = manifest_ref.clone();
+    evidence.signatures[0].subject = manifest_ref.digest.clone();
+    evidence.provenance[0].subject = manifest_ref.digest.clone();
+    let target = NativeTarget::X86_64UnknownLinuxGnu;
+
+    let resolve = |target, api| {
+        ReleaseSelection::resolve(
+            &manifest,
+            &manifest_ref,
+            &evidence,
+            &manifest.version,
+            target,
+            api,
+        )
+    };
+    let selected = resolve(target, 1).unwrap();
+    assert_eq!(selected.canonical_manifest(), canonical.bytes);
+    assert_eq!(selected.executable(), &manifest.platforms[0].members[0]);
+    assert_eq!(selected.asset_blobs().count(), 3);
+    assert_eq!(
+        resolve(target, 2).err(),
+        Some(Error::UnsupportedInstallerApi)
+    );
+    assert_eq!(
+        resolve(NativeTarget::Aarch64AppleDarwin, 1).err(),
+        Some(Error::UnsupportedTarget)
+    );
+
+    let mut modified = manifest.clone();
+    modified.source.commit.0 = "0".repeat(40);
+    let resolve_modified = |modified: &ReleaseManifest| {
+        ReleaseSelection::resolve(
+            modified,
+            &manifest_ref,
+            &evidence,
+            &manifest.version,
+            target,
+            1,
+        )
+        .err()
+    };
+    assert_eq!(resolve_modified(&modified), Some(Error::ManifestIdentity));
+    modified.platforms[0].members[1].path = RelativePath("bin/MIGRA".into());
+    assert_eq!(
+        resolve_modified(&modified),
+        Some(Error::InvalidPlatformAssets)
+    );
+
+    let mut foreign_evidence = evidence;
+    foreign_evidence.native_results[0].evidence.digest.0 = digest('f');
+    assert_eq!(
+        ReleaseSelection::resolve(
+            &manifest,
+            &manifest_ref,
+            &foreign_evidence,
+            &manifest.version,
+            target,
+            1
+        )
+        .err(),
+        Some(Error::EvidenceIdentity)
+    );
+}
+
 fn trust_value() -> Value {
     json!({"policy_id":"host_policy","revision":"trust_1","digest":digest('0'),"allowed_signers":[{"issuer":"https://issuer.example.invalid","subject":"repo:synthetic/migra:ref:refs/tags/v1.2.3"}],"allowed_sources":[{"repository":"https://example.invalid/migra","workflow_path":".github/workflows/release.yml","workflow_ref":{"type":"exact","ref":"v1.2.3","commit":"b".repeat(40)}}],"roots":[blob('0')],"revocation":{"type":"offline_snapshot","evidence":artifact("migra.revocation",'1'),"as_of":"2026-11-02T00:00:00Z"},"accepted_verifier":profile()})
 }

@@ -26,6 +26,7 @@ tokio-postgres = { version = "=0.7.18", default-features = false, features = ["r
 futures-core = { version = "=0.3.34", default-features = false }
 rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12"] }
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["alloc", "non-fips"] }
+sigstore-verify = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"] }
 tokio-postgres-rustls = { version = "=0.14.0", default-features = false }
 # The PG driver's debug logs include SQL and bound values. Product diagnostics
 # use the closed catalog; third-party raw logging stays off in every profile.

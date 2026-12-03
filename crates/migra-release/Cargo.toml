@@ -4,17 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Release verification and installation service contracts; no provider"
+description = "Release verification and installation boundary"
 
 [dependencies]
 migra-core = { path = "../migra-core" }
 migra-contracts = { path = "../migra-contracts" }
 migra-platform = { path = "../migra-platform" }
 migra-catalog = { path = "../migra-catalog" }
-
-[dev-dependencies]
+sigstore-verify.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
 jsonschema.workspace = true
 migra-contracts = { path = "../migra-contracts", features = ["schema"] }
 schemars.workspace = true

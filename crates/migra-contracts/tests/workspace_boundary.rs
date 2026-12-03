@@ -186,6 +186,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "serde_json_canonicalizer",
         ],
         "migra-platform" => &["serde", "schemars", "sha2", "rustix"],
+        "migra-release" => &["serde", "serde_json", "sha2", "sigstore-verify"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
             "tokio",
@@ -262,6 +263,10 @@ fn permitted_runtime_dependency(root: &str, dependency: &str) -> bool {
     match dependency {
         "taplo" => matches!(root, "migra-authoring" | "migra-cli"),
         "clap" => root == "migra-cli",
+        "sigstore-verify" => matches!(
+            root,
+            "migra-release" | "migra-host" | "migra-installer" | "migra-cli"
+        ),
         "tokio" | "tokio-postgres" => matches!(root, "migra-adapter-postgres" | "migra-cli"),
         "rusqlite" => matches!(
             root,
@@ -456,6 +461,9 @@ fn resolved_errors(metadata: &Value) -> Vec<String> {
                     ));
                 }
             }
+        }
+        if package["name"] == "sigstore-verify" && nodes[id]["features"] != json!(["aws-lc-rs"]) {
+            errors.push("release verifier must use the offline AWS-LC feature set".into());
         }
     }
     errors

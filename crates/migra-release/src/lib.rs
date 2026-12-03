@@ -1,5 +1,11 @@
-//! Capability and provider interfaces only: no download, verification or FS code.
+//! Release trust, verification and installation boundaries.
 #![forbid(unsafe_code)]
+
+mod release_selection;
+mod signed_release;
+
+pub use release_selection::{ReleaseSelection, ReleaseSelectionError};
+pub use signed_release::{OfflineSigningTrust, SignedReleaseError};
 
 use migra_contracts::release::*;
 use migra_contracts::{ArtifactRef, BlobRef, Digest, OpaqueId, Revision, SchemaRef};
