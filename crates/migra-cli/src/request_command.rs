@@ -604,6 +604,17 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                     replayed: false,
                 });
             }
+            if matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == crate::recovery_plan::APPLY)
+            {
+                return crate::recovery_plan::request_view(
+                    registry,
+                    &stores,
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == "apply")
             {
                 use migra_app::planning::ProjectRequestResult;

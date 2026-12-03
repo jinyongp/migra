@@ -3270,6 +3270,16 @@
       "source": "artifact"
     },
     {
+      "definition": "RecoveryResultRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:a117f35074e4182331b92ba0301a5fd6883e69159865d40f04d944ca29a1e510",
+        "id": "migra.recovery_result",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "EnvironmentNameIndexRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
@@ -3333,7 +3343,7 @@
       "definition": "ManagementResultRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6b883cba4408329beede7e2c40a0ce0b3e3c4b70783435305fe8baacbc325fe4",
+        "digest": "sha256:525adc806207566a74b153c1d373ef542bffa2cb1d44e577eb3b779cbdcf3971",
         "id": "migra.management_result",
         "revision": 1
       },
@@ -3423,7 +3433,7 @@
       "definition": "PlanRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:9791bb5fd086c43f6e6fae126ec2231df0952671e453ac3f36975f4272667c91",
+        "digest": "sha256:ae96adc7bc054d6791f0b38df34f00aa56cd2ab2ab3a8159e4ec80fd27ef9054",
         "id": "migra.plan_record",
         "revision": 1
       },
@@ -3463,7 +3473,7 @@
       "definition": "PlanRunReceipt",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1e353571be0ab16cec3c9f1a83c0df530f280528ba982b53f5e09acddc1e3b8b",
+        "digest": "sha256:40d40c07b61792d1f86d32c67c47082b82d2959fd351e66cb762ed1fcb115241",
         "id": "migra.plan_run_receipt",
         "revision": 1
       },

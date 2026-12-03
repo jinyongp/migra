@@ -136,6 +136,7 @@ artifacts! {
     Data,"migra.data",crate::domain::PublicValue;
     NamedArtifactRef,"migra.artifact_ref",crate::storage::NamedArtifactRefRecord;
     ArtifactIndex,"migra.artifact_index",crate::storage::ArtifactIndexRecord;
+    RecoveryResult,"migra.recovery_result",crate::cli::RecoveryResultRecord;
     EnvironmentName,"migra.environment_name",crate::storage::EnvironmentNameIndexRecord;
     TargetName,"migra.target_name",crate::storage::TargetNameIndexRecord;
     BindingName,"migra.binding_name",crate::storage::BindingNameIndexRecord;

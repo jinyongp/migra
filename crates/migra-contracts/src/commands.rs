@@ -442,6 +442,7 @@ pub enum ArtifactDocument {
     ValidationReport(Box<SchemaValidationReport>),
     NamedArtifactRef(Box<crate::storage::NamedArtifactRefRecord>),
     ArtifactIndex(Box<crate::storage::ArtifactIndexRecord>),
+    RecoveryResult(Box<crate::cli::RecoveryResultRecord>),
     EnvironmentName(Box<crate::storage::EnvironmentNameIndexRecord>),
     TargetName(Box<crate::storage::TargetNameIndexRecord>),
     BindingName(Box<crate::storage::BindingNameIndexRecord>),

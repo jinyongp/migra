@@ -33,6 +33,29 @@ where
     if summary.r#ref != run.plan || !summary.ready {
         return Err(invalid());
     }
+    if matches!(
+        core.intent,
+        d::PlanIntent::Baseline {
+            initialize_authority: true,
+            ..
+        }
+    ) {
+        return crate::bootstrap_plan::apply(
+            registry,
+            stores,
+            context,
+            host,
+            &summary,
+            &core,
+            &run.request_id,
+            &run.meaning_digest,
+            Some(&original),
+            true,
+            publications,
+            progress,
+        )
+        .await;
+    }
     let ArtifactDocument::ExecutionManifest(execution) =
         objects::document(stores, registry, &core.execution, call, publications).await?
     else {
@@ -106,7 +129,7 @@ where
                 &observed.management_scope,
                 &observed.target.profile,
                 vec![],
-                None,
+                plan_observation::Access::Observe,
                 call,
                 publications,
             )

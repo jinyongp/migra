@@ -601,6 +601,17 @@ pub enum PlanRecordKind {
     Record,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum RecoveryResultKind {
+    #[serde(rename = "migra.recovery_result")]
+    RecoveryResult,
+}
+records! {
+    RecoveryResultRecord { kind: RecoveryResultKind, format_revision: FormatRevisionOne,
+        plan: ArtifactRef, request_id: OpaqueId, original_run: OpaqueId, data: RunData } optional {}
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

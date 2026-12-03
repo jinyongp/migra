@@ -571,6 +571,7 @@ async fn scenario(cli: Option<&Path>) {
         &registry,
         &stores,
         &first,
+        &stale,
         cli.map(|executable| FixtureCli {
             executable,
             source: &source,
@@ -756,6 +757,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     data: &PlanCreateData,
+    registered: &RegisteredSelection,
     cli: Option<FixtureCli<'_>>,
     call: &CallContext,
     publications: &Publications,
@@ -1187,6 +1189,59 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         matches!(replay.run, Nullable::Value(run) if run.status == w::cli::RunStatus::Succeeded && run.effect_status == w::EffectStatus::Complete)
     );
     if let Some(cli) = cli {
+        let recovery = must(
+            crate::recovery_plan::create(
+                registry,
+                stores,
+                &id("fixture-recovery"),
+                &w::codec::sha256(b"fixture plan recovery"),
+                &SelectionInput {
+                    target: Some(registered.selected.target.clone()),
+                    scope: Some(registered.selected.scope.clone()),
+                    graph: Some(registered.selected.graph.clone()),
+                    ..Default::default()
+                },
+                registered,
+                &run.run_id,
+                call,
+                publications,
+                progress,
+            )
+            .await,
+            publications,
+        );
+        let PlanCreateData::Single { plan: recovery } = recovery else {
+            panic!("scalar recovery");
+        };
+        assert!(!recovery.has_changes);
+        let request = [
+            "apply",
+            "--plan",
+            &recovery.id.0,
+            "--request-id",
+            "fixture-recover-result",
+        ];
+        let recovered = cli.invoke(&request);
+        assert_eq!(recovered["data"]["run"]["id"], run.run_id.0);
+        assert_eq!(recovered["effect_status"], "none");
+        assert_eq!(
+            recovered["data"]["receipt_ref"],
+            serde_json::to_value(receipt.artifact()).unwrap()
+        );
+        assert_eq!(cli.invoke(&request)["data"]["replayed"], true);
+        let recovery_request = cli.invoke(&["request", "show", "fixture-recover-result"]);
+        assert_eq!(recovery_request["data"]["run_id"], run.run_id.0);
+        assert_eq!(recovery_request["data"]["disposition"], "committed");
+        cli.invoke_status(
+            &[
+                "apply",
+                "--plan",
+                &plan.id.0,
+                "--request-id",
+                "fixture-recover-result",
+            ],
+            4,
+        );
         let primary_config = fs::read_to_string(cli.source.join("migra.toml")).unwrap();
         fs::write(cli.source.join("migra.toml"), b"# later source edit\n").unwrap();
         let shown = cli.invoke(&["run", "show", &run.run_id.0]);

@@ -11,6 +11,8 @@ pub mod argv;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod artifact_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod bootstrap_plan;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod build_artifacts;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod build_command;
@@ -65,6 +67,8 @@ mod plan_selection;
 mod plan_set;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod policy_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod recovery_plan;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod report_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]

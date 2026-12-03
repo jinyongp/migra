@@ -1,0 +1,1045 @@
+//! PostgreSQL authority creation is a fixed, metadata-only operation.
+use crate::{
+    build_artifacts as objects, environment_outcome::Progress,
+    initialization_command::Publications, local_project::LocalProjectOwner, lock_command,
+    plan_observation, plan_publication, plan_selection::RegisteredSelection,
+};
+use migra_app::foundation::{CallContext, PortError, UseCaseContext};
+use migra_contracts::{
+    self as w, ArtifactRef, Nullable, OpaqueId,
+    cli::{
+        BoundSelectionView, PlanCreateData, PlanRecord, PlanRecordKind, SelectionInput,
+        SelectionResolved, TargetState,
+    },
+    codec::CodecFailure,
+    commands::{ArtifactDocument, CodecError, ContractId},
+    domain as d, execution as x,
+    protocol::FrozenProtocolArtifact,
+    registry::BuiltinRegistry,
+    storage::{ProjectRecordKey, ResourceState, ResourceSubject},
+};
+use migra_core::{self as c, ErrorCode};
+use migra_host::{
+    authorization::AuthorizationFault, cached_release::verify_cached_release,
+    connection_policy::RegisteredConnectionPolicy, local_authorization::LocalAuthorizationFault,
+    local_roots::RegisteredLocalRoots,
+};
+use migra_store::management::LocalManagementStore;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+struct Admission {
+    lock: lock_command::RegisteredLock,
+    policy: Arc<RegisteredConnectionPolicy>,
+    profile: d::FixedRuntimeProfileRef,
+    runtime: migra_release::RuntimeReleaseIdentity,
+    scope: FrozenProtocolArtifact,
+}
+
+pub(crate) async fn apply<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    ctx: &UseCaseContext,
+    host: &LocalProjectOwner<S, P>,
+    summary: &w::cli::PlanSummary,
+    plan: &d::BoundPlanCore,
+    request_id: &OpaqueId,
+    meaning: &w::Digest,
+    original: Option<&crate::run_store::StoredRun>,
+    recovering: bool,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<w::cli::RunData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    use crate::run_store;
+    use migra_adapter_postgres::{
+        inspection::{BootstrapPreparation, PostgresBootstrapper, PostgresInspector},
+        ledger::BootstrapMode,
+    };
+    use migra_app::execution::{
+        AuthorityBootstrapRequest, AuthorityBootstrapper, BootstrapReport, CredentialLease,
+    };
+    use x::RetainedRunState as State;
+    let call = &ctx.call;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "baseline.original-plan");
+    let now = || {
+        migra_host::clock::observe()
+            .map(|stamp| d::Timestamp(stamp.utc.as_str().into()))
+            .map_err(|_| publications.error(ErrorCode::Unavailable, "baseline.clock"))
+    };
+    let BoundSelectionView::Database { selection } = &summary.selection else {
+        return Err(invalid());
+    };
+    let d::PlanIntent::Baseline {
+        state,
+        management_scope,
+        initialize_authority: true,
+    } = &plan.intent
+    else {
+        return Err(invalid());
+    };
+    let current = crate::plan_selection::read(
+        registry,
+        stores,
+        ctx,
+        host.authorization(),
+        &selection.requested,
+        publications,
+    )
+    .await?;
+    let admitted = admit(registry, stores, host.roots(), &current, call, publications).await?;
+    let ArtifactDocument::ExecutionManifest(execution) =
+        objects::document(stores, registry, &plan.execution, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    let ArtifactDocument::ExecutionRuntimeClosure(runtime) = objects::document(
+        stores,
+        registry,
+        &execution.runtime_closure,
+        call,
+        publications,
+    )
+    .await?
+    else {
+        return Err(invalid());
+    };
+    let protocol = w::protocol::ProtocolCodec::new(registry);
+    let manifest_bytes = objects::read(stores, &plan.policy, call, publications).await?;
+    let ArtifactDocument::AuthorityBootstrap(manifest) = protocol
+        .verify_artifact(&plan.policy, &manifest_bytes, objects::limits())
+        .map_err(|_| invalid())?
+        .value
+    else {
+        return Err(invalid());
+    };
+    let policy = admitted.policy.document();
+    let Some(grant) = &policy.bootstrap else {
+        return Err(invalid());
+    };
+    let Some(x::ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: None,
+        authority_presence: x::AuthorityPresence::Absent,
+    }) = &policy.target.expected_identity
+    else {
+        return Err(invalid());
+    };
+    if &manifest.management_scope != admitted.scope.artifact()
+        || manifest.management_scope != management_scope.value
+        || manifest.intended_incarnation != grant.incarnation
+        || manifest.context.project_id.0 != stores.project_id().as_str()
+        || manifest.context.scope_id != current.selected.scope
+        || manifest.context.graph_id.as_ref() != Some(&current.selected.graph)
+        || policy.target.binding != current.target.payload
+        || policy.target.binding_revision != current.target.revision
+        || selection.target_binding_revision != current.target.revision
+        || selection.scope_revision != current.scope.revision
+        || selection.binding_id
+            != current
+                .selected
+                .binding
+                .as_ref()
+                .map_or(Nullable::Null, |(id, _)| Nullable::Value(id.clone()))
+        || selection.binding_revision
+            != current
+                .selected
+                .binding
+                .as_ref()
+                .map_or(Nullable::Null, |(_, revision)| {
+                    Nullable::Value(revision.clone())
+                })
+        || runtime.project_lock != admitted.lock.record.payload
+        || &runtime.requirement != admitted.runtime.requirement()
+        || &runtime.schema_bundle != admitted.runtime.schema_bundle()
+        || runtime.providers
+            != [
+                admitted.profile.descriptor.clone(),
+                admitted.profile.runtime_manifest.clone(),
+            ]
+        || execution.admission_target.profile != admitted.profile
+        || execution.candidate != *state
+        || !execution.units.is_empty()
+    {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.original-binding"));
+    }
+    let physical = physical_target_id.clone();
+    let inspected_target = policy.target.clone();
+    let run_id = run_store::run_id(request_id);
+    let operation = w::raw_core::identity(&run_id).map_err(|_| invalid())?;
+    let mut run = if let Some(original) = original {
+        if original.run.plan != plan.plan
+            || original.run.runtime != execution.runtime_closure
+            || &original.run.request_id != request_id
+            || &original.run.meaning_digest != meaning
+            || original.run.run_id != run_id
+            || if recovering {
+                !run_store::uncertain(&original.run.state)
+            } else {
+                !matches!(original.run.state, State::Reserved {})
+            }
+        {
+            return Err(publications.error(ErrorCode::Conflict, "baseline.original-run"));
+        }
+        original.run.clone()
+    } else {
+        if recovering {
+            return Err(invalid());
+        }
+        let time = now()?;
+        let effect = w::codec::sha256(plan.plan.digest.0.as_bytes());
+        x::RetainedRun {
+            kind: x::RetainedRunKind::Run,
+            format_revision: 1,
+            project_id: manifest.context.project_id.clone(),
+            run_id: run_id.clone(),
+            request_id: request_id.clone(),
+            meaning_digest: meaning.clone(),
+            plan_id: summary.id.clone(),
+            plan: plan.plan.clone(),
+            runtime: execution.runtime_closure,
+            attempt_id: OpaqueId(format!(
+                "bootstrap:{}",
+                &w::codec::sha256(run_id.0.as_bytes()).0[7..]
+            )),
+            effect_id: Some(OpaqueId(format!("initialize-authority:{}", &effect.0[7..]))),
+            accepted_at: time.clone(),
+            updated_at: time,
+            state: State::Reserved {},
+            previous: None,
+        }
+    };
+    let receipt = objects::freeze(
+        registry,
+        "migra.plan_run_receipt",
+        json!(x::PlanRunReceipt {
+            kind: x::PlanRunReceiptKind::Receipt,
+            format_revision: 1,
+            request_id: run.request_id.clone(),
+            meaning_digest: run.meaning_digest.clone(),
+            plan: run.plan.clone(),
+            runtime: run.runtime.clone(),
+            run_id: run.run_id.clone(),
+            attempt_id: run.attempt_id.clone(),
+            effect_id: run.effect_id.clone(),
+            authority_revision: Some(w::UInt64Decimal("1".into())),
+            authority_bootstrap: Some(plan.policy.clone()),
+        }),
+        publications,
+    )?;
+    let bootstrap_record = w::raw_core::bootstrap_record(
+        &x::BootstrapRecord {
+            binding: x::BootstrapBinding {
+                target: inspected_target,
+                observed_physical_target_id: physical.clone(),
+                intended_incarnation: manifest.intended_incarnation.clone(),
+                context: manifest.context.clone(),
+                candidate: state.clone(),
+                plan: plan.plan.clone(),
+                request_id: run.request_id.clone(),
+                meaning_digest: run.meaning_digest.clone(),
+            },
+            physical_target_id: physical,
+            target_incarnation: manifest.intended_incarnation.clone(),
+            run_id: run_id.clone(),
+            creation_receipt: receipt.artifact().clone(),
+            authority_revision: w::Revision("1".into()),
+            created_at: run.accepted_at.clone(),
+        },
+        "migra/execution_request_meaning/1/jcs-rfc8785-v1",
+        &mut w::raw_core::ValueBudget {
+            nodes: 4096,
+            max_depth: 32,
+            string_bytes: 65_536,
+        },
+    )
+    .map_err(|_| invalid())?;
+    let binding = bootstrap_record.binding.clone();
+    let effect = w::raw_core::identity(run.effect_id.as_ref().ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    let authority_manifest = w::raw_core::artifact(&plan.policy).map_err(|_| invalid())?;
+    let absence = w::raw_core::artifact(state).map_err(|_| invalid())?;
+    let (prepared, lease) = plan_observation::prepare(
+        admitted.policy,
+        host.shared_policy_source(),
+        stores.project_id(),
+        &current,
+        &manifest.management_scope,
+        &admitted.profile,
+        vec![],
+        plan_observation::Access::Bootstrap(&binding),
+        call,
+        publications,
+    )
+    .await?;
+    let time = |_: &CallContext| {
+        migra_host::clock::observe()
+            .map(|stamp| stamp.utc)
+            .map_err(|_| invalid())
+    };
+    let issue = |failure: migra_adapter_postgres::inspection::InspectionFailure,
+                 _: &CallContext| {
+        publications.error(failure.code(), "baseline.postgresql")
+    };
+    let inspector = PostgresInspector::new(
+        prepared.registration,
+        &*prepared.authority,
+        &prepared.codec,
+        &time,
+        &issue,
+    )
+    .map_err(|error| issue(error, call))?;
+    let bootstrapper = PostgresBootstrapper::new(
+        &inspector,
+        BootstrapPreparation {
+            original: bootstrap_record.clone(),
+            manifest: authority_manifest.clone(),
+            expected_absence_evidence: absence.clone(),
+            creation_effect_id: effect.clone(),
+            authority_format: w::raw_core::schema(&manifest.authority_format)
+                .map_err(|_| invalid())?,
+            mode: if recovering {
+                BootstrapMode::Recover
+            } else {
+                BootstrapMode::Create
+            },
+        },
+        &protocol,
+        &manifest_bytes,
+        objects::limits(),
+    )
+    .map_err(|error| issue(error, call))?;
+    let mut fences = vec![
+        plan_publication::exact(
+            admitted.lock.record.key.clone(),
+            admitted.lock.record.revision,
+        ),
+        plan_publication::exact(
+            ProjectRecordKey::Target {
+                id: current.selected.target.clone(),
+            },
+            current.target.revision.clone(),
+        ),
+    ];
+    let worktree_lock = lock_command::worktree_key(host.roots());
+    if worktree_lock != admitted.lock.record.key {
+        fences.push(w::storage::ProjectReadCondition {
+            key: worktree_lock,
+            expected: w::storage::ExpectedRevision::Absent {},
+        });
+    }
+    if let Some((id, revision)) = &current.selected.environment {
+        fences.push(plan_publication::exact(
+            ProjectRecordKey::Environment { id: id.clone() },
+            revision.clone(),
+        ));
+    }
+    if let Some((id, revision)) = &current.selected.binding {
+        fences.push(plan_publication::exact(
+            ProjectRecordKey::Binding { id: id.clone() },
+            revision.clone(),
+        ));
+    }
+    let dispatched;
+    let source = if recovering {
+        original.ok_or_else(invalid)?
+    } else {
+        objects::publish(
+            stores,
+            registry,
+            &operation,
+            &receipt,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        let reserved;
+        let started = if let Some(original) = original {
+            original
+        } else {
+            reserved = run_store::store(
+                registry,
+                stores,
+                &run,
+                None,
+                fences.clone(),
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+            &reserved
+        };
+        run.state = State::Dispatching {};
+        run.updated_at = now()?;
+        dispatched = run_store::store(
+            registry,
+            stores,
+            &run,
+            Some(started),
+            fences,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        &dispatched
+    };
+    progress.effect = Some(w::EffectStatus::Unknown);
+    match bootstrapper
+        .initialize_authority(AuthorityBootstrapRequest {
+            ctx: &prepared.call,
+            auth: &prepared.auth,
+            actor: &prepared.actor,
+            binding,
+            bootstrap_manifest: authority_manifest,
+            expected_authority: c::ExpectedRevision::Absent,
+            expected_absence_evidence: absence,
+            creation_effect_id: effect,
+            credential: Some(CredentialLease {
+                auth: &prepared.secret_auth,
+                lease,
+            }),
+        })
+        .await
+    {
+        BootstrapReport::Confirmed { record, .. } | BootstrapReport::Existing { record, .. }
+            if record == bootstrap_record =>
+        {
+            run.state = State::Committed {
+                receipt: receipt.artifact().clone(),
+            };
+            run.updated_at = now()?;
+            let result = run_store::store(
+                registry,
+                stores,
+                &run,
+                Some(source),
+                vec![],
+                call,
+                publications,
+                progress,
+            )
+            .await;
+            let stored = match result {
+                Ok(stored) => stored,
+                Err(error) if error.code == ErrorCode::Conflict => {
+                    run_store::read(registry, stores, &run_id, call, publications)
+                        .await?
+                        .filter(|winner| {
+                            run_store::same_attempt(&winner.run, &run)
+                                && winner.run.state == run.state
+                        })
+                        .ok_or(error)?
+                }
+                Err(error) => return Err(error),
+            };
+            progress.completed = true;
+            progress.effect = Some(w::EffectStatus::Complete);
+            run_store::project(registry, stores, &stored, recovering, call, publications).await
+        }
+        BootstrapReport::Rejected { error }
+            if !recovering
+                && matches!(
+                    error.code,
+                    ErrorCode::Denied
+                        | ErrorCode::Conflict
+                        | ErrorCode::InvalidInput
+                        | ErrorCode::Unsupported
+                ) =>
+        {
+            run.state = State::Rejected {
+                error: Box::new(migra_app::project_requests::retain_port_error(
+                    &error,
+                    publications.wire(&error),
+                )),
+            };
+            run.updated_at = now()?;
+            run_store::store(
+                registry,
+                stores,
+                &run,
+                Some(source),
+                vec![],
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+            progress.effect = Some(w::EffectStatus::None);
+            Err(error)
+        }
+        BootstrapReport::Rejected { error } => Err(PortError {
+            retry: c::Retry::ReconcileFirst,
+            ..error
+        }),
+        _ => Err(PortError {
+            retry: c::Retry::ReconcileFirst,
+            ..publications.error(ErrorCode::Unavailable, "baseline.original-outcome")
+        }),
+    }
+}
+
+async fn admit<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    roots: &RegisteredLocalRoots,
+    selection: &RegisteredSelection,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Admission, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "baseline.original-scope");
+    let target = w::raw_core::identity(&selection.selected.target).map_err(|_| invalid())?;
+    let scope = w::raw_core::identity(&selection.selected.scope).map_err(|_| invalid())?;
+    let policy = Arc::new(
+        RegisteredConnectionPolicy::load(
+            roots.state().clone(),
+            stores.project_id(),
+            &target,
+            &scope,
+            call,
+        )
+        .map_err(|code| publications.error(code, "baseline.connection-policy"))?,
+    );
+    if !policy
+        .document()
+        .bootstrap
+        .as_ref()
+        .is_some_and(|grant| grant.graph_id == selection.selected.graph)
+    {
+        return Err(publications.error(ErrorCode::Denied, "baseline.authority-grant"));
+    }
+    let profile = policy.document().target.profile.clone();
+    let scope = objects::freeze(
+        registry,
+        "migra.data",
+        serde_json::to_value(&selection.declaration.selector).map_err(|_| invalid())?,
+        publications,
+    )?;
+    let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+    if !lock.document.profiles.contains(&profile)
+        || lock_command::file_status(roots, &lock.record.payload, call, publications)?
+            != w::ConditionStatus::Satisfied
+    {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.locked-profile"));
+    }
+    let pin = lock
+        .document
+        .cli
+        .as_ref()
+        .ok_or_else(|| publications.error(ErrorCode::Conflict, "baseline.runtime-pin"))?;
+    let image = lock_command::running_image(call, publications)?;
+    let actual = crate::version::build_identity(*image.sha256()).map_err(|_| invalid())?;
+    let release = verify_cached_release(roots.state(), &pin.version, actual.target, call)
+        .map_err(|error| lock_command::cache_failure(publications, &error))?;
+    let runtime = release.runtime_identity(1).map_err(|_| invalid())?;
+    runtime
+        .admit_running_image(&lock.document, &image)
+        .map_err(|_| publications.error(ErrorCode::Conflict, "baseline.runtime-image"))?;
+    let ArtifactDocument::Adapter(adapter) =
+        objects::document(stores, registry, &profile.descriptor, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    if adapter.adapter_id != profile.adapter_id
+        || profile.adapter_id.0 != migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id
+        || !adapter.roles.contains(&x::Role::Bootstrap)
+        || !adapter.profiles.iter().any(|registered| {
+            registered.profile_id == profile.profile_id
+                && registered.runtime_manifest == profile.runtime_manifest
+        })
+        || !release
+            .manifest()
+            .profiles
+            .reader_profiles
+            .iter()
+            .any(|reader| {
+                reader.id == profile.profile_id
+                    && reader.revision == profile.runtime_manifest.format_revision
+                    && reader.digest == profile.runtime_manifest.digest
+            })
+    {
+        return Err(publications.error(ErrorCode::Denied, "baseline.profile-admission"));
+    }
+    if !stores
+        .observe_resource(
+            &ResourceSubject::RuntimeBytes {
+                requirement: runtime.requirement().clone(),
+            },
+            call,
+        )?
+        .is_some_and(|entry| matches!(entry.state, ResourceState::Available {}))
+    {
+        return Err(publications.error(ErrorCode::NotFound, "baseline.retained-runtime"));
+    }
+    Ok(Admission {
+        lock,
+        policy,
+        profile,
+        runtime,
+        scope,
+    })
+}
+
+pub(crate) async fn create<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    ctx: &UseCaseContext,
+    host: &LocalProjectOwner<S, P>,
+    request: &c::RequestId,
+    meaning: &w::Digest,
+    requested: &SelectionInput,
+    selected: &RegisteredSelection,
+    state: &ArtifactRef,
+    management_scope: &ArtifactRef,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<PlanCreateData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &ctx.call;
+    let roots = host.roots();
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "baseline.evidence");
+    let admitted = admit(registry, stores, roots, selected, call, publications).await?;
+    if management_scope != admitted.scope.artifact() {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.management-scope"));
+    }
+    let ArtifactDocument::Data(snapshot) =
+        objects::document(stores, registry, state, call, publications).await?
+    else {
+        return Err(publications.error(ErrorCode::InvalidInput, "baseline.state-format"));
+    };
+    let snapshot = serde_json::to_value(snapshot).map_err(|_| invalid())?;
+    let observed = plan_observation::observe(
+        admitted.policy.clone(),
+        host.shared_policy_source(),
+        stores.project_id(),
+        selected,
+        management_scope,
+        &admitted.profile,
+        None,
+        call,
+        publications,
+    )
+    .await?;
+    for result in [
+        &observed.inspection.identity,
+        &observed.inspection.scope,
+        &observed.inspection.profile_eligibility,
+    ] {
+        match result {
+            c::CheckResult::Satisfied { .. } => {}
+            c::CheckResult::Unsatisfied { .. } => {
+                return Err(publications.error(ErrorCode::Conflict, "baseline.current-authority"));
+            }
+            _ => {
+                return Err(
+                    publications.error(ErrorCode::Unavailable, "baseline.current-authority")
+                );
+            }
+        }
+    }
+    let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
+    else {
+        return Err(invalid());
+    };
+    let c::ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: None,
+        authority_presence: c::AuthorityPresence::Absent,
+    } = value.as_ref()
+    else {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.authority-present"));
+    };
+    let selection = &selected.selected;
+    let grant = admitted
+        .policy
+        .document()
+        .bootstrap
+        .as_ref()
+        .ok_or_else(invalid)?;
+    let project_id = OpaqueId(stores.project_id().as_str().into());
+    let physical = OpaqueId(physical_target_id.as_str().into());
+    let expected = [
+        (
+            &snapshot["kind"],
+            Value::String("migra.target_observation".into()),
+        ),
+        (&snapshot["project_id"], json!(project_id)),
+        (&snapshot["target_id"], json!(selection.target)),
+        (
+            &snapshot["target_revision"],
+            json!(selected.target.revision),
+        ),
+        (&snapshot["scope_id"], json!(selection.scope)),
+        (&snapshot["scope_revision"], json!(selected.scope.revision)),
+        (&snapshot["graph_id"], json!(selection.graph)),
+        (&snapshot["profile"], json!(admitted.profile)),
+        (&snapshot["policy"], json!(observed.policy)),
+        (&snapshot["state"]["physical_target_id"], json!(physical)),
+        (&snapshot["state"]["authority_presence"], json!("absent")),
+        (
+            &snapshot["state"]["scope"],
+            json!(selected.declaration.selector),
+        ),
+    ];
+    if expected
+        .into_iter()
+        .any(|(actual, expected)| actual != &expected)
+        || observed.authority_revision.is_some()
+    {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.state-changed"));
+    }
+    let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
+    let scope_schema = freeze(
+        "migra.schema",
+        w::documents::postgresql_schemas_schema().map_err(|_| invalid())?,
+    )?;
+    let authority_schema = freeze(
+        "migra.schema",
+        registry
+            .contract(&ContractId {
+                kind: "migra.authority_bootstrap".into(),
+                revision: 1,
+            })
+            .and_then(|schema| registry.schema_value(schema))
+            .map_err(|_| invalid())?,
+    )?;
+    let plan_id = plan_publication::id(request);
+    let operation = w::raw_core::identity(&plan_id).map_err(|_| invalid())?;
+    let request_id = OpaqueId(request.as_str().into());
+    let selector = d::ObjectSelector {
+        r#type: d::Name("postgresql.schemas".into()),
+        version: d::PositiveInt(1),
+        schema: w::SchemaRef {
+            id: "postgresql.schemas".into(),
+            revision: 1,
+            digest: scope_schema.artifact().digest.clone(),
+        },
+        value: management_scope.clone(),
+    };
+    let intent = d::PlanIntent::Baseline {
+        state: state.clone(),
+        management_scope: selector.clone(),
+        initialize_authority: true,
+    };
+    let bootstrap = x::AuthorityBootstrapManifest {
+        kind: x::BootstrapManifestKind::AuthorityBootstrap,
+        bootstrap_version: 1,
+        authority_namespace: d::Name("_migra".into()),
+        authority_format: w::SchemaRef {
+            id: "migra.authority_bootstrap".into(),
+            revision: 1,
+            digest: authority_schema.artifact().digest.clone(),
+        },
+        intended_incarnation: grant.incarnation.clone(),
+        context: x::BootstrapContext {
+            project_id: project_id.clone(),
+            scope_id: selection.scope.clone(),
+            graph_id: Some(selection.graph.clone()),
+        },
+        management_scope: management_scope.clone(),
+        metadata_only: true,
+    };
+    let bootstrap = freeze("migra.authority_bootstrap", json!(bootstrap))?;
+    let source_selection = d::PlanSelection::Single {
+        target: d::ScalarTargetSelection {
+            registered_target_id: selection.target.clone(),
+            scope_id: selection.scope.clone(),
+            graph_id: selection.graph.clone(),
+            environment: requested.env.clone().map(d::Name),
+            binding_id: selection.binding.as_ref().map(|(id, _)| id.clone()),
+        },
+    };
+    let target = x::TargetBinding {
+        binding: selected.target.payload.clone(),
+        binding_revision: selected.target.revision.clone(),
+        resource_name: d::Name(selection.resource.clone()),
+        profile: admitted.profile.clone(),
+        identity: w::BindingIdentity::DatabaseGraph {
+            history: w::HistoryKey {
+                physical_target_id: physical.clone(),
+                target_incarnation: grant.incarnation.clone(),
+                project_id: project_id.clone(),
+                scope_id: selection.scope.clone(),
+                graph_id: selection.graph.clone(),
+            },
+            scope_revision: selected.scope.revision.clone(),
+            graph_revision: w::Revision(state.digest.0.clone()),
+        },
+    };
+    let closure = freeze(
+        "migra.runtime_closure",
+        json!(x::ExecutionRuntimeClosure {
+            kind: x::ExecutionRuntimeClosureKind::Closure,
+            format_revision: 1,
+            requirement: admitted.runtime.requirement().clone(),
+            project_lock: admitted.lock.record.payload.clone(),
+            schema_bundle: admitted.runtime.schema_bundle().clone(),
+            providers: vec![
+                admitted.profile.descriptor.clone(),
+                admitted.profile.runtime_manifest.clone()
+            ]
+        }),
+    )?;
+    let execution = freeze(
+        "migra.execution",
+        json!(x::ExecutionManifest {
+            kind: x::ExecutionManifestKind::Execution,
+            execution_version: 1,
+            candidate: state.clone(),
+            recipe: d::RecipeIr {
+                kind: d::RecipeKind::MigraIr,
+                ir_version: 1,
+                context: d::CandidateContext::Metadata {
+                    project_id: project_id.clone(),
+                    selection: Box::new(source_selection.clone()),
+                    intent: Box::new(intent.clone())
+                },
+                change_id: OpaqueId("initialize-authority".into()),
+                resources: vec![],
+                inputs: vec![],
+                secrets: vec![],
+                steps: vec![],
+                obligations: vec![],
+                reverse: vec![],
+            },
+            admission_target: target.clone(),
+            resources: vec![],
+            units: vec![],
+            preconditions: vec![],
+            runtime_closure: closure.artifact().clone(),
+        }),
+    )?;
+    let now = d::Timestamp(observed.inspection.stamp.observed_at.as_str().into());
+    let condition = d::Condition::Satisfied {
+        evidence: vec![d::Evidence {
+            artifact: state.clone(),
+            observed_at: now.clone(),
+            coverage: d::ObjectCoverage {
+                selection: selector.clone(),
+                mode: d::CoverageMode::DeclaredSubset,
+                required_facets: vec![],
+            },
+            profile: admitted.profile.clone(),
+        }],
+    };
+    let predicate = d::Name("target.authority_absent".into());
+    let binding = d::PlanBinding {
+        resource: target.resource_name,
+        identity: target.identity,
+        binding_ref: target.binding,
+        binding_revision: target.binding_revision,
+        selector,
+        profile: admitted.profile.clone(),
+    };
+    let retention = vec![
+        scope_schema.artifact().clone(),
+        authority_schema.artifact().clone(),
+        state.clone(),
+    ];
+    let manifest = freeze(
+        "migra.plan",
+        json!(d::BoundPlanManifest {
+            kind: d::PlanKind::MigraPlan,
+            plan_version: 1,
+            candidate: state.clone(),
+            project_id: project_id.clone(),
+            intent: intent.clone(),
+            bindings: vec![binding.clone()],
+            plan_inputs: vec![],
+            semantic_secrets: vec![],
+            observations: vec![d::PlanObservation {
+                id: predicate.clone(),
+                condition: condition.clone(),
+                recheck: d::RecheckRequirement::GuardRequired
+            }],
+            guard_contracts: vec![],
+            policy: bootstrap.artifact().clone(),
+            execution: execution.artifact().clone(),
+            obligations: vec![],
+            recovery_link: None,
+            retention: retention.clone(),
+        }),
+    )?;
+    let TargetState::Active {
+        connection_revision,
+        ..
+    } = &selected.target.record.state
+    else {
+        return Err(invalid());
+    };
+    let nullable = |value: Option<OpaqueId>| value.map_or(Nullable::Null, Nullable::Value);
+    let record = freeze(
+        "migra.plan_record",
+        json!(PlanRecord {
+            kind: PlanRecordKind::Record,
+            format_revision: 1,
+            id: plan_id,
+            project_id: project_id.clone(),
+            request_id: request_id.clone(),
+            manifest: manifest.artifact().clone(),
+            selection: BoundSelectionView::Database {
+                selection: Box::new(SelectionResolved {
+                    requested: requested.clone(),
+                    sources: vec![],
+                    project_id,
+                    environment_id: nullable(
+                        selection.environment.as_ref().map(|(id, _)| id.clone())
+                    ),
+                    binding_id: nullable(selection.binding.as_ref().map(|(id, _)| id.clone())),
+                    binding_revision: selection
+                        .binding
+                        .as_ref()
+                        .map_or(Nullable::Null, |(_, rev)| Nullable::Value(rev.clone())),
+                    goal_revision: Nullable::Null,
+                    adapter_id: admitted.profile.adapter_id.0.clone(),
+                    adapter_digest: admitted.profile.descriptor.digest.clone(),
+                    connection_revision: connection_revision.clone(),
+                    target_ref: selection.target.clone(),
+                    target_binding_revision: selected.target.revision.clone(),
+                    physical_target_id: Nullable::Value(physical),
+                    target_incarnation: Nullable::Null,
+                    identity_evidence_ref: Nullable::Value(state.clone()),
+                    scope_id: selection.scope.clone(),
+                    scope_revision: selected.scope.revision.clone(),
+                    scope_digest: selected.scope.digest.clone(),
+                    resolved_extent: Nullable::Value(management_scope.clone()),
+                    graph_id: Nullable::Value(selection.graph.clone()),
+                    graph_revision: Nullable::Value(w::Revision(state.digest.0.clone())),
+                    graph_digest: Nullable::Value(state.digest.clone()),
+                    goal_ref: Nullable::Null,
+                    goal_digest: Nullable::Null,
+                })
+            },
+            required_permissions: vec![w::PermissionSpec {
+                action: "authority.initialize".into(),
+                scope: w::PermissionScope::Target,
+                resource_path: None
+            }],
+            diagnostics: vec![],
+            ready_at_creation: true
+        }),
+    )?;
+    let receipt = freeze(
+        "migra.project_request",
+        json!(d::ProjectRequestRecord {
+            kind: d::ProjectRequestKind::MigraProjectRequest,
+            format_version: 1,
+            request_id: request_id.clone(),
+            meaning_digest: meaning.clone(),
+            workflow: d::ProjectRequestWorkflow::Plan {
+                intent: Box::new(intent.clone()),
+                selection: Box::new(source_selection)
+            },
+            state: d::ProjectRequestState::Completed {
+                result: Box::new(d::ProjectRequestResult::Plan {
+                    receipt: Box::new(d::PlanReceipt {
+                        request_id,
+                        meaning_digest: meaning.clone(),
+                        plan: manifest.artifact().clone(),
+                        observation_refs: vec![state.clone()],
+                        receipt: record.artifact().clone(),
+                        core: d::BoundPlanCore {
+                            plan: manifest.artifact().clone(),
+                            candidate: state.clone(),
+                            intent,
+                            bindings: vec![binding],
+                            plan_inputs: vec![],
+                            semantic_secrets: vec![],
+                            conditions: vec![d::NamedCondition {
+                                id: predicate,
+                                condition
+                            }],
+                            guard_contracts: vec![],
+                            policy: bootstrap.artifact().clone(),
+                            execution: execution.artifact().clone(),
+                            obligations: vec![],
+                            recovery_link: None,
+                            retention
+                        },
+                    })
+                }),
+                observed_at: now
+            },
+        }),
+    )?;
+    for item in [
+        &scope_schema,
+        &authority_schema,
+        &admitted.scope,
+        &bootstrap,
+        &closure,
+        &execution,
+        &manifest,
+        &record,
+        &receipt,
+    ] {
+        objects::publish(
+            stores,
+            registry,
+            &operation,
+            item,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+    }
+    let mut fences = vec![
+        plan_publication::exact(
+            admitted.lock.record.key.clone(),
+            admitted.lock.record.revision,
+        ),
+        plan_publication::exact(
+            ProjectRecordKey::Target {
+                id: selection.target.clone(),
+            },
+            selected.target.revision.clone(),
+        ),
+    ];
+    let worktree_lock = lock_command::worktree_key(roots);
+    if worktree_lock != admitted.lock.record.key {
+        fences.push(w::storage::ProjectReadCondition {
+            key: worktree_lock,
+            expected: w::storage::ExpectedRevision::Absent {},
+        });
+    }
+    for fence in [
+        selection
+            .environment
+            .as_ref()
+            .map(|(id, rev)| (ProjectRecordKey::Environment { id: id.clone() }, rev)),
+        selection
+            .binding
+            .as_ref()
+            .map(|(id, rev)| (ProjectRecordKey::Binding { id: id.clone() }, rev)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        fences.push(plan_publication::exact(fence.0, fence.1.clone()));
+    }
+    plan_publication::commit(
+        registry,
+        stores,
+        request,
+        meaning,
+        &manifest,
+        &record,
+        &receipt,
+        fences,
+        call,
+        publications,
+        progress,
+    )
+    .await
+}

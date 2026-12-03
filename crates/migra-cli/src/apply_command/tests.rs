@@ -423,7 +423,11 @@ async fn foreground() {
             &wire_scope,
             &runtime_profile,
             vec![("public".into(), "foreground_planned_table".into())],
-            dispatching.then_some(&binding),
+            if dispatching {
+                plan_observation::Access::Execute(&binding)
+            } else {
+                plan_observation::Access::Observe
+            },
             &call,
             &publications,
         )

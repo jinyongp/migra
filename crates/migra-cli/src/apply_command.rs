@@ -128,6 +128,37 @@ where
     )
     .map_err(|_| invalid(publications))?
     .digest;
+    let view = plan_command::show(registry, stores, call, plan_id, publications).await?;
+    if let Nullable::Value(core) = &view.core
+        && let d::PlanIntent::Recover { from_run } = &core.intent
+    {
+        if request.detach || worker.is_some() {
+            return Err(publications.error(ErrorCode::Unsupported, "apply.detached-recovery"));
+        }
+        let errors = publications.clone();
+        match host.initialization_request(&request_key, move |authority, call| errors.store(authority, call)).await
+            .map_err(|failure| crate::local_project_session::failure(publications, failure))?
+        {
+            migra_store::initialization::supersession::InitializationRequestObservation::NotRecorded => {}
+            migra_store::initialization::supersession::InitializationRequestObservation::Recorded { .. } =>
+                return Err(publications.error(ErrorCode::Conflict, "apply.request-identity")),
+            migra_store::initialization::supersession::InitializationRequestObservation::Unresolved { .. } =>
+                return Err(publications.error(ErrorCode::Unavailable, "apply.request-history")),
+        }
+        return crate::recovery_plan::execute(
+            registry,
+            stores,
+            context,
+            host,
+            &request_key,
+            &meaning,
+            core,
+            from_run,
+            publications,
+            progress,
+        )
+        .await;
+    }
     let existing = run_store::read(registry, stores, &run_id, call, publications).await?;
     if let Some(original) = &existing {
         if original.run.meaning_digest != meaning || original.run.request_id != request_id {
@@ -204,10 +235,37 @@ where
             return Err(publications.error(ErrorCode::Unavailable, "apply.request-history")),
     }
     }
-    let view = plan_command::show(registry, stores, call, plan_id, publications).await?;
     let (Nullable::Value(summary), Nullable::Value(core)) = (view.summary, view.core) else {
         return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
     };
+    if summary.ready
+        && matches!(
+            core.intent,
+            d::PlanIntent::Baseline {
+                initialize_authority: true,
+                ..
+            }
+        )
+    {
+        if request.detach {
+            return Err(publications.error(ErrorCode::Unsupported, "baseline.detached-apply"));
+        }
+        return crate::bootstrap_plan::apply(
+            registry,
+            stores,
+            context,
+            host,
+            &summary,
+            &core,
+            &request_id,
+            &meaning,
+            existing.as_ref(),
+            false,
+            publications,
+            progress,
+        )
+        .await;
+    }
     if !summary.ready || !matches!(core.intent, d::PlanIntent::Forward { .. }) {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
     }
@@ -438,7 +496,7 @@ where
             &observed.management_scope,
             profile,
             vec![(relation.schema, relation.name)],
-            Some(&binding),
+            plan_observation::Access::Execute(&binding),
             call,
             publications,
         )
@@ -813,6 +871,7 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
         attempt_id: run.attempt_id.clone(),
         effect_id: run.effect_id.clone(),
         authority_revision: revision.map(|value| w::UInt64Decimal(value.to_string())),
+        authority_bootstrap: None,
     })
     .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.receipt"))?;
     objects::freeze(registry, "migra.plan_run_receipt", value, publications)

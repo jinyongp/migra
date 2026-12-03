@@ -5,7 +5,10 @@ use crate::{
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{DriverLimits, Endpoint, ServerRequirement, TlsTrust},
-    inspection::{InspectionRegistration, PostgresInspector, RegisteredScope, credential_purpose},
+    inspection::{
+        InspectionRegistration, PostgresInspector, RegisteredScope, bootstrap_credential_purpose,
+        credential_purpose,
+    },
     record_codec::PostgresRecordCodec,
 };
 use migra_app::{
@@ -88,6 +91,12 @@ pub(crate) struct PreparedPostgres {
     read: Arc<CredentialRead>,
 }
 
+pub(crate) enum Access<'a> {
+    Observe,
+    Execute(&'a TargetBinding),
+    Bootstrap(&'a BootstrapBinding),
+}
+
 impl PreparedPostgres {
     pub(crate) async fn revalidate_observation(
         &self,
@@ -126,7 +135,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     scope: &w::ArtifactRef,
     profile: &w::domain::FixedRuntimeProfileRef,
     absent_relations: Vec<(String, String)>,
-    execution: Option<&TargetBinding>,
+    access: Access<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(PreparedPostgres, Box<dyn SecretLease>), PortError> {
@@ -161,14 +170,11 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     {
         return Err(failure(ErrorCode::Denied));
     }
-    let Some(w::execution::ObservedTargetIdentity::Database {
-        physical_target_id,
-        target_incarnation: Some(incarnation),
-        authority_presence: w::execution::AuthorityPresence::Present,
-    }) = &document.target.expected_identity
-    else {
-        return Err(failure(ErrorCode::InvalidInput));
-    };
+    let expected_identity = database_expectation(
+        &document.target.expected_identity,
+        matches!(access, Access::Execute(_)),
+    )
+    .map_err(failure)?;
     let profile = w::raw_core::runtime_profile(profile).map_err(|_| corrupt())?;
     let scope = w::raw_core::artifact(scope).map_err(|_| corrupt())?;
     let target = InspectionTarget {
@@ -177,11 +183,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         binding_revision: w::raw_core::revision(&registration.target.revision)
             .map_err(|_| corrupt())?,
         profile: profile.clone(),
-        expected_identity: Some(ObservedTargetIdentity::Database {
-            physical_target_id: w::raw_core::identity(physical_target_id).map_err(|_| corrupt())?,
-            target_incarnation: Some(w::raw_core::identity(incarnation).map_err(|_| corrupt())?),
-            authority_presence: AuthorityPresence::Present,
-        }),
+        expected_identity: Some(expected_identity),
         requested_scope: Some(scope.clone()),
     };
     let credential_provider =
@@ -192,10 +194,10 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         server_name: host.0.clone(),
         database: database.0.clone(),
         user: user.0.clone(),
-        application_name: if execution.is_some() {
-            "migra-apply"
-        } else {
-            "migra-plan"
+        application_name: match &access {
+            Access::Observe => "migra-plan",
+            Access::Execute(_) => "migra-apply",
+            Access::Bootstrap(_) => "migra-bootstrap",
         }
         .into(),
         connect_timeout: Duration::from_secs(10),
@@ -242,10 +244,10 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         },
     ));
     let identity = authority.authenticate_current(&call).await?;
-    let (scope_to_authorize, actions) = match execution {
-        Some(target) => (
+    let (scope_to_authorize, actions) = match &access {
+        Access::Execute(target) => (
             AuthorizationScope::Target {
-                binding: target.clone(),
+                binding: (*target).clone(),
             },
             vec![
                 AuthorizationAction::Admit,
@@ -253,11 +255,17 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
                 AuthorizationAction::Observe,
             ],
         ),
-        None => (
+        Access::Observe => (
             AuthorizationScope::Connection {
                 target: target.clone(),
             },
             vec![AuthorizationAction::Observe],
+        ),
+        Access::Bootstrap(binding) => (
+            AuthorizationScope::Bootstrap {
+                binding: Box::new((*binding).clone()),
+            },
+            vec![AuthorizationAction::InitializeAuthority],
         ),
     };
     let (auth, actor) = permit(
@@ -269,9 +277,10 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         publications,
     )
     .await?;
-    let purpose = execution.map_or_else(
-        || credential_purpose(&actor, &target),
-        |binding| SecretPurpose::Authentication {
+    let purpose = match access {
+        Access::Observe => credential_purpose(&actor, &target),
+        Access::Bootstrap(_) => bootstrap_credential_purpose(&actor, &target),
+        Access::Execute(binding) => SecretPurpose::Authentication {
             issuer: actor.issuer.clone(),
             principal: actor.principal.clone(),
             audience: actor.audience.clone(),
@@ -281,7 +290,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
             allowed_actions: vec![standard_name("dispatch")],
             renewable: false,
         },
-    );
+    };
     let (secret_auth, secret_actor) = permit(
         &*authority,
         &identity,
@@ -406,6 +415,37 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     ))
 }
 
+fn database_expectation(
+    identity: &Option<w::execution::ObservedTargetIdentity>,
+    execution: bool,
+) -> Result<ObservedTargetIdentity, ErrorCode> {
+    use w::execution::{AuthorityPresence as WirePresence, ObservedTargetIdentity as Wire};
+    let Some(Wire::Database {
+        physical_target_id,
+        target_incarnation,
+        authority_presence,
+    }) = identity
+    else {
+        return Err(ErrorCode::InvalidInput);
+    };
+    let authority_presence = match (authority_presence, target_incarnation, execution) {
+        (WirePresence::Present, Some(_), _) => AuthorityPresence::Present,
+        (WirePresence::Absent, None, false) => AuthorityPresence::Absent,
+        (WirePresence::Absent, None, true) => return Err(ErrorCode::Conflict),
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    Ok(ObservedTargetIdentity::Database {
+        physical_target_id: w::raw_core::identity(physical_target_id)
+            .map_err(|_| ErrorCode::IntegrityFailed)?,
+        target_incarnation: target_incarnation
+            .as_ref()
+            .map(w::raw_core::identity)
+            .transpose()
+            .map_err(|_| ErrorCode::IntegrityFailed)?,
+        authority_presence,
+    })
+}
+
 pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
@@ -443,7 +483,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         scope,
         profile,
         absent,
-        None,
+        Access::Observe,
         call,
         publications,
     )
@@ -521,4 +561,30 @@ fn standard_name(value: &str) -> Name {
     StandardScalars
         .name(value.into())
         .expect("fixed PostgreSQL admission name")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exact_absent_authority_is_observable_but_cannot_dispatch() {
+        let identity = Some(w::execution::ObservedTargetIdentity::Database {
+            physical_target_id: w::OpaqueId("physical-fixture".into()),
+            target_incarnation: None,
+            authority_presence: w::execution::AuthorityPresence::Absent,
+        });
+        assert!(matches!(
+            database_expectation(&identity, false),
+            Ok(ObservedTargetIdentity::Database {
+                target_incarnation: None,
+                authority_presence: AuthorityPresence::Absent,
+                ..
+            })
+        ));
+        assert_eq!(
+            database_expectation(&identity, true),
+            Err(ErrorCode::Conflict)
+        );
+    }
 }

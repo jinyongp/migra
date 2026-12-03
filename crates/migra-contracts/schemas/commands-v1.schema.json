@@ -343,6 +343,9 @@
           "$ref": "#/$defs/ArtifactIndexRecord"
         },
         {
+          "$ref": "#/$defs/RecoveryResultRecord"
+        },
+        {
           "$ref": "#/$defs/EnvironmentNameIndexRecord"
         },
         {
@@ -10236,6 +10239,16 @@
       ],
       "type": "object"
     },
+    "EffectStatus": {
+      "enum": [
+        "none",
+        "not_started",
+        "partial",
+        "complete",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "Empty": {
       "additionalProperties": false,
       "type": "object"
@@ -12690,7 +12703,7 @@
           "$ref": "#/$defs/Revision"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable",
+          "$ref": "#/$defs/Nullable4",
           "description": "Null is an explicit omitted projection, never an invented empty binding\nlist. The receipt still resolves the original exact resource revision."
         },
         "revision": {
@@ -12960,7 +12973,7 @@
     "Nullable": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ManagementResourceSnapshot"
+          "$ref": "#/$defs/RunSummary"
         },
         {
           "type": "null"
@@ -12993,7 +13006,7 @@
     "Nullable4": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Revision"
+          "$ref": "#/$defs/ManagementResourceSnapshot"
         },
         {
           "type": "null"
@@ -13002,6 +13015,17 @@
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
     "Nullable5": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Revision"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
+    },
+    "Nullable6": {
       "anyOf": [
         {
           "$ref": "#/$defs/Digest"
@@ -13328,6 +13352,15 @@
         "required_capabilities"
       ],
       "type": "object"
+    },
+    "OutputAvailability": {
+      "enum": [
+        "not_required",
+        "available",
+        "unavailable",
+        "unknown"
+      ],
+      "type": "string"
     },
     "OutputContract": {
       "additionalProperties": false,
@@ -14812,6 +14845,19 @@
       "properties": {
         "attempt_id": {
           "$ref": "#/$defs/OpaqueId"
+        },
+        "authority_bootstrap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "authority_revision": {
           "anyOf": [
@@ -16918,6 +16964,44 @@
       ],
       "type": "object"
     },
+    "RecoveryResultKind": {
+      "enum": [
+        "migra.recovery_result"
+      ],
+      "type": "string"
+    },
+    "RecoveryResultRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/RunData"
+        },
+        "format_revision": {
+          "$ref": "#/$defs/FormatRevisionOne"
+        },
+        "kind": {
+          "$ref": "#/$defs/RecoveryResultKind"
+        },
+        "original_run": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "plan": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "plan",
+        "request_id",
+        "original_run",
+        "data"
+      ],
+      "type": "object"
+    },
     "RegistryKey": {
       "pattern": "^[a-z][a-z0-9_.-]*$",
       "type": "string"
@@ -18058,6 +18142,49 @@
       ],
       "type": "object"
     },
+    "RunData": {
+      "additionalProperties": false,
+      "properties": {
+        "observations": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "output_availability": {
+          "$ref": "#/$defs/OutputAvailability"
+        },
+        "plan_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "receipt_ref": {
+          "$ref": "#/$defs/Nullable2"
+        },
+        "replacement_run": {
+          "$ref": "#/$defs/Nullable3"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "resume_allowed": {
+          "type": "boolean"
+        },
+        "run": {
+          "$ref": "#/$defs/Nullable"
+        }
+      },
+      "required": [
+        "plan_id",
+        "run",
+        "replayed",
+        "observations",
+        "receipt_ref",
+        "output_availability",
+        "resume_allowed",
+        "replacement_run"
+      ],
+      "type": "object"
+    },
     "RunEventsInput": {
       "additionalProperties": false,
       "properties": {
@@ -18121,6 +18248,66 @@
       },
       "required": [
         "run_id"
+      ],
+      "type": "object"
+    },
+    "RunStatus": {
+      "enum": [
+        "accepted",
+        "running",
+        "paused",
+        "succeeded",
+        "failed",
+        "cancel_requested",
+        "cancelled",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "RunSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "effect_status": {
+          "$ref": "#/$defs/EffectStatus"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "original_runtime": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "plan_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "unresolved_effects": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "plan_id",
+        "status",
+        "revision",
+        "effect_status",
+        "unresolved_effects",
+        "original_runtime",
+        "accepted_at",
+        "updated_at"
       ],
       "type": "object"
     },
@@ -18776,7 +18963,7 @@
           "$ref": "#/$defs/Nullable3"
         },
         "binding_revision": {
-          "$ref": "#/$defs/Nullable4"
+          "$ref": "#/$defs/Nullable5"
         },
         "connection_revision": {
           "$ref": "#/$defs/Revision"
@@ -18785,22 +18972,22 @@
           "$ref": "#/$defs/Nullable3"
         },
         "goal_digest": {
-          "$ref": "#/$defs/Nullable5"
+          "$ref": "#/$defs/Nullable6"
         },
         "goal_ref": {
           "$ref": "#/$defs/Nullable2"
         },
         "goal_revision": {
-          "$ref": "#/$defs/Nullable4"
+          "$ref": "#/$defs/Nullable5"
         },
         "graph_digest": {
-          "$ref": "#/$defs/Nullable5"
+          "$ref": "#/$defs/Nullable6"
         },
         "graph_id": {
           "$ref": "#/$defs/Nullable3"
         },
         "graph_revision": {
-          "$ref": "#/$defs/Nullable4"
+          "$ref": "#/$defs/Nullable5"
         },
         "identity_evidence_ref": {
           "$ref": "#/$defs/Nullable2"

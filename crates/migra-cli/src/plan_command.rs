@@ -260,9 +260,6 @@ where
     let PlanSelectionInput::Scalar { selection } = &input.selection else {
         return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
     };
-    let PlanIntentInput::Forward { to } = &input.intent else {
-        return Err(publications.error(ErrorCode::Unsupported, "plan.intent"));
-    };
     if input.values.is_some() {
         return Err(publications.error(ErrorCode::Unsupported, "plan.values"));
     }
@@ -275,6 +272,46 @@ where
         publications,
     )
     .await?;
+    let to = match &input.intent {
+        PlanIntentInput::Forward { to } => to,
+        PlanIntentInput::Recover { from_run } => {
+            return crate::recovery_plan::create(
+                registry,
+                stores,
+                &id,
+                &meaning,
+                selection,
+                &admitted,
+                from_run,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+        }
+        PlanIntentInput::Baseline {
+            state,
+            management_scope,
+            initialize_authority: true,
+        } => {
+            return crate::bootstrap_plan::create(
+                registry,
+                stores,
+                context,
+                host,
+                &id,
+                &meaning,
+                selection,
+                &admitted,
+                state,
+                management_scope,
+                publications,
+                progress,
+            )
+            .await;
+        }
+        _ => return Err(publications.error(ErrorCode::Unsupported, "plan.intent")),
+    };
     let (candidate_ref, alias) = match to {
         Some(ArtifactInput::Exact { artifact }) => (artifact.clone(), None),
         Some(reference @ ArtifactInput::Registered { .. }) => {
@@ -590,7 +627,14 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         id: record.id,
         r#ref: record.manifest.clone(),
         intent: intent(&manifest.intent).into(),
-        has_changes: !execution.units.is_empty(),
+        has_changes: matches!(
+            manifest.intent,
+            PlanIntent::Baseline {
+                initialize_authority: true,
+                ..
+            }
+        ) || !execution.units.is_empty()
+            && !matches!(manifest.intent, PlanIntent::Recover { .. }),
         selection: record.selection,
         ready: record.ready_at_creation,
         required_permissions: record.required_permissions,

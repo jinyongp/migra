@@ -34,6 +34,15 @@ pub struct ConnectionPolicy {
     pub valid_until: w::domain::Timestamp,
     #[serde(default)]
     pub dispatch_graphs: Vec<w::OpaqueId>,
+    #[serde(default)]
+    pub bootstrap: Option<BootstrapGrant>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootstrapGrant {
+    pub graph_id: w::OpaqueId,
+    pub incarnation: w::OpaqueId,
 }
 
 pub struct RegisteredConnectionPolicy {
@@ -87,6 +96,18 @@ impl RegisteredConnectionPolicy {
                     w::raw_core::identity::<identity::Graph>(graph).is_err()
                         || document.dispatch_graphs[..index].contains(graph)
                 })
+            || document.bootstrap.as_ref().is_some_and(|grant| {
+                w::raw_core::identity::<identity::Graph>(&grant.graph_id).is_err()
+                    || w::raw_core::identity::<identity::Incarnation>(&grant.incarnation).is_err()
+                    || !matches!(
+                        document.target.expected_identity,
+                        Some(w::execution::ObservedTargetIdentity::Database {
+                            target_incarnation: None,
+                            authority_presence: w::execution::AuthorityPresence::Absent,
+                            ..
+                        })
+                    )
+            })
         {
             return Err(ErrorCode::Denied);
         }
@@ -296,6 +317,9 @@ impl<S, E> ConnectionAuthorization<S, E> {
                     AuthorizationAction::Cancel,
                 ]
             }
+            AuthorizationScope::Bootstrap { binding } if self.permits_bootstrap(binding) => {
+                vec![AuthorizationAction::InitializeAuthority]
+            }
             AuthorizationScope::Secret {
                 provider,
                 purpose:
@@ -325,13 +349,41 @@ impl<S, E> ConnectionAuthorization<S, E> {
     fn permits_credential(&self, target: &CredentialTarget, actions: &[Name]) -> bool {
         match (target, actions) {
             (CredentialTarget::Unresolved { target }, [action]) => {
-                target == &self.target && action.as_str() == "observe"
+                target == &self.target
+                    && (action.as_str() == "observe"
+                        || action.as_str() == "initialize_authority"
+                            && self.policy.document().bootstrap.is_some())
             }
             (CredentialTarget::Resolved { target }, [action]) => {
                 action.as_str() == "dispatch" && self.permits_dispatch(target)
             }
             _ => false,
         }
+    }
+
+    fn permits_bootstrap(&self, binding: &BootstrapBinding) -> bool {
+        let document = self.policy.document();
+        let Some(grant) = &document.bootstrap else {
+            return false;
+        };
+        let Some(ObservedTargetIdentity::Database {
+            physical_target_id,
+            target_incarnation: None,
+            authority_presence: AuthorityPresence::Absent,
+        }) = &self.target.expected_identity
+        else {
+            return false;
+        };
+        binding.target == self.target
+            && &binding.observed_physical_target_id == physical_target_id
+            && binding.intended_incarnation.as_str() == grant.incarnation.0
+            && binding.context.project_id.as_str() == document.project_id.0
+            && binding.context.scope_id.as_str() == document.scope_id.0
+            && binding
+                .context
+                .graph_id
+                .as_ref()
+                .is_some_and(|graph| graph.as_str() == grant.graph_id.0)
     }
 
     fn permits_dispatch(&self, binding: &TargetBinding) -> bool {

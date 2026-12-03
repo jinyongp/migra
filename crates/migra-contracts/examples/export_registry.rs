@@ -109,6 +109,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             &artifacts,
         ),
         (
+            "migra.recovery_result",
+            "RecoveryResultRecord",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.environment_name",
             "EnvironmentNameIndexRecord",
             "artifact",

@@ -238,9 +238,18 @@ pub(crate) fn matches_receipt(run: &RetainedRun, receipt: &PlanRunReceipt) -> bo
         && run.run_id == receipt.run_id
         && run.attempt_id == receipt.attempt_id
         && run.effect_id == receipt.effect_id
-        && match (&receipt.effect_id, &receipt.authority_revision) {
-            (Some(_), Some(revision)) => revision.0.parse::<i64>().is_ok_and(|value| value > 1),
-            (None, None) => true,
+        && match (
+            &receipt.effect_id,
+            &receipt.authority_revision,
+            &receipt.authority_bootstrap,
+        ) {
+            (Some(_), Some(revision), None) => {
+                revision.0.parse::<i64>().is_ok_and(|value| value > 1)
+            }
+            (Some(_), Some(revision), Some(manifest)) => {
+                revision.0 == "1" && manifest.kind == "migra.authority_bootstrap"
+            }
+            (None, None, None) => true,
             _ => false,
         }
 }

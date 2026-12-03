@@ -245,6 +245,15 @@ where
     if summary.r#ref != run.plan {
         return Err(invalid());
     }
+    if matches!(
+        core.intent,
+        d::PlanIntent::Baseline {
+            initialize_authority: true,
+            ..
+        }
+    ) {
+        return Err(publications.error(ErrorCode::Unsupported, "baseline.cancel"));
+    }
     let ArtifactDocument::PostgresPlanObservation(observed) =
         objects::document(stores, registry, &core.policy, call, publications).await?
     else {

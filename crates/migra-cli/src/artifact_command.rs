@@ -571,7 +571,7 @@ async fn view<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-async fn put<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn put<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     operation: &c::OperationId,
@@ -607,6 +607,7 @@ async fn put<E: Fn(CodecFailure) -> CodecError>(
     let subject = match &key {
         ProjectRecordKey::ArtifactIndex { artifact } => &artifact.digest.0,
         ProjectRecordKey::ArtifactNamedRef { name } => name,
+        ProjectRecordKey::RequestReceipt { id } => &id.0,
         _ => return Err(damaged(publications)),
     };
     let write_operation = objects::address(operation, "artifact-project-record", subject);

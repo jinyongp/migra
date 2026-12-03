@@ -555,6 +555,7 @@ pub struct AuthorityBootstrapManifest {
     pub management_scope: ArtifactRef,
     pub metadata_only: MetadataOnly,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BootstrapRecord {
     pub binding: BootstrapBinding,
     pub physical_target_id: PhysicalTargetId,

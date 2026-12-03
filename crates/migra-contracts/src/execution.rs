@@ -286,7 +286,7 @@ record!(PlanRunReceipt {
     runtime: ArtifactRef,
     run_id: OpaqueId,
     attempt_id: OpaqueId
-} optional { effect_id: OpaqueId, authority_revision: UInt64Decimal });
+} optional { effect_id: OpaqueId, authority_revision: UInt64Decimal, authority_bootstrap: ArtifactRef });
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PlanRunReceiptKind {

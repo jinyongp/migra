@@ -71,6 +71,7 @@ pub(crate) struct Progress {
     pub effect: Option<EffectStatus>,
     pub completed: bool,
     pub replayed: bool,
+    pub observing_original: bool,
 }
 impl Progress {
     pub fn facts(
@@ -157,7 +158,7 @@ impl Progress {
             },
             condition: ConditionStatus::NotChecked,
             output: OutputKnowledge::Available,
-            required_effect: mutation,
+            required_effect: mutation && !self.observing_original,
             required_condition: false,
             required_completion: false,
             same_request_verified: self.replayed,
@@ -196,6 +197,7 @@ mod tests {
                 effect,
                 completed,
                 replayed,
+                observing_original: false,
             };
             let facts = progress.facts(
                 true,
@@ -217,6 +219,7 @@ mod tests {
             effect: Some(EffectStatus::Complete),
             completed: true,
             replayed: false,
+            observing_original: false,
         };
         let facts = progress.facts(
             true,

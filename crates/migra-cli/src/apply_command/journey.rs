@@ -135,7 +135,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         "migra.adapter",
         json!({
             "adapter_id":"migra.postgres","provider_id":"fixture-postgres","package":runtime.artifact(),
-            "roles":["inspect","execute"],
+            "roles":["inspect","execute","bootstrap"],
             "operations":[{"key":{"namespace":"postgresql.schema","name":"transactional","semantic_revision":1},
                 "payload_schema":payload_schema.0,"roles":["execute"],"supports_atomic_group":false,
                 "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_schema.0}],
@@ -309,7 +309,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         &publications,
     )
     .unwrap();
-    seed_authority(&files, &state, address, major, &target, &profile).await;
+    initialize_authority(
+        &files, &state, address, major, &target, &profile, &cli, &selection,
+    )
+    .await;
     let runner = "journey-runner";
     let endpoint = w::codec::canonical_json(
         "migra/local-runner-control/1/jcs-rfc8785-v1",
@@ -578,13 +581,15 @@ fn schemas<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
-async fn seed_authority(
+async fn initialize_authority(
     files: &Path,
     state: &Path,
     address: SocketAddrV4,
     major: u16,
     row: &s::ProjectRecord,
     profile: &d::FixedRuntimeProfileRef,
+    cli: &FixtureCli<'_>,
+    selection: &SelectionInput,
 ) {
     let ProjectRecordKey::Target { id: target_id } = &row.key else {
         panic!("fixture target record")
@@ -661,88 +666,7 @@ async fn seed_authority(
             authority_presence: AuthorityPresence::Absent,
         }),
     };
-    let codec = PostgresRecordCodec::new(
-        name(EFFECT_MEANING),
-        name("migra/admission_reservation/1/jcs-rfc8785-v1"),
-        name("migra/execution_unit/1/jcs-rfc8785-v1"),
-        objects::limits(),
-    )
-    .unwrap();
-    let bootstrap = artifact(json!("journey bootstrap receipt")).1;
-    let meaning = w::codec::domain_digest(EFFECT_MEANING, b"journey bootstrap").unwrap();
-    let bootstrap = codec
-        .freeze_bootstrap(&BootstrapRecord {
-            binding: BootstrapBinding {
-                target: target.clone(),
-                observed_physical_target_id: physical.clone(),
-                intended_incarnation: incarnation.clone(),
-                context: BootstrapContext {
-                    project_id: id("journey-project"),
-                    scope_id: id("fixture-scope"),
-                    graph_id: Some(id("fixture-graph")),
-                },
-                candidate: bootstrap.clone(),
-                plan: bootstrap.clone(),
-                request_id: id("journey-bootstrap"),
-                meaning_digest: w::raw_core::digest(&meaning, EFFECT_MEANING).unwrap(),
-            },
-            physical_target_id: physical.clone(),
-            target_incarnation: incarnation.clone(),
-            run_id: id("journey-bootstrap-run"),
-            creation_receipt: bootstrap,
-            authority_revision: revision("1"),
-            created_at: StandardScalars
-                .timestamp("2026-12-04T00:01:00Z".into())
-                .unwrap(),
-        })
-        .unwrap();
-    // Identity discovery used the first session. Acquire the guard on a
-    // dedicated fresh session, then observe the identity again during bootstrap.
-    let session = PgSession::connect(
-        endpoint.clone(),
-        Password::new(password.clone()).unwrap(),
-        TlsTrust::new(vec![ca.clone()], builtin_provider()).unwrap(),
-        ServerRequirement {
-            major,
-            minimum_version_num: u32::from(major) * 10_000,
-        },
-        DriverLimits {
-            statement_bytes: 65_536,
-            parameters: 16,
-            columns: 16,
-            response_frame_bytes: 1_048_576,
-            response_bytes: 4_194_304,
-        },
-        deadline,
-    )
-    .await
-    .unwrap();
-    let GuardAcquisition::Acquired(mut guard) =
-        DatabaseGuard::acquire(session, deadline).await.unwrap()
-    else {
-        panic!("expected a fresh guard for fixture authority");
-    };
-    assert!(matches!(
-        guard
-            .bootstrap_authority_metadata(
-                BootstrapDestination {
-                    endpoint: &endpoint,
-                    required_schemas: &["public".into()],
-                    mode: BootstrapMode::Create
-                },
-                bootstrap,
-                async { Ok(()) },
-                deadline,
-            )
-            .await,
-        AuthorityBootstrapOutcome::Created(_)
-    ));
-    guard.release(deadline).await.unwrap();
-    target.expected_identity = Some(ObservedTargetIdentity::Database {
-        physical_target_id: physical,
-        target_incarnation: Some(incarnation),
-        authority_presence: AuthorityPresence::Present,
-    });
+    drop(session);
     let key = w::codec::canonical_json(
         "migra/connection-policy-path/1/jcs-rfc8785-v1",
         &json!({
@@ -757,14 +681,14 @@ async fn seed_authority(
     for directory in [&policies, &policy, &credentials] {
         private_dir(directory);
     }
-    let payload = json!({
+    let mut payload = json!({
         "project_id":"journey-project","scope_id":"fixture-scope",
         "target":w::semantic_json::inspection_target(&target).unwrap(),"address":"127.0.0.1",
         "certificate_authority":{"digest":w::codec::sha256(&ca),"byte_length":ca.len().to_string()},
         "trust_ref":"fixture","secret_ref":"fixture","credential_provider_id":"local",
         "secret_provider":artifact(json!("fixture credential provider")).0,
         "minimum_server_version":u32::from(major)*10_000,
-        "valid_until":"2099-01-01T00:00:00Z","dispatch_graphs":["fixture-graph"]
+        "valid_until":"2099-01-01T00:00:00Z","bootstrap":{"graph_id":"fixture-graph","incarnation":incarnation.as_str()}
     });
     private_file(
         &policy.join("policy.json"),
@@ -772,4 +696,49 @@ async fn seed_authority(
     );
     private_file(&policy.join("ca.der"), &ca);
     private_file(&credentials.join("password"), &password);
+    let absent = cli.invoke(&[
+        "inspect",
+        "--target",
+        &target_id.0,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(absent["effect_status"], "none");
+    let plan_input = cli.source.join("baseline-input.json");
+    fs::write(&plan_input, serde_json::to_vec(&json!({
+        "api_version":1, "command":["plan","create"], "request_id":"journey-baseline-plan",
+        "body":{"intent":{"type":"baseline", "state":absent["data"]["observation_ref"],
+            "management_scope":absent["data"]["selection"]["selection"]["resolved_extent"],"initialize_authority":true},
+            "selection":{"type":"scalar","selection":selection}, "check":false},
+    })).unwrap()).unwrap();
+    let plan = cli.invoke(&["plan", "create", "--input", plan_input.to_str().unwrap()]);
+    assert_eq!(plan["data"]["plan"]["intent"], "baseline");
+    let command = [
+        "apply",
+        "--plan",
+        plan["data"]["plan"]["id"].as_str().unwrap(),
+        "--request-id",
+        "journey-baseline-apply",
+    ];
+    let created = cli.invoke(&command);
+    assert_eq!(created["data"]["run"]["status"], "succeeded");
+    assert_eq!(
+        cli.invoke(&command)["data"]["receipt_ref"],
+        created["data"]["receipt_ref"]
+    );
+    target.expected_identity = Some(ObservedTargetIdentity::Database {
+        physical_target_id: physical,
+        target_incarnation: Some(incarnation),
+        authority_presence: AuthorityPresence::Present,
+    });
+    payload.as_object_mut().unwrap().remove("bootstrap");
+    payload["target"] = json!(w::semantic_json::inspection_target(&target).unwrap());
+    payload["dispatch_graphs"] = json!(["fixture-graph"]);
+    fs::write(
+        policy.join("policy.json"),
+        serde_json::to_vec(&payload).unwrap(),
+    )
+    .unwrap();
 }

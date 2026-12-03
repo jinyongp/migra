@@ -449,13 +449,48 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         ));
     }
     conditions.extend(plan.alias);
+    commit(
+        registry,
+        stores,
+        plan.request_id,
+        &plan.meaning,
+        &manifest,
+        &record,
+        &receipt,
+        conditions,
+        call,
+        publications,
+        progress,
+    )
+    .await
+}
+
+pub(crate) async fn commit<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    request: &c::RequestId,
+    meaning: &w::Digest,
+    manifest: &FrozenProtocolArtifact,
+    record: &FrozenProtocolArtifact,
+    receipt: &FrozenProtocolArtifact,
+    conditions: Vec<ProjectReadCondition>,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<PlanCreateData, PortError> {
+    let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.publication");
+    let plan_id = id(request);
+    let operation =
+        w::raw_core::identity::<c::identity::Operation>(&plan_id).map_err(|_| corrupt())?;
     let operation_id = objects::address(&operation, "plan-commit", &manifest.artifact().digest.0);
     let mut writes = vec![];
     for (key, frozen) in [
-        (plan_command::key(&plan_id), &record),
+        (plan_command::key(&plan_id), record),
         (
-            ProjectRecordKey::RequestReceipt { id: request_id },
-            &receipt,
+            ProjectRecordKey::RequestReceipt {
+                id: OpaqueId(request.as_str().into()),
+            },
+            receipt,
         ),
     ] {
         let pin = build_command::retain(
@@ -503,15 +538,11 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
     }
     let previous = stores
         .projects
-        .lookup_request(
-            stores.project_id().clone(),
-            plan.request_id.clone(),
-            call.clone(),
-        )
+        .lookup_request(stores.project_id().clone(), request.clone(), call.clone())
         .await?
         .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.binding-revision"))?;
     if w::semantic_json::digest(&previous.record.meaning_digest, MEANING).map_err(|_| corrupt())?
-        != plan.meaning
+        != *meaning
     {
         return Err(publications.error(ErrorCode::Conflict, "plan.request-meaning"));
     }
