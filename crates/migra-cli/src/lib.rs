@@ -28,6 +28,8 @@ pub mod documents;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod draft_edit;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod draft_split;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod drafts;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod environment_command;

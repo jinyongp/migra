@@ -135,6 +135,138 @@ fn test_suite_queries_report_only_declared_cases() {
 
 #[cfg(feature = "native-local")]
 #[test]
+fn draft_split_retains_its_original_partition_and_rejects_reordered_operations() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let invoke = |args: &[&str], expected| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        let output = run_with_home(&source, &args, Some(&home));
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    invoke(&["init"], 0);
+    let header = |id| {
+        format!(
+            "kind = \"migra.change\"\ndsl_version = 1\nchange_id = \"{id}\"\nresources = [{{name = \"database\", kind = \"sql_database\"}}]\ninputs = []\nobligations = []\n"
+        )
+    };
+    let step = |id, file| {
+        format!(
+            r#"
+[[steps]]
+kind = "invoke"
+id = "{id}"
+needs = []
+[steps.operation]
+type = "postgresql.schema.transactional"
+version = 1
+resource = "database"
+effects = []
+transaction = "required"
+completion = "effect_receipt"
+recovery = {{ strategy = "transaction_receipt", receipt_schema = "migra.plan_run_receipt" }}
+payload = {{ file = "{file}", bindings = {{}} }}
+"#
+        )
+    };
+    let first = step("create_a", "a.json");
+    let second = step("create_b", "b.json");
+    let original = format!("{}{first}{second}", header("whole"));
+    fs::write(source.join("whole.toml"), &original).unwrap();
+    fs::write(
+        source.join("a.toml"),
+        format!("{}{first}", header("part_a")),
+    )
+    .unwrap();
+    fs::write(
+        source.join("b.toml"),
+        format!("{}{second}", header("part_b")),
+    )
+    .unwrap();
+    for table in ["a", "b"] {
+        fs::write(
+            source.join(format!("{table}.json")),
+            serde_json::to_vec(&serde_json::json!({
+                "kind":"create_table", "table": {"schema":"public", "name":table},
+                "columns":[{"name":"id", "scalar":"int64", "nullable":false}],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let parent = invoke(
+        &[
+            "change",
+            "new",
+            "--name",
+            "Whole",
+            "--source-file",
+            "whole.toml",
+        ],
+        0,
+    );
+    let parent = &parent["data"]["resource"];
+    let parent_id = parent["id"].as_str().unwrap();
+    let split_file = source.join("split.json");
+    let put = |first: &str, second: &str, request: &str| {
+        fs::write(
+            &split_file,
+            serde_json::to_vec(&serde_json::json!({
+                "api_version":1, "command":["change", "split"], "request_id":request,
+                "body":{"draft":parent_id,"if_revision":parent["revision"],"parts":[
+                    {"name":"First","source_file":first}, {"name":"Second","source_file":second}
+                ]},
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let split = ["change", "split", "--input", "split.json"];
+    put("b.toml", "a.toml", "draft-split-reversed");
+    invoke(&split, 4);
+    assert_eq!(invoke(&["change", "show", parent_id], 0)["data"], *parent);
+    put("a.toml", "b.toml", "draft-split-request");
+    let selected = invoke(&split, 0);
+    let drafts = selected["data"]["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    for draft in drafts {
+        assert_eq!(
+            &invoke(&["change", "show", draft["id"].as_str().unwrap()], 0)["data"],
+            draft
+        );
+    }
+    assert!(
+        !run_with_home(&source, &["change", "show", parent_id], Some(&home))
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("whole.toml")).unwrap(),
+        original
+    );
+    fs::write(
+        source.join("a.toml"),
+        format!("# later edit\n{}{first}", header("part_a")),
+    )
+    .unwrap();
+    assert_eq!(invoke(&split, 0)["data"], selected["data"]);
+    assert_eq!(
+        invoke(&["request", "show", "draft-split-request"], 0)["data"]["disposition"],
+        "committed"
+    );
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn plan_create_refuses_an_unregistered_target_before_any_effect() {
     let fixture = Project::new();
     let source = fixture.0.join("checkout");

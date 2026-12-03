@@ -206,6 +206,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::ContextClear(_)
             | CommandInput::ChangeNew(_)
             | CommandInput::ChangeEdit(_)
+            | CommandInput::ChangeSplit(_)
             | CommandInput::ChangeRemove(_)
             | CommandInput::ChangeBuild(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
@@ -246,15 +247,21 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ));
         }
     };
-    let path = match &mut invocation.request {
-        CommandInput::ChangeNew(request) => request.body.source_file.as_mut(),
+    let paths: Vec<_> = match &mut invocation.request {
+        CommandInput::ChangeNew(request) => request.body.source_file.iter_mut().collect(),
+        CommandInput::ChangeSplit(request) => request
+            .body
+            .parts
+            .iter_mut()
+            .map(|part| &mut part.source_file)
+            .collect(),
         CommandInput::ChangeBuild(request) => match request.body.params.as_mut() {
-            Some(ValuesInput::File { values_file }) => Some(values_file),
-            _ => None,
+            Some(ValuesInput::File { values_file }) => vec![values_file],
+            _ => vec![],
         },
-        _ => None,
+        _ => vec![],
     };
-    if let Some(file) = path {
+    for file in paths {
         let relative = inputs
             .path(Path::new(&file.0))
             .ok()
@@ -312,7 +319,10 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
     let document_edit = crate::documents::mutation::handles(&invocation.request)
-        || matches!(invocation.request, CommandInput::ChangeEdit(_));
+        || matches!(
+            invocation.request,
+            CommandInput::ChangeEdit(_) | CommandInput::ChangeSplit(_)
+        );
     let capturing_source = match &invocation.request {
         CommandInput::SourceCompose(request) => {
             matches!(request.body.source, SourceInput::File { .. })
@@ -928,6 +938,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &mut progress,
             )
             .await;
+        }
+        if let CommandInput::ChangeSplit(request) = &mut invocation.request {
+            return crate::draft_split::split(
+                registry,
+                &stores,
+                &host,
+                &context,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|data| CommandData::ChangeSplit(Box::new(data)));
         }
         if let CommandInput::ChangeEdit(request) = &mut invocation.request {
             return crate::draft_edit::edit(
@@ -1912,6 +1936,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
         }
         Some(CommandData::ChangeShow(view)) => draft_lines(view),
+        Some(CommandData::ChangeSplit(view)) => view
+            .drafts
+            .iter()
+            .map(|draft| format!("{}  {}", draft.name, draft.id.0))
+            .collect(),
         Some(CommandData::ChangeRemove(value)) if value.replayed => {
             vec!["Original removal result restored.".into()]
         }
@@ -2090,6 +2119,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ContextClear(_) => "Worktree selection cleared",
                     CommandData::ChangeNew(_) => "Draft created",
                     CommandData::ChangeEdit(_) => "Draft saved",
+                    CommandData::ChangeSplit(_) => "Draft split",
                     CommandData::ChangeShow(_) => "Draft",
                     CommandData::ChangeRemove(_) => "Draft removed",
                     CommandData::ChangeBuild(value) if value.replayed => "Original build restored",
