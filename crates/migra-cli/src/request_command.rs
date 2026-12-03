@@ -475,7 +475,7 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
             };
             if !matches!(
                 &entry.record.workflow,
-                ProjectRequestWorkflow::Management { command_id } if matches!(command_id.as_str(), "env_create" | "env_update" | "env_remove" | "context_set" | "context_clear" | "target_register")
+                ProjectRequestWorkflow::Management { command_id } if matches!(command_id.as_str(), "env_create" | "env_update" | "env_remove" | "context_set" | "context_clear" | "target_register" | "change_new" | "change_remove")
             ) {
                 return Err(
                     publications.error(c::ErrorCode::Unsupported, "request.workflow-reader")

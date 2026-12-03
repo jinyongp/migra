@@ -726,6 +726,134 @@ credential = {{ kind = "none" }}
 
 #[cfg(feature = "native-local")]
 #[test]
+fn draft_tracks_source_edits_and_replays_original_creation_and_removal() {
+    let fixture = Project::new();
+    let source = fixture.0.join("source");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let invoke = |args: &[&str], expected| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        let output = run_with_home(&source, &args, Some(&home));
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    invoke(&["init"], 0);
+    let create = [
+        "change",
+        "new",
+        "--name",
+        "Write labels",
+        "--request-id",
+        "draft-first",
+    ];
+    let initial = invoke(&create, 0);
+    let view = &initial["data"]["resource"];
+    assert_eq!(view["name"], "Write labels");
+    let id = view["id"].as_str().unwrap();
+    let old_revision = view["revision"].as_str().unwrap();
+    let path = source.join(view["source"]["source_file"].as_str().unwrap());
+    let original = fs::read_to_string(&path).unwrap();
+    assert!(original.starts_with("kind = \"migra.change\"\n"));
+    assert_eq!(invoke(&["change", "show", id], 0)["data"], *view);
+
+    fs::write(&path, format!("{original}\n# user edit\n")).unwrap();
+    let current = invoke(&["change", "show", id], 0);
+    let revision = current["data"]["revision"].as_str().unwrap();
+    assert_ne!(revision, old_revision);
+    assert_ne!(current["data"]["source_digest"], view["source_digest"]);
+    invoke(&["change", "remove", id, "--if-revision", old_revision], 4);
+    let replay = invoke(&create, 0);
+    assert_eq!(replay["data"]["resource"], *view);
+    assert_eq!(replay["data"]["replayed"], true);
+    assert_eq!(replay["effect_status"], "none");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("# user edit\n")
+    );
+
+    let remove = [
+        "change",
+        "remove",
+        id,
+        "--if-revision",
+        revision,
+        "--request-id",
+        "draft-remove",
+    ];
+    let removed = invoke(&remove, 0);
+    assert_eq!(removed["data"]["resource"]["id"], id);
+    let replayed_removal = invoke(&remove, 0);
+    assert_eq!(replayed_removal["data"]["replayed"], true);
+    assert!(path.is_file());
+    let missing = run_with_home(&source, &["change", "show", id], Some(&home));
+    assert!(!missing.status.success());
+
+    let external = source.join("external");
+    fs::create_dir(&external).unwrap();
+    let manifest = external.join("change.toml");
+    let asset = external.join("payload.json");
+    let authored = r#"kind = "migra.change"
+dsl_version = 1
+change_id = "external"
+resources = [{ name = "orders", kind = "sql_database" }]
+inputs = []
+obligations = []
+[[steps]]
+id = "first"
+kind = "invoke"
+needs = []
+[steps.operation]
+type = "postgresql.example"
+version = 1
+resource = "orders"
+effects = []
+transaction = "required"
+completion = "effect_receipt"
+recovery = { strategy = "transaction_receipt", receipt_schema = "example" }
+payload = { file = "payload.json", bindings = {} }
+"#;
+    fs::write(&manifest, authored).unwrap();
+    fs::write(&asset, "{}").unwrap();
+    let existing = [
+        "change",
+        "new",
+        "--name",
+        "External",
+        "--source-file",
+        manifest.to_str().unwrap(),
+        "--request-id",
+        "draft-external",
+    ];
+    let registered = invoke(&existing, 0);
+    let external_view = &registered["data"]["resource"];
+    assert_eq!(
+        external_view["source"]["source_file"],
+        "external/change.toml"
+    );
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), authored);
+    let external_id = external_view["id"].as_str().unwrap();
+    assert_eq!(
+        invoke(&["change", "show", external_id], 0)["data"],
+        *external_view
+    );
+    fs::write(&asset, "{\"changed\":true}").unwrap();
+    let changed = invoke(&["change", "show", external_id], 0);
+    assert_ne!(changed["data"]["revision"], external_view["revision"]);
+    fs::remove_file(&manifest).unwrap();
+    assert_eq!(invoke(&existing, 0)["data"]["resource"], *external_view);
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn worktree_context_changes_retain_clear_revision_and_original_request_results() {
     let fixture = Project::new();
     let home = fixture.0.join("home");

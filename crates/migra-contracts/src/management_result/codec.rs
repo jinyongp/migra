@@ -187,6 +187,7 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'a, E> {
                 ManagementRecordKey::ContextForWorktree { .. } => "migra.worktree_context",
                 ManagementRecordKey::Target { .. } => "migra.target_record",
                 ManagementRecordKey::TargetName { .. } => "migra.target_name",
+                ManagementRecordKey::Draft { .. } => "migra.draft",
                 ManagementRecordKey::Binding { .. } => {
                     return Err(self.registry.rejection(CodecErrorCode::InvalidValue));
                 }

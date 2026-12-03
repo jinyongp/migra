@@ -176,6 +176,29 @@ where
         )
         .await
     }
+    pub(crate) async fn open_draft_management<E, D>(
+        source_path: NativePath,
+        state_path: NativePath,
+        call: CallContext,
+        source_errors: S,
+        policy_errors: P,
+        diagnostics: D,
+    ) -> Result<Self, LocalProjectReadFailure>
+    where
+        E: StoreDiagnostics,
+        D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
+    {
+        Self::open_access(
+            source_path,
+            state_path,
+            call,
+            source_errors,
+            policy_errors,
+            diagnostics,
+            ProjectAccess::Manage(ManagementAction::EditSource),
+        )
+        .await
+    }
     async fn open_access<E, D>(
         source_path: NativePath,
         state_path: NativePath,
@@ -483,7 +506,7 @@ where
     {
         let context = self.authorize().await?;
         let objects = self.objects(diagnostics.clone()).await?;
-        migra_store::management::LocalManagementStore::compose_with_sources(
+        migra_store::management::LocalManagementStore::compose_with_source_access(
             migra_store::management::ManagementStoreRegistration {
                 project: self.project.session().clone(),
                 runtime: self.runtime().session().clone(),
@@ -521,6 +544,10 @@ where
                     directory: self.roots().source().clone(),
                 },
             )],
+            matches!(
+                self.access,
+                ProjectAccess::Manage(ManagementAction::EditSource)
+            ),
             &context.call,
         )
         .map_err(LocalProjectReadFailure::Store)

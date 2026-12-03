@@ -3224,7 +3224,7 @@
       "definition": "ManagementResultRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3882895cf1c447fe32c18320e201f2038246d829bfc7c0235c24bc694c8a85ac",
+        "digest": "sha256:7853a8f0244d50d0ce1d8c771d4ed900c04bfe95edb9afb61e4f1abf8b717939",
         "id": "migra.management_result",
         "revision": 1
       },
@@ -3336,6 +3336,16 @@
       "reference": {
         "digest": "sha256:457d6a3aac7bb7c3be0df481e7b48d1bf244bfbb49c380c0691abf57cf5b01de",
         "id": "migra.squash",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "DraftRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:e8c9dfd0a32f520f8e63b23ad29cc828530614800377088087448eb8f12ad6db",
+        "id": "migra.draft",
         "revision": 1
       },
       "source": "artifact"

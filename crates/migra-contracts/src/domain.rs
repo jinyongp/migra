@@ -1740,6 +1740,8 @@ record!(
         pub format_version: u8,
         pub draft_id: OpaqueId,
         pub project_id: OpaqueId,
+        pub name: String,
+        pub original_source_digest: Digest,
         #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
         pub graphs: Vec<OpaqueId>,
         pub working_source: WorkingSource,

@@ -73,6 +73,7 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
         })?;
         let frozen = match admitted.value {
             ArtifactDocument::EnvironmentRecord(record) => self.environment(&record, limits)?,
+            ArtifactDocument::DraftRecord(record) => self.draft(&record, limits)?,
             ArtifactDocument::EnvironmentName(record) => self.name(&record, limits)?,
             ArtifactDocument::ContextRecord(record) => self.context(&value.key, &record, limits)?,
             ArtifactDocument::WorktreeContext(record) => self.worktree_context(&record, limits)?,
@@ -175,7 +176,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             ) | (
                 ArtifactDocument::EnvironmentName(_),
                 "migra.environment_name"
-            ) | (ArtifactDocument::ContextRecord(_), "migra.context_record")
+            ) | (ArtifactDocument::DraftRecord(_), "migra.draft")
+                | (ArtifactDocument::ContextRecord(_), "migra.context_record")
                 | (
                     ArtifactDocument::WorktreeContext(_),
                     "migra.worktree_context"
@@ -254,6 +256,20 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EnvironmentRecordCodec<'a, E> {
             record,
             || ProjectRecordKey::ContextForWorktree {
                 worktree_id: record.worktree_id.clone(),
+            },
+            limits,
+        )
+    }
+    pub fn draft(
+        &self,
+        record: &crate::domain::DraftRecord,
+        limits: CodecLimits,
+    ) -> Result<FrozenEnvironmentRecord, CodecError> {
+        self.freeze(
+            "migra.draft",
+            record,
+            || ProjectRecordKey::Draft {
+                id: record.draft_id.clone(),
             },
             limits,
         )

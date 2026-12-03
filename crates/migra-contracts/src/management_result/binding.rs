@@ -89,6 +89,9 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
                 write.key,
                 ManagementRecordKey::Target { .. } | ManagementRecordKey::TargetName { .. }
             ),
+            ManagementResultCommand::ChangeNew | ManagementResultCommand::ChangeRemove => {
+                matches!(write.key, ManagementRecordKey::Draft { .. })
+            }
         };
         if !allowed || !keys.insert(key_bytes(&write.key)?) {
             return Err(invalid());
@@ -129,6 +132,42 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
             key
         }
     };
+    if matches!(
+        record.command,
+        ManagementResultCommand::ChangeNew | ManagementResultCommand::ChangeRemove
+    ) {
+        let (ManagementRecordKey::Draft { id }, [write]) = (result_key, record.writes.as_slice())
+        else {
+            return Err(invalid());
+        };
+        if write.key != *result_key || !record.read_conditions.is_empty() {
+            return Err(invalid());
+        }
+        return match (&record.resource, record.command, &write.expected) {
+            (
+                Nullable::Value(ManagementResourceSnapshot::Draft {
+                    id: original,
+                    name,
+                    source_path,
+                    ..
+                }),
+                ManagementResultCommand::ChangeNew,
+                ManagementExpectedRevision::Absent {},
+            ) if original == id
+                && !name.is_empty()
+                && !name.chars().any(char::is_control)
+                && !source_path.0.is_empty() =>
+            {
+                Ok(())
+            }
+            (
+                Nullable::Value(ManagementResourceSnapshot::Removed { id: original }),
+                ManagementResultCommand::ChangeRemove,
+                ManagementExpectedRevision::Exact { revision },
+            ) if original == id => raw_core::revision(revision).map(|_| ()),
+            _ => Err(invalid()),
+        };
+    }
     if record.command == ManagementResultCommand::TargetRegister {
         let ManagementRecordKey::Target { id } = result_key else {
             return Err(invalid());
@@ -414,6 +453,55 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 (revision.clone(), MutationDisposition::Unchanged)
             }
         };
+        if record.command == ManagementResultCommand::ChangeNew {
+            let Nullable::Value(ManagementResourceSnapshot::Draft {
+                id,
+                name,
+                source_path,
+                source_digest,
+                graph_ids,
+            }) = &record.resource
+            else {
+                return Err(fail());
+            };
+            let revision = draft_view_revision(&revision, source_digest)
+                .map_err(|cause| self.registry.rejection_detail(cause))?;
+            return Ok(CommandData::ChangeNew(Box::new(MutationResult {
+                resource: Nullable::Value(cli::DraftView {
+                    id: id.clone(),
+                    name: name.clone(),
+                    revision: revision.clone(),
+                    source: cli::SourceInput::File {
+                        source_file: cli::PathInput(source_path.0.clone()),
+                    },
+                    source_digest: source_digest.clone(),
+                    graph_ids: graph_ids.clone(),
+                    candidate_refs: vec![],
+                }),
+                revision: Nullable::Value(revision),
+                disposition,
+                replayed,
+                receipt_ref: Nullable::Value(frozen.reference.clone()),
+                recovery: Nullable::Null,
+            })));
+        }
+        if record.command == ManagementResultCommand::ChangeRemove {
+            let Nullable::Value(ManagementResourceSnapshot::Removed { id }) = &record.resource
+            else {
+                return Err(fail());
+            };
+            return Ok(CommandData::ChangeRemove(Box::new(MutationResult {
+                resource: Nullable::Value(Removed {
+                    id: id.clone(),
+                    removed: AlwaysTrue(true),
+                }),
+                revision: Nullable::Value(revision),
+                disposition,
+                replayed,
+                receipt_ref: Nullable::Value(frozen.reference.clone()),
+                recovery: Nullable::Null,
+            })));
+        }
         if let Nullable::Value(ManagementResourceSnapshot::Target {
             id,
             name,
@@ -501,6 +589,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             Nullable::Value(ManagementResourceSnapshot::Removed { .. }) => Nullable::Null,
             Nullable::Value(ManagementResourceSnapshot::Context { .. }) => return Err(fail()),
             Nullable::Value(ManagementResourceSnapshot::Target { .. }) => return Err(fail()),
+            Nullable::Value(ManagementResourceSnapshot::Draft { .. }) => return Err(fail()),
         };
         let value = MutationResult {
             resource,
@@ -534,7 +623,9 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             }
             ManagementResultCommand::ContextSet
             | ManagementResultCommand::ContextClear
-            | ManagementResultCommand::TargetRegister => {
+            | ManagementResultCommand::TargetRegister
+            | ManagementResultCommand::ChangeNew
+            | ManagementResultCommand::ChangeRemove => {
                 return Err(fail());
             }
         })

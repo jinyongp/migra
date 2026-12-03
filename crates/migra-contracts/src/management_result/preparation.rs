@@ -237,6 +237,49 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 return Err(invalid());
             }
         }
+        if matches!(
+            result.record().command,
+            ManagementResultCommand::ChangeNew | ManagementResultCommand::ChangeRemove
+        ) {
+            let [entity] = documents.as_slice() else {
+                return Err(invalid());
+            };
+            let ArtifactDocument::DraftRecord(draft) = self
+                .codec
+                .verify_artifact(entity.artifact(), entity.bytes(), limits.clone())?
+                .value
+            else {
+                return Err(invalid());
+            };
+            if draft.project_id != result.record().project_id
+                || draft.owning_worktree.is_none()
+                || draft.working_source.root_ref.kind != "migra.source_snapshot"
+                || draft.working_source.root_ref.format_revision != 1
+            {
+                return Err(invalid());
+            }
+            match (&result.record().resource, draft.status) {
+                (
+                    Nullable::Value(ManagementResourceSnapshot::Draft {
+                        id,
+                        name,
+                        source_path,
+                        source_digest,
+                        graph_ids,
+                    }),
+                    crate::domain::DraftStatus::Active,
+                ) if &draft.draft_id == id
+                    && &draft.name == name
+                    && &draft.working_source.entry == source_path
+                    && &draft.original_source_digest == source_digest
+                    && &draft.graphs == graph_ids => {}
+                (
+                    Nullable::Value(ManagementResourceSnapshot::Removed { id }),
+                    crate::domain::DraftStatus::Removed,
+                ) if &draft.draft_id == id => {}
+                _ => return Err(invalid()),
+            }
+        }
         let completed_at = StandardScalars
             .timestamp(value.completed_at.0.clone())
             .map_err(|_| invalid())?;

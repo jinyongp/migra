@@ -157,6 +157,7 @@ artifacts! {
     InstallBundle,"migra.install_bundle",crate::release::InstallBundle;
     ExportBundle,"migra.export_bundle",crate::cli::ExportBundle;
     EnvironmentRecord,"migra.environment_record",crate::cli::EnvironmentRecord;
+    DraftRecord,"migra.draft",crate::domain::DraftRecord;
     TargetRecord,"migra.target_record",crate::cli::TargetRecord;
     BindingRecord,"migra.binding_record",crate::cli::BindingRecord;
     ContextRecord,"migra.context_record",crate::cli::ContextRecord;

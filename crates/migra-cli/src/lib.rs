@@ -10,6 +10,8 @@ pub mod diagnostics;
 pub mod discovery;
 pub mod documents;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod drafts;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod environment_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod environment_mutation;

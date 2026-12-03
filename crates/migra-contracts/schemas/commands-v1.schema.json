@@ -406,6 +406,9 @@
           "$ref": "#/$defs/EnvironmentRecord"
         },
         {
+          "$ref": "#/$defs/DraftRecord"
+        },
+        {
           "$ref": "#/$defs/TargetRecord"
         },
         {
@@ -9218,6 +9221,83 @@
       ],
       "type": "object"
     },
+    "DraftKind": {
+      "enum": [
+        "migra.draft"
+      ],
+      "type": "string"
+    },
+    "DraftRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "graphs": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "kind": {
+          "$ref": "#/$defs/DraftKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "original_source_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "owning_worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "status": {
+          "$ref": "#/$defs/DraftStatus"
+        },
+        "working_source": {
+          "$ref": "#/$defs/WorkingSource"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "draft_id",
+        "project_id",
+        "name",
+        "original_source_digest",
+        "graphs",
+        "working_source",
+        "status"
+      ],
+      "type": "object"
+    },
+    "DraftStatus": {
+      "enum": [
+        "active",
+        "removed"
+      ],
+      "type": "string"
+    },
     "EffectKind": {
       "enum": [
         "static_read",
@@ -11338,11 +11418,64 @@
             "name"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "draft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },
     "ManagementResourceSnapshot": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "graph_ids": {
+              "items": {
+                "$ref": "#/$defs/OpaqueId"
+              },
+              "type": "array"
+            },
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "draft",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "source_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "source_path": {
+              "$ref": "#/$defs/VirtualPath"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name",
+            "source_path",
+            "source_digest",
+            "graph_ids"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -11462,7 +11595,9 @@
         "env_remove",
         "context_set",
         "context_clear",
-        "target_register"
+        "target_register",
+        "change_new",
+        "change_remove"
       ],
       "type": "string"
     },
@@ -18912,6 +19047,22 @@
       },
       "required": [
         "worker_id"
+      ],
+      "type": "object"
+    },
+    "WorkingSource": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/VirtualPath"
+        },
+        "root_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "root_ref",
+        "entry"
       ],
       "type": "object"
     },

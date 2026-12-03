@@ -463,6 +463,7 @@ pub enum ArtifactDocument {
     InstallBundle(Box<crate::release::InstallBundle>),
     ExportBundle(Box<crate::cli::ExportBundle>),
     EnvironmentRecord(Box<crate::cli::EnvironmentRecord>),
+    DraftRecord(Box<crate::domain::DraftRecord>),
     TargetRecord(Box<crate::cli::TargetRecord>),
     BindingRecord(Box<crate::cli::BindingRecord>),
     ContextRecord(Box<crate::cli::ContextRecord>),

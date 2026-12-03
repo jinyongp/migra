@@ -56,12 +56,15 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
             CommandInput::TargetShow(_) => (0, None, None),
             CommandInput::ContextShow(_) => (0, None, None),
+            CommandInput::ChangeShow(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
             | CommandInput::ContextSet(_)
             | CommandInput::TargetRegister(_)
-            | CommandInput::ContextClear(_) => (0, None, None),
+            | CommandInput::ContextClear(_)
+            | CommandInput::ChangeNew(_)
+            | CommandInput::ChangeRemove(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
         if invocation.options.config.is_some() {
@@ -100,6 +103,26 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ));
         }
     };
+    if let CommandInput::ChangeNew(request) = &mut invocation.request
+        && let Some(file) = &mut request.body.source_file
+    {
+        let relative = inputs
+            .path(Path::new(&file.0))
+            .ok()
+            .and_then(absolute)
+            .and_then(|path| path.strip_prefix(&source).ok()?.to_str().map(str::to_owned))
+            .filter(|path| crate::drafts::path(path).is_some());
+        let Some(relative) = relative else {
+            return Err(admission(
+                registry,
+                &catalog,
+                invocation,
+                invocation_id,
+                CodecErrorCode::InvalidValue.into(),
+            ));
+        };
+        file.0 = relative;
+    }
     let engine = match w::classifier::AssessmentEngine::builtin() {
         Ok(value) => value,
         Err(_) => {
@@ -155,6 +178,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     Access::ManageTarget
                 } else if matches!(
                     invocation.request,
+                    CommandInput::ChangeNew(_) | CommandInput::ChangeRemove(_)
+                ) {
+                    Access::EditSource
+                } else if matches!(
+                    invocation.request,
                     CommandInput::ContextSet(_) | CommandInput::ContextClear(_)
                 ) {
                     Access::ManageContext
@@ -178,6 +206,28 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &mut progress,
             )
             .await;
+        }
+        if let CommandInput::ChangeShow(request) = &invocation.request {
+            let (draft, revision) = crate::drafts::lookup(
+                stores.projects.as_ref(),
+                stores.artifacts.as_ref(),
+                host.authorization(),
+                registry,
+                &context,
+                host.project_id(),
+                &host.roots().worktree_id(),
+                &request.body.draft,
+                &publications,
+            )
+            .await?;
+            return crate::drafts::view(
+                &draft,
+                &revision,
+                host.roots(),
+                &context.call,
+                &publications,
+            )
+            .map(|value| CommandData::ChangeShow(Box::new(value)));
         }
         if matches!(invocation.request, CommandInput::ContextShow(_)) {
             let reader = migra_app::management::context_read::ContextReader {
@@ -313,6 +363,20 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::ChangeNew(value)) => match &value.resource {
+            Nullable::Value(view) => {
+                let mut lines = draft_lines(view);
+                if value.replayed {
+                    lines.insert(0, "Original draft result restored.".into());
+                }
+                lines
+            }
+            Nullable::Null => vec![],
+        },
+        Some(CommandData::ChangeShow(view)) => draft_lines(view),
+        Some(CommandData::ChangeRemove(value)) if value.replayed => {
+            vec!["Original removal result restored.".into()]
+        }
         Some(CommandData::TargetRegister(value)) => vec![if value.replayed {
             "Original target registration restored.".into()
         } else {
@@ -465,6 +529,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ContextShow(_) => "Worktree context",
                     CommandData::ContextSet(_) => "Worktree selection saved",
                     CommandData::ContextClear(_) => "Worktree selection cleared",
+                    CommandData::ChangeNew(_) => "Draft created",
+                    CommandData::ChangeShow(_) => "Draft",
+                    CommandData::ChangeRemove(_) => "Draft removed",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {
@@ -496,6 +563,15 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+
+fn draft_lines(view: &DraftView) -> Vec<String> {
+    let mut lines = vec![view.name.clone(), format!("Draft {}", view.id.0)];
+    if let SourceInput::File { source_file } = &view.source {
+        lines.push(format!("Source {}", source_file.0));
+    }
+    lines.push(format!("Revision {}", view.revision.0));
+    lines
 }
 pub(crate) fn read_failure(
     publications: &Publications,

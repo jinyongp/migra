@@ -86,6 +86,8 @@ pub(crate) fn is_mutation(input: &CommandInput) -> bool {
             | CommandInput::ContextSet(_)
             | CommandInput::ContextClear(_)
             | CommandInput::TargetRegister(_)
+            | CommandInput::ChangeNew(_)
+            | CommandInput::ChangeRemove(_)
     )
 }
 fn bounds() -> CodecLimits {
@@ -128,6 +130,8 @@ fn finish<E: Fn(CodecFailure) -> CodecError>(
                 CommandData::ContextSet(value) => value.replayed,
                 CommandData::ContextClear(value) => value.replayed,
                 CommandData::TargetRegister(value) => value.replayed,
+                CommandData::ChangeNew(value) => value.replayed,
+                CommandData::ChangeRemove(value) => value.replayed,
                 _ => false,
             };
             progress.completed = true;
@@ -227,6 +231,8 @@ where
         CommandInput::ContextSet(request) => &mut request.request_id,
         CommandInput::ContextClear(request) => &mut request.request_id,
         CommandInput::TargetRegister(request) => &mut request.request_id,
+        CommandInput::ChangeNew(request) => &mut request.request_id,
+        CommandInput::ChangeRemove(request) => &mut request.request_id,
         _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
     };
     if request_slot.is_none() {
@@ -278,6 +284,14 @@ where
             ManagementResultCommand::TargetRegister,
             serde_json::to_value(&request.body),
         ),
+        CommandInput::ChangeNew(request) => (
+            ManagementResultCommand::ChangeNew,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::ChangeRemove(request) => (
+            ManagementResultCommand::ChangeRemove,
+            serde_json::to_value(&request.body),
+        ),
         _ => unreachable!("admitted mutation"),
     };
     let body =
@@ -288,6 +302,8 @@ where
         ManagementResultCommand::ContextSet
             | ManagementResultCommand::ContextClear
             | ManagementResultCommand::TargetRegister
+            | ManagementResultCommand::ChangeNew
+            | ManagementResultCommand::ChangeRemove
     ) {
         input["worktree_id"] =
             serde_json::Value::String(host.roots().worktree_id().as_str().into());
@@ -417,7 +433,7 @@ where
             &reader,
             context,
             host.project_id(),
-            &host.roots().worktree_id(),
+            host.roots(),
             &invocation.request,
             publications,
         )
@@ -576,7 +592,55 @@ where
         command,
         input_closure: &input_ref,
     };
-    let plan = if let CommandInput::TargetRegister(request) = &invocation.request {
+    let plan = if matches!(
+        command,
+        ManagementResultCommand::ChangeNew | ManagementResultCommand::ChangeRemove
+    ) {
+        let (draft, prior) = match &invocation.request {
+            CommandInput::ChangeNew(request) => (
+                crate::drafts::register(
+                    stores,
+                    host.roots(),
+                    &context.call,
+                    operation_id,
+                    &request.body,
+                    publications,
+                    progress,
+                )
+                .await?,
+                None,
+            ),
+            CommandInput::ChangeRemove(request) => {
+                let (mut draft, revision) = draft_removal(
+                    &reader,
+                    context,
+                    host.project_id(),
+                    host.roots(),
+                    &request.body,
+                    publications,
+                )
+                .await?;
+                draft.status = w::domain::DraftStatus::Removed;
+                (*draft, Some(revision))
+            }
+            _ => unreachable!("draft command selected"),
+        };
+        migra_app::management::drafts::prepare(
+            registry,
+            &codec,
+            &expected,
+            &entry,
+            draft,
+            prior,
+            &context.call,
+        )
+        .map_err(|failure| match failure {
+            EnvironmentPlanFailure::BudgetExceeded => {
+                publications.error(c::ErrorCode::BudgetExceeded, "draft.preparation")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "draft.preparation"),
+        })?
+    } else if let CommandInput::TargetRegister(request) = &invocation.request {
         crate::target_registration::check_name(
             reader.project,
             host.project_id(),
@@ -841,11 +905,28 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
     reader: &EnvironmentReader<'_, E>,
     context: &UseCaseContext,
     project: &c::ProjectId,
-    worktree: &c::WorktreeId,
+    roots: &migra_host::local_roots::RegisteredLocalRoots,
     input: &CommandInput,
     publications: &Publications,
 ) -> Result<(), PortError> {
     match input {
+        CommandInput::ChangeNew(request) => {
+            let name = &request.body.name;
+            if name.trim().is_empty()
+                || name.len() > 4096
+                || name.chars().any(char::is_control)
+                || request
+                    .body
+                    .source_file
+                    .as_ref()
+                    .is_some_and(|file| crate::drafts::path(&file.0).is_none())
+            {
+                return Err(publications.error(c::ErrorCode::InvalidInput, "draft.registration"));
+            }
+        }
+        CommandInput::ChangeRemove(request) => {
+            draft_removal(reader, context, project, roots, &request.body, publications).await?;
+        }
         CommandInput::TargetRegister(request) => {
             crate::target_registration::check_name(
                 reader.project,
@@ -864,7 +945,7 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
                 registry: reader.registry,
             };
             let observed = reader
-                .show(context, project, worktree)
+                .show(context, project, &roots.worktree_id())
                 .await
                 .map_err(|failure| {
                     crate::environment_command::read_failure(publications, failure)
@@ -922,6 +1003,33 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
         _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
     }
     Ok(())
+}
+
+async fn draft_removal<E: Fn(CodecFailure) -> CodecError>(
+    reader: &EnvironmentReader<'_, E>,
+    context: &UseCaseContext,
+    project: &c::ProjectId,
+    roots: &migra_host::local_roots::RegisteredLocalRoots,
+    request: &ChangeRemoveInput,
+    publications: &Publications,
+) -> Result<(Box<w::domain::DraftRecord>, w::Revision), PortError> {
+    let (draft, record_revision) = crate::drafts::lookup(
+        reader.project,
+        reader.artifacts,
+        reader.authorization,
+        reader.registry,
+        context,
+        project,
+        &roots.worktree_id(),
+        &request.draft,
+        publications,
+    )
+    .await?;
+    let view = crate::drafts::view(&draft, &record_revision, roots, &context.call, publications)?;
+    if view.revision != request.if_revision {
+        return Err(publications.error(c::ErrorCode::Conflict, "draft.view-revision"));
+    }
+    Ok((draft, record_revision))
 }
 async fn change<E: Fn(CodecFailure) -> CodecError>(
     reader: &EnvironmentReader<'_, E>,

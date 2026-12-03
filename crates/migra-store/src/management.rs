@@ -66,6 +66,7 @@ pub struct LocalManagementStore {
     pub projects: Arc<dyn ProjectStorePort>,
     pub pins: Arc<dyn RuntimePinPort>,
     pub sources: Option<Arc<dyn SourceSnapshotPort>>,
+    pub source_writes: Option<Arc<dyn migra_app::storage::SourceWritePort>>,
 }
 type PublicationRevision = dyn Fn(
         &migra_contracts::storage::StoredClosure,
@@ -123,6 +124,24 @@ impl LocalManagementStore {
         F: Fn(CodecFailure) -> CodecError + Send + Sync + 'static,
         M: Fn(CodecFailure, &ArtifactRef, &CallContext) -> PortError + Send + Sync + 'static,
     {
+        Self::compose_with_source_access(registration, roots, false, call)
+    }
+    pub fn compose_with_source_access<P, R, E, F, M>(
+        registration: ManagementStoreRegistration<P, R, E, F, M>,
+        roots: Vec<(
+            migra_core::SourceRootId,
+            crate::snapshots::SourceRootBinding,
+        )>,
+        source_writable: bool,
+        call: &CallContext,
+    ) -> Result<Self, ManagementStoreFailure>
+    where
+        P: CatalogView + Send + 'static,
+        R: CatalogView + Send + 'static,
+        E: StoreDiagnostics + 'static,
+        F: Fn(CodecFailure) -> CodecError + Send + Sync + 'static,
+        M: Fn(CodecFailure, &ArtifactRef, &CallContext) -> PortError + Send + Sync + 'static,
+    {
         let ManagementStoreRegistration {
             project,
             runtime,
@@ -135,6 +154,7 @@ impl LocalManagementStore {
             archive,
             project_access,
         } = registration;
+        let project_session = Arc::clone(&project);
         let project = Arc::new(StoreCoordinator::new(
             project,
             Arc::clone(&diagnostics),
@@ -193,13 +213,36 @@ impl LocalManagementStore {
             )));
         }
         let artifacts = Arc::new(LocalArtifacts::new(blobs.clone(), Arc::clone(&admission)));
-        let sources: Option<Arc<dyn SourceSnapshotPort>> = if roots.is_empty() {
-            None
+        let (sources, source_writes): (
+            Option<Arc<dyn SourceSnapshotPort>>,
+            Option<Arc<dyn migra_app::storage::SourceWritePort>>,
+        ) = if roots.is_empty() {
+            (None, None)
         } else {
-            Some(Arc::new(
-                crate::snapshots::SourceSnapshots::new(blobs, artifacts.clone(), roots)
-                    .map_err(ManagementStoreFailure::Catalog)?,
-            ))
+            let snapshots = Arc::new(
+                crate::snapshots::SourceSnapshots::new(
+                    blobs.clone(),
+                    artifacts.clone(),
+                    roots.clone(),
+                )
+                .map_err(ManagementStoreFailure::Catalog)?,
+            );
+            let writes =
+                if source_writable && matches!(project_access, ProjectPortAccess::Write { .. }) {
+                    Some(Arc::new(
+                        crate::source_writes::SourceWrites::new(
+                            blobs,
+                            project_session,
+                            snapshots.clone(),
+                            roots,
+                        )
+                        .map_err(ManagementStoreFailure::Catalog)?,
+                    )
+                        as Arc<dyn migra_app::storage::SourceWritePort>)
+                } else {
+                    None
+                };
+            (Some(snapshots), writes)
         };
         let pins = Arc::new(CatalogPins::new(runtime, diagnostics, authority.clone()));
         let owner = match &project_access {
@@ -239,6 +282,7 @@ impl LocalManagementStore {
             projects,
             pins,
             sources,
+            source_writes,
         })
     }
 }

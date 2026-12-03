@@ -86,6 +86,20 @@ label!(SourceRole {
     Targets,
     NativeAsset
 });
+impl SourceRole {
+    pub fn digest_domain(self) -> &'static str {
+        match self {
+            Self::ProjectConfig => "migra/source/project_config/1/raw",
+            Self::Lock => "migra/source/lock/1/raw",
+            Self::Change => "migra/source/change/1/raw",
+            Self::Fragment => "migra/source/fragment/1/raw",
+            Self::Scenario => "migra/source/scenario/1/raw",
+            Self::Values => "migra/source/values/1/raw",
+            Self::Targets => "migra/source/targets/1/raw",
+            Self::NativeAsset => "migra/source/native_asset/1/raw",
+        }
+    }
+}
 record!(SourceEntryRequest { path: SourcePath, role: SourceRole, #[serde(skip_serializing_if = "Option::is_none")] expected_digest: Option<Digest>, max_bytes: UInt64Decimal });
 record!(SourceEntry {
     path: SourcePath,

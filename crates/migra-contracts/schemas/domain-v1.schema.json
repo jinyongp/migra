@@ -3402,6 +3402,12 @@
         "kind": {
           "$ref": "#/$defs/DraftKind"
         },
+        "name": {
+          "type": "string"
+        },
+        "original_source_digest": {
+          "$ref": "#/$defs/Digest"
+        },
         "owning_worktree": {
           "anyOf": [
             {
@@ -3430,6 +3436,8 @@
         "format_version",
         "draft_id",
         "project_id",
+        "name",
+        "original_source_digest",
         "graphs",
         "working_source",
         "status"

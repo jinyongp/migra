@@ -24,6 +24,8 @@ pub enum ManagementResultCommand {
     ContextSet,
     ContextClear,
     TargetRegister,
+    ChangeNew,
+    ChangeRemove,
 }
 impl ManagementResultCommand {
     pub fn action(self) -> migra_core::ManagementAction {
@@ -33,6 +35,7 @@ impl ManagementResultCommand {
             }
             Self::ContextSet | Self::ContextClear => migra_core::ManagementAction::ManageContext,
             Self::TargetRegister => migra_core::ManagementAction::ManageTarget,
+            Self::ChangeNew | Self::ChangeRemove => migra_core::ManagementAction::EditSource,
         }
     }
     pub fn id(self) -> &'static str {
@@ -43,6 +46,8 @@ impl ManagementResultCommand {
             Self::ContextSet => "context_set",
             Self::ContextClear => "context_clear",
             Self::TargetRegister => "target_register",
+            Self::ChangeNew => "change_new",
+            Self::ChangeRemove => "change_remove",
         }
     }
 }
@@ -67,6 +72,7 @@ pub enum ManagementRecordKey {
     ContextForWorktree { worktree_id: OpaqueId },
     Target { id: OpaqueId },
     TargetName { name: String },
+    Draft { id: OpaqueId },
 }
 impl ManagementRecordKey {
     pub fn native(&self) -> crate::storage::ProjectRecordKey {
@@ -81,6 +87,7 @@ impl ManagementRecordKey {
             },
             Self::Target { id } => K::Target { id: id.clone() },
             Self::TargetName { name } => K::TargetName { name: name.clone() },
+            Self::Draft { id } => K::Draft { id: id.clone() },
         }
     }
 }
@@ -124,6 +131,13 @@ pub enum ManagementRevisionSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ManagementResourceSnapshot {
+    Draft {
+        id: OpaqueId,
+        name: String,
+        source_path: crate::domain::VirtualPath,
+        source_digest: Digest,
+        graph_ids: Vec<OpaqueId>,
+    },
     Target {
         id: OpaqueId,
         name: String,
@@ -195,6 +209,18 @@ pub fn commit_operation(parent: &OpaqueId) -> Result<OpaqueId, crate::codec::Cod
     .map_err(|cause| crate::codec::CodecFailure::from(cause.code))?
     .digest;
     Ok(OpaqueId(format!("management:{}", &digest.0[7..])))
+}
+
+pub fn draft_view_revision(
+    revision: &Revision,
+    source_digest: &Digest,
+) -> Result<Revision, crate::codec::CodecFailure> {
+    let value = crate::codec::canonical_json(
+        "migra/draft-view/1/jcs-rfc8785-v1",
+        &serde_json::json!({"revision": revision, "source_digest": source_digest}),
+    )
+    .map_err(|cause| crate::codec::CodecFailure::from(cause.code))?;
+    Ok(Revision(format!("draft:{}", &value.digest.0[7..])))
 }
 
 /// Stable record identity for a newly reserved worktree preference. This is

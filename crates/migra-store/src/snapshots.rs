@@ -28,6 +28,7 @@ const CAPTURE_DOMAIN: &str = "migra/source-capture/1/jcs-rfc8785-v1";
 mod reads;
 const MANIFEST_DOMAIN: &str = "migra/source_snapshot/1/jcs-rfc8785-v1";
 const CLOSURE_DOMAIN: &str = "migra/source-closure/1/jcs-rfc8785-v1";
+#[derive(Clone)]
 pub struct SourceRootBinding {
     pub project_id: core::ProjectId,
     pub worktree_id: core::WorktreeId,
@@ -90,18 +91,6 @@ fn blob_phase(path: &SourcePath) -> String {
     )
     .expect("validated source path has a canonical encoding");
     format!("source:{}", &hash.digest.0[7..])
-}
-fn role_domain(role: SourceRole) -> &'static [u8] {
-    match role {
-        SourceRole::ProjectConfig => b"migra/source/project_config/1/raw",
-        SourceRole::Lock => b"migra/source/lock/1/raw",
-        SourceRole::Change => b"migra/source/change/1/raw",
-        SourceRole::Fragment => b"migra/source/fragment/1/raw",
-        SourceRole::Scenario => b"migra/source/scenario/1/raw",
-        SourceRole::Values => b"migra/source/values/1/raw",
-        SourceRole::Targets => b"migra/source/targets/1/raw",
-        SourceRole::NativeAsset => b"migra/source/native_asset/1/raw",
-    }
 }
 fn native(call: &CallContext, operation: &core::OperationId, remaining: u64) -> PlatformContext {
     PlatformContext {
@@ -608,7 +597,8 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                         }
                     };
                     if let Some(expected) = &entry.expected_digest {
-                        let actual = match file.digest_domain(role_domain(entry.role)) {
+                        let actual = match file.digest_domain(entry.role.digest_domain().as_bytes())
+                        {
                             Ok(actual) => digest(&actual),
                             Err(error) => {
                                 return MutationOutcome::Rejected {
