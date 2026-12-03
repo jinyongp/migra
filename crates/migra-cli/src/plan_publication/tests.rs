@@ -443,6 +443,7 @@ async fn scenario(cli: Option<&Path>) {
         ($selection:expr, $meaning:expr) => {
             ReadyPlan {
                 adoption: None,
+                baseline: None,
                 absent_column: None,
                 request_id: &request,
                 meaning: meaning($meaning),

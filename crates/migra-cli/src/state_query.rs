@@ -31,7 +31,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
 
 const OBSERVATION: &str = "migra.target_observation";
-const RELATION_COLUMNS: &str = "relations_and_columns";
+pub(crate) const RELATION_COLUMNS: &str = "relations_and_columns";
 
 pub(crate) async fn verify<E, S, P>(
     registry: &BuiltinRegistry<E>,

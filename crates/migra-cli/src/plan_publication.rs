@@ -53,6 +53,7 @@ pub(crate) struct ReadyPlan<'a> {
     pub absent_column: Option<FrozenProtocolArtifact>,
     pub reverse: Option<crate::reverse_plan::ReadyReverse>,
     pub adoption: Option<crate::squash_adoption::Adoption>,
+    pub baseline: Option<d::PlanIntent>,
     pub lock: &'a w::storage::ProjectRecord,
     pub worktree_lock: ProjectRecordKey,
     pub runtime: &'a w::storage::RuntimeRequirement,
@@ -164,7 +165,10 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             corrupt
         ),
     )?;
-    let has_changes = plan.operation.is_some() || plan.reverse.is_some() || plan.adoption.is_some();
+    let has_changes = plan.operation.is_some()
+        || plan.reverse.is_some()
+        || plan.adoption.is_some()
+        || plan.baseline.is_some();
     let units = plan
         .operation
         .map(|operation| {
@@ -240,7 +244,9 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }],
         },
     };
-    let intent = if let Some(adoption) = &plan.adoption {
+    let intent = if let Some(baseline) = plan.baseline {
+        baseline
+    } else if let Some(adoption) = &plan.adoption {
         d::PlanIntent::Adopt {
             squash: d::ArtifactSelector::Exact {
                 artifact: adoption.package.clone(),

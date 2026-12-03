@@ -344,7 +344,7 @@ where
         PlanIntentInput::Baseline {
             state,
             management_scope,
-            initialize_authority: true,
+            initialize_authority,
         } => {
             return crate::bootstrap_plan::create(
                 registry,
@@ -357,6 +357,7 @@ where
                 &admitted,
                 state,
                 management_scope,
+                *initialize_authority,
                 publications,
                 progress,
             )
@@ -675,6 +676,7 @@ where
             operation: operation.filter(|_| reverse.is_none() && adoption.is_none()),
             reverse,
             adoption,
+            baseline: None,
             absent_column,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
@@ -776,10 +778,8 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         intent: intent(&manifest.intent).into(),
         has_changes: matches!(
             manifest.intent,
-            PlanIntent::Baseline {
-                initialize_authority: true,
-                ..
-            } | PlanIntent::Down { .. }
+            PlanIntent::Baseline { .. }
+                | PlanIntent::Down { .. }
                 | PlanIntent::Revert { .. }
                 | PlanIntent::Adopt { .. }
         ) || !execution.units.is_empty()

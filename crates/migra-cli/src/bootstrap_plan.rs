@@ -91,7 +91,16 @@ where
         publications,
     )
     .await?;
-    let admitted = admit(registry, stores, host.roots(), &current, call, publications).await?;
+    let admitted = admit(
+        registry,
+        stores,
+        host.roots(),
+        &current,
+        true,
+        call,
+        publications,
+    )
+    .await?;
     let ArtifactDocument::ExecutionManifest(execution) =
         objects::document(stores, registry, &plan.execution, call, publications).await?
     else {
@@ -489,6 +498,7 @@ async fn admit<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
     selection: &RegisteredSelection,
+    initialize: bool,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Admission, PortError> {
@@ -505,11 +515,12 @@ async fn admit<E: Fn(CodecFailure) -> CodecError>(
         )
         .map_err(|code| publications.error(code, "baseline.connection-policy"))?,
     );
-    if !policy
-        .document()
-        .bootstrap
-        .as_ref()
-        .is_some_and(|grant| grant.graph_id == selection.selected.graph)
+    if initialize
+        && !policy
+            .document()
+            .bootstrap
+            .as_ref()
+            .is_some_and(|grant| grant.graph_id == selection.selected.graph)
     {
         return Err(publications.error(ErrorCode::Denied, "baseline.authority-grant"));
     }
@@ -547,7 +558,11 @@ async fn admit<E: Fn(CodecFailure) -> CodecError>(
     };
     if adapter.adapter_id != profile.adapter_id
         || profile.adapter_id.0 != migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id
-        || !adapter.roles.contains(&x::Role::Bootstrap)
+        || if initialize {
+            !adapter.roles.contains(&x::Role::Bootstrap)
+        } else {
+            !adapter.roles.contains(&x::Role::Inspect) || !adapter.roles.contains(&x::Role::Execute)
+        }
         || !adapter.profiles.iter().any(|registered| {
             registered.profile_id == profile.profile_id
                 && registered.runtime_manifest == profile.runtime_manifest
@@ -596,6 +611,7 @@ pub(crate) async fn create<E, S, P>(
     selected: &RegisteredSelection,
     state: &ArtifactRef,
     management_scope: &ArtifactRef,
+    initialize: bool,
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<PlanCreateData, PortError>
@@ -607,7 +623,16 @@ where
     let call = &ctx.call;
     let roots = host.roots();
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "baseline.evidence");
-    let admitted = admit(registry, stores, roots, selected, call, publications).await?;
+    let admitted = admit(
+        registry,
+        stores,
+        roots,
+        selected,
+        initialize,
+        call,
+        publications,
+    )
+    .await?;
     if management_scope != admitted.scope.artifact() {
         return Err(publications.error(ErrorCode::Conflict, "baseline.management-scope"));
     }
@@ -625,7 +650,7 @@ where
         management_scope,
         &admitted.profile,
         None,
-        false,
+        !initialize,
         call,
         publications,
     )
@@ -651,6 +676,112 @@ where
     else {
         return Err(invalid());
     };
+    if !initialize {
+        let c::ObservedTargetIdentity::Database {
+            physical_target_id,
+            target_incarnation: Some(incarnation),
+            authority_presence: c::AuthorityPresence::Present,
+        } = value.as_ref()
+        else {
+            return Err(publications.error(ErrorCode::Conflict, "baseline.authority-required"));
+        };
+        let revision = observed.authority_revision.ok_or_else(invalid)?;
+        let selected_target = &selected.selected;
+        let expected = [
+            ("/project_id", json!(stores.project_id().as_str())),
+            ("/target_id", json!(selected_target.target)),
+            ("/target_revision", json!(selected.target.revision)),
+            ("/scope_id", json!(selected_target.scope)),
+            ("/scope_revision", json!(selected.scope.revision)),
+            ("/graph_id", json!(selected_target.graph)),
+            ("/profile", json!(admitted.profile)),
+            ("/policy", json!(observed.policy)),
+            (
+                "/state/physical_target_id",
+                json!(physical_target_id.as_str()),
+            ),
+            ("/state/target_incarnation", json!(incarnation.as_str())),
+            ("/state/authority_revision", json!(revision.to_string())),
+            ("/state/scope", json!(selected.declaration.selector)),
+        ];
+        let columns = baseline_columns(&snapshot, &expected, publications)?;
+        if observed.relation_columns.as_ref() != Some(&columns) {
+            return Err(publications.error(ErrorCode::Conflict, "baseline.state-changed"));
+        }
+        let scope_schema = objects::freeze(
+            registry,
+            "migra.schema",
+            w::documents::postgresql_schemas_schema().map_err(|_| invalid())?,
+            publications,
+        )?;
+        let intent = d::PlanIntent::Baseline {
+            state: state.clone(),
+            management_scope: d::ObjectSelector {
+                r#type: d::Name("postgresql.schemas".into()),
+                version: d::PositiveInt(1),
+                schema: w::SchemaRef {
+                    id: "postgresql.schemas".into(),
+                    revision: 1,
+                    digest: scope_schema.artifact().digest.clone(),
+                },
+                value: management_scope.clone(),
+            },
+            initialize_authority: false,
+        };
+        let recipe = d::RecipeIr {
+            kind: d::RecipeKind::MigraIr,
+            ir_version: 1,
+            context: d::CandidateContext::Metadata {
+                project_id: OpaqueId(stores.project_id().as_str().into()),
+                selection: Box::new(d::PlanSelection::Single {
+                    target: d::ScalarTargetSelection {
+                        registered_target_id: selected_target.target.clone(),
+                        scope_id: selected_target.scope.clone(),
+                        graph_id: selected_target.graph.clone(),
+                        environment: requested.env.clone().map(d::Name),
+                        binding_id: selected_target.binding.as_ref().map(|(id, _)| id.clone()),
+                    },
+                }),
+                intent: Box::new(intent.clone()),
+            },
+            change_id: OpaqueId("observe-existing-state".into()),
+            resources: vec![],
+            inputs: vec![],
+            secrets: vec![],
+            steps: vec![],
+            obligations: vec![],
+            reverse: vec![],
+        };
+        return plan_publication::publish(
+            registry,
+            stores,
+            plan_publication::ReadyPlan {
+                request_id: request,
+                meaning: meaning.clone(),
+                requested,
+                selected,
+                candidate: state.clone(),
+                recipe,
+                operation: None,
+                absent_column: None,
+                reverse: None,
+                adoption: None,
+                baseline: Some(intent),
+                lock: &admitted.lock.record,
+                worktree_lock: lock_command::worktree_key(roots),
+                runtime: admitted.runtime.requirement(),
+                schema_bundle: admitted.runtime.schema_bundle(),
+                profile: &admitted.profile,
+                scope: &admitted.scope,
+                observed,
+                alias: None,
+            },
+            call,
+            publications,
+            progress,
+        )
+        .await;
+    }
     let c::ObservedTargetIdentity::Database {
         physical_target_id,
         target_incarnation: None,
@@ -1042,4 +1173,33 @@ where
         progress,
     )
     .await
+}
+
+pub(crate) fn baseline_columns(
+    snapshot: &Value,
+    expected: &[(&str, Value)],
+    publications: &Publications,
+) -> Result<Value, PortError> {
+    if snapshot["kind"] != "migra.target_observation"
+        || snapshot["version"] != 1
+        || snapshot["state"]["authority_presence"] != "present"
+        || expected
+            .iter()
+            .any(|(path, expected)| snapshot.pointer(path) != Some(expected))
+    {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.state-changed"));
+    }
+    let layer = crate::state_query::RELATION_COLUMNS;
+    let columns = &snapshot["state"][layer];
+    let checked = snapshot["checks"].as_array().is_some_and(|checks| {
+        ["identity", "profile", "scope", layer].iter().all(|layer| {
+            checks
+                .iter()
+                .any(|check| check[0] == *layer && check[1] == "satisfied")
+        })
+    });
+    if !checked || !columns.is_object() {
+        return Err(publications.error(ErrorCode::Unavailable, "baseline.relation-coverage"));
+    }
+    Ok(columns.clone())
 }

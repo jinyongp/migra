@@ -494,6 +494,44 @@ impl DatabaseGuard {
         }
     }
 
+    /// Bind a metadata baseline to the same repeatable-read inventory and CAS
+    /// that the authority records. The effect does not certify other facets.
+    pub async fn prepare_scoped_baseline(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        relation_columns: &serde_json::Value,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if expected.schemas.is_empty()
+            || expected.schemas.len() > 128
+            || !expected.absent_relations.is_empty()
+            || !matches!(original.key, LedgerRecordKey::Effect { .. })
+        {
+            return Err(invalid());
+        }
+        let schemas = expected.schemas;
+        match self
+            .prepare_mutation(original, Some(expected), None, false, deadline)
+            .await?
+        {
+            LedgerPreparation::Ready(mut pending) => {
+                let observed = crate::observation::relation_columns(
+                    &mut pending.transaction.transaction,
+                    schemas,
+                    deadline,
+                )
+                .await?;
+                if &observed != relation_columns {
+                    return rollback_conflict(pending.transaction, deadline).await;
+                }
+                pending.metadata_only = true;
+                Ok(LedgerPreparation::Ready(pending))
+            }
+            prior => Ok(prior),
+        }
+    }
+
     pub async fn prepare_scoped_empty_table_reverse(
         &mut self,
         original: LedgerMutation,

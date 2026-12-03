@@ -335,8 +335,18 @@ where
         d::PlanIntent::Down { .. } | d::PlanIntent::Revert { .. }
     );
     let adopting = matches!(core.intent, d::PlanIntent::Adopt { .. });
+    let baselining = matches!(
+        core.intent,
+        d::PlanIntent::Baseline {
+            initialize_authority: false,
+            ..
+        }
+    );
     if !summary.ready
-        || !(reversing || adopting || matches!(core.intent, d::PlanIntent::Forward { .. }))
+        || !(reversing
+            || adopting
+            || baselining
+            || matches!(core.intent, d::PlanIntent::Forward { .. }))
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
     }
@@ -368,7 +378,7 @@ where
         return Err(invalid(publications));
     }
     if reversing != observed.reverse_table.is_some()
-        || (adopting || reversing) && observed.absent_column.is_some()
+        || (adopting || reversing || baselining) && observed.absent_column.is_some()
     {
         return Err(invalid(publications));
     }
@@ -469,7 +479,75 @@ where
     )
     .await?;
     let mut adoption_fence = None;
-    let effect = if let d::PlanIntent::Adopt {
+    let effect = if let d::PlanIntent::Baseline {
+        state,
+        management_scope,
+        initialize_authority: false,
+    } = &core.intent
+    {
+        if operation.is_some()
+            || !execution.units.is_empty()
+            || observed.absent_relation.is_some()
+            || state != &core.candidate
+            || &management_scope.value != &observed.management_scope
+            || !descriptor.roles.contains(&x::Role::Execute)
+            || !matches!(&execution.recipe.context, d::CandidateContext::Metadata { intent, project_id, .. }
+                if intent.as_ref() == &core.intent && project_id.0 == stores.project_id().as_str())
+        {
+            return Err(invalid(publications));
+        }
+        let w::BindingIdentity::DatabaseGraph {
+            history,
+            scope_revision,
+            ..
+        } = &observed.target.identity
+        else {
+            return Err(invalid(publications));
+        };
+        let ArtifactDocument::Data(snapshot) =
+            objects::document(stores, registry, state, call, publications).await?
+        else {
+            return Err(invalid(publications));
+        };
+        let expected = [
+            ("/project_id", serde_json::json!(history.project_id)),
+            ("/target_id", serde_json::json!(current.selected.target)),
+            (
+                "/target_revision",
+                serde_json::json!(observed.target.binding_revision),
+            ),
+            ("/scope_id", serde_json::json!(history.scope_id)),
+            ("/scope_revision", serde_json::json!(scope_revision)),
+            ("/graph_id", serde_json::json!(history.graph_id)),
+            ("/profile", serde_json::json!(profile)),
+            ("/policy/digest", serde_json::json!(observed.policy_digest)),
+            (
+                "/state/physical_target_id",
+                serde_json::json!(history.physical_target_id),
+            ),
+            (
+                "/state/target_incarnation",
+                serde_json::json!(history.target_incarnation),
+            ),
+            (
+                "/state/authority_revision",
+                serde_json::json!(observed.authority_revision),
+            ),
+            (
+                "/state/scope",
+                serde_json::json!(current.declaration.selector),
+            ),
+        ];
+        let columns = crate::bootstrap_plan::baseline_columns(
+            &serde_json::to_value(snapshot).map_err(|_| invalid(publications))?,
+            &expected,
+            publications,
+        )?;
+        Some((
+            OpaqueId(format!("effect:baseline:{}", &plan_id.0[5..])),
+            DispatchInput::Baseline(columns),
+        ))
+    } else if let d::PlanIntent::Adopt {
         squash: d::ArtifactSelector::Exact { artifact },
     } = &core.intent
     {
@@ -655,6 +733,7 @@ where
                     .map_err(|_| invalid(publications))?,
             },
             DispatchInput::Adopt(tables) => DispatchStatement::Adopt(tables),
+            DispatchInput::Baseline(columns) => DispatchStatement::Baseline(columns),
         };
         let target =
             w::raw_core::identity(&current.selected.target).map_err(|_| invalid(publications))?;
@@ -1073,6 +1152,7 @@ enum DispatchInput {
         column: Option<AbsentColumnWitness>,
     },
     Adopt(Vec<crate::squash_adoption::Table>),
+    Baseline(serde_json::Value),
     Reverse {
         guard: x::PostgresReverseTable,
         witness: migra_adapter_postgres::ledger::ReverseWitness,
@@ -1086,6 +1166,7 @@ enum DispatchStatement {
         witness: AbsentColumnWitness,
     },
     Adopt(Vec<crate::squash_adoption::Table>),
+    Baseline(serde_json::Value),
     Reverse {
         witness: migra_adapter_postgres::ledger::ReverseWitness,
         original_run: c::RunId,
@@ -1146,6 +1227,11 @@ async fn dispatch(
                     .prepare_scoped_metadata_mutation(mutation, scope, &evidence, deadline)
                     .await
             }
+            DispatchStatement::Baseline(columns) => {
+                guarded
+                    .prepare_scoped_baseline(mutation, scope, columns, deadline)
+                    .await
+            }
             DispatchStatement::Reverse { witness, .. } => {
                 guarded
                     .prepare_scoped_reverse(mutation, scope, witness, deadline)
@@ -1199,7 +1285,7 @@ async fn dispatch(
                 }
                 let reversing = matches!(statement, DispatchStatement::Reverse { .. });
                 match statement {
-                    DispatchStatement::Adopt(_) => {}
+                    DispatchStatement::Adopt(_) | DispatchStatement::Baseline(_) => {}
                     DispatchStatement::Forward(statement)
                     | DispatchStatement::NullableColumn { statement, .. } => {
                         let _ = transaction.execute_schema(&statement, deadline).await;

@@ -194,7 +194,7 @@ pub(crate) async fn relations_absent(
     Ok(true)
 }
 
-async fn relation_columns(
+pub(crate) async fn relation_columns(
     transaction: &mut PgTransaction<'_>,
     schemas: &[String],
     deadline: Instant,

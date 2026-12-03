@@ -890,6 +890,65 @@ async fn foreground() {
         .await
         .unwrap();
     assert!(matches!(rows.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(41)])));
+    let expected_columns = serde_json::json!({"public":{"column_fixture":{
+        "kind":"r", "persistence":"p", "partition":false, "row_security":false, "force_row_security":false,
+        "columns":{"id":{"position":1,"type_schema":"pg_catalog","type":"int4","type_modifier":-1,
+            "not_null":true,"has_default":false,"identity":"","generated":""}}
+    }}});
+    let mut baseline = run.clone();
+    baseline.request_id = OpaqueId("fixture-existing-baseline".into());
+    baseline.run_id = run_store::run_id(&baseline.request_id);
+    baseline.attempt_id = OpaqueId("fixture-existing-baseline-attempt".into());
+    let baseline_effect = OpaqueId("fixture-existing-baseline-effect".into());
+    baseline.effect_id = Some(baseline_effect.clone());
+    let receipt = must(
+        freeze_receipt(&registry, &baseline, Some(7), &publications),
+        &publications,
+    );
+    let record_baseline = |columns| async {
+        let (mut admitted, lease) = must(prepare(true).await, &publications);
+        admitted
+            .registration
+            .scope
+            .as_mut()
+            .unwrap()
+            .absent_relations
+            .clear();
+        dispatch(
+            (admitted, lease),
+            binding.clone(),
+            DispatchStatement::Baseline(columns),
+            &baseline,
+            &receipt,
+            6,
+            id(&baseline.request_id.0),
+            baseline_effect.clone(),
+            &publications,
+        )
+        .await
+    };
+    assert!(
+        matches!(record_baseline(serde_json::json!({"public":{}})).await, Err(error) if error.code == ErrorCode::Conflict)
+    );
+    must(
+        record_baseline(expected_columns.clone()).await,
+        &publications,
+    );
+    must(record_baseline(expected_columns).await, &publications);
+    let rows = session
+        .query(
+            &remaining,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 32,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(rows.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(41)])));
     assert!(
         session
             .prepare("SELECT label FROM public.column_fixture", &[], deadline)

@@ -975,6 +975,25 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         reverse["data"]["plan"]["id"].as_str().unwrap(),
     ]);
     assert_eq!(reversed["data"]["run"]["status"], "succeeded");
+    let state = cli.invoke(&["inspect", "--input", inspect_request.to_str().unwrap()]);
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version": 1, "command": ["plan", "create"], "request_id": "journey-existing-baseline",
+        "body": {
+            "intent": {"type": "baseline", "state": state["data"]["observation_ref"],
+                "management_scope": state["data"]["selection"]["selection"]["resolved_extent"]},
+            "selection": {"type": "scalar", "selection": selection}
+        }
+    })).unwrap()).unwrap();
+    let baseline = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    assert_eq!(baseline["data"]["plan"]["intent"], "baseline");
+    assert_eq!(baseline["data"]["plan"]["has_changes"], true);
+    let baseline_id = baseline["data"]["plan"]["id"].as_str().unwrap();
+    let recorded = cli.invoke(&["apply", "--plan", baseline_id]);
+    assert_eq!(recorded["data"]["run"]["status"], "succeeded");
+    assert_eq!(
+        cli.invoke(&["apply", "--plan", baseline_id])["data"]["receipt_ref"],
+        recorded["data"]["receipt_ref"]
+    );
 
     let payload = std::str::from_utf8(PAYLOAD)
         .unwrap()
