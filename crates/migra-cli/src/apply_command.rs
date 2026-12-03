@@ -500,7 +500,10 @@ where
         let Some(operation) = operation else {
             return Err(invalid(publications));
         };
-        if !execution.units.is_empty() || observed.absent_relation.is_some() {
+        if !execution.units.is_empty()
+            || observed.absent_relation.is_some()
+            || observed.absent_column.is_some()
+        {
             return Err(invalid(publications));
         }
         let witness = crate::reverse_plan::execution_witness(
@@ -1072,7 +1075,7 @@ enum DispatchInput {
     Adopt(Vec<crate::squash_adoption::Table>),
     Reverse {
         guard: x::PostgresReverseTable,
-        witness: migra_adapter_postgres::ledger::CreatedTableWitness,
+        witness: migra_adapter_postgres::ledger::ReverseWitness,
     },
 }
 
@@ -1084,7 +1087,7 @@ enum DispatchStatement {
     },
     Adopt(Vec<crate::squash_adoption::Table>),
     Reverse {
-        witness: migra_adapter_postgres::ledger::CreatedTableWitness,
+        witness: migra_adapter_postgres::ledger::ReverseWitness,
         original_run: c::RunId,
         original_effect: c::EffectId,
     },
@@ -1145,7 +1148,7 @@ async fn dispatch(
             }
             DispatchStatement::Reverse { witness, .. } => {
                 guarded
-                    .prepare_scoped_empty_table_reverse(mutation, scope, witness, deadline)
+                    .prepare_scoped_reverse(mutation, scope, witness, deadline)
                     .await
             }
         }
@@ -1207,12 +1210,7 @@ async fn dispatch(
                         original_effect,
                     } => {
                         let _ = transaction
-                            .drop_original_empty_table(
-                                &witness,
-                                &original_run,
-                                &original_effect,
-                                deadline,
-                            )
+                            .reverse_schema(&witness, &original_run, &original_effect, deadline)
                             .await;
                     }
                 }
@@ -1230,7 +1228,7 @@ async fn dispatch(
                         };
                         return Err(
                         if reversing && failure.code == migra_adapter_postgres::driver::DriverFailureCode::InvalidConfiguration {
-                            publications.error(ErrorCode::Conflict, "reverse.table-changed-or-nonempty")
+                            publications.error(ErrorCode::Conflict, "reverse.changed-or-contains-data")
                         } else if matches!(
                             failure.sqlstate.as_deref(),
                             Some("42P07" | "42710" | "40001" | "40P01")

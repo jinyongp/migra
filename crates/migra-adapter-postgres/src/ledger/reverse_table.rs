@@ -36,6 +36,43 @@ pub struct AbsentColumnWitness {
     pub column: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddedColumnWitness {
+    pub relation: CreatedTableWitness,
+    pub column: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReverseWitness {
+    Table(CreatedTableWitness),
+    Column(AddedColumnWitness),
+}
+
+impl ReverseWitness {
+    pub(super) fn relation(&self) -> &CreatedTableWitness {
+        match self {
+            Self::Table(relation) => relation,
+            Self::Column(witness) => &witness.relation,
+        }
+    }
+
+    fn column(&self) -> Option<&str> {
+        match self {
+            Self::Table(_) => None,
+            Self::Column(witness) => Some(&witness.column),
+        }
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, DriverFailure> {
+        match self {
+            Self::Table(witness) => serde_json::to_vec(witness),
+            Self::Column(witness) => serde_json::to_vec(witness),
+        }
+        .map_err(|_| malformed())
+    }
+}
+
 const COLUMN_PRESENT: &str = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = $1::pg_catalog.int8::pg_catalog.oid AND attnum > 0 AND NOT attisdropped AND attname = $2)";
 
 async fn column_absent(
@@ -186,11 +223,22 @@ fn inadmissible() -> DriverFailure {
 }
 
 fn witness_key(effect: &EffectId) -> Result<String, DriverFailure> {
-    if effect.as_str().starts_with("migra.created-table.") {
+    record_key(effect, false)
+}
+
+fn record_key(effect: &EffectId, column: bool) -> Result<String, DriverFailure> {
+    if effect.as_str().starts_with("migra.created-table.")
+        || effect.as_str().starts_with("migra.added-column.")
+    {
         return Err(malformed());
     }
+    let kind = if column {
+        "migra.added-column"
+    } else {
+        "migra.created-table"
+    };
     Ok(format!(
-        "migra.created-table.{}",
+        "{kind}.{}",
         &migra_contracts::codec::sha256(effect.as_str().as_bytes()).0[7..]
     ))
 }
@@ -316,18 +364,28 @@ impl PgSession {
         expected: &CreatedTableWitness,
         deadline: Instant,
     ) -> Result<bool, DriverFailure> {
+        self.inspect_reverse(&ReverseWitness::Table(expected.clone()), deadline)
+            .await
+    }
+
+    pub async fn inspect_reverse(
+        &mut self,
+        expected: &ReverseWitness,
+        deadline: Instant,
+    ) -> Result<bool, DriverFailure> {
         let mut transaction = self.transaction(mode(true), deadline).await?;
-        let table = name(expected)?;
+        let relation = expected.relation();
+        let table = name(relation)?;
         let matched = fingerprint(
             &mut transaction,
-            &expected.schema,
-            &expected.table,
+            &relation.schema,
+            &relation.table,
             deadline,
         )
         .await?
         .as_ref()
-            == Some(expected)
-            && empty(&mut transaction, &table, deadline).await?;
+            == Some(relation)
+            && empty(&mut transaction, &table, expected.column(), deadline).await?;
         transaction.commit(deadline).await.map_err(end_error)?;
         Ok(matched)
     }
@@ -338,8 +396,26 @@ impl PgSession {
         effect: &EffectId,
         deadline: Instant,
     ) -> Result<Option<CreatedTableWitness>, BootstrapFailure> {
+        match self
+            .observe_reverse_witness(authority, run, effect, false, deadline)
+            .await?
+        {
+            Some(ReverseWitness::Table(witness)) => Ok(Some(witness)),
+            None => Ok(None),
+            _ => Err(BootstrapFailure::Driver(malformed())),
+        }
+    }
+
+    pub async fn observe_reverse_witness(
+        &mut self,
+        authority: &AuthorityIdentity,
+        run: &RunId,
+        effect: &EffectId,
+        column: bool,
+        deadline: Instant,
+    ) -> Result<Option<ReverseWitness>, BootstrapFailure> {
         let id = StandardScalars
-            .identity(witness_key(effect).map_err(BootstrapFailure::Driver)?)
+            .identity(record_key(effect, column).map_err(BootstrapFailure::Driver)?)
             .map_err(|_| BootstrapFailure::Driver(malformed()))?;
         match self
             .read_ledger_record(
@@ -352,9 +428,16 @@ impl PgSession {
             )
             .await?
         {
-            LedgerRecordObservation::Found { record, .. } => serde_json::from_slice(&record)
-                .map(Some)
-                .map_err(|_| BootstrapFailure::Driver(malformed())),
+            LedgerRecordObservation::Found { record, .. } => {
+                let witness = if column {
+                    serde_json::from_slice(&record).map(ReverseWitness::Column)
+                } else {
+                    serde_json::from_slice(&record).map(ReverseWitness::Table)
+                };
+                witness
+                    .map(Some)
+                    .map_err(|_| BootstrapFailure::Driver(malformed()))
+            }
             LedgerRecordObservation::AbsentCurrentIndex { .. } => Ok(None),
             _ => Err(BootstrapFailure::Driver(inadmissible())),
         }
@@ -362,16 +445,17 @@ impl PgSession {
 }
 
 impl PreparedLedgerMutation<'_> {
-    pub(super) async fn remember_created_table(
+    pub(super) async fn remember_schema_witness(
         &mut self,
         schema: &str,
         table: &str,
+        column: Option<&str>,
         deadline: Instant,
     ) -> Result<(), DriverFailure> {
         if let Some(error) = &self.execution_failure {
             return Err(error.clone());
         }
-        let result = self.remember_table(schema, table, deadline).await;
+        let result = self.remember_table(schema, table, column, deadline).await;
         if let Err(error) = &result {
             self.execution_failure = Some(error.clone());
         }
@@ -382,17 +466,25 @@ impl PreparedLedgerMutation<'_> {
         &mut self,
         schema: &str,
         table: &str,
+        column: Option<&str>,
         deadline: Instant,
     ) -> Result<(), DriverFailure> {
         let LedgerRecordKey::Effect { run_id, effect_id } = &self.original.key else {
             return Err(malformed());
         };
-        let key = witness_key(effect_id)?;
+        let key = record_key(effect_id, column.is_some())?;
         let transaction = &mut self.transaction.transaction;
         let Some(witness) = fingerprint(transaction, schema, table, deadline).await? else {
             return Ok(());
         };
-        let record = serde_json::to_vec(&witness).map_err(|_| malformed())?;
+        let record = match column {
+            Some(column) => ReverseWitness::Column(AddedColumnWitness {
+                relation: witness,
+                column: column.into(),
+            }),
+            None => ReverseWitness::Table(witness),
+        }
+        .bytes()?;
         let statement = transaction
             .prepare(
                 INSERT_RECORD,
@@ -420,10 +512,26 @@ impl PreparedLedgerMutation<'_> {
         effect: &EffectId,
         deadline: Instant,
     ) -> Result<(), DriverFailure> {
+        self.reverse_schema(
+            &ReverseWitness::Table(expected.clone()),
+            run,
+            effect,
+            deadline,
+        )
+        .await
+    }
+
+    pub async fn reverse_schema(
+        &mut self,
+        expected: &ReverseWitness,
+        run: &RunId,
+        effect: &EffectId,
+        deadline: Instant,
+    ) -> Result<(), DriverFailure> {
         if let Some(error) = &self.execution_failure {
             return Err(error.clone());
         }
-        if !matches!(&self.empty_table_reverse, Some((admitted, false)) if admitted == expected) {
+        if !matches!(&self.schema_reverse, Some((admitted, false)) if admitted == expected) {
             let error = inadmissible();
             self.execution_failure = Some(error.clone());
             return Err(error);
@@ -433,7 +541,7 @@ impl PreparedLedgerMutation<'_> {
             .await;
         if let Err(error) = &result {
             self.execution_failure = Some(error.clone());
-        } else if let Some((_, performed)) = &mut self.empty_table_reverse {
+        } else if let Some((_, performed)) = &mut self.schema_reverse {
             *performed = true;
         }
         result
@@ -441,13 +549,14 @@ impl PreparedLedgerMutation<'_> {
 
     async fn drop_original_table(
         &mut self,
-        expected: &CreatedTableWitness,
+        expected: &ReverseWitness,
         run: &RunId,
         effect: &EffectId,
         deadline: Instant,
     ) -> Result<(), DriverFailure> {
-        let key = witness_key(effect)?;
-        let name = name(expected)?;
+        let key = record_key(effect, expected.column().is_some())?;
+        let relation = expected.relation();
+        let name = name(relation)?;
         let transaction = &mut self.transaction.transaction;
         let statement = transaction
             .prepare(
@@ -465,9 +574,7 @@ impl PreparedLedgerMutation<'_> {
             )
             .await?;
         let (_, evidence) = current_record(observed.into_rows())?.ok_or_else(inadmissible)?;
-        let saved: CreatedTableWitness =
-            serde_json::from_slice(&evidence).map_err(|_| malformed())?;
-        if &saved != expected {
+        if evidence != expected.bytes()? {
             return Err(inadmissible());
         }
         let lock = transaction
@@ -478,19 +585,26 @@ impl PreparedLedgerMutation<'_> {
             )
             .await?;
         transaction.execute(&lock, &[], deadline).await?;
-        if fingerprint(transaction, &expected.schema, &expected.table, deadline)
+        if fingerprint(transaction, &relation.schema, &relation.table, deadline)
             .await?
             .as_ref()
-            != Some(expected)
+            != Some(relation)
         {
             return Err(inadmissible());
         }
-        if !empty(transaction, &name, deadline).await? {
+        if !empty(transaction, &name, expected.column(), deadline).await? {
             return Err(inadmissible());
         }
-        let drop = transaction
-            .prepare(&format!("DROP TABLE {name} RESTRICT"), &[], deadline)
-            .await?;
+        let sql = match expected.column() {
+            Some(column) => {
+                let column = Identifier::new(column.to_owned())
+                    .map_err(|_| malformed())?
+                    .quoted();
+                format!("ALTER TABLE ONLY {name} DROP COLUMN {column} RESTRICT")
+            }
+            None => format!("DROP TABLE {name} RESTRICT"),
+        };
+        let drop = transaction.prepare(&sql, &[], deadline).await?;
         transaction.execute(&drop, &[], deadline).await?;
         Ok(())
     }
@@ -507,15 +621,19 @@ fn name(expected: &CreatedTableWitness) -> Result<String, DriverFailure> {
 async fn empty(
     transaction: &mut PgTransaction<'_>,
     name: &str,
+    column: Option<&str>,
     deadline: Instant,
 ) -> Result<bool, DriverFailure> {
-    let probe = transaction
-        .prepare(
-            &format!("SELECT EXISTS (SELECT 1 FROM ONLY {name} LIMIT 1)"),
-            &[],
-            deadline,
-        )
-        .await?;
+    let some_rows = match column {
+        Some(column) => {
+            let column = Identifier::new(column.to_owned())
+                .map_err(|_| malformed())?
+                .quoted();
+            format!("SELECT EXISTS (SELECT 1 FROM ONLY {name} WHERE {column} IS NOT NULL LIMIT 1)")
+        }
+        None => format!("SELECT EXISTS (SELECT 1 FROM ONLY {name} LIMIT 1)"),
+    };
+    let probe = transaction.prepare(&some_rows, &[], deadline).await?;
     let occupied = transaction
         .query(
             &probe,

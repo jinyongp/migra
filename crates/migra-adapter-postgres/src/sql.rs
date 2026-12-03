@@ -84,7 +84,7 @@ impl Identifier {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-    fn quoted(&self) -> String {
+    pub(crate) fn quoted(&self) -> String {
         format!("\"{}\"", self.0.replace('"', "\"\""))
     }
 }

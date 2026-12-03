@@ -602,7 +602,7 @@ async fn foreground() {
         &publications,
     );
     let reverse_table = || DispatchStatement::Reverse {
-        witness: witness.clone(),
+        witness: migra_adapter_postgres::ledger::ReverseWitness::Table(witness.clone()),
         original_run: id(&run.run_id.0),
         original_effect: id(&effect_id.0),
     };
@@ -774,5 +774,126 @@ async fn foreground() {
         .unwrap();
     assert!(
         matches!(result.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(41), QueryValue::Boolean(true)]))
+    );
+    let original_column = session
+        .observe_reverse_witness(
+            &authority,
+            &id(&column.run_id.0),
+            &id(&column_effect.0),
+            true,
+            deadline,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("could not read the added-column witness"))
+        .expect("original column witness");
+    assert!(
+        session
+            .inspect_reverse(&original_column, deadline)
+            .await
+            .unwrap()
+    );
+    assert!(
+        session
+            .observe_created_table(
+                &authority,
+                &id(&column.run_id.0),
+                &id(&column_effect.0),
+                deadline
+            )
+            .await
+            .unwrap_or_else(|_| panic!("could not check the table witness slot"))
+            .is_none()
+    );
+
+    let mut rollback = column.clone();
+    rollback.request_id = OpaqueId("fixture-reverse-column".into());
+    rollback.run_id = run_store::run_id(&rollback.request_id);
+    rollback.attempt_id = OpaqueId("fixture-reverse-column-attempt".into());
+    let rollback_effect = OpaqueId("fixture-reverse-column-effect".into());
+    rollback.effect_id = Some(rollback_effect.clone());
+    let receipt = must(
+        freeze_receipt(&registry, &rollback, Some(6), &publications),
+        &publications,
+    );
+    let reverse_column = || async {
+        let (mut admitted, lease) = must(prepare(true).await, &publications);
+        admitted
+            .registration
+            .scope
+            .as_mut()
+            .unwrap()
+            .absent_relations
+            .clear();
+        dispatch(
+            (admitted, lease),
+            binding.clone(),
+            DispatchStatement::Reverse {
+                witness: original_column.clone(),
+                original_run: id(&column.run_id.0),
+                original_effect: id(&column_effect.0),
+            },
+            &rollback,
+            &receipt,
+            5,
+            id(&rollback.request_id.0),
+            rollback_effect.clone(),
+            &publications,
+        )
+        .await
+    };
+    let fill = session
+        .prepare(
+            "UPDATE public.column_fixture SET label = 'new information'",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    session.execute(&fill, &[], deadline).await.unwrap();
+    assert!(
+        !session
+            .inspect_reverse(&original_column, deadline)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(reverse_column().await, Err(error) if error.code == ErrorCode::Conflict));
+    let clear = session
+        .prepare(
+            "UPDATE public.column_fixture SET label = NULL",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    session.execute(&clear, &[], deadline).await.unwrap();
+    must(reverse_column().await, &publications);
+    must(reverse_column().await, &publications);
+    let remaining = session
+        .prepare(
+            "SELECT id::bigint FROM public.column_fixture",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    let rows = session
+        .query(
+            &remaining,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 32,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(rows.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(41)])));
+    assert!(
+        session
+            .prepare("SELECT label FROM public.column_fixture", &[], deadline)
+            .await
+            .is_err()
     );
 }

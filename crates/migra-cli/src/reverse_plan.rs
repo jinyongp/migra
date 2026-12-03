@@ -3,7 +3,7 @@ use crate::{
     build_artifacts as objects, history_query, initialization_command::Publications,
     plan_observation, plan_selection::RegisteredSelection, run_store,
 };
-use migra_adapter_postgres::ledger::{AuthorityIdentity, BootstrapFailure, CreatedTableWitness};
+use migra_adapter_postgres::ledger::{AuthorityIdentity, BootstrapFailure, ReverseWitness};
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w, ArtifactRef, OpaqueId,
@@ -343,9 +343,6 @@ where
     E: Fn(CodecFailure) -> CodecError,
     S: AuthorizationSource + 'static,
 {
-    if operation.column.is_some() {
-        return Err(publications.error(ErrorCode::Unsupported, "reverse.original-operation"));
-    }
     let bad = || conflict(publications);
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
@@ -390,7 +387,13 @@ where
     };
     let (mut session, deadline) = crate::apply_command::connect(&prepared, lease, &issue).await?;
     let witness = session
-        .observe_created_table(&authority, &run, &effect_id, deadline)
+        .observe_reverse_witness(
+            &authority,
+            &run,
+            &effect_id,
+            operation.column.is_some(),
+            deadline,
+        )
         .await
         .map_err(|error| match error {
             BootstrapFailure::Driver(error) => issue(error, call),
@@ -399,20 +402,23 @@ where
         .ok_or_else(|| {
             publications.error(ErrorCode::Unsupported, "reverse.original-witness-required")
         })?;
-    if witness.schema != operation.schema
-        || witness.table != operation.name
+    if !matches_operation(&witness, operation)
         || !session
-            .inspect_original_empty_table(&witness, deadline)
+            .inspect_reverse(&witness, deadline)
             .await
             .map_err(|error| issue(error, call))?
     {
-        return Err(publications.error(ErrorCode::Conflict, "reverse.table-changed-or-nonempty"));
+        return Err(publications.error(ErrorCode::Conflict, "reverse.changed-or-contains-data"));
     }
     prepared.revalidate_observation(publications).await?;
     let witness = objects::freeze(
         registry,
         "migra.data",
-        serde_json::to_value(&witness).map_err(|_| bad())?,
+        match &witness {
+            ReverseWitness::Table(witness) => serde_json::to_value(witness),
+            ReverseWitness::Column(witness) => serde_json::to_value(witness),
+        }
+        .map_err(|_| bad())?,
         publications,
     )?;
     Ok(ReadyReverse {
@@ -439,11 +445,8 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     authority_revision: &w::UInt64Decimal,
     call: &CallContext,
     publications: &Publications,
-) -> Result<CreatedTableWitness, PortError> {
+) -> Result<ReverseWitness, PortError> {
     let bad = || conflict(publications);
-    if operation.column.is_some() {
-        return Err(bad());
-    }
     let source = run_store::read(registry, stores, &guard.original_run, call, publications)
         .await?
         .ok_or_else(bad)?;
@@ -477,13 +480,30 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(bad());
     };
-    let witness: CreatedTableWitness =
-        serde_json::from_value(serde_json::to_value(witness).map_err(|_| bad())?)
-            .map_err(|_| bad())?;
-    if witness.schema != operation.schema || witness.table != operation.name {
+    let witness = serde_json::to_value(witness).map_err(|_| bad())?;
+    let witness = if operation.column.is_some() {
+        serde_json::from_value(witness).map(ReverseWitness::Column)
+    } else {
+        serde_json::from_value(witness).map(ReverseWitness::Table)
+    }
+    .map_err(|_| bad())?;
+    if !matches_operation(&witness, operation) {
         return Err(bad());
     }
     Ok(witness)
+}
+
+fn matches_operation(
+    witness: &ReverseWitness,
+    operation: &crate::plan_lowering::TableOperation,
+) -> bool {
+    let (relation, column) = match witness {
+        ReverseWitness::Table(relation) => (relation, None),
+        ReverseWitness::Column(witness) => (&witness.relation, Some(&witness.column)),
+    };
+    relation.schema == operation.schema
+        && relation.table == operation.name
+        && column == operation.column.as_ref()
 }
 
 pub(crate) fn effect(plan_id: &OpaqueId) -> OpaqueId {

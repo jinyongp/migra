@@ -10,7 +10,9 @@ use migra_app::execution::{ArtifactRef, BootstrapContext, EffectId, RunId};
 
 #[path = "reverse_table.rs"]
 mod reverse_table;
-pub use reverse_table::{AbsentColumnWitness, CreatedTableWitness, OriginalTable};
+pub use reverse_table::{
+    AbsentColumnWitness, AddedColumnWitness, CreatedTableWitness, OriginalTable, ReverseWitness,
+};
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
@@ -116,7 +118,7 @@ pub struct PreparedLedgerMutation<'a> {
     transaction: GuardedTransaction<'a>,
     original: LedgerMutation,
     execution_failure: Option<DriverFailure>,
-    empty_table_reverse: Option<(CreatedTableWitness, bool)>,
+    schema_reverse: Option<(ReverseWitness, bool)>,
     metadata_only: bool,
     column_guard: Option<(AbsentColumnWitness, bool)>,
 }
@@ -499,9 +501,25 @@ impl DatabaseGuard {
         witness: &CreatedTableWitness,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        self.prepare_scoped_reverse(
+            original,
+            expected,
+            &ReverseWitness::Table(witness.clone()),
+            deadline,
+        )
+        .await
+    }
+
+    pub async fn prepare_scoped_reverse(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        witness: &ReverseWitness,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         if expected.schemas.is_empty()
             || expected.schemas.len() > 128
-            || !expected.schemas.contains(&witness.schema)
+            || !expected.schemas.contains(&witness.relation().schema)
             || !expected.absent_relations.is_empty()
             || !matches!(original.key, LedgerRecordKey::Effect { .. })
         {
@@ -559,7 +577,7 @@ impl DatabaseGuard {
         &mut self,
         original: LedgerMutation,
         expected: Option<ScopedLedgerTarget<'_>>,
-        reverse: Option<CreatedTableWitness>,
+        reverse: Option<ReverseWitness>,
         current_catalog: bool,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
@@ -642,7 +660,7 @@ impl DatabaseGuard {
             transaction,
             original,
             execution_failure: None,
-            empty_table_reverse: reverse.map(|witness| (witness, false)),
+            schema_reverse: reverse.map(|witness| (witness, false)),
             metadata_only: false,
             column_guard: None,
         }))
@@ -676,7 +694,7 @@ impl PreparedLedgerMutation<'_> {
         if let Some(failure) = &self.execution_failure {
             return Err(failure.clone());
         }
-        if self.empty_table_reverse.is_some() || self.metadata_only
+        if self.schema_reverse.is_some() || self.metadata_only
             || self.column_guard.as_ref().is_some_and(|(proof, executed)| *executed ||
                 !matches!(statement.command(), crate::sql::SchemaCommand::AddNullableColumn(change)
                     if change.table.schema.as_str() == proof.relation.schema && change.table.name.as_str() == proof.relation.table
@@ -694,16 +712,29 @@ impl PreparedLedgerMutation<'_> {
         } else if let Some((_, executed)) = &mut self.column_guard {
             *executed = true;
         }
-        if result.is_ok()
-            && matches!(self.original.key, LedgerRecordKey::Effect { .. })
-            && let crate::sql::SchemaCommand::CreateTable(creation) = statement.command()
-        {
-            self.remember_created_table(
-                creation.table.schema.as_str(),
-                creation.table.name.as_str(),
-                deadline,
-            )
-            .await?;
+        if result.is_ok() && matches!(self.original.key, LedgerRecordKey::Effect { .. }) {
+            use crate::sql::SchemaCommand;
+            match statement.command() {
+                SchemaCommand::CreateTable(creation) => {
+                    self.remember_schema_witness(
+                        creation.table.schema.as_str(),
+                        creation.table.name.as_str(),
+                        None,
+                        deadline,
+                    )
+                    .await?
+                }
+                SchemaCommand::AddNullableColumn(addition) => {
+                    self.remember_schema_witness(
+                        addition.table.schema.as_str(),
+                        addition.table.name.as_str(),
+                        Some(addition.column.name.as_str()),
+                        deadline,
+                    )
+                    .await?
+                }
+                _ => {}
+            }
         }
         result
     }
@@ -825,7 +856,7 @@ impl PreparedLedgerMutation<'_> {
     pub async fn commit(mut self, deadline: Instant) -> LedgerWriteOutcome {
         let failure = match self.execution_failure.take() {
             Some(error) => Some(error),
-            None if matches!(self.empty_table_reverse, Some((_, false)))
+            None if matches!(self.schema_reverse, Some((_, false)))
                 || matches!(self.column_guard, Some((_, false))) =>
             {
                 Some(failure(

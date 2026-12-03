@@ -963,6 +963,18 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         added["data"]["receipt_ref"]
     );
     let older_candidate = candidate["data"]["candidate"].clone();
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version": 1, "command": ["plan", "create"], "request_id": "journey-reverse-column",
+        "body": {"intent": {"type": "down"}, "selection": {"type": "scalar", "selection": selection}},
+    })).unwrap()).unwrap();
+    let reverse = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    assert_eq!(reverse["data"]["plan"]["intent"], "down");
+    let reversed = cli.invoke(&[
+        "apply",
+        "--plan",
+        reverse["data"]["plan"]["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(reversed["data"]["run"]["status"], "succeeded");
 
     let payload = std::str::from_utf8(PAYLOAD)
         .unwrap()
