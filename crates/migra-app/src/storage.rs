@@ -370,6 +370,11 @@ pub struct PruneApply {
 }
 pub trait PrunePort: Send + Sync {
     fn prepare(&self, request: PrunePrepare) -> PortFuture<'_, Result<PruneDecision, PortError>>;
+    fn issued(
+        &self,
+        preparation: OperationId,
+        ctx: CallContext,
+    ) -> PortFuture<'_, Result<Option<PruneProposal>, PortError>>;
     fn apply(&self, request: PruneApply) -> PortFuture<'_, MutationOutcome<PruneResult>>;
     fn reconcile(
         &self,

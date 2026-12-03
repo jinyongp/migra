@@ -1433,6 +1433,7 @@ pub enum PlanIntent {
         concurrent_write_policy: ArtifactRef,
     },
     Prune {
+        #[cfg_attr(feature = "schema", schemars(extend("x-migra-deletion-targets" = true)))]
         objects: Vec<ArtifactRef>,
         retention_scope: ArtifactRef,
     },

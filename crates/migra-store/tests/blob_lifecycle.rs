@@ -247,6 +247,10 @@ fn ordinary_prune_rechecks_after_evidence_and_replays_without_deleting_new_bytes
     let PruneDecision::Eligible { proposal } = ready(prune.prepare(prepare())).unwrap() else {
         panic!("eligible after release");
     };
+    let unissued = ready(prune.issued(operation("unknown-prune-plan"), call())).unwrap();
+    assert_eq!(unissued, None);
+    let issued = ready(prune.issued(operation(&proposal.id.0), call())).unwrap();
+    assert_eq!(issued.as_ref(), Some(&proposal));
     // Own evidence publication already changed the generation. The returned
     // proposal must bind the actual post-publication generation.
     assert_eq!(
@@ -297,6 +301,14 @@ fn ordinary_prune_rechecks_after_evidence_and_replays_without_deleting_new_bytes
     );
     assert!(
         matches!(ready(prune.apply(apply())), MutationOutcome::Unchanged { value, .. } if value == result)
+    );
+    assert_eq!(
+        ready(prune.issued(operation(&proposal.id.0), call())).unwrap(),
+        Some(proposal.clone())
+    );
+    assert!(
+        matches!(ready(prune.prepare(prepare())), Ok(PruneDecision::Eligible { proposal: original })
+        if original == proposal)
     );
     let mut reader = ready(fixture.blobs.open_blob(BlobReadRequest {
         blob: blob(bytes),

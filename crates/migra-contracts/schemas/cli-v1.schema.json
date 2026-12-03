@@ -12798,7 +12798,8 @@
               "items": {
                 "$ref": "#/$defs/ArtifactRef"
               },
-              "type": "array"
+              "type": "array",
+              "x-migra-deletion-targets": true
             },
             "retention_scope": {
               "$ref": "#/$defs/ArtifactRef"

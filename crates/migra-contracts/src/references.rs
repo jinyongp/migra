@@ -38,6 +38,11 @@ impl Walk<'_> {
             return Err(invalid(CodecErrorCode::ResourceLimit));
         }
         self.remaining -= 1;
+        // The fixed prune schema validates identity values. Retaining those
+        // values as dependencies would prevent the plan from deleting them.
+        if schema["x-migra-deletion-targets"] == true {
+            return Ok(());
+        }
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
             let pointer = reference
                 .strip_prefix('#')
@@ -149,6 +154,36 @@ pub(crate) fn collect(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn prune_intent_keeps_the_policy_and_does_not_retain_deletion_targets() {
+        let registry =
+            crate::registry::BuiltinRegistry::load(|failure| crate::commands::CodecError {
+                code: failure.code,
+                diagnostics: vec![],
+            })
+            .unwrap();
+        let contract = registry
+            .contract(&crate::commands::ContractId {
+                kind: "migra.plan".into(),
+                revision: 1,
+            })
+            .unwrap();
+        let plan = registry.schema_value(contract).unwrap();
+        let schema = json!({"$defs": plan["$defs"], "$ref":"#/$defs/PlanIntent"});
+        let artifact = |key: &str| crate::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: sha256(key.as_bytes()),
+            byte_length: crate::UInt64Decimal("1".into()),
+        };
+        let target = artifact("delete");
+        let policy = artifact("retain");
+        let value = json!({"kind":"prune", "objects":[target], "retention_scope":policy});
+        assert_eq!(
+            collect(&schema, &value, 2000, 32).unwrap(),
+            vec![ResourceSubject::Artifact { artifact: policy }]
+        );
+    }
     #[test]
     fn opaque_literals_are_not_inferred_as_artifact_dependencies() {
         let reference = json!({"kind":"migra.example","format_revision":1,"digest":format!("sha256:{}", "a".repeat(64)),"byte_length":"1"});
