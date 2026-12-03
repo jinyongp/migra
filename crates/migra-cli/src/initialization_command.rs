@@ -54,8 +54,8 @@ fn initialization_failure(
     failure: &crate::local_initialization::workflow::InitializationStop,
 ) -> PortError {
     use crate::local_initialization::{
-        completion::InitialFinishFailure as Completion, project::LocalProjectFailure as Project,
-        workflow::InitializationStop as Stop,
+        assets::InitialAssetFailure as Assets, completion::InitialFinishFailure as Completion,
+        project::LocalProjectFailure as Project, workflow::InitializationStop as Stop,
     };
     use c::ErrorCode as Code;
     use migra_store::initialization::{
@@ -84,6 +84,20 @@ fn initialization_failure(
             (Code::Unavailable, "local.initialization-reservation")
         }
         Stop::Project(_) => (Code::Unavailable, "local.initialization-project"),
+        Stop::Assets(Assets::Port(error)) => return error.clone(),
+        Stop::Assets(Assets::ReservationUnconfirmed(_)) => (
+            Code::Unavailable,
+            "local.initialization-original-reservation",
+        ),
+        Stop::Assets(Assets::RecipeUnconfirmed(_)) => {
+            (Code::Unavailable, "local.initialization-source-recipe")
+        }
+        Stop::Assets(Assets::SelectionMismatch) => {
+            (Code::Unavailable, "local.initialization-asset-selection")
+        }
+        Stop::Assets(Assets::PinnedBytesUnavailable { .. }) => {
+            (Code::Unavailable, "local.initialization-pinned-bytes")
+        }
         Stop::Assets(_) | Stop::ArtifactStore(_) | Stop::PublicationUnconfirmed => {
             (Code::Unavailable, "local.initialization-assets")
         }

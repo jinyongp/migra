@@ -47,6 +47,7 @@ struct Asset {
     closure: StoredClosure,
     upload: OperationId,
     publication: OperationId,
+    expected: migra_core::ExpectedRevision,
 }
 pub struct InitialAssetBatch {
     operation_id: OperationId,
@@ -367,11 +368,16 @@ where
             )
             .map_err(F::Scalar)?;
             artifacts.push(record.artifact().clone());
+            let expected = reserved
+                .coordinator()
+                .artifact_publication_expected(&closure, &context.call)
+                .map_err(F::Port)?;
             assets.push(Asset {
                 record,
                 closure,
                 upload,
                 publication,
+                expected,
             });
         }
         Ok(InitialAssetBatch {
@@ -410,7 +416,7 @@ where
                 record: &asset.record,
                 closure: asset.closure.clone(),
             }
-            .execute(artifacts, &context.call)
+            .execute_expected(artifacts, &context.call, asset.expected.clone())
             .await;
             let ready = confirmed(&original, asset);
             report.steps.push(InitialAssetStep {
@@ -477,6 +483,7 @@ mod tests {
             publication: StandardScalars
                 .identity("original-publication".into())
                 .unwrap(),
+            expected: migra_core::ExpectedRevision::Absent,
         }
     }
     fn published(asset: &Asset) -> ArtifactPublication {

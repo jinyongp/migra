@@ -200,9 +200,9 @@ impl LocalManagementStore {
             LocalBlobs::new(runtime_coordinator.clone(), objects)
                 .map_err(ManagementStoreFailure::Catalog)?,
         );
-        let resource_owner = blobs.clone();
         let observation_owner = blobs.clone();
         let revision_owner = runtime_coordinator.clone();
+        let publication_owner = runtime_coordinator.clone();
         let runtime_revision = Arc::new(move |call: &CallContext| {
             let catalog = &revision_owner.catalog;
             catalog
@@ -217,33 +217,7 @@ impl LocalManagementStore {
         let resource_observation: Arc<ResourceObservation> =
             Arc::new(move |subject, call| observation_owner.current(subject, call));
         let publication_revision: Arc<PublicationRevision> = Arc::new(move |closure, call| {
-            use migra_contracts::storage::{CatalogErrorCode, ResourceState, ResourceSubject};
-            let subject = ResourceSubject::Artifact {
-                artifact: closure.root.clone(),
-            };
-            let Some(current) = resource_owner.current(&subject, call)? else {
-                return Ok(migra_core::ExpectedRevision::Absent);
-            };
-            if matches!(current.state, ResourceState::Available {})
-                && current.closure_members != crate::closure::members(closure)
-            {
-                return Err(runtime_coordinator.invalid(
-                    CatalogErrorCode::Conflict,
-                    "The existing artifact has a different retained dependency graph.",
-                    None,
-                    call,
-                ));
-            }
-            migra_contracts::raw_core::revision(&current.revision)
-                .map(|revision| migra_core::ExpectedRevision::Exact { revision })
-                .map_err(|_| {
-                    runtime_coordinator.invalid(
-                        CatalogErrorCode::Corrupt,
-                        "The existing artifact has an invalid resource revision.",
-                        None,
-                        call,
-                    )
-                })
+            publication_owner.artifact_publication_expected(closure, call)
         });
         if roots.iter().any(|(_, root)| root.project_id != project_id) {
             return Err(ManagementStoreFailure::Catalog(crate::catalog::failure(

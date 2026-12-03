@@ -100,28 +100,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
         subject: &ResourceSubject,
         call: &CallContext,
     ) -> Result<Option<ResourceRecord>, PortError> {
-        let Some(record) = self.coordinator.read(
-            CatalogKey::Resource {
-                subject: subject.clone(),
-            },
-            call,
-        )?
-        else {
-            return Ok(None);
-        };
-        match record.body {
-            CatalogBody::Resource { value }
-                if value.subject == *subject && value.revision == record.revision =>
-            {
-                Ok(Some(value))
-            }
-            _ => Err(self.coordinator.invalid(
-                CatalogErrorCode::Corrupt,
-                "The blob resource identity or body is invalid.",
-                None,
-                call,
-            )),
-        }
+        self.coordinator.current_resource(subject, call)
     }
     pub(crate) fn reserve_resource(
         &self,

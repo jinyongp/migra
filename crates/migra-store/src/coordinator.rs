@@ -34,6 +34,69 @@ fn outcome_revision(
     }
 }
 impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
+    pub(crate) fn current_resource(
+        &self,
+        subject: &ResourceSubject,
+        call: &CallContext,
+    ) -> Result<Option<ResourceRecord>, PortError> {
+        let Some(record) = self.read(
+            CatalogKey::Resource {
+                subject: subject.clone(),
+            },
+            call,
+        )?
+        else {
+            return Ok(None);
+        };
+        match record.body {
+            CatalogBody::Resource { value }
+                if value.subject == *subject && value.revision == record.revision =>
+            {
+                Ok(Some(value))
+            }
+            _ => Err(self.invalid(
+                CatalogErrorCode::Corrupt,
+                "The resource identity or body is invalid.",
+                None,
+                call,
+            )),
+        }
+    }
+
+    /// Bind publication to the observed artifact revision and immutable closure.
+    pub fn artifact_publication_expected(
+        &self,
+        closure: &StoredClosure,
+        call: &CallContext,
+    ) -> Result<core::ExpectedRevision, PortError> {
+        let subject = ResourceSubject::Artifact {
+            artifact: closure.root.clone(),
+        };
+        let Some(current) = self.current_resource(&subject, call)? else {
+            return Ok(core::ExpectedRevision::Absent);
+        };
+        if matches!(current.state, ResourceState::Available {})
+            && current.closure_members != crate::closure::members(closure)
+        {
+            return Err(self.invalid(
+                CatalogErrorCode::Conflict,
+                "The existing artifact has a different retained dependency graph.",
+                None,
+                call,
+            ));
+        }
+        wire::raw_core::revision(&current.revision)
+            .map(|revision| core::ExpectedRevision::Exact { revision })
+            .map_err(|_| {
+                self.invalid(
+                    CatalogErrorCode::Corrupt,
+                    "The existing artifact has an invalid resource revision.",
+                    None,
+                    call,
+                )
+            })
+    }
+
     /// Reuse exact diagnostics/authority with another explicitly opened owner.
     /// Construction performs no IO or grant; consumers validate role/scope.
     pub fn for_catalog<P: CatalogView + Send>(
