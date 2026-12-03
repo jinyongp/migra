@@ -125,6 +125,7 @@ states!(ManagementAction {
     EditSource,
     UpdateLock,
     PublishArtifact,
+    PruneStorage,
     ManageSquash,
     RequestWaiver,
     IssueWaiver,

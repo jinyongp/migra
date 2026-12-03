@@ -1039,6 +1039,21 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .await?;
                 body.plan = PlanRefInput::Stored { plan_id };
             }
+            if let PlanRefInput::Stored { plan_id } = &body.plan {
+                let view = crate::plan_command::show(registry, &stores, &call, plan_id, &publications).await?;
+                if matches!(&view.core, Nullable::Value(core) if matches!(core.intent, w::domain::PlanIntent::Prune { .. })) {
+                    if body.detach || body.runner.is_some() {
+                        return Err(publications.error(c::ErrorCode::Unsupported, "prune.detached"));
+                    }
+                    let Session { owner, context, stores } = crate::local_project_session::open(
+                        native(&source), native(&state), call.clone(), &publications, Access::PruneStorage,
+                    ).await?;
+                    return crate::prune_apply::apply(
+                        registry, &stores, &owner, plan_id, &mut request.request_id, &context.call,
+                        &mut publications, &mut progress,
+                    ).await.map(|data| CommandData::Apply(Box::new(data)));
+                }
+            }
             return crate::apply_command::execute(
                 registry,
                 &stores,
@@ -1075,6 +1090,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .map(|data| CommandData::PlanExport(Box::new(data)));
         }
         if let CommandInput::RunShow(request) = &invocation.request {
+            if let Some(result) = crate::prune_apply::show(registry, &stores, &request.body.run_id, &call, &publications).await? {
+                return Ok(CommandData::RunShow(Box::new(result)));
+            }
             let original = crate::run_store::read(
                 registry,
                 &stores,

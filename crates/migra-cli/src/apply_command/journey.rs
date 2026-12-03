@@ -361,6 +361,49 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let adapter_lock = cli.invoke(&["lock", "check", "--adapter", "migra.postgres"]);
     assert_eq!(adapter_lock["condition_status"], "satisfied");
     if adapters_only {
+        let deletion = freeze(
+            "migra.data",
+            json!({"fixture":"explicit local prune target"}),
+        );
+        let publication = must(
+            objects::publish(
+                &stores,
+                &registry,
+                &id("journey-prune-source"),
+                &deletion,
+                &call,
+                &publications,
+                &mut progress,
+            )
+            .await,
+            &publications,
+        );
+        let pin = publication.publication_pin.unwrap();
+        let evidence = pin.evidence_refs.clone();
+        assert!(!evidence.is_empty());
+        must(
+            build_command::effect(
+                stores
+                    .pins
+                    .transition(migra_app::storage::PinTransitionRequest {
+                        operation_id: id("journey-release-prune-source"),
+                        pin_id: w::raw_core::identity(&pin.id).unwrap(),
+                        expected: w::raw_core::revision(&pin.revision).unwrap(),
+                        next: w::storage::PinState::Released {
+                            release_evidence: evidence.clone(),
+                        },
+                        evidence_refs: evidence
+                            .iter()
+                            .map(|item| w::raw_core::artifact(item).unwrap())
+                            .collect(),
+                        ctx: call.clone(),
+                    })
+                    .await,
+                &publications,
+                &mut progress,
+            ),
+            &publications,
+        );
         drop(stores);
         drop(owner);
         check_rebase_authoring(&cli, &source);
@@ -370,6 +413,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         let refused = cli.invoke_status(&["capabilities", "--live"], 2);
         assert_eq!(refused["effect_status"], "none");
         assert!(refused["data"].is_null());
+        check_local_prune(&cli, &source, deletion.artifact(), descriptor.artifact());
         return;
     }
     let selection = SelectionInput {
@@ -1171,6 +1215,73 @@ recovery = { strategy = "transaction_receipt", receipt_schema = "migra.plan_run_
 payload = { file = "payload.json", bindings = {} }
 "#;
 const PAYLOAD: &[u8] = br#"{"kind":"create_table","table":{"schema":"public","name":"cli_journey_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
+
+fn check_local_prune(
+    cli: &FixtureCli<'_>,
+    source: &Path,
+    target: &w::ArtifactRef,
+    pinned: &w::ArtifactRef,
+) {
+    let request = source.join("prune-input.json");
+    let write = |id, artifact: &w::ArtifactRef| {
+        fs::write(&request, serde_json::to_vec(&json!({
+            "api_version":1,"command":["plan","create"],"request_id":id,
+            "body":{"intent":{"type":"prune","scope":{"type":"objects",
+                "objects":[{"type":"artifact_copy","artifact":artifact,"location_id":"project.objects"}]}},
+                "selection":{"type":"storage"}}
+        })).unwrap()).unwrap()
+    };
+    let arguments = ["plan", "create", "--input", request.to_str().unwrap()];
+    write("journey-prune-pinned", pinned);
+    let blocked = cli.invoke(&arguments);
+    assert_eq!(blocked["data"]["plan"]["ready"], false);
+    let blocked_id = blocked["data"]["plan"]["id"].as_str().unwrap();
+    cli.invoke_status(&["apply", "--plan", blocked_id], 4);
+    write("journey-prune-plan", target);
+    let planned = cli.invoke(&arguments);
+    assert_eq!(planned["data"]["plan"]["ready"], true);
+    assert_eq!(planned["data"]["plan"]["intent"], "prune");
+    let plan = planned["data"]["plan"]["id"].as_str().unwrap();
+    assert_eq!(
+        cli.invoke(&["plan", "show", plan])["data"]["summary"]["selection"],
+        planned["data"]["plan"]["selection"]
+    );
+    write("journey-prune-current", target);
+    let current = cli.invoke(&arguments);
+    let stale = cli.invoke_status(&["apply", "--plan", plan], 4);
+    assert_eq!(stale["effect_status"], "none");
+    let plan = current["data"]["plan"]["id"].as_str().unwrap();
+    let first = cli.invoke(&[
+        "apply",
+        "--plan",
+        plan,
+        "--request-id",
+        "journey-prune-apply",
+    ]);
+    let replay = cli.invoke(&[
+        "apply",
+        "--plan",
+        plan,
+        "--request-id",
+        "journey-prune-alias",
+    ]);
+    assert_eq!(first["data"]["run"]["status"], "succeeded");
+    assert_eq!(replay["data"]["replayed"], true);
+    assert_eq!(first["data"]["receipt_ref"], replay["data"]["receipt_ref"]);
+    let run = first["data"]["run"]["id"].as_str().unwrap();
+    assert_eq!(
+        cli.invoke(&["run", "show", run])["data"]["receipt_ref"],
+        first["data"]["receipt_ref"]
+    );
+    assert_eq!(
+        cli.invoke(&["request", "show", "journey-prune-alias"])["data"]["receipt_ref"],
+        first["data"]["receipt_ref"]
+    );
+    assert!(cli.invoke(&["plan", "list"])["data"]["items"].is_array());
+    write("journey-after-prune", target);
+    let refused = cli.invoke_status(&arguments, 4);
+    assert!(refused["data"].is_null());
+}
 
 fn check_rebase_authoring(cli: &FixtureCli<'_>, source: &Path) {
     fs::write(source.join("change.toml"), EDIT).unwrap();

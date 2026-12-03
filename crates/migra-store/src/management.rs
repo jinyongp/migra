@@ -16,7 +16,7 @@ use crate::{
 use migra_app::{
     foundation::{CallContext, PortError},
     project_requests::ProjectRequestCodec,
-    storage::{ArtifactStorePort, ProjectStorePort, RuntimePinPort, SourceSnapshotPort},
+    storage::{ArtifactStorePort, ProjectStorePort, PrunePort, RuntimePinPort, SourceSnapshotPort},
 };
 use migra_catalog::CatalogView;
 use migra_contracts::{
@@ -63,9 +63,11 @@ pub struct LocalManagementStore {
     owner: Option<PinOwner>,
     publication_revision: Arc<PublicationRevision>,
     resource_observation: Arc<ResourceObservation>,
+    runtime_revision: Arc<RuntimeRevision>,
     pub artifacts: Arc<dyn ArtifactStorePort>,
     pub projects: Arc<dyn ProjectStorePort>,
     pub pins: Arc<dyn RuntimePinPort>,
+    pub prune: Arc<dyn PrunePort>,
     pub sources: Option<Arc<dyn SourceSnapshotPort>>,
     pub source_writes: Option<Arc<dyn migra_app::storage::SourceWritePort>>,
 }
@@ -81,6 +83,8 @@ type ResourceObservation = dyn Fn(
     ) -> Result<Option<migra_contracts::storage::ResourceRecord>, PortError>
     + Send
     + Sync;
+type RuntimeRevision =
+    dyn Fn(&CallContext) -> Result<migra_contracts::Revision, PortError> + Send + Sync;
 
 impl LocalManagementStore {
     pub fn project_id(&self) -> &ProjectId {
@@ -91,6 +95,12 @@ impl LocalManagementStore {
     }
     pub fn project_owner(&self) -> Option<&PinOwner> {
         self.owner.as_ref()
+    }
+    pub fn runtime_revision(
+        &self,
+        call: &CallContext,
+    ) -> Result<migra_contracts::Revision, PortError> {
+        (self.runtime_revision)(call)
     }
     /// Current materialization, not retention or authority proof. Reuse binds
     /// an exact revision and the same immutable dependency graph.
@@ -192,6 +202,18 @@ impl LocalManagementStore {
         );
         let resource_owner = blobs.clone();
         let observation_owner = blobs.clone();
+        let revision_owner = runtime_coordinator.clone();
+        let runtime_revision = Arc::new(move |call: &CallContext| {
+            let catalog = &revision_owner.catalog;
+            catalog
+                .read(
+                    vec![],
+                    None,
+                    crate::catalog::context(crate::catalog::read_identity(call), call),
+                )
+                .map(|snapshot| snapshot.generation)
+                .map_err(|error| revision_owner.error(error, None, call))
+        });
         let resource_observation: Arc<ResourceObservation> =
             Arc::new(move |subject, call| observation_owner.current(subject, call));
         let publication_revision: Arc<PublicationRevision> = Arc::new(move |closure, call| {
@@ -230,6 +252,16 @@ impl LocalManagementStore {
             )));
         }
         let artifacts = Arc::new(LocalArtifacts::new(blobs.clone(), Arc::clone(&admission)));
+        let prune = Arc::new(crate::prune::LocalPrune::new(
+            artifacts.clone(),
+            crate::retention::RetentionLimits {
+                page_size: 128,
+                max_pages: 64,
+                max_records: 8192,
+                max_bytes: 16 * 1024 * 1024,
+                max_edges: 65536,
+            },
+        ));
         let (sources, source_writes): (
             Option<Arc<dyn SourceSnapshotPort>>,
             Option<Arc<dyn migra_app::storage::SourceWritePort>>,
@@ -296,9 +328,11 @@ impl LocalManagementStore {
             owner,
             publication_revision,
             resource_observation,
+            runtime_revision,
             artifacts,
             projects,
             pins,
+            prune,
             sources,
             source_writes,
         })

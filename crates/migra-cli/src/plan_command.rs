@@ -236,8 +236,11 @@ where
         if original_meaning != meaning {
             return Err(publications.error(ErrorCode::Conflict, "plan.request-meaning"));
         }
-        let data =
+        let mut data =
             plan_publication::recover(registry, stores, &original, call, publications).await?;
+        if matches!(input.intent, PlanIntentInput::Prune { .. }) {
+            data = crate::prune_plan::finish(registry, stores, data, call, publications).await?;
+        }
         progress.effect = Some(w::EffectStatus::None);
         progress.replayed = true;
         return Ok(data);
@@ -256,6 +259,21 @@ where
         Init::Unresolved { .. } => {
             return Err(publications.error(ErrorCode::Unavailable, "plan.request-history"));
         }
+    }
+    if matches!(input.intent, PlanIntentInput::Prune { .. }) {
+        publications.error_phase = w::Phase::Materialization;
+        return crate::prune_plan::create(
+            registry,
+            stores,
+            host,
+            input,
+            &id,
+            &meaning,
+            call,
+            publications,
+            progress,
+        )
+        .await;
     }
     let PlanSelectionInput::Scalar { selection } = &input.selection else {
         return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
@@ -772,7 +790,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(invalid());
     }
-    let summary = PlanSummary {
+    let mut summary = PlanSummary {
         id: record.id,
         r#ref: record.manifest.clone(),
         intent: intent(&manifest.intent).into(),
@@ -782,6 +800,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 | PlanIntent::Down { .. }
                 | PlanIntent::Revert { .. }
                 | PlanIntent::Adopt { .. }
+                | PlanIntent::Prune { .. }
         ) || !execution.units.is_empty()
             && crate::recovery_plan::original_run(&manifest.intent).is_none(),
         selection: record.selection,
@@ -789,6 +808,9 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         required_permissions: record.required_permissions,
         diagnostics: record.diagnostics,
     };
+    if matches!(manifest.intent, PlanIntent::Prune { .. }) {
+        crate::prune_plan::observe(stores, &mut summary, call, publications).await?;
+    }
     let core = BoundPlanCore {
         plan: record.manifest,
         candidate: manifest.candidate,

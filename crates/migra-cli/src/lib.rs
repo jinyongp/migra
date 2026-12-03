@@ -76,6 +76,10 @@ mod plan_set;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod policy_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod prune_apply;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod prune_plan;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod recovery_plan;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod report_command;

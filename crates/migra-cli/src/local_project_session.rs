@@ -23,6 +23,7 @@ pub(crate) enum Access {
     ManageBinding,
     EditSource,
     PublishArtifact,
+    PruneStorage,
     UpdateLock,
     RequestWaiver,
     WriteOutput,
@@ -183,7 +184,11 @@ pub(crate) async fn open(
             )
             .await
         }
-        Access::PublishArtifact => {
+        Access::PublishArtifact | Access::PruneStorage => {
+            let action = match access {
+                Access::PruneStorage => c::ManagementAction::PruneStorage,
+                _ => c::ManagementAction::PublishArtifact,
+            };
             LocalProjectOwner::open_access(
                 source,
                 state,
@@ -191,7 +196,7 @@ pub(crate) async fn open(
                 source_callback,
                 policy_callback,
                 diagnostic_callback,
-                crate::local_project::ProjectAccess::Manage(c::ManagementAction::PublishArtifact),
+                crate::local_project::ProjectAccess::Manage(action),
             )
             .await
         }

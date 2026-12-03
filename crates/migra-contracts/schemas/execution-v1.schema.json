@@ -6465,6 +6465,7 @@
         "edit_source",
         "update_lock",
         "publish_artifact",
+        "prune_storage",
         "manage_squash",
         "request_waiver",
         "issue_waiver",

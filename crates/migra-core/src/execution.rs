@@ -143,6 +143,7 @@ pub enum ManagementAction {
     EditSource,
     UpdateLock,
     PublishArtifact,
+    PruneStorage,
     ManageSquash,
     RequestWaiver,
     IssueWaiver,

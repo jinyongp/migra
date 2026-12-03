@@ -112,6 +112,7 @@ fn local(action: ManagementAction) -> Option<&'static str> {
         ManagementAction::EditSource => "edit_source",
         ManagementAction::UpdateLock => "update_lock",
         ManagementAction::PublishArtifact => "publish_artifact",
+        ManagementAction::PruneStorage => "prune_storage",
         ManagementAction::ManageSquash => "manage_squash",
         ManagementAction::RequestWaiver => "request_waiver",
         ManagementAction::WriteOutput => "write_output",

@@ -127,16 +127,52 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
                 &call,
             )
         };
-        if record.payload.kind != "migra.project_request"
-            || record.schema.id != "migra.project_request"
-            || record.schema.revision != 1
-        {
+        if record.schema.revision != 1 || record.schema.id != record.payload.kind {
             return Err(invalid());
         }
         let value = self
             .artifact_value(&record.payload, artifacts, &call)
             .await?;
-        let document: Request = serde_json::from_value(value).map_err(|_| invalid())?;
+        let document: Request = match record.payload.kind.as_str() {
+            "migra.project_request" => serde_json::from_value(value).map_err(|_| invalid())?,
+            "migra.plan_record" => {
+                // Storage deletion reserves an existing, pinned plan record
+                // through the same request key without advancing the runtime
+                // generation that the issued deletion proposal guards.
+                let plan: wire::cli::PlanRecord =
+                    serde_json::from_value(value).map_err(|_| invalid())?;
+                if plan.project_id.0 != self.project_id.as_str()
+                    || !matches!(
+                        plan.selection,
+                        wire::cli::BoundSelectionView::Storage { .. }
+                    )
+                {
+                    return Err(invalid());
+                }
+                let data = serde_json::json!({"command":"apply","project_id":plan.project_id,
+                    "body":{"plan":{"type":"stored","plan_id":plan.id},"detach":false}});
+                Request {
+                    kind: wire::domain::ProjectRequestKind::MigraProjectRequest,
+                    format_version: 1,
+                    request_id: wire::OpaqueId(request.as_str().into()),
+                    meaning_digest: wire::codec::canonical_json(
+                        "migra/project_request_meaning/1/jcs-rfc8785-v1",
+                        &data,
+                    )
+                    .map_err(|_| invalid())?
+                    .digest,
+                    workflow: wire::domain::ProjectRequestWorkflow::Management {
+                        command_id: wire::domain::Name("apply_prune".into()),
+                    },
+                    state: State::Prepared {
+                        operation_id: plan.id,
+                        closure: plan.manifest,
+                        compile_attempt: None,
+                    },
+                }
+            }
+            _ => return Err(invalid()),
+        };
         if document.format_version != 1 || document.request_id.0 != request.as_str() {
             return Err(invalid());
         }
