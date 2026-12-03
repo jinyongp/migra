@@ -16,7 +16,7 @@ schemars = { workspace = true, optional = true }
 sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 serde_json.workspace = true
