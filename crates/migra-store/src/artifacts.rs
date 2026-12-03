@@ -273,10 +273,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             Ok(pending) => pending,
             Err(error) => return MutationOutcome::Rejected { error },
         };
-        if !data.is_empty() {
-            if let Err(error) = pending.append(0, &data) {
-                return MutationOutcome::Rejected { error };
-            }
+        let offset = pending.accepted_length();
+        // The stage bounds accepted bytes by the length already verified above.
+        if offset < request.content.byte_length
+            && let Err(error) = pending.append(offset, &data[offset as usize..])
+        {
+            return MutationOutcome::Rejected { error };
         }
         let marker = pending.marker_ref().clone();
         let mut changes = CatalogChanges {
