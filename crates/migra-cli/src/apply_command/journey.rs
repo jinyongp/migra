@@ -542,6 +542,122 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         2
     );
     assert!(explained["data"]["route"].is_null());
+    let reversal = cli.invoke(&[
+        "plan",
+        "create",
+        "--intent",
+        "down",
+        "--to",
+        first_plan.as_str(),
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(reversal["data"]["plan"]["intent"], "down");
+    let rollback = reversal["data"]["plan"]["id"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut fixture_database = PgSession::connect(
+        Endpoint {
+            address: (*address.ip()).into(),
+            port: address.port(),
+            server_name: "localhost".into(),
+            database: "migra_fixture".into(),
+            user: "migra_fixture".into(),
+            application_name: "migra rollback fixture".into(),
+            connect_timeout: Duration::from_secs(5),
+        },
+        Password::new(fs::read(files.join("password")).unwrap()).unwrap(),
+        TlsTrust::new(
+            vec![fs::read(files.join("ca.der")).unwrap()],
+            builtin_provider(),
+        )
+        .unwrap(),
+        ServerRequirement {
+            major,
+            minimum_version_num: u32::from(major) * 10_000,
+        },
+        DriverLimits {
+            statement_bytes: 65_536,
+            parameters: 16,
+            columns: 16,
+            response_frame_bytes: 1_048_576,
+            response_bytes: 4_194_304,
+        },
+        deadline,
+    )
+    .await
+    .unwrap();
+    let insert = fixture_database
+        .prepare(
+            "INSERT INTO public.cli_worker_table (id) VALUES (7)",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    fixture_database
+        .execute(&insert, &[], deadline)
+        .await
+        .unwrap();
+    cli.invoke_status(
+        &[
+            "apply",
+            "--plan",
+            rollback,
+            "--request-id",
+            "journey-nonempty-refusal",
+        ],
+        4,
+    );
+    let delete = fixture_database
+        .prepare(
+            "DELETE FROM public.cli_worker_table WHERE id = 7",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture_database
+            .execute(&delete, &[], deadline)
+            .await
+            .unwrap()
+            .affected_rows,
+        1
+    );
+    let apply_rollback = [
+        "apply",
+        "--plan",
+        rollback,
+        "--request-id",
+        "journey-rollback",
+    ];
+    let reverted = cli.invoke(&apply_rollback);
+    assert_eq!(reverted["data"]["run"]["status"], "succeeded");
+    assert_eq!(
+        cli.invoke(&apply_rollback)["data"]["receipt_ref"],
+        reverted["data"]["receipt_ref"]
+    );
+    let both = fixture_database.prepare("SELECT pg_catalog.to_regclass('public.cli_journey_table') IS NOT NULL, pg_catalog.to_regclass('public.cli_worker_table') IS NULL", &[], deadline).await.unwrap();
+    let tables = fixture_database
+        .query(
+            &both,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 16,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(tables.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true), QueryValue::Boolean(true)]))
+    );
 }
 
 struct WorkerProcess(std::process::Child);

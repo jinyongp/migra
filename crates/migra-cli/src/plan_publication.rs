@@ -50,6 +50,7 @@ pub(crate) struct ReadyPlan<'a> {
     pub candidate: w::ArtifactRef,
     pub recipe: d::RecipeIr,
     pub operation: Option<crate::plan_lowering::TableCreation>,
+    pub reverse: Option<crate::reverse_plan::ReadyReverse>,
     pub lock: &'a w::storage::ProjectRecord,
     pub worktree_lock: ProjectRecordKey,
     pub runtime: &'a w::storage::RuntimeRequirement,
@@ -112,7 +113,12 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         binding: plan.selected.target.payload.clone(),
         binding_revision: plan.selected.target.revision.clone(),
         resource_name: plan.operation.as_ref().map_or_else(
-            || d::Name(selected.resource.clone()),
+            || {
+                plan.reverse.as_ref().map_or_else(
+                    || d::Name(selected.resource.clone()),
+                    |reverse| reverse.resource.clone(),
+                )
+            },
             |operation| operation.resource().clone(),
         ),
         profile: plan.profile.clone(),
@@ -146,11 +152,12 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                         schema: operation.schema.clone(),
                         name: operation.name.clone(),
                     }),
+                reverse_table: plan.reverse.as_ref().map(|reverse| reverse.guard.clone()),
             },
             corrupt
         ),
     )?;
-    let has_changes = plan.operation.is_some();
+    let has_changes = plan.operation.is_some() || plan.reverse.is_some();
     let units = plan
         .operation
         .map(|operation| {
@@ -226,13 +233,17 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }],
         },
     };
-    let intent = d::PlanIntent::Forward {
-        goal: d::GoalSelection::Artifact {
-            selector: d::ArtifactSelector::Exact {
-                artifact: plan.candidate.clone(),
+    let intent = plan
+        .reverse
+        .as_ref()
+        .map(|reverse| reverse.intent.clone())
+        .unwrap_or_else(|| d::PlanIntent::Forward {
+            goal: d::GoalSelection::Artifact {
+                selector: d::ArtifactSelector::Exact {
+                    artifact: plan.candidate.clone(),
+                },
             },
-        },
-    };
+        });
     let binding = d::PlanBinding {
         resource: target.resource_name,
         identity: target.identity,
@@ -399,6 +410,18 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             corrupt
         ),
     )?;
+    if let Some(reverse) = &plan.reverse {
+        objects::publish(
+            stores,
+            registry,
+            &operation,
+            &reverse.witness,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+    }
     for artifact in [
         &scope_schema,
         plan.scope,
@@ -449,6 +472,14 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         ));
     }
     conditions.extend(plan.alias);
+    if let Some(reverse) = plan.reverse {
+        conditions.push(exact(
+            ProjectRecordKey::ArtifactNamedRef {
+                name: format!("migra.run.{}", reverse.guard.original_run.0),
+            },
+            reverse.run_revision,
+        ));
+    }
     commit(
         registry,
         stores,

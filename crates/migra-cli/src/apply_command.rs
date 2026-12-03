@@ -266,7 +266,11 @@ where
         )
         .await;
     }
-    if !summary.ready || !matches!(core.intent, d::PlanIntent::Forward { .. }) {
+    let reversing = matches!(
+        core.intent,
+        d::PlanIntent::Down { .. } | d::PlanIntent::Revert { .. }
+    );
+    if !summary.ready || !(reversing || matches!(core.intent, d::PlanIntent::Forward { .. })) {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
     }
     let BoundSelectionView::Database { selection } = summary.selection else {
@@ -294,6 +298,9 @@ where
         return Err(invalid(publications));
     };
     if observed.target != execution.admission_target {
+        return Err(invalid(publications));
+    }
+    if reversing != observed.reverse_table.is_some() {
         return Err(invalid(publications));
     }
     let profile = &execution.admission_target.profile;
@@ -392,36 +399,63 @@ where
         publications,
     )
     .await?;
-    let effect = match (operation, execution.units.as_slice()) {
-        (None, []) if observed.absent_relation.is_none() => None,
-        (Some(table), [unit]) => {
-            let Some(relation) = &observed.absent_relation else {
-                return Err(invalid(publications));
-            };
-            if table.schema != relation.schema
-                || table.name != relation.name
-                || &table.bind(
-                    observed.target.clone(),
-                    core.policy.clone(),
-                    plan_id,
-                    publications,
-                )? != unit
-            {
-                return Err(invalid(publications));
-            }
-            let x::UnitTemplate::Fixed {
-                effect_id,
-                unit: x::ExecutionUnit::Single { operation },
-            } = &unit.template
-            else {
-                return Err(invalid(publications));
-            };
-            Some((
-                effect_id.clone(),
-                operation.operation.payload.template.clone(),
-            ))
+    let effect = if let Some(guard) = &observed.reverse_table {
+        let Some(operation) = operation else {
+            return Err(invalid(publications));
+        };
+        if !execution.units.is_empty() || observed.absent_relation.is_some() {
+            return Err(invalid(publications));
         }
-        _ => return Err(invalid(publications)),
+        let witness = crate::reverse_plan::execution_witness(
+            registry,
+            stores,
+            guard,
+            &observed.target,
+            &operation,
+            &observed.authority_revision,
+            call,
+            publications,
+        )
+        .await?;
+        Some((
+            crate::reverse_plan::effect(plan_id),
+            DispatchInput::Reverse {
+                guard: guard.clone(),
+                witness,
+            },
+        ))
+    } else {
+        match (operation, execution.units.as_slice()) {
+            (None, []) if observed.absent_relation.is_none() => None,
+            (Some(table), [unit]) => {
+                let Some(relation) = &observed.absent_relation else {
+                    return Err(invalid(publications));
+                };
+                if table.schema != relation.schema
+                    || table.name != relation.name
+                    || &table.bind(
+                        observed.target.clone(),
+                        core.policy.clone(),
+                        plan_id,
+                        publications,
+                    )? != unit
+                {
+                    return Err(invalid(publications));
+                }
+                let x::UnitTemplate::Fixed {
+                    effect_id,
+                    unit: x::ExecutionUnit::Single { operation },
+                } = &unit.template
+                else {
+                    return Err(invalid(publications));
+                };
+                Some((
+                    effect_id.clone(),
+                    DispatchInput::Forward(operation.operation.payload.template.clone()),
+                ))
+            }
+            _ => return Err(invalid(publications)),
+        }
     };
     let accepted = match &existing {
         Some(original) => original.run.accepted_at.clone(),
@@ -457,21 +491,34 @@ where
         effect.as_ref().map(|_| authorization_revision + 1),
         publications,
     )?;
-    let statements = if let Some((id, template)) = effect
+    let statements = if let Some((id, input)) = effect
         && !queue
     {
-        let bytes = objects::read(stores, &template, call, publications).await?;
-        let statement = PayloadCodec
-            .decode(
-                PayloadClass::Transactional,
-                &bytes,
-                objects::limits(),
-                SqlBuildLimits {
-                    statement_bytes: 65_536,
-                    columns: 1600,
-                },
-            )
-            .map_err(|_| invalid(publications))?;
+        let statement = match input {
+            DispatchInput::Forward(template) => {
+                let bytes = objects::read(stores, &template, call, publications).await?;
+                DispatchStatement::Forward(
+                    PayloadCodec
+                        .decode(
+                            PayloadClass::Transactional,
+                            &bytes,
+                            objects::limits(),
+                            SqlBuildLimits {
+                                statement_bytes: 65_536,
+                                columns: 1600,
+                            },
+                        )
+                        .map_err(|_| invalid(publications))?,
+                )
+            }
+            DispatchInput::Reverse { guard, witness } => DispatchStatement::Reverse {
+                witness,
+                original_run: w::raw_core::identity(&guard.original_run)
+                    .map_err(|_| invalid(publications))?,
+                original_effect: w::raw_core::identity(&guard.original_effect)
+                    .map_err(|_| invalid(publications))?,
+            },
+        };
         let target =
             w::raw_core::identity(&current.selected.target).map_err(|_| invalid(publications))?;
         let scope =
@@ -485,9 +532,6 @@ where
         )
         .map_err(|code| publications.error(code, "apply.connection-policy"))?;
         let binding = target_binding(&observed.target, publications)?;
-        let relation = observed
-            .absent_relation
-            .ok_or_else(|| invalid(publications))?;
         let prepared = plan_observation::prepare(
             Arc::new(policy),
             host.shared_policy_source(),
@@ -495,7 +539,11 @@ where
             &current,
             &observed.management_scope,
             profile,
-            vec![(relation.schema, relation.name)],
+            observed
+                .absent_relation
+                .into_iter()
+                .map(|relation| (relation.schema, relation.name))
+                .collect(),
             plan_observation::Access::Execute(&binding),
             call,
             publications,
@@ -877,10 +925,27 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
     objects::freeze(registry, "migra.plan_run_receipt", value, publications)
 }
 
+enum DispatchInput {
+    Forward(w::ArtifactRef),
+    Reverse {
+        guard: x::PostgresReverseTable,
+        witness: migra_adapter_postgres::ledger::CreatedTableWitness,
+    },
+}
+
+enum DispatchStatement {
+    Forward(migra_adapter_postgres::sql::GeneratedStatement),
+    Reverse {
+        witness: migra_adapter_postgres::ledger::CreatedTableWitness,
+        original_run: c::RunId,
+        original_effect: c::EffectId,
+    },
+}
+
 async fn dispatch(
     (prepared, lease): (plan_observation::PreparedPostgres, Box<dyn SecretLease>),
     binding: TargetBinding,
-    statement: migra_adapter_postgres::sql::GeneratedStatement,
+    statement: DispatchStatement,
     run: &x::RetainedRun,
     receipt: &w::protocol::FrozenProtocolArtifact,
     revision: i64,
@@ -908,66 +973,92 @@ async fn dispatch(
         &effect_id,
         publications,
     )?;
-    let original = match guarded
-        .prepare_scoped_mutation(
-            mutation,
-            scoped_target(&prepared).ok_or_else(invalid)?,
-            deadline,
-        )
-        .await
-        .map_err(|failure| error(failure, &prepared.call))?
-    {
-        LedgerPreparation::Conflict => {
-            return Err(publications.error(ErrorCode::Conflict, "apply.guard-precondition"));
-        }
-        LedgerPreparation::Original(receipt) => receipt,
-        LedgerPreparation::Ready(mut transaction) => {
-            let rechecked = prepared
-                .authority
-                .revalidate(AuthorizationRecheck {
-                    ctx: &prepared.call,
-                    handle: &prepared.auth,
-                    scope: AuthorizationScope::Target { binding },
-                    actions: vec![AuthorizationAction::Dispatch],
-                })
-                .await;
-            let authorization = match rechecked {
-                Ok(AuthorizationDecision::Allowed { snapshot, .. })
-                    if snapshot.actor == prepared.actor =>
-                {
-                    Ok(())
-                }
-                Ok(AuthorizationDecision::Denied {
-                    verdict: DeniedVerdict::Unknown { .. },
-                    ..
-                }) => {
-                    Err(publications
-                        .error(ErrorCode::Unavailable, "apply.current-dispatch-permission"))
-                }
-                Ok(_) => {
-                    Err(publications.error(ErrorCode::Denied, "apply.current-dispatch-permission"))
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(error) = authorization {
-                let _ = transaction.rollback(deadline).await;
-                return Err(error);
+    let scope = scoped_target(&prepared).ok_or_else(invalid)?;
+    let original = {
+        let admission = match &statement {
+            DispatchStatement::Forward(_) => {
+                guarded
+                    .prepare_scoped_mutation(mutation, scope, deadline)
+                    .await
             }
-            let _ = transaction.execute_schema(&statement, deadline).await;
-            match transaction.commit(deadline).await {
-                LedgerWriteOutcome::Committed(receipt) => receipt,
-                LedgerWriteOutcome::NotCommitted { failure, .. } => {
-                    use migra_adapter_postgres::driver::TransactionEndFailure as End;
-                    let failure = match failure {
-                        BootstrapFailure::Driver(failure)
-                        | BootstrapFailure::Finalization(
-                            End::NotSent { failure, .. }
-                            | End::Rejected { failure, .. }
-                            | End::Unknown { failure, .. },
-                        ) => failure,
+            DispatchStatement::Reverse { witness, .. } => {
+                guarded
+                    .prepare_scoped_empty_table_reverse(mutation, scope, witness, deadline)
+                    .await
+            }
+        }
+        .map_err(|failure| error(failure, &prepared.call))?;
+        match admission {
+            LedgerPreparation::Conflict => {
+                return Err(publications.error(ErrorCode::Conflict, "apply.guard-precondition"));
+            }
+            LedgerPreparation::Original(receipt) => receipt,
+            LedgerPreparation::Ready(mut transaction) => {
+                let rechecked = prepared
+                    .authority
+                    .revalidate(AuthorizationRecheck {
+                        ctx: &prepared.call,
+                        handle: &prepared.auth,
+                        scope: AuthorizationScope::Target { binding },
+                        actions: vec![AuthorizationAction::Dispatch],
+                    })
+                    .await;
+                let authorization =
+                    match rechecked {
+                        Ok(AuthorizationDecision::Allowed { snapshot, .. })
+                            if snapshot.actor == prepared.actor =>
+                        {
+                            Ok(())
+                        }
+                        Ok(AuthorizationDecision::Denied {
+                            verdict: DeniedVerdict::Unknown { .. },
+                            ..
+                        }) => Err(publications
+                            .error(ErrorCode::Unavailable, "apply.current-dispatch-permission")),
+                        Ok(_) => Err(publications
+                            .error(ErrorCode::Denied, "apply.current-dispatch-permission")),
+                        Err(error) => Err(error),
                     };
-                    return Err(
-                        if matches!(
+                if let Err(error) = authorization {
+                    let _ = transaction.rollback(deadline).await;
+                    return Err(error);
+                }
+                let reversing = matches!(statement, DispatchStatement::Reverse { .. });
+                match statement {
+                    DispatchStatement::Forward(statement) => {
+                        let _ = transaction.execute_schema(&statement, deadline).await;
+                    }
+                    DispatchStatement::Reverse {
+                        witness,
+                        original_run,
+                        original_effect,
+                    } => {
+                        let _ = transaction
+                            .drop_original_empty_table(
+                                &witness,
+                                &original_run,
+                                &original_effect,
+                                deadline,
+                            )
+                            .await;
+                    }
+                }
+                match transaction.commit(deadline).await {
+                    LedgerWriteOutcome::Committed(receipt) => receipt,
+                    LedgerWriteOutcome::NotCommitted { failure, .. } => {
+                        use migra_adapter_postgres::driver::TransactionEndFailure as End;
+                        let failure = match failure {
+                            BootstrapFailure::Driver(failure)
+                            | BootstrapFailure::Finalization(
+                                End::NotSent { failure, .. }
+                                | End::Rejected { failure, .. }
+                                | End::Unknown { failure, .. },
+                            ) => failure,
+                        };
+                        return Err(
+                        if reversing && failure.code == migra_adapter_postgres::driver::DriverFailureCode::InvalidConfiguration {
+                            publications.error(ErrorCode::Conflict, "reverse.table-changed-or-nonempty")
+                        } else if matches!(
                             failure.sqlstate.as_deref(),
                             Some("42P07" | "42710" | "40001" | "40P01")
                         ) {
@@ -976,12 +1067,13 @@ async fn dispatch(
                             error(failure, &prepared.call)
                         },
                     );
-                }
-                LedgerWriteOutcome::Unknown { .. } => {
-                    let mut error =
-                        publications.error(ErrorCode::Unavailable, "apply.commit-acknowledgement");
-                    error.retry = c::Retry::ReconcileFirst;
-                    return Err(error);
+                    }
+                    LedgerWriteOutcome::Unknown { .. } => {
+                        let mut error = publications
+                            .error(ErrorCode::Unavailable, "apply.commit-acknowledgement");
+                        error.retry = c::Retry::ReconcileFirst;
+                        return Err(error);
+                    }
                 }
             }
         }
@@ -1006,7 +1098,7 @@ fn postgres_error(
     )
 }
 
-async fn connect(
+pub(crate) async fn connect(
     prepared: &plan_observation::PreparedPostgres,
     mut lease: Box<dyn SecretLease>,
     error: &(impl Fn(DriverFailure, &CallContext) -> PortError + Sync),

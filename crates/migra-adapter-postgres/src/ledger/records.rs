@@ -8,6 +8,10 @@ use crate::{
 };
 use migra_app::execution::{ArtifactRef, BootstrapContext, EffectId, RunId};
 
+#[path = "reverse_table.rs"]
+mod reverse_table;
+pub use reverse_table::CreatedTableWitness;
+
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
 const READ_JOURNAL: &str = "SELECT namespace, id_left, id_right, expected_record_revision, expected_authority_revision, meaning_domain, meaning_sha256, record, result_record_revision, result_authority_revision FROM \"_migra\".\"journal\" WHERE request_id = $1";
@@ -112,6 +116,7 @@ pub struct PreparedLedgerMutation<'a> {
     transaction: GuardedTransaction<'a>,
     original: LedgerMutation,
     execution_failure: Option<DriverFailure>,
+    empty_table_reverse: Option<(CreatedTableWitness, bool)>,
 }
 pub enum LedgerWriteOutcome {
     Committed(LedgerRecordReceipt),
@@ -418,7 +423,7 @@ impl DatabaseGuard {
         original: LedgerMutation,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
-        self.prepare_mutation(original, None, deadline).await
+        self.prepare_mutation(original, None, None, deadline).await
     }
 
     pub async fn prepare_scoped_mutation(
@@ -439,7 +444,29 @@ impl DatabaseGuard {
                 DriverStage::BeforeRequest,
             ));
         }
-        self.prepare_mutation(original, Some(expected), deadline)
+        self.prepare_mutation(original, Some(expected), None, deadline)
+            .await
+    }
+
+    pub async fn prepare_scoped_empty_table_reverse(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        witness: &CreatedTableWitness,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if expected.schemas.is_empty()
+            || expected.schemas.len() > 128
+            || !expected.schemas.contains(&witness.schema)
+            || !expected.absent_relations.is_empty()
+            || !matches!(original.key, LedgerRecordKey::Effect { .. })
+        {
+            return Err(failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        self.prepare_mutation(original, Some(expected), Some(witness.clone()), deadline)
             .await
     }
 
@@ -447,11 +474,18 @@ impl DatabaseGuard {
         &mut self,
         original: LedgerMutation,
         expected: Option<ScopedLedgerTarget<'_>>,
+        reverse: Option<CreatedTableWitness>,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         original.validate()?;
         let original_pid = self.facts().backend_pid;
-        let mut transaction = self.transaction(mode(false), deadline).await?;
+        let mut transaction_mode = mode(false);
+        if reverse.is_some() {
+            // The emptiness check must see writes committed before acquiring
+            // the table lock, even if the ledger was read earlier.
+            transaction_mode.isolation = TransactionIsolation::ReadCommitted;
+        }
+        let mut transaction = self.transaction(transaction_mode, deadline).await?;
         let AuthorityMetadataObservation::Found(metadata) =
             transaction.observe_metadata(deadline).await?
         else {
@@ -523,6 +557,7 @@ impl DatabaseGuard {
             transaction,
             original,
             execution_failure: None,
+            empty_table_reverse: reverse.map(|witness| (witness, false)),
         }))
     }
 }
@@ -554,9 +589,28 @@ impl PreparedLedgerMutation<'_> {
         if let Some(failure) = &self.execution_failure {
             return Err(failure.clone());
         }
+        if self.empty_table_reverse.is_some() {
+            let error = failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            );
+            self.execution_failure = Some(error.clone());
+            return Err(error);
+        }
         let result = self.transaction.execute_schema(statement, deadline).await;
         if let Err(failure) = &result {
             self.execution_failure = Some(failure.clone());
+        }
+        if result.is_ok()
+            && matches!(self.original.key, LedgerRecordKey::Effect { .. })
+            && let crate::sql::SchemaCommand::CreateTable(creation) = statement.command()
+        {
+            self.remember_created_table(
+                creation.table.schema.as_str(),
+                creation.table.name.as_str(),
+                deadline,
+            )
+            .await?;
         }
         result
     }
@@ -678,6 +732,10 @@ impl PreparedLedgerMutation<'_> {
     pub async fn commit(mut self, deadline: Instant) -> LedgerWriteOutcome {
         let failure = match self.execution_failure.take() {
             Some(error) => Some(error),
+            None if matches!(self.empty_table_reverse, Some((_, false))) => Some(failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            )),
             None => self.write(deadline).await.err(),
         };
         if let Some(failure) = failure {

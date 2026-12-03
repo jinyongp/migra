@@ -234,7 +234,14 @@ record!(PostgresPlanObservation {
     authority_revision: UInt64Decimal,
     policy_digest: Digest,
     observed_at: Timestamp
-} optional { absent_relation: PostgresRelation });
+} optional { absent_relation: PostgresRelation, reverse_table: PostgresReverseTable });
+record!(PostgresReverseTable {
+    original_run: OpaqueId,
+    original_effect: OpaqueId,
+    original_record: ArtifactRef,
+    original_receipt: ArtifactRef,
+    witness: ArtifactRef
+});
 record!(PostgresRelation {
     schema: String,
     name: String

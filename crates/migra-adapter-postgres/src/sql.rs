@@ -94,7 +94,7 @@ pub struct QualifiedName {
     pub name: Identifier,
 }
 impl QualifiedName {
-    fn quoted(&self) -> String {
+    pub(crate) fn quoted(&self) -> String {
         format!("{}.{}", self.schema.quoted(), self.name.quoted())
     }
 }

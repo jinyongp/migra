@@ -272,8 +272,25 @@ where
         publications,
     )
     .await?;
-    let to = match &input.intent {
-        PlanIntentInput::Forward { to } => to,
+    let (to, original) = match &input.intent {
+        PlanIntentInput::Forward { to } => (to.clone(), None),
+        intent @ (PlanIntentInput::Down { .. } | PlanIntentInput::Revert { .. }) => {
+            let original = crate::reverse_plan::original(
+                registry,
+                stores,
+                &admitted,
+                intent,
+                call,
+                publications,
+            )
+            .await?;
+            (
+                Some(ArtifactInput::Exact {
+                    artifact: original.candidate.clone(),
+                }),
+                Some(original),
+            )
+        }
         PlanIntentInput::Recover { from_run } => {
             return crate::recovery_plan::create(
                 registry,
@@ -312,7 +329,7 @@ where
         }
         _ => return Err(publications.error(ErrorCode::Unsupported, "plan.intent")),
     };
-    let (candidate_ref, alias) = match to {
+    let (candidate_ref, alias) = match &to {
         Some(ArtifactInput::Exact { artifact }) => (artifact.clone(), None),
         Some(reference @ ArtifactInput::Registered { .. }) => {
             let (artifact, observed) =
@@ -473,13 +490,13 @@ where
     )
     .await?;
     let observed = crate::plan_observation::observe(
-        target_policy,
+        target_policy.clone(),
         host.shared_policy_source(),
         stores.project_id(),
         &admitted,
         scope.artifact(),
         profile,
-        operation.as_ref(),
+        operation.as_ref().filter(|_| original.is_none()),
         call,
         publications,
     )
@@ -498,6 +515,37 @@ where
             _ => return Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
         }
     }
+    if matches!(&observed.inspection.actual_identity, c::IdentityObservation::Observed { value, .. }
+        if matches!(value.as_ref(), c::ObservedTargetIdentity::Database { authority_presence: c::AuthorityPresence::Absent, .. }))
+    {
+        return Err(publications.error(
+            ErrorCode::Conflict,
+            "plan.authority-initialization-required",
+        ));
+    }
+    let reverse = if let Some(original) = original {
+        Some(
+            crate::reverse_plan::observe(
+                registry,
+                stores,
+                target_policy,
+                host.shared_policy_source(),
+                &admitted,
+                scope.artifact(),
+                profile,
+                original,
+                operation.as_ref().ok_or_else(|| {
+                    publications.error(ErrorCode::Unsupported, "reverse.original-operation")
+                })?,
+                &observed,
+                call,
+                publications,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     if let Some(history) = frozen_history {
         let identity_matches = match (&observed.inspection.actual_identity, history) {
             (c::IdentityObservation::Observed { value, .. }, Some(history)) => matches!(
@@ -528,7 +576,8 @@ where
             selected: &admitted,
             candidate: candidate_ref,
             recipe: *recipe,
-            operation,
+            operation: operation.filter(|_| reverse.is_none()),
+            reverse,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
             runtime: runtime.requirement(),
@@ -632,7 +681,8 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
             PlanIntent::Baseline {
                 initialize_authority: true,
                 ..
-            }
+            } | PlanIntent::Down { .. }
+                | PlanIntent::Revert { .. }
         ) || !execution.units.is_empty()
             && !matches!(manifest.intent, PlanIntent::Recover { .. }),
         selection: record.selection,

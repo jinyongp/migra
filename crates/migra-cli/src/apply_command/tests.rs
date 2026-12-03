@@ -457,7 +457,7 @@ async fn foreground() {
             dispatch(
                 admitted,
                 binding.clone(),
-                statement,
+                DispatchStatement::Forward(statement),
                 &run,
                 &receipt,
                 1,
@@ -469,6 +469,45 @@ async fn foreground() {
             &publications,
         );
     }
+    let (reader, lease) = must(prepare(false).await, &publications);
+    let (mut session, deadline) = must(
+        super::connect(&reader, lease, &|error, _| {
+            postgres_error(&publications, error, "fixture.rollback-witness")
+        })
+        .await,
+        &publications,
+    );
+    let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
+        panic!("database history fixture");
+    };
+    let authority = AuthorityIdentity {
+        physical_target_id: history.physical_target_id.clone(),
+        target_incarnation: history.target_incarnation.clone(),
+    };
+    let witness = session
+        .observe_created_table(&authority, &id(&run.run_id.0), &id(&effect_id.0), deadline)
+        .await
+        .unwrap_or_else(|_| panic!("native creation witness"))
+        .expect("witness from original transaction");
+    assert_eq!(witness.table, "foreground_planned_table");
+    assert!(
+        session
+            .inspect_original_empty_table(&witness, deadline)
+            .await
+            .unwrap()
+    );
+    assert!(
+        session
+            .observe_created_table(
+                &authority,
+                &id(&run.run_id.0),
+                &id("unrelated-effect"),
+                deadline
+            )
+            .await
+            .unwrap_or_else(|_| panic!("observe missing witness"))
+            .is_none()
+    );
     let state = session
         .read_ledger_record(
             &AuthorityIdentity {
@@ -487,7 +526,7 @@ async fn foreground() {
         record_revision: 1, observed_authority_revision: 2, record,
     } if record == receipt.bytes()));
     document["dispatch_graphs"] = serde_json::json!([]);
-    fs::write(policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    fs::write(&policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert!(matches!(prepare(true).await, Err(error) if error.code == ErrorCode::Denied));
     let observer = must(prepare(false).await, &publications);
     assert!(must(
@@ -502,4 +541,96 @@ async fn foreground() {
         .err()
         .expect("require the original revision");
     assert_eq!(error.code, ErrorCode::IntegrityFailed);
+    document["dispatch_graphs"] = serde_json::json!(["fixture-graph"]);
+    fs::write(&policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+    let mut reverse = run.clone();
+    reverse.request_id = OpaqueId("fixture-reverse-apply".into());
+    reverse.run_id = run_store::run_id(&reverse.request_id);
+    reverse.attempt_id = OpaqueId("fixture-reverse-attempt".into());
+    let reverse_effect = OpaqueId("fixture-reverse-effect".into());
+    reverse.effect_id = Some(reverse_effect.clone());
+    let reverse_receipt = must(
+        freeze_receipt(&registry, &reverse, Some(3), &publications),
+        &publications,
+    );
+    let reverse_table = || DispatchStatement::Reverse {
+        witness: witness.clone(),
+        original_run: id(&run.run_id.0),
+        original_effect: id(&effect_id.0),
+    };
+    let apply_reverse = || async {
+        let (mut admitted, lease) = must(prepare(true).await, &publications);
+        admitted
+            .registration
+            .scope
+            .as_mut()
+            .unwrap()
+            .absent_relations
+            .clear();
+        dispatch(
+            (admitted, lease),
+            binding.clone(),
+            reverse_table(),
+            &reverse,
+            &reverse_receipt,
+            2,
+            id(&reverse.request_id.0),
+            reverse_effect.clone(),
+            &publications,
+        )
+        .await
+    };
+    let insert = session
+        .prepare(
+            "INSERT INTO public.foreground_planned_table (id) VALUES (7)",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    session.execute(&insert, &[], deadline).await.unwrap();
+    assert!(matches!(apply_reverse().await, Err(error) if error.code == ErrorCode::Conflict));
+    let delete = session
+        .prepare(
+            "DELETE FROM public.foreground_planned_table WHERE id = 7",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        session
+            .execute(&delete, &[], deadline)
+            .await
+            .unwrap()
+            .affected_rows,
+        1
+    );
+    must(apply_reverse().await, &publications);
+    must(apply_reverse().await, &publications);
+    let check = session
+        .prepare(
+            "SELECT pg_catalog.to_regclass('public.foreground_planned_table') IS NULL",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    let absent = session
+        .query(
+            &check,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 32,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(absent.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)]))
+    );
 }

@@ -66,7 +66,19 @@ where
     }
     let receipt = match (&run.effect_id, execution.units.as_slice()) {
         (None, []) => freeze_receipt(registry, run, None, publications)?,
-        (Some(effect), [unit]) if matches!(&unit.template, x::UnitTemplate::Fixed { effect_id, .. } if effect_id == effect) =>
+        (Some(effect), units)
+            if match units {
+                [unit] => {
+                    matches!(&unit.template, x::UnitTemplate::Fixed { effect_id, .. } if effect_id == effect)
+                }
+                [] => {
+                    matches!(
+                        core.intent,
+                        d::PlanIntent::Down { .. } | d::PlanIntent::Revert { .. }
+                    ) && effect == &crate::reverse_plan::effect(&run.plan_id)
+                }
+                _ => false,
+            } =>
         {
             let BoundSelectionView::Database { selection } = summary.selection else {
                 return Err(invalid());

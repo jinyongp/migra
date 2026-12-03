@@ -15379,6 +15379,19 @@
         "policy_digest": {
           "$ref": "#/$defs/Digest"
         },
+        "reverse_table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PostgresReverseTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "target": {
           "$ref": "#/$defs/TargetBinding"
         }
@@ -15413,6 +15426,34 @@
       "required": [
         "schema",
         "name"
+      ],
+      "type": "object"
+    },
+    "PostgresReverseTable": {
+      "additionalProperties": false,
+      "properties": {
+        "original_effect": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "original_receipt": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "original_record": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "original_run": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "witness": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "original_run",
+        "original_effect",
+        "original_record",
+        "original_receipt",
+        "witness"
       ],
       "type": "object"
     },

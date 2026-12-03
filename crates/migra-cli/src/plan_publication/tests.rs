@@ -448,6 +448,7 @@ async fn scenario(cli: Option<&Path>) {
                 candidate: candidate.artifact().clone(),
                 recipe: recipe.clone(),
                 operation: None,
+                reverse: None,
                 lock: &lock.record,
                 worktree_lock: crate::lock_command::worktree_key(owner.roots()),
                 runtime: &runtime,
