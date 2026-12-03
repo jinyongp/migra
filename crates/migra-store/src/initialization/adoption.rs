@@ -61,7 +61,7 @@ mod tests {
             operation_id: operation.clone(),
             expected: expected.clone(),
             observed: CatalogOperationObservation::Committed {
-                commit: commit(expected.clone()),
+                commit: Box::new(commit(expected.clone())),
                 payload_digest: w::codec::sha256(b"original meaning"),
             },
         };
@@ -76,7 +76,7 @@ mod tests {
                 reconcile_key: "original-adoption".into(),
             },
             observed: Some(Ok(CatalogOperationObservation::Committed {
-                commit: commit(changed),
+                commit: Box::new(commit(changed)),
                 payload_digest: w::codec::sha256(b"other meaning"),
             })),
         };

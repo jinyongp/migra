@@ -589,7 +589,7 @@ record!(CatalogRecord {
     body: CatalogBody,
     revision: Revision
 });
-union!(CatalogBody { Content { schema: SchemaRef, payload: ArtifactRef, references: Vec<ResourceSubject> }, Resource { value: ResourceRecord }, Pin { value: PinRecord }, Tombstone { value: TombstoneRecord }, Operation { value: Box<CatalogOperationObservation> } });
+union!(CatalogBody { Content { schema: SchemaRef, payload: ArtifactRef, references: Vec<ResourceSubject> }, Resource { value: ResourceRecord }, Pin { value: PinRecord }, Tombstone { value: TombstoneRecord }, Operation { value: CatalogOperationObservation } });
 record!(CatalogReadCondition {
     key: CatalogKey,
     expected: ExpectedRevision
@@ -635,7 +635,7 @@ record!(CatalogCommit {
     #[serde(skip_serializing_if = "Option::is_none")]
     result_ref: Option<ArtifactRef>
 });
-union!(CatalogOperationObservation { NotRecorded {}, Committed { commit: CatalogCommit, payload_digest: Digest }, Rejected { error: CatalogError, payload_digest: Digest }, Unknown { operation_id: OpaqueId } });
+union!(CatalogOperationObservation { NotRecorded {}, Committed { commit: Box<CatalogCommit>, payload_digest: Digest }, Rejected { error: CatalogError, payload_digest: Digest }, Unknown { operation_id: OpaqueId } });
 union!(CatalogRollback { Confirmed {}, Unknown { #[serde(skip_serializing_if = "Option::is_none")] #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))] operation_id: Option<OpaqueId> } });
 label!(CatalogErrorCode {
     Invalid,

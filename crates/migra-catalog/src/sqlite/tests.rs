@@ -175,7 +175,7 @@ fn unchanged_receipt_keeps_original_row_after_a_later_write() {
         .lookup_operation(operation("unchanged-original"), context("observe"))
         .unwrap()
     {
-        CatalogOperationObservation::Committed { commit, .. } => assert_eq!(commit, receipt),
+        CatalogOperationObservation::Committed { commit, .. } => assert_eq!(*commit, receipt),
         other => panic!("original receipt was lost: {other:?}"),
     }
 }
@@ -264,7 +264,7 @@ fn original_replay_discards_provisional_writes_and_rejects_different_meaning() {
         })
         .unwrap();
     assert!(
-        matches!(&journal.records[0].body, CatalogBody::Operation { value } if matches!(value.as_ref(), CatalogOperationObservation::Committed { commit, .. } if *commit == original))
+        matches!(&journal.records[0].body, CatalogBody::Operation { value: CatalogOperationObservation::Committed { commit, .. } } if **commit == original)
     );
 }
 

@@ -263,7 +263,7 @@ impl<V: CatalogView + Send> CatalogSession<V> {
                     payload_digest,
                 }) if &payload_digest == digest => CatalogCommitOutcome::Unchanged {
                     revision: commit.generation.clone(),
-                    value: commit,
+                    value: *commit,
                 },
                 Ok(CatalogOperationObservation::Rejected {
                     error,
@@ -504,7 +504,7 @@ mod tests {
             result_ref: None,
         };
         session.view.get_mut().unwrap().observation = Ok(CatalogOperationObservation::Committed {
-            commit: commit.clone(),
+            commit: Box::new(commit.clone()),
             payload_digest: digest,
         });
         assert_eq!(
@@ -520,13 +520,13 @@ mod tests {
     fn conflicting_operation_meaning_never_opens_a_transaction() {
         let (session, begins) = session(
             Ok(CatalogOperationObservation::Committed {
-                commit: CatalogCommit {
+                commit: Box::new(CatalogCommit {
                     generation: Revision("g".into()),
                     changed: vec![],
                     observed: vec![],
                     store_result: None,
                     result_ref: None,
-                },
+                }),
                 payload_digest: Digest(format!("sha256:{}", "0".repeat(64))),
             }),
             false,
@@ -585,7 +585,7 @@ mod tests {
         };
         session.view.get_mut().unwrap().concurrent_commit =
             Some(CatalogOperationObservation::Committed {
-                commit: commit.clone(),
+                commit: Box::new(commit.clone()),
                 payload_digest: digest,
             });
         assert_eq!(

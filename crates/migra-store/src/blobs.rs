@@ -112,7 +112,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
     ) -> Result<Reservation, PortError> {
         let child = bridge::child(operation, "reserve");
         let commit = match self.coordinator.lookup(child.clone(), call)? {
-            CatalogOperationObservation::Committed { commit, .. } => commit,
+            CatalogOperationObservation::Committed { commit, .. } => *commit,
             CatalogOperationObservation::NotRecorded {} => {
                 let current = self.current(&subject, call)?;
                 let pin = PinAcquireRequestBody {

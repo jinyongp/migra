@@ -159,7 +159,7 @@ fn no_op_transition_replay_uses_journaled_snapshot_without_reading_current_pin()
     let session = Arc::new(CatalogSession::new(
         View(CatalogOperationObservation::Committed {
             payload_digest: meaning,
-            commit: CatalogCommit {
+            commit: Box::new(CatalogCommit {
                 generation: wire::Revision("original-catalog-generation".into()),
                 changed: vec![],
                 observed: vec![CatalogRecord {
@@ -169,7 +169,7 @@ fn no_op_transition_replay_uses_journaled_snapshot_without_reading_current_pin()
                 }],
                 result_ref: None,
                 store_result: None,
-            },
+            }),
         }),
         scope(),
     ));

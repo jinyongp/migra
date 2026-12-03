@@ -146,9 +146,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
                     && commit.store_result.is_none()
                     && commit.result_ref.is_some() =>
             {
-                Ok(commit
-                    .result_ref
-                    .map(|evidence| (evidence, commit.generation)))
+                let CatalogCommit {
+                    result_ref,
+                    generation,
+                    ..
+                } = *commit;
+                Ok(result_ref.map(|evidence| (evidence, generation)))
             }
             _ => Err(self.invalid(
                 CatalogErrorCode::Corrupt,

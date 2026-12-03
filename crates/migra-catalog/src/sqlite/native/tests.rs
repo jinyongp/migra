@@ -258,7 +258,7 @@ fn catalog_reopen_recovers_an_original_commit_after_acknowledgement_loss() {
     let transaction = reopened.begin(None, context("original-write")).unwrap();
     assert!(matches!(
         transaction.commit(original, digest, None),
-        CatalogCommitOutcome::Unchanged { value, .. } if value == commit
+        CatalogCommitOutcome::Unchanged { value, .. } if value == *commit
     ));
 }
 

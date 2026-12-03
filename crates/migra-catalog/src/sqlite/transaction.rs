@@ -356,7 +356,7 @@ impl CatalogTransaction for SqliteTransaction<'_> {
                 let CatalogOperationObservation::Committed {
                     commit,
                     payload_digest: original,
-                } = *value
+                } = value
                 else {
                     return self.reject(
                         failure(
@@ -381,7 +381,7 @@ impl CatalogTransaction for SqliteTransaction<'_> {
                     Ok(()) if self.access.recheck(&self.ctx).is_ok() => {
                         CatalogCommitOutcome::Unchanged {
                             revision: commit.generation.clone(),
-                            value: commit,
+                            value: *commit,
                         }
                     }
                     _ => {
@@ -451,10 +451,10 @@ impl CatalogTransaction for SqliteTransaction<'_> {
             key,
             revision: Revision(format!("{}:journal", next.0)),
             body: CatalogBody::Operation {
-                value: Box::new(CatalogOperationObservation::Committed {
-                    commit: commit.clone(),
+                value: CatalogOperationObservation::Committed {
+                    commit: Box::new(commit.clone()),
                     payload_digest,
-                }),
+                },
             },
         };
         if let Err(error) = rows::set(&self.tx, &record, self.view, &self.budget)
