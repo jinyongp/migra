@@ -697,6 +697,18 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 )
                 .await;
             }
+            if matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == crate::draft_edit::COMMAND)
+            {
+                return crate::draft_edit::show(
+                    registry,
+                    &stores,
+                    owner.roots(),
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if crate::lock_update::is_pin_update(&entry) {
                 return crate::lock_update::show(
                     registry,

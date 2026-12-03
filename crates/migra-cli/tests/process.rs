@@ -1160,11 +1160,94 @@ fn draft_tracks_source_edits_and_replays_original_creation_and_removal() {
     assert!(original.starts_with("kind = \"migra.change\"\n"));
     assert_eq!(invoke(&["change", "show", id], 0)["data"], *view);
 
+    let replacement = format!("{original}\n# explicit edit\n");
+    fs::write(source.join("replacement.toml"), &replacement).unwrap();
+    let edit = [
+        "change",
+        "edit",
+        id,
+        "--source-file",
+        "replacement.toml",
+        "--if-revision",
+        old_revision,
+        "--request-id",
+        "draft-fixed-edit",
+    ];
+    let edited = invoke(&edit, 0);
+    let edited_view = &edited["data"]["resource"];
+    assert_eq!(fs::read_to_string(&path).unwrap(), replacement);
+    assert_eq!(invoke(&["change", "show", id], 0)["data"], *edited_view);
+    assert_ne!(edited_view["revision"], old_revision);
+    assert_eq!(
+        invoke(&["request", "show", "draft-fixed-edit"], 0)["data"]["disposition"],
+        "committed"
+    );
+
     fs::write(&path, format!("{original}\n# user edit\n")).unwrap();
+    let replayed_edit = invoke(&edit, 0);
+    assert_eq!(replayed_edit["data"]["replayed"], true);
+    assert_eq!(replayed_edit["data"]["resource"], *edited_view);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("# user edit\n")
+    );
+    invoke(
+        &[
+            "change",
+            "edit",
+            id,
+            "--source-file",
+            "replacement.toml",
+            "--if-revision",
+            old_revision,
+        ],
+        4,
+    );
     let current = invoke(&["change", "show", id], 0);
     let revision = current["data"]["revision"].as_str().unwrap();
     assert_ne!(revision, old_revision);
     assert_ne!(current["data"]["source_digest"], view["source_digest"]);
+    let prefix = fs::read_to_string(&path).unwrap();
+    let edit_request = |start: usize, end: usize, revision: &str, replacement: &str| {
+        serde_json::json!({
+            "api_version": 1, "command": ["change", "edit"], "body": {
+                "draft": id, "if_revision": revision, "edit": {
+                    "type": "patch", "patch_format": "migra.source_edits.v1",
+                    "edits": [{ "start_byte": start.to_string(), "end_byte": end.to_string(), "replacement_utf8": replacement }]
+                }
+            }
+        })
+    };
+    let write_request = |request: serde_json::Value| {
+        fs::write(
+            source.join("edit.json"),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap()
+    };
+    let patch = ["change", "edit", "--input", "edit.json"];
+    write_request(edit_request(
+        prefix.len(),
+        prefix.len(),
+        revision,
+        "# 수정\n",
+    ));
+    let patched = invoke(&patch, 0);
+    let revision = patched["data"]["resource"]["revision"].as_str().unwrap();
+    let patched_source = format!("{prefix}# 수정\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), patched_source);
+    write_request(edit_request(
+        prefix.len() + 3,
+        prefix.len() + 3,
+        revision,
+        "x",
+    ));
+    assert_ne!(
+        run_with_home(&source, &patch, Some(&home)).status.code(),
+        Some(0)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), patched_source);
     invoke(&["change", "remove", id, "--if-revision", old_revision], 4);
     let replay = invoke(&create, 0);
     assert_eq!(replay["data"]["resource"], *view);
@@ -1173,7 +1256,7 @@ fn draft_tracks_source_edits_and_replays_original_creation_and_removal() {
     assert!(
         fs::read_to_string(&path)
             .unwrap()
-            .ends_with("# user edit\n")
+            .ends_with("# user edit\n# 수정\n")
     );
 
     let remove = [

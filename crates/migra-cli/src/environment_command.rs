@@ -203,6 +203,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::TargetRemove(_)
             | CommandInput::ContextClear(_)
             | CommandInput::ChangeNew(_)
+            | CommandInput::ChangeEdit(_)
             | CommandInput::ChangeRemove(_)
             | CommandInput::ChangeBuild(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
@@ -308,7 +309,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     publications.error_phase = Phase::Observation;
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
-    let document_edit = crate::documents::mutation::handles(&invocation.request);
+    let document_edit = crate::documents::mutation::handles(&invocation.request)
+        || matches!(invocation.request, CommandInput::ChangeEdit(_));
     let capturing_source = match &invocation.request {
         CommandInput::SourceCompose(request) => {
             matches!(request.body.source, SourceInput::File { .. })
@@ -867,6 +869,21 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &mut progress,
             )
             .await;
+        }
+        if let CommandInput::ChangeEdit(request) = &mut invocation.request {
+            return crate::draft_edit::edit(
+                registry,
+                &stores,
+                &host,
+                &context,
+                inputs,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|value| CommandData::ChangeEdit(Box::new(value)));
         }
         if document_edit {
             return crate::documents::mutation::execute(
@@ -1730,16 +1747,18 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
             lines
         }
-        Some(CommandData::ChangeNew(value)) => match &value.resource {
-            Nullable::Value(view) => {
-                let mut lines = draft_lines(view);
-                if value.replayed {
-                    lines.insert(0, "Original draft result restored.".into());
+        Some(CommandData::ChangeNew(value) | CommandData::ChangeEdit(value)) => {
+            match &value.resource {
+                Nullable::Value(view) => {
+                    let mut lines = draft_lines(view);
+                    if value.replayed {
+                        lines.insert(0, "Original draft result restored.".into());
+                    }
+                    lines
                 }
-                lines
+                Nullable::Null => vec![],
             }
-            Nullable::Null => vec![],
-        },
+        }
         Some(CommandData::ChangeShow(view)) => draft_lines(view),
         Some(CommandData::ChangeRemove(value)) if value.replayed => {
             vec!["Original removal result restored.".into()]
@@ -1917,6 +1936,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ContextSet(_) => "Worktree selection saved",
                     CommandData::ContextClear(_) => "Worktree selection cleared",
                     CommandData::ChangeNew(_) => "Draft created",
+                    CommandData::ChangeEdit(_) => "Draft saved",
                     CommandData::ChangeShow(_) => "Draft",
                     CommandData::ChangeRemove(_) => "Draft removed",
                     CommandData::ChangeBuild(value) if value.replayed => "Original build restored",

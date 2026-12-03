@@ -70,7 +70,7 @@ fn bytes_digest(value: &[u8; 32]) -> w::Digest {
     ))
 }
 
-fn asset_paths(
+pub(crate) fn asset_paths(
     entry: &SourcePath,
     bytes: &[u8],
     publications: &Publications,
@@ -95,7 +95,7 @@ fn asset_paths(
         .collect()
 }
 
-fn fingerprint(
+pub(crate) fn fingerprint(
     entries: &mut [SourceEntry],
     publications: &Publications,
 ) -> Result<w::Digest, PortError> {
@@ -114,6 +114,16 @@ pub fn view(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<DraftView, PortError> {
+    observe(draft, record_revision, roots, call, publications).map(|(view, _, _)| view)
+}
+
+pub(crate) fn observe(
+    draft: &DraftRecord,
+    record_revision: &w::Revision,
+    roots: &RegisteredLocalRoots,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(DraftView, Vec<SourceEntry>, Vec<u8>), PortError> {
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "draft.source-observation");
     let entry = path(&draft.working_source.entry.0).ok_or_else(invalid)?;
     let mut remaining = call
@@ -222,7 +232,7 @@ pub fn view(
         entries.push(observe(path, SourceRole::NativeAsset)?.0);
     }
     let source_digest = fingerprint(&mut entries, publications)?;
-    Ok(DraftView {
+    let view = DraftView {
         id: draft.draft_id.clone(),
         name: draft.name.clone(),
         revision: w::management_result::draft_view_revision(record_revision, &source_digest)
@@ -233,7 +243,8 @@ pub fn view(
         source_digest,
         graph_ids: draft.graphs.clone(),
         candidate_refs: vec![],
-    })
+    };
+    Ok((view, entries, bytes))
 }
 
 fn child(operation: &c::OperationId, phase: &str) -> c::OperationId {
