@@ -288,7 +288,6 @@ impl PreparedSchemas {
             use jsonschema::error::ValidationErrorKind;
             schema::fail(match error.kind() {
                 ValidationErrorKind::BacktrackLimitExceeded { .. } => Failure::BudgetExceeded,
-                ValidationErrorKind::RegexEngineFailure { .. } => Failure::UnsupportedVocabulary,
                 _ => Failure::TypeMismatch,
             })
         })
