@@ -10,7 +10,14 @@ use migra_app::{
     },
     storage::{PinAcquireRequest, PinTransitionRequest, StoreOperationObservation},
 };
-use w::{protocol::ProtocolCodec, registry::BuiltinRegistry};
+use w::{
+    management_result::{
+        ManagementRecordKey, ManagementResourceSnapshot, ManagementResultCommand,
+        ManagementRevisionSource,
+    },
+    protocol::ProtocolCodec,
+    registry::BuiltinRegistry,
+};
 
 pub enum ManagementExecution {
     Unprepared(PreparationObservation),
@@ -441,9 +448,80 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         // native runtime writer fence while committing all business rows and
         // the original request completion in one project transaction.
         let pins = vec![vec![pin_id]; report.prepared.result().record().writes.len() + 1];
+        let plan = report.prepared.result().record();
+        let expected_generation = if matches!(
+            plan.command,
+            ManagementResultCommand::TargetUpdate | ManagementResultCommand::TargetRemove
+        ) && !plan.writes.is_empty()
+        {
+            let ManagementRevisionSource::Written {
+                key: ManagementRecordKey::Target { id },
+            } = &plan.revision
+            else {
+                return Err(F::WrongProject);
+            };
+            let target = w::OpaqueId(id.0.clone());
+            let scan_error = |code, message| {
+                F::Port(self.project.invalid(
+                    code,
+                    message,
+                    Some(expected.operation_id.clone()),
+                    &context.call,
+                ))
+            };
+            let retained_scopes = match &plan.resource {
+                w::Nullable::Value(ManagementResourceSnapshot::Target {
+                    scope_snapshots, ..
+                }) => scope_snapshots
+                    .iter()
+                    .map(|scope| scope.id.clone())
+                    .collect::<Vec<_>>(),
+                _ => vec![],
+            };
+            let generation = migra_app::management::target_lifecycle::reference_safe_generation(
+                stores.projects.as_ref(),
+                stores.artifacts.as_ref(),
+                registry,
+                &self.project_id,
+                &target,
+                &retained_scopes,
+                &context.call,
+            )
+            .await
+            .map_err(|failure| match failure {
+                migra_app::management::record_read::RecordReadFailure::Port(error) => {
+                    F::Port(error)
+                }
+                migra_app::management::record_read::RecordReadFailure::BudgetExceeded => {
+                    scan_error(
+                        w::storage::CatalogErrorCode::BudgetExceeded,
+                        "The target reference scan exceeded its budget.",
+                    )
+                }
+                migra_app::management::record_read::RecordReadFailure::ObservationChanged => {
+                    scan_error(
+                        w::storage::CatalogErrorCode::Conflict,
+                        "The project changed during target impact inspection.",
+                    )
+                }
+                _ => scan_error(
+                    w::storage::CatalogErrorCode::StorageUnavailable,
+                    "The target reference scan could not be completed.",
+                ),
+            })?;
+            Some(generation.ok_or_else(|| {
+                scan_error(
+                    w::storage::CatalogErrorCode::Conflict,
+                    "An active environment binding still requires the target scope.",
+                )
+            })?)
+        } else {
+            None
+        };
         let outcome = ManagementCommit {
             project: stores.projects.as_ref(),
             authorization,
+            expected_generation,
         }
         .execute(
             context,

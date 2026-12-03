@@ -11745,6 +11745,8 @@
         "context_set",
         "context_clear",
         "target_register",
+        "target_update",
+        "target_remove",
         "change_new",
         "change_remove"
       ],

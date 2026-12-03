@@ -250,6 +250,7 @@ where
             }
         };
         report.original = Some(records.compare_batch(ProjectRecordBatch {
+            expected_generation: None,
             operation_id,
             project_id: report.mapping.project_id.clone(),
             writes,

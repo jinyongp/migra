@@ -712,12 +712,106 @@ credential = {{ kind = "none" }}
     assert_eq!(status, Some(0), "{detail}");
     assert_eq!(observed["data"], *target);
 
+    let updated_config = format!(
+        "{}\n[[scopes]]\nid = 'billing'\nadapter = 'postgresql'\nselector = {{type = 'postgresql.schemas', version = 1, names = ['billing']}}\n",
+        fs::read_to_string(&config).unwrap()
+    );
+    fs::write(&config, updated_config).unwrap();
+    let (status, scoped, detail) = invoke(&[
+        "target",
+        "update",
+        id,
+        "--scope-ref",
+        "orders",
+        "--scope-ref",
+        "billing",
+        "--if-revision",
+        target["revision"].as_str().unwrap(),
+        "--request-id",
+        "target-update-scopes",
+    ]);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(
+        scoped["data"]["resource"]["scope_refs"],
+        serde_json::json!(["orders", "billing"])
+    );
+    assert_eq!(
+        scoped["data"]["resource"]["scope_snapshots"][0],
+        target["scope_snapshots"][0]
+    );
+
     fs::write(&config, "# replaced after registration\n").unwrap();
     let (status, replay, detail) = invoke(&registration);
     assert_eq!(status, Some(0), "{detail}");
     assert_eq!(replay["data"]["resource"], *target);
     assert_eq!(replay["data"]["replayed"], true);
     assert_eq!(replay["effect_status"], "none");
+    let target = &scoped["data"]["resource"];
+    let revision = target["revision"].as_str().unwrap();
+    let update = [
+        "target",
+        "update",
+        id,
+        "--name",
+        "orders/부산",
+        "--if-revision",
+        revision,
+        "--request-id",
+        "target-rename",
+    ];
+    let (status, updated, detail) = invoke(&update);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(updated["data"]["resource"]["name"], "orders/부산");
+    assert_eq!(
+        updated["data"]["resource"]["connection_revision"],
+        target["connection_revision"]
+    );
+    assert_eq!(
+        updated["data"]["resource"]["scope_snapshots"],
+        target["scope_snapshots"]
+    );
+    let updated_revision = updated["data"]["revision"].as_str().unwrap();
+    assert_ne!(revision, updated_revision);
+    let (status, stale, detail) = invoke(&[
+        "target",
+        "remove",
+        id,
+        "--if-revision",
+        revision,
+        "--request-id",
+        "target-remove-stale",
+    ]);
+    assert_eq!(status, Some(4), "{detail}");
+    assert_eq!(stale["effect_status"], "none");
+    let remove = [
+        "target",
+        "remove",
+        id,
+        "--if-revision",
+        updated_revision,
+        "--request-id",
+        "target-remove-original",
+    ];
+    let (status, removed, detail) = invoke(&remove);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(removed["data"]["resource"]["id"], id);
+    let (status, page, detail) = invoke(&["target", "list"]);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(page["data"]["items"], serde_json::json!([]));
+    let (status, replayed_update, detail) = invoke(&update);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(
+        replayed_update["data"]["resource"],
+        updated["data"]["resource"]
+    );
+    assert_eq!(replayed_update["data"]["replayed"], true);
+    let (status, replayed_removal, detail) = invoke(&remove);
+    assert_eq!(status, Some(0), "{detail}");
+    assert_eq!(
+        replayed_removal["data"]["receipt_ref"],
+        removed["data"]["receipt_ref"]
+    );
+    assert_eq!(replayed_removal["data"]["replayed"], true);
     assert_eq!(
         fs::read_to_string(config).unwrap(),
         "# replaced after registration\n"

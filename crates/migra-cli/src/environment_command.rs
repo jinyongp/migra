@@ -62,6 +62,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::EnvRemove(_)
             | CommandInput::ContextSet(_)
             | CommandInput::TargetRegister(_)
+            | CommandInput::TargetUpdate(_)
+            | CommandInput::TargetRemove(_)
             | CommandInput::ContextClear(_)
             | CommandInput::ChangeNew(_)
             | CommandInput::ChangeRemove(_)
@@ -184,7 +186,12 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             if build {
                 Access::PublishArtifact
             } else if mutation {
-                if matches!(invocation.request, CommandInput::TargetRegister(_)) {
+                if matches!(
+                    invocation.request,
+                    CommandInput::TargetRegister(_)
+                        | CommandInput::TargetUpdate(_)
+                        | CommandInput::TargetRemove(_)
+                ) {
                     Access::ManageTarget
                 } else if matches!(
                     invocation.request,
@@ -413,6 +420,12 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         } else {
             "Connection and scopes saved.".into()
         }],
+        Some(CommandData::TargetUpdate(value)) if value.replayed => {
+            vec!["Original target update restored.".into()]
+        }
+        Some(CommandData::TargetRemove(value)) if value.replayed => {
+            vec!["Original target removal restored.".into()]
+        }
         Some(CommandData::ContextSet(value)) => vec![if value.replayed {
             "Original worktree selection restored.".into()
         } else {
@@ -557,6 +570,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::TargetShow(_) => "Target",
                     CommandData::TargetList(_) => "Targets",
                     CommandData::TargetRegister(_) => "Target registered",
+                    CommandData::TargetUpdate(_) => "Target updated",
+                    CommandData::TargetRemove(_) => "Target removed",
                     CommandData::ContextShow(_) => "Worktree context",
                     CommandData::ContextSet(_) => "Worktree selection saved",
                     CommandData::ContextClear(_) => "Worktree selection cleared",

@@ -673,6 +673,76 @@ fn fixed_record<E: Fn(CodecFailure) -> CodecError>(
 }
 
 #[test]
+fn target_impact_scan_preserves_the_scopes_required_by_active_bindings() {
+    let registry = registry();
+    let call = context().call;
+    let target = w::OpaqueId("target-selected".into());
+    let project = StandardScalars.identity("project".into()).unwrap();
+    let scan_generation = w::Revision("catalog-at-impact".into());
+    for (bound_target, retained_scopes, protected) in [
+        (target.clone(), vec![], true),
+        (
+            target.clone(),
+            vec![w::OpaqueId("schema-orders".into())],
+            false,
+        ),
+        (w::OpaqueId("separate-target".into()), vec![], false),
+    ] {
+        let store = Store::default();
+        let binding = serde_json::json!({
+            "kind": "migra.binding_record",
+            "format_revision": 1,
+            "id": "binding-fixture",
+            "environment_id": "arbitrary-environment",
+            "resource": "orders",
+            "state": {"type":"active", "binding": {
+                "type":"database", "target_ref":bound_target, "scope_ref":"schema-orders", "graph_ref":"orders-graph"
+            }},
+        });
+        let row = fixed_record(
+            &registry,
+            &store,
+            ProjectRecordKey::Binding {
+                id: w::OpaqueId("binding-fixture".into()),
+            },
+            &binding,
+            "migra.binding_record",
+        );
+        *store.page.lock().unwrap() = Some(ProjectRecordPage {
+            coverage: row.payload.clone(),
+            items: vec![row],
+            generation: scan_generation.clone(),
+            next_cursor: None,
+        });
+        let impact = ready(
+            crate::management::target_lifecycle::reference_safe_generation(
+                &store,
+                &store,
+                &registry,
+                &project,
+                &target,
+                &retained_scopes,
+                &call,
+            ),
+        )
+        .unwrap_or_else(|_| panic!("valid binding namespace scan"));
+        let scans = store.scanned.lock().unwrap();
+        assert!(
+            matches!(scans.as_slice(), [scan] if scan.filter.namespace == ProjectRecordNamespace::Binding && scan.filter.ids.is_empty())
+        );
+        if protected {
+            assert_eq!(impact, None);
+        } else {
+            assert_eq!(
+                impact.as_ref().map(c::Revision::as_str),
+                Some(scan_generation.0.as_str())
+            );
+        }
+        assert_eq!(store.closes.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
 fn environment_views_join_actual_binding_records_and_refuse_foreign_or_changed_joins() {
     for (detail, scenario) in [
         (false, "valid"),

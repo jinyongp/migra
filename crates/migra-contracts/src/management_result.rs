@@ -24,6 +24,8 @@ pub enum ManagementResultCommand {
     ContextSet,
     ContextClear,
     TargetRegister,
+    TargetUpdate,
+    TargetRemove,
     ChangeNew,
     ChangeRemove,
 }
@@ -34,7 +36,9 @@ impl ManagementResultCommand {
                 migra_core::ManagementAction::ManageEnvironment
             }
             Self::ContextSet | Self::ContextClear => migra_core::ManagementAction::ManageContext,
-            Self::TargetRegister => migra_core::ManagementAction::ManageTarget,
+            Self::TargetRegister | Self::TargetUpdate | Self::TargetRemove => {
+                migra_core::ManagementAction::ManageTarget
+            }
             Self::ChangeNew | Self::ChangeRemove => migra_core::ManagementAction::EditSource,
         }
     }
@@ -46,6 +50,8 @@ impl ManagementResultCommand {
             Self::ContextSet => "context_set",
             Self::ContextClear => "context_clear",
             Self::TargetRegister => "target_register",
+            Self::TargetUpdate => "target_update",
+            Self::TargetRemove => "target_remove",
             Self::ChangeNew => "change_new",
             Self::ChangeRemove => "change_remove",
         }

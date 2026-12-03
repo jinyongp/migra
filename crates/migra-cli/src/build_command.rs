@@ -421,6 +421,7 @@ where
         stores
             .projects
             .compare_batch(ProjectRecordBatch {
+                expected_generation: None,
                 operation_id: commit,
                 project_id: host.project_id().clone(),
                 writes: vec![write],

@@ -193,6 +193,9 @@ pub struct ProjectRecordWrite {
 pub struct ProjectRecordBatch {
     pub operation_id: OperationId,
     pub project_id: ProjectId,
+    /// Fence a complete observation whose missing rows are significant, such
+    /// as the absence of incoming bindings in a scanned project namespace.
+    pub expected_generation: Option<Revision>,
     pub writes: Vec<ProjectRecordWrite>,
     pub read_conditions: Vec<ProjectReadCondition>,
     pub ctx: CallContext,

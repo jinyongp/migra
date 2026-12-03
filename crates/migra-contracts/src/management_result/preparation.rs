@@ -205,6 +205,51 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             scope_snapshots,
         }) = &result.record().resource
         {
+            if documents.is_empty() {
+                return Err(invalid());
+            }
+            let entity = &documents[0];
+            let ArtifactDocument::TargetRecord(target) = self
+                .codec
+                .verify_artifact(entity.artifact(), entity.bytes(), limits.clone())?
+                .value
+            else {
+                return Err(invalid());
+            };
+            if &target.id != id
+                || !matches!(&target.state, crate::cli::TargetState::Active {
+                    name: actual_name, adapter_id: actual_adapter, connection_ref: actual_connection,
+                    connection_snapshot, connection_revision: actual_revision, scope_snapshots: actual_scopes,
+                    identity_observation: None,
+                } if actual_name == name && actual_adapter == adapter_id && actual_connection == connection_ref
+                    && connection_snapshot.kind == "migra.source_snapshot" && connection_snapshot.format_revision == 1
+                    && actual_revision == connection_revision && actual_scopes == scope_snapshots)
+            {
+                return Err(invalid());
+            }
+            for (position, index) in documents.iter().enumerate().skip(1) {
+                let ArtifactDocument::TargetName(claim) = self
+                    .codec
+                    .verify_artifact(index.artifact(), index.bytes(), limits.clone())?
+                    .value
+                else {
+                    return Err(invalid());
+                };
+                let last = position + 1 == documents.len();
+                let valid = if last {
+                    &claim.name == name
+                        && matches!(claim.state, crate::storage::UniqueIndexState::Bound {})
+                } else {
+                    &claim.name != name
+                        && matches!(claim.state, crate::storage::UniqueIndexState::Released { operation_id }
+                        if operation_id == result.record().operation_id)
+                };
+                if &claim.target_id != id || !valid {
+                    return Err(invalid());
+                }
+            }
+        }
+        if result.record().command == ManagementResultCommand::TargetRemove {
             let [entity, index] = documents.as_slice() else {
                 return Err(invalid());
             };
@@ -222,17 +267,15 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             else {
                 return Err(invalid());
             };
-            if &target.id != id
-                || &claim.target_id != id
-                || &claim.name != name
-                || !matches!(claim.state, crate::storage::UniqueIndexState::Bound {})
-                || !matches!(&target.state, crate::cli::TargetState::Active {
-                    name: actual_name, adapter_id: actual_adapter, connection_ref: actual_connection,
-                    connection_snapshot, connection_revision: actual_revision, scope_snapshots: actual_scopes,
-                    identity_observation: None,
-                } if actual_name == name && actual_adapter == adapter_id && actual_connection == connection_ref
-                    && connection_snapshot.kind == "migra.source_snapshot" && connection_snapshot.format_revision == 1
-                    && actual_revision == connection_revision && actual_scopes == scope_snapshots)
+            let original = result.record();
+            if target.id != claim.target_id
+                || !matches!(&original.resource, Nullable::Value(ManagementResourceSnapshot::Removed { id }) if id == &target.id)
+                || !matches!(target.state, crate::cli::TargetState::Removed { removal }
+                    if removal.operation_id == original.operation_id && removal.request_id == original.request_id
+                        && removal.evidence_refs.contains(&original.input_closure)
+                        && removal.previous.kind == "migra.target_record")
+                || !matches!(claim.state, crate::storage::UniqueIndexState::Released { operation_id }
+                    if operation_id == original.operation_id)
             {
                 return Err(invalid());
             }

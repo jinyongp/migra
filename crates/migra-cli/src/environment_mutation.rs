@@ -86,6 +86,8 @@ pub(crate) fn is_mutation(input: &CommandInput) -> bool {
             | CommandInput::ContextSet(_)
             | CommandInput::ContextClear(_)
             | CommandInput::TargetRegister(_)
+            | CommandInput::TargetUpdate(_)
+            | CommandInput::TargetRemove(_)
             | CommandInput::ChangeNew(_)
             | CommandInput::ChangeRemove(_)
     )
@@ -129,7 +131,10 @@ fn finish<E: Fn(CodecFailure) -> CodecError>(
                 CommandData::EnvRemove(value) => value.replayed,
                 CommandData::ContextSet(value) => value.replayed,
                 CommandData::ContextClear(value) => value.replayed,
-                CommandData::TargetRegister(value) => value.replayed,
+                CommandData::TargetRegister(value) | CommandData::TargetUpdate(value) => {
+                    value.replayed
+                }
+                CommandData::TargetRemove(value) => value.replayed,
                 CommandData::ChangeNew(value) => value.replayed,
                 CommandData::ChangeRemove(value) => value.replayed,
                 _ => false,
@@ -231,6 +236,8 @@ where
         CommandInput::ContextSet(request) => &mut request.request_id,
         CommandInput::ContextClear(request) => &mut request.request_id,
         CommandInput::TargetRegister(request) => &mut request.request_id,
+        CommandInput::TargetUpdate(request) => &mut request.request_id,
+        CommandInput::TargetRemove(request) => &mut request.request_id,
         CommandInput::ChangeNew(request) => &mut request.request_id,
         CommandInput::ChangeRemove(request) => &mut request.request_id,
         _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
@@ -284,6 +291,14 @@ where
             ManagementResultCommand::TargetRegister,
             serde_json::to_value(&request.body),
         ),
+        CommandInput::TargetUpdate(request) => (
+            ManagementResultCommand::TargetUpdate,
+            serde_json::to_value(&request.body),
+        ),
+        CommandInput::TargetRemove(request) => (
+            ManagementResultCommand::TargetRemove,
+            serde_json::to_value(&request.body),
+        ),
         CommandInput::ChangeNew(request) => (
             ManagementResultCommand::ChangeNew,
             serde_json::to_value(&request.body),
@@ -302,6 +317,7 @@ where
         ManagementResultCommand::ContextSet
             | ManagementResultCommand::ContextClear
             | ManagementResultCommand::TargetRegister
+            | ManagementResultCommand::TargetUpdate
             | ManagementResultCommand::ChangeNew
             | ManagementResultCommand::ChangeRemove
     ) {
@@ -641,7 +657,7 @@ where
             _ => publications.error(c::ErrorCode::IntegrityFailed, "draft.preparation"),
         })?
     } else if let CommandInput::TargetRegister(request) = &invocation.request {
-        crate::target_registration::check_name(
+        let name_expected = crate::target_registration::check_name(
             reader.project,
             host.project_id(),
             &management.use_case,
@@ -665,11 +681,63 @@ where
             &expected,
             &entry,
             captured,
+            name_expected,
             &context.call,
         )
         .map_err(|failure| match failure {
             EnvironmentPlanFailure::BudgetExceeded => {
                 publications.error(c::ErrorCode::BudgetExceeded, "target.preparation")
+            }
+            _ => publications.error(c::ErrorCode::IntegrityFailed, "target.preparation"),
+        })?
+    } else if let Some((target, revision)) = lifecycle_selection(&invocation.request) {
+        let observed = crate::target_registration::current_target(
+            reader.project,
+            reader.artifacts,
+            registry,
+            reader.authorization,
+            &management.use_case,
+            host.project_id(),
+            target,
+            revision,
+            publications,
+        )
+        .await?;
+        let change = match &invocation.request {
+            CommandInput::TargetUpdate(request) => {
+                crate::target_registration::update(
+                    stores,
+                    host.roots(),
+                    &management.use_case,
+                    operation_id,
+                    &observed,
+                    &request.body,
+                    publications,
+                    progress,
+                )
+                .await?
+            }
+            CommandInput::TargetRemove(_) => {
+                migra_app::management::target_lifecycle::TargetChange::Remove
+            }
+            _ => unreachable!("selected target lifecycle"),
+        };
+        migra_app::management::target_lifecycle::prepare(
+            registry,
+            &codec,
+            &expected,
+            &entry,
+            observed,
+            revision,
+            change,
+            &context.call,
+        )
+        .map_err(|failure| match failure {
+            EnvironmentPlanFailure::BudgetExceeded => {
+                publications.error(c::ErrorCode::BudgetExceeded, "target.preparation")
+            }
+            EnvironmentPlanFailure::InvalidChange => {
+                publications.error(c::ErrorCode::Conflict, "target.preparation")
             }
             _ => publications.error(c::ErrorCode::IntegrityFailed, "target.preparation"),
         })?
@@ -909,6 +977,52 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
     input: &CommandInput,
     publications: &Publications,
 ) -> Result<(), PortError> {
+    if let Some((target, revision)) = lifecycle_selection(input) {
+        if matches!(input, CommandInput::TargetUpdate(request)
+            if request.body.name.is_none() && request.body.connection_ref.is_none() && request.body.scope_refs.is_none())
+        {
+            return Err(publications.error(c::ErrorCode::InvalidInput, "target.update-empty"));
+        }
+        let observed = crate::target_registration::current_target(
+            reader.project,
+            reader.artifacts,
+            reader.registry,
+            reader.authorization,
+            context,
+            project,
+            target,
+            revision,
+            publications,
+        )
+        .await?;
+        let retained_scopes = match (input, observed.record.state) {
+            (
+                CommandInput::TargetUpdate(request),
+                w::cli::TargetState::Active {
+                    scope_snapshots, ..
+                },
+            ) => request
+                .body
+                .scope_refs
+                .clone()
+                .unwrap_or_else(|| scope_snapshots.into_iter().map(|scope| scope.id).collect()),
+            _ => vec![],
+        };
+        let safe = migra_app::management::target_lifecycle::reference_safe_generation(
+            reader.project,
+            reader.artifacts,
+            reader.registry,
+            project,
+            target,
+            &retained_scopes,
+            &context.call,
+        )
+        .await
+        .map_err(|failure| crate::environment_command::read_failure(publications, failure))?;
+        return safe
+            .map(|_| ())
+            .ok_or_else(|| publications.error(c::ErrorCode::Conflict, "target.referenced"));
+    }
     match input {
         CommandInput::ChangeNew(request) => {
             let name = &request.body.name;
@@ -1003,6 +1117,18 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
         _ => return Err(publications.error(c::ErrorCode::Internal, "environment.command")),
     }
     Ok(())
+}
+
+fn lifecycle_selection(input: &CommandInput) -> Option<(&w::OpaqueId, &w::Revision)> {
+    match input {
+        CommandInput::TargetUpdate(request) => {
+            Some((&request.body.target, &request.body.if_revision))
+        }
+        CommandInput::TargetRemove(request) => {
+            Some((&request.body.target, &request.body.if_revision))
+        }
+        _ => None,
+    }
 }
 
 async fn draft_removal<E: Fn(CodecFailure) -> CodecError>(

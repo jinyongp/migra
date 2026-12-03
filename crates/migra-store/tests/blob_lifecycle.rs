@@ -873,7 +873,7 @@ fn complete_project_port_reserves_retained_requests_and_replays_original_mapping
     );
     assert!(
         matches!(ready(readonly.compare_batch(migra_app::storage::ProjectRecordBatch {
-        operation_id:operation("readonly-batch"),project_id:project_id.clone(),writes:vec![],read_conditions:vec![],ctx:call(),
+        operation_id:operation("readonly-batch"),project_id:project_id.clone(),expected_generation:None,writes:vec![],read_conditions:vec![],ctx:call(),
     })),MutationOutcome::Rejected {error} if error.code==core::ErrorCode::Denied)
     );
     let retained = ready(

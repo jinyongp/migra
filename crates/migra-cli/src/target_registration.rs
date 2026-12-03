@@ -2,19 +2,151 @@
 use crate::{environment_outcome::Progress, initialization_command::Publications};
 use migra_app::{
     foundation::{MutationOutcome, PortError, UseCaseContext},
-    management::target_plan::TargetRegistration,
+    management::{
+        target_lifecycle::TargetChange,
+        target_plan::TargetRegistration,
+        target_read::{TargetLookup, TargetObservation, TargetReader},
+    },
     storage::{
         BlobReadRequest, ProjectNameRead, ProjectStorePort, ReadRange, SourceSnapshotRequest,
     },
 };
 use migra_contracts::{
     self as w, EffectStatus,
-    cli::TargetRegisterInput,
+    cli::{TargetRegisterInput, TargetState, TargetUpdateInput},
+    codec::CodecFailure,
+    commands::CodecError,
     documents::{AuthoredDocument, PROJECT_FILENAME},
+    management_result::ManagementExpectedRevision,
+    registry::BuiltinRegistry,
     storage::*,
 };
 use migra_core as c;
 use migra_store::management::LocalManagementStore;
+
+pub async fn current_target<E: Fn(CodecFailure) -> CodecError>(
+    project: &dyn ProjectStorePort,
+    artifacts: &dyn migra_app::storage::ArtifactStorePort,
+    registry: &BuiltinRegistry<E>,
+    authorization: &dyn migra_app::execution::AuthorizationPort,
+    context: &UseCaseContext,
+    scope: &c::ProjectId,
+    target: &w::OpaqueId,
+    expected: &w::Revision,
+    publications: &Publications,
+) -> Result<TargetObservation, PortError> {
+    let target = w::raw_core::identity(target)
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "target.selector"))?;
+    let found = TargetReader {
+        project,
+        artifacts,
+        registry,
+        authorization,
+    }
+    .lookup(context, scope, target)
+    .await
+    .map_err(|failure| crate::environment_command::read_failure(publications, failure))?;
+    match found {
+        TargetLookup::Found(observed) if &observed.revision == expected => Ok(observed),
+        TargetLookup::Found(_) => {
+            Err(publications.error(c::ErrorCode::Conflict, "target.revision"))
+        }
+        _ => Err(publications.error(c::ErrorCode::NotFound, "target.missing")),
+    }
+}
+
+pub async fn update(
+    stores: &LocalManagementStore,
+    roots: &migra_host::local_roots::RegisteredLocalRoots,
+    context: &UseCaseContext,
+    operation: &c::OperationId,
+    observed: &TargetObservation,
+    input: &TargetUpdateInput,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<TargetChange, PortError> {
+    let TargetState::Active {
+        name,
+        adapter_id,
+        connection_ref,
+        scope_snapshots,
+        ..
+    } = &observed.record.state
+    else {
+        return Err(publications.error(c::ErrorCode::Conflict, "target.removed"));
+    };
+    let updated_name = input.name.clone().unwrap_or_else(|| name.clone());
+    if updated_name.is_empty()
+        || updated_name.len() > 4096
+        || updated_name.chars().any(char::is_control)
+    {
+        return Err(publications.error(c::ErrorCode::InvalidInput, "target.name"));
+    }
+    let new_name_expected = if &updated_name == name {
+        None
+    } else {
+        let selected = stores
+            .projects
+            .read_by_name(ProjectNameRead {
+                project_id: stores.project_id().clone(),
+                selector: ProjectUniqueSelector::TargetName {
+                    name: updated_name.clone(),
+                },
+                ctx: context.call.clone(),
+            })
+            .await?;
+        Some(match selected {
+            ProjectNameLookup::Absent { .. } => ManagementExpectedRevision::Absent {},
+            ProjectNameLookup::Available { index, .. } => ManagementExpectedRevision::Exact {
+                revision: index.revision,
+            },
+            ProjectNameLookup::Bound { .. } => {
+                return Err(publications.error(c::ErrorCode::Conflict, "target.name-in-use"));
+            }
+        })
+    };
+    let declarations = if input.connection_ref.is_some() || input.scope_refs.is_some() {
+        let mut declared = capture(
+            stores,
+            roots,
+            context,
+            operation,
+            &TargetRegisterInput {
+                name: updated_name.clone(),
+                adapter: adapter_id.clone(),
+                connection_ref: input
+                    .connection_ref
+                    .clone()
+                    .unwrap_or_else(|| connection_ref.clone()),
+                scope_refs: input.scope_refs.clone().unwrap_or_else(|| {
+                    scope_snapshots
+                        .iter()
+                        .map(|scope| scope.id.clone())
+                        .collect()
+                }),
+            },
+            publications,
+            progress,
+        )
+        .await?;
+        for current in &mut declared.scope_snapshots {
+            if let Some(prior) = scope_snapshots
+                .iter()
+                .find(|prior| prior.id == current.id && prior.digest == current.digest)
+            {
+                current.revision = prior.revision.clone();
+            }
+        }
+        Some(Box::new(declared))
+    } else {
+        None
+    };
+    Ok(TargetChange::Update {
+        name: updated_name,
+        declarations,
+        new_name_expected,
+    })
+}
 
 pub async fn check_name(
     project: &dyn ProjectStorePort,
@@ -22,7 +154,7 @@ pub async fn check_name(
     context: &UseCaseContext,
     input: &TargetRegisterInput,
     publications: &Publications,
-) -> Result<(), PortError> {
+) -> Result<ManagementExpectedRevision, PortError> {
     if [&input.name, &input.adapter, &input.connection_ref]
         .iter()
         .any(|value| value.is_empty() || value.len() > 4096 || value.contains('\0'))
@@ -41,7 +173,10 @@ pub async fn check_name(
         })
         .await?;
     match observation {
-        ProjectNameLookup::Absent { .. } => Ok(()),
+        ProjectNameLookup::Absent { .. } => Ok(ManagementExpectedRevision::Absent {}),
+        ProjectNameLookup::Available { index, .. } => Ok(ManagementExpectedRevision::Exact {
+            revision: index.revision,
+        }),
         _ => Err(publications.error(c::ErrorCode::Conflict, "target.name-in-use")),
     }
 }

@@ -32,6 +32,7 @@ mod tests;
 pub struct ManagementCommit<'a> {
     pub project: &'a dyn ProjectStorePort,
     pub authorization: &'a dyn AuthorizationPort,
+    pub expected_generation: Option<migra_core::Revision>,
 }
 pub enum ManagementCommitOutcome {
     /// Resolve output only from this original observation, never current rows.
@@ -220,6 +221,7 @@ impl ManagementCommit<'_> {
                 .compare_batch(ProjectRecordBatch {
                     operation_id: operation,
                     project_id: original.project_id.clone(),
+                    expected_generation: self.expected_generation.clone(),
                     writes,
                     read_conditions: conditions,
                     ctx: context.call.clone(),

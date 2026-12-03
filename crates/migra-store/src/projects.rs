@@ -377,6 +377,9 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
             Ok(value) => value,
             Err(error) => return MutationOutcome::Rejected { error },
         };
+        changes.expected_generation = request
+            .expected_generation
+            .map(|generation| wire::Revision(generation.as_str().into()));
         changes.store_result = Some(CatalogResultTemplate::ProjectBatchWritten {
             keys: request
                 .writes

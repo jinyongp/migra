@@ -85,7 +85,9 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
                         | ManagementRecordKey::ContextForWorktree { .. }
                 )
             }
-            ManagementResultCommand::TargetRegister => matches!(
+            ManagementResultCommand::TargetRegister
+            | ManagementResultCommand::TargetUpdate
+            | ManagementResultCommand::TargetRemove => matches!(
                 write.key,
                 ManagementRecordKey::Target { .. } | ManagementRecordKey::TargetName { .. }
             ),
@@ -168,7 +170,31 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
             _ => Err(invalid()),
         };
     }
-    if record.command == ManagementResultCommand::TargetRegister {
+    if record.command == ManagementResultCommand::TargetRemove {
+        let (ManagementRecordKey::Target { id }, [entity, index]) =
+            (result_key, record.writes.as_slice())
+        else {
+            return Err(invalid());
+        };
+        if !matches!(&record.resource, Nullable::Value(ManagementResourceSnapshot::Removed { id: removed }) if removed == id)
+            || entity.key != *result_key
+            || !matches!(&index.key, ManagementRecordKey::TargetName { .. })
+            || !record.read_conditions.is_empty()
+        {
+            return Err(invalid());
+        }
+        for write in [entity, index] {
+            let ManagementExpectedRevision::Exact { revision } = &write.expected else {
+                return Err(invalid());
+            };
+            raw_core::revision(revision)?;
+        }
+        return Ok(());
+    }
+    if matches!(
+        record.command,
+        ManagementResultCommand::TargetRegister | ManagementResultCommand::TargetUpdate
+    ) {
         let ManagementRecordKey::Target { id } = result_key else {
             return Err(invalid());
         };
@@ -183,14 +209,7 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
         else {
             return Err(invalid());
         };
-        let [entity, index] = record.writes.as_slice() else {
-            return Err(invalid());
-        };
         if id != resource_id
-            || entity.key != *result_key
-            || entity.expected != (ManagementExpectedRevision::Absent {})
-            || index.key != (ManagementRecordKey::TargetName { name: name.clone() })
-            || index.expected != (ManagementExpectedRevision::Absent {})
             || [name, adapter_id, connection_ref]
                 .iter()
                 .any(|text| text.is_empty() || text.contains('\0'))
@@ -198,11 +217,58 @@ pub(super) fn validate_structure(record: &ManagementResultRecord) -> Result<(), 
         {
             return Err(invalid());
         }
+        let index_key = ManagementRecordKey::TargetName { name: name.clone() };
+        if record.command == ManagementResultCommand::TargetRegister {
+            let [entity, index] = record.writes.as_slice() else {
+                return Err(invalid());
+            };
+            if entity.key != *result_key
+                || entity.expected != (ManagementExpectedRevision::Absent {})
+                || index.key != index_key
+            {
+                return Err(invalid());
+            }
+            if let ManagementExpectedRevision::Exact { revision } = &index.expected {
+                raw_core::revision(revision)?;
+            }
+        } else {
+            match record.writes.as_slice() {
+                [_] => {
+                    if !record.read_conditions.iter().any(|condition| {
+                        condition.key == index_key
+                            && matches!(
+                                &condition.expected,
+                                ManagementExpectedRevision::Exact { .. }
+                            )
+                    }) {
+                        return Err(invalid());
+                    }
+                }
+                [_, released, claimed]
+                    if matches!(&released.key, ManagementRecordKey::TargetName { .. })
+                        && matches!(
+                            &released.expected,
+                            ManagementExpectedRevision::Exact { .. }
+                        )
+                        && claimed.key == index_key => {}
+                _ => return Err(invalid()),
+            }
+            if let Some(entity) = record.writes.first()
+                && (entity.key != *result_key
+                    || !matches!(&entity.expected, ManagementExpectedRevision::Exact { .. }))
+            {
+                return Err(invalid());
+            }
+        }
         raw_core::revision(connection_revision)?;
         let mut ids = BTreeSet::new();
         for scope in scope_snapshots {
             raw_core::identity::<migra_core::identity::Scope>(&scope.id)?;
-            if !ids.insert(&scope.id) || &scope.revision != connection_revision {
+            raw_core::revision(&scope.revision)?;
+            if !ids.insert(&scope.id)
+                || (record.command == ManagementResultCommand::TargetRegister
+                    && &scope.revision != connection_revision)
+            {
                 return Err(invalid());
             }
         }
@@ -485,12 +551,15 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 recovery: Nullable::Null,
             })));
         }
-        if record.command == ManagementResultCommand::ChangeRemove {
+        if matches!(
+            record.command,
+            ManagementResultCommand::ChangeRemove | ManagementResultCommand::TargetRemove
+        ) {
             let Nullable::Value(ManagementResourceSnapshot::Removed { id }) = &record.resource
             else {
                 return Err(fail());
             };
-            return Ok(CommandData::ChangeRemove(Box::new(MutationResult {
+            let value = Box::new(MutationResult {
                 resource: Nullable::Value(Removed {
                     id: id.clone(),
                     removed: AlwaysTrue(true),
@@ -500,7 +569,12 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 replayed,
                 receipt_ref: Nullable::Value(frozen.reference.clone()),
                 recovery: Nullable::Null,
-            })));
+            });
+            return Ok(if record.command == ManagementResultCommand::TargetRemove {
+                CommandData::TargetRemove(value)
+            } else {
+                CommandData::ChangeRemove(value)
+            });
         }
         if let Nullable::Value(ManagementResourceSnapshot::Target {
             id,
@@ -511,7 +585,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             scope_snapshots,
         }) = &record.resource
         {
-            return Ok(CommandData::TargetRegister(Box::new(MutationResult {
+            let value = Box::new(MutationResult {
                 resource: Nullable::Value(cli::TargetView {
                     id: id.clone(),
                     name: name.clone(),
@@ -531,7 +605,12 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 replayed,
                 receipt_ref: Nullable::Value(frozen.reference.clone()),
                 recovery: Nullable::Null,
-            })));
+            });
+            return Ok(if record.command == ManagementResultCommand::TargetUpdate {
+                CommandData::TargetUpdate(value)
+            } else {
+                CommandData::TargetRegister(value)
+            });
         }
         if matches!(
             record.command,
@@ -624,6 +703,8 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             ManagementResultCommand::ContextSet
             | ManagementResultCommand::ContextClear
             | ManagementResultCommand::TargetRegister
+            | ManagementResultCommand::TargetUpdate
+            | ManagementResultCommand::TargetRemove
             | ManagementResultCommand::ChangeNew
             | ManagementResultCommand::ChangeRemove => {
                 return Err(fail());
