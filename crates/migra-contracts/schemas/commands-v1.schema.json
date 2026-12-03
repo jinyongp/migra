@@ -3366,7 +3366,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeNewInput"
+          "$ref": "#/$defs/WorktreeLinkInput"
         },
         "command": {
           "items": {
@@ -3407,7 +3407,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeShowInput"
+          "$ref": "#/$defs/WorktreeUnlinkInput"
         },
         "command": {
           "items": {
@@ -3448,7 +3448,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeEditInput"
+          "$ref": "#/$defs/ChangeNewInput"
         },
         "command": {
           "items": {
@@ -3489,7 +3489,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeRebaseInput"
+          "$ref": "#/$defs/ChangeShowInput"
         },
         "command": {
           "items": {
@@ -3530,7 +3530,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeSplitInput"
+          "$ref": "#/$defs/ChangeEditInput"
         },
         "command": {
           "items": {
@@ -3571,7 +3571,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeRemoveInput"
+          "$ref": "#/$defs/ChangeRebaseInput"
         },
         "command": {
           "items": {
@@ -3653,7 +3653,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/BuildInput"
+          "$ref": "#/$defs/ChangeSplitInput"
         },
         "command": {
           "items": {
@@ -3694,7 +3694,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SourceComposeInput"
+          "$ref": "#/$defs/ChangeRemoveInput"
         },
         "command": {
           "items": {
@@ -3735,7 +3735,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SourceCheckInput"
+          "$ref": "#/$defs/BuildInput"
         },
         "command": {
           "items": {
@@ -3776,7 +3776,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SourceShowInput"
+          "$ref": "#/$defs/SourceComposeInput"
         },
         "command": {
           "items": {
@@ -3817,7 +3817,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DocumentCheckInput"
+          "$ref": "#/$defs/SourceCheckInput"
         },
         "command": {
           "items": {
@@ -3858,7 +3858,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DocumentFormatInput"
+          "$ref": "#/$defs/SourceShowInput"
         },
         "command": {
           "items": {
@@ -3899,7 +3899,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DocumentUpgradeInput"
+          "$ref": "#/$defs/DocumentCheckInput"
         },
         "command": {
           "items": {
@@ -3940,7 +3940,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/LockCheckInput"
+          "$ref": "#/$defs/DocumentFormatInput"
         },
         "command": {
           "items": {
@@ -3981,7 +3981,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/LockUpdateInput"
+          "$ref": "#/$defs/DocumentUpgradeInput"
         },
         "command": {
           "items": {
@@ -4022,7 +4022,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/InspectInput"
+          "$ref": "#/$defs/LockCheckInput"
         },
         "command": {
           "items": {
@@ -4104,7 +4104,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/StatusInput"
+          "$ref": "#/$defs/LockUpdateInput"
         },
         "command": {
           "items": {
@@ -4145,7 +4145,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DiffInput"
+          "$ref": "#/$defs/InspectInput"
         },
         "command": {
           "items": {
@@ -4186,7 +4186,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanCreateInput"
+          "$ref": "#/$defs/StatusInput"
         },
         "command": {
           "items": {
@@ -4227,7 +4227,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanShowInput"
+          "$ref": "#/$defs/DiffInput"
         },
         "command": {
           "items": {
@@ -4268,7 +4268,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanListInput"
+          "$ref": "#/$defs/PlanCreateInput"
         },
         "command": {
           "items": {
@@ -4309,7 +4309,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanExportInput"
+          "$ref": "#/$defs/PlanShowInput"
         },
         "command": {
           "items": {
@@ -4350,7 +4350,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ApplyInput"
+          "$ref": "#/$defs/PlanListInput"
         },
         "command": {
           "items": {
@@ -4391,7 +4391,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/VerifyInput"
+          "$ref": "#/$defs/PlanExportInput"
         },
         "command": {
           "items": {
@@ -4432,7 +4432,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/TestRunInput"
+          "$ref": "#/$defs/ApplyInput"
         },
         "command": {
           "items": {
@@ -4473,7 +4473,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/TestListInput"
+          "$ref": "#/$defs/VerifyInput"
         },
         "command": {
           "items": {
@@ -4555,7 +4555,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/TestShowInput"
+          "$ref": "#/$defs/TestRunInput"
         },
         "command": {
           "items": {
@@ -4596,7 +4596,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/FilterInput"
+          "$ref": "#/$defs/TestListInput"
         },
         "command": {
           "items": {
@@ -4637,7 +4637,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunIdInput"
+          "$ref": "#/$defs/TestShowInput"
         },
         "command": {
           "items": {
@@ -4678,7 +4678,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunEventsInput"
+          "$ref": "#/$defs/FilterInput"
         },
         "command": {
           "items": {
@@ -4719,7 +4719,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunWaitInput"
+          "$ref": "#/$defs/RunIdInput"
         },
         "command": {
           "items": {
@@ -4760,7 +4760,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunResumeInput"
+          "$ref": "#/$defs/RunEventsInput"
         },
         "command": {
           "items": {
@@ -4801,7 +4801,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunCancelInput"
+          "$ref": "#/$defs/RunWaitInput"
         },
         "command": {
           "items": {
@@ -4842,7 +4842,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WorkerServeInput"
+          "$ref": "#/$defs/RunResumeInput"
         },
         "command": {
           "items": {
@@ -4883,7 +4883,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WorkerShowInput"
+          "$ref": "#/$defs/RunCancelInput"
         },
         "command": {
           "items": {
@@ -4924,7 +4924,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RequestShowInput"
+          "$ref": "#/$defs/WorkerServeInput"
         },
         "command": {
           "items": {
@@ -5006,7 +5006,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactShowInput"
+          "$ref": "#/$defs/WorkerShowInput"
         },
         "command": {
           "items": {
@@ -5047,7 +5047,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactImportInput"
+          "$ref": "#/$defs/RequestShowInput"
         },
         "command": {
           "items": {
@@ -5088,7 +5088,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactExportInput"
+          "$ref": "#/$defs/ArtifactShowInput"
         },
         "command": {
           "items": {
@@ -5129,7 +5129,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactPublishInput"
+          "$ref": "#/$defs/ArtifactImportInput"
         },
         "command": {
           "items": {
@@ -5170,7 +5170,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashCreateInput"
+          "$ref": "#/$defs/ArtifactExportInput"
         },
         "command": {
           "items": {
@@ -5211,7 +5211,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashIdInput"
+          "$ref": "#/$defs/ArtifactPublishInput"
         },
         "command": {
           "items": {
@@ -5252,7 +5252,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashExplainInput"
+          "$ref": "#/$defs/SquashCreateInput"
         },
         "command": {
           "items": {
@@ -5293,7 +5293,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashPublishInput"
+          "$ref": "#/$defs/SquashIdInput"
         },
         "command": {
           "items": {
@@ -5334,7 +5334,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashRetireInput"
+          "$ref": "#/$defs/SquashExplainInput"
         },
         "command": {
           "items": {
@@ -5375,7 +5375,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverRequestInput"
+          "$ref": "#/$defs/SquashPublishInput"
         },
         "command": {
           "items": {
@@ -5457,7 +5457,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverIssueInput"
+          "$ref": "#/$defs/SquashRetireInput"
         },
         "command": {
           "items": {
@@ -5498,7 +5498,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverShowInput"
+          "$ref": "#/$defs/WaiverRequestInput"
         },
         "command": {
           "items": {
@@ -5539,7 +5539,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverRevokeInput"
+          "$ref": "#/$defs/WaiverIssueInput"
         },
         "command": {
           "items": {
@@ -5580,7 +5580,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PolicyShowInput"
+          "$ref": "#/$defs/WaiverShowInput"
         },
         "command": {
           "items": {
@@ -5621,7 +5621,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PolicyCheckInput"
+          "$ref": "#/$defs/WaiverRevokeInput"
         },
         "command": {
           "items": {
@@ -5653,6 +5653,88 @@
       "type": "object"
     },
     "CliRequest75": {
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "body": {
+          "$ref": "#/$defs/PolicyShowInput"
+        },
+        "command": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "api_version",
+        "command",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CliRequest76": {
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "body": {
+          "$ref": "#/$defs/PolicyCheckInput"
+        },
+        "command": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "api_version",
+        "command",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CliRequest77": {
       "additionalProperties": false,
       "properties": {
         "api_version": {
@@ -6380,8 +6462,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "change",
-                    "new"
+                    "worktree",
+                    "link"
                   ]
                 }
               }
@@ -6395,8 +6477,23 @@
               "properties": {
                 "command": {
                   "const": [
-                    "change",
-                    "show"
+                    "worktree",
+                    "unlink"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest2",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "worktree",
+                    "list"
                   ]
                 }
               }
@@ -6411,7 +6508,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "edit"
+                    "new"
                   ]
                 }
               }
@@ -6426,7 +6523,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "rebase"
+                    "show"
                   ]
                 }
               }
@@ -6441,7 +6538,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "split"
+                    "edit"
                   ]
                 }
               }
@@ -6456,7 +6553,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "remove"
+                    "rebase"
                   ]
                 }
               }
@@ -6471,7 +6568,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "build"
+                    "split"
                   ]
                 }
               }
@@ -6485,8 +6582,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "source",
-                    "compose"
+                    "change",
+                    "remove"
                   ]
                 }
               }
@@ -6500,8 +6597,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "source",
-                    "check"
+                    "change",
+                    "build"
                   ]
                 }
               }
@@ -6516,7 +6613,7 @@
                 "command": {
                   "const": [
                     "source",
-                    "show"
+                    "compose"
                   ]
                 }
               }
@@ -6530,7 +6627,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "document",
+                    "source",
                     "check"
                   ]
                 }
@@ -6545,8 +6642,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "document",
-                    "format"
+                    "source",
+                    "show"
                   ]
                 }
               }
@@ -6561,7 +6658,7 @@
                 "command": {
                   "const": [
                     "document",
-                    "upgrade"
+                    "check"
                   ]
                 }
               }
@@ -6570,6 +6667,36 @@
         },
         {
           "$ref": "#/$defs/CliRequest37",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "document",
+                    "format"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest38",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "document",
+                    "upgrade"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest39",
           "allOf": [
             {
               "properties": {
@@ -6584,7 +6711,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest38",
+          "$ref": "#/$defs/CliRequest40",
           "allOf": [
             {
               "properties": {
@@ -6599,7 +6726,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest39",
+          "$ref": "#/$defs/CliRequest41",
           "allOf": [
             {
               "properties": {
@@ -6613,7 +6740,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest40",
+          "$ref": "#/$defs/CliRequest42",
           "allOf": [
             {
               "properties": {
@@ -6627,43 +6754,13 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest41",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "diff"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
-          "$ref": "#/$defs/CliRequest42",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "plan",
-                    "create"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "$ref": "#/$defs/CliRequest43",
           "allOf": [
             {
               "properties": {
                 "command": {
                   "const": [
-                    "plan",
-                    "show"
+                    "diff"
                   ]
                 }
               }
@@ -6678,7 +6775,7 @@
                 "command": {
                   "const": [
                     "plan",
-                    "list"
+                    "create"
                   ]
                 }
               }
@@ -6693,7 +6790,7 @@
                 "command": {
                   "const": [
                     "plan",
-                    "export"
+                    "show"
                   ]
                 }
               }
@@ -6707,7 +6804,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "apply"
+                    "plan",
+                    "list"
                   ]
                 }
               }
@@ -6721,7 +6819,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "verify"
+                    "plan",
+                    "export"
                   ]
                 }
               }
@@ -6735,8 +6834,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "test",
-                    "run"
+                    "apply"
                   ]
                 }
               }
@@ -6750,8 +6848,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "test",
-                    "list"
+                    "verify"
                   ]
                 }
               }
@@ -6766,7 +6863,7 @@
                 "command": {
                   "const": [
                     "test",
-                    "show"
+                    "run"
                   ]
                 }
               }
@@ -6780,7 +6877,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "run",
+                    "test",
                     "list"
                   ]
                 }
@@ -6795,7 +6892,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "run",
+                    "test",
                     "show"
                   ]
                 }
@@ -6811,7 +6908,7 @@
                 "command": {
                   "const": [
                     "run",
-                    "events"
+                    "list"
                   ]
                 }
               }
@@ -6826,22 +6923,7 @@
                 "command": {
                   "const": [
                     "run",
-                    "wait"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
-          "$ref": "#/$defs/CliRequest52",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "run",
-                    "reconcile"
+                    "show"
                   ]
                 }
               }
@@ -6856,7 +6938,7 @@
                 "command": {
                   "const": [
                     "run",
-                    "resume"
+                    "events"
                   ]
                 }
               }
@@ -6871,7 +6953,22 @@
                 "command": {
                   "const": [
                     "run",
-                    "cancel"
+                    "wait"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest54",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "run",
+                    "reconcile"
                   ]
                 }
               }
@@ -6880,6 +6977,36 @@
         },
         {
           "$ref": "#/$defs/CliRequest57",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "run",
+                    "resume"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest58",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "run",
+                    "cancel"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest59",
           "allOf": [
             {
               "properties": {
@@ -6894,7 +7021,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest58",
+          "$ref": "#/$defs/CliRequest60",
           "allOf": [
             {
               "properties": {
@@ -6909,7 +7036,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest59",
+          "$ref": "#/$defs/CliRequest61",
           "allOf": [
             {
               "properties": {
@@ -6939,36 +7066,6 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest60",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "artifact",
-                    "show"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
-          "$ref": "#/$defs/CliRequest61",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "artifact",
-                    "import"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "$ref": "#/$defs/CliRequest62",
           "allOf": [
             {
@@ -6976,7 +7073,7 @@
                 "command": {
                   "const": [
                     "artifact",
-                    "export"
+                    "show"
                   ]
                 }
               }
@@ -6991,7 +7088,7 @@
                 "command": {
                   "const": [
                     "artifact",
-                    "publish"
+                    "import"
                   ]
                 }
               }
@@ -7005,8 +7102,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "squash",
-                    "create"
+                    "artifact",
+                    "export"
                   ]
                 }
               }
@@ -7020,23 +7117,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "squash",
-                    "check"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
-          "$ref": "#/$defs/CliRequest65",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "squash",
-                    "show"
+                    "artifact",
+                    "publish"
                   ]
                 }
               }
@@ -7051,7 +7133,7 @@
                 "command": {
                   "const": [
                     "squash",
-                    "explain"
+                    "create"
                   ]
                 }
               }
@@ -7066,7 +7148,22 @@
                 "command": {
                   "const": [
                     "squash",
-                    "publish"
+                    "check"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest67",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "squash",
+                    "show"
                   ]
                 }
               }
@@ -7081,6 +7178,36 @@
                 "command": {
                   "const": [
                     "squash",
+                    "explain"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest69",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "squash",
+                    "publish"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest70",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "squash",
                     "retire"
                   ]
                 }
@@ -7089,7 +7216,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest65",
+          "$ref": "#/$defs/CliRequest67",
           "allOf": [
             {
               "properties": {
@@ -7104,7 +7231,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest69",
+          "$ref": "#/$defs/CliRequest71",
           "allOf": [
             {
               "properties": {
@@ -7119,7 +7246,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest70",
+          "$ref": "#/$defs/CliRequest72",
           "allOf": [
             {
               "properties": {
@@ -7149,43 +7276,13 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest71",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "waiver",
-                    "show"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
-          "$ref": "#/$defs/CliRequest72",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "waiver",
-                    "revoke"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "$ref": "#/$defs/CliRequest73",
           "allOf": [
             {
               "properties": {
                 "command": {
                   "const": [
-                    "policy",
+                    "waiver",
                     "show"
                   ]
                 }
@@ -7200,6 +7297,36 @@
               "properties": {
                 "command": {
                   "const": [
+                    "waiver",
+                    "revoke"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest75",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "policy",
+                    "show"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest76",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
                     "policy",
                     "check"
                   ]
@@ -7209,7 +7336,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest75",
+          "$ref": "#/$defs/CliRequest77",
           "allOf": [
             {
               "properties": {
@@ -7257,6 +7384,9 @@
         "context_show",
         "context_set",
         "context_clear",
+        "worktree_link",
+        "worktree_unlink",
+        "worktree_list",
         "change_new",
         "change_show",
         "change_edit",
@@ -21005,6 +21135,47 @@
         "migra.worktree_context"
       ],
       "type": "string"
+    },
+    "WorktreeLinkInput": {
+      "additionalProperties": false,
+      "properties": {
+        "if_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "source_root": {
+          "$ref": "#/$defs/PathInput"
+        }
+      },
+      "required": [
+        "source_root"
+      ],
+      "type": "object"
+    },
+    "WorktreeUnlinkInput": {
+      "additionalProperties": false,
+      "properties": {
+        "if_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "worktree_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "worktree_id",
+        "if_revision"
+      ],
+      "type": "object"
     },
     "WriterAttemptRef": {
       "additionalProperties": false,

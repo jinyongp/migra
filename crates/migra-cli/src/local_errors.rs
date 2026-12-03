@@ -45,6 +45,7 @@ pub(crate) fn host(failure: &crate::local_initialization::InitializationHostFail
         C::Denied { .. } => ErrorCode::Denied,
         C::Profile(_) | C::Scalar(_) => ErrorCode::Internal,
         C::Objects(error) => native(&error.code),
+        C::Worktree(code) => *code,
         C::Catalog(original) => match original.as_ref() {
             migra_store::native_catalog::NativeCatalogOutcome::Rejected { error } => {
                 catalog(&error.code)

@@ -304,6 +304,15 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    /// Use the existing private native owner for revision-checked file writes.
+    pub fn owned_files(
+        &self,
+        ctx: &PlatformContext,
+    ) -> Result<super::source::SourceDirectory, PlatformError> {
+        root_current(&self.root, ctx)?;
+        super::source::SourceDirectory::admit_shared(self.root.clone(), ctx)
+    }
+
     pub fn read_file(&self, request: ReadOpen<Identity>) -> Result<OpenFile, PlatformError> {
         root_current(&self.root, &request.ctx)?;
         self.root.read(request)
@@ -594,7 +603,13 @@ impl ManagedDirectory {
         }
         root_current(&self.root, ctx)?;
         let name: OsString = format!(".migra-object-{subject_digest}.guard").into();
-        guard_file(&self.root, &name, true, exclusive, ctx)
+        guard_file(
+            &self.root,
+            &name,
+            exclusive || self.root.writable,
+            exclusive,
+            ctx,
+        )
     }
     pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
         StagedDirectory::create(&self.root, ctx, Some(self.profile))

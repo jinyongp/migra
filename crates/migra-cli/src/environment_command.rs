@@ -145,6 +145,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
             CommandInput::TargetShow(_) => (0, None, None),
             CommandInput::ContextShow(_) => (0, None, None),
+            CommandInput::WorktreeList(_)
+            | CommandInput::WorktreeLink(_)
+            | CommandInput::WorktreeUnlink(_) => (0, None, None),
             CommandInput::ChangeShow(_) => (0, None, None),
             CommandInput::LockCheck(_) => (0, None, None),
             CommandInput::LockUpdate(_) => (0, None, None),
@@ -307,6 +310,10 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     );
     let waiver_mutation = crate::waiver_command::mutation(&invocation.request);
     let creating_report = matches!(invocation.request, CommandInput::ReportCreate(_));
+    let worktree_mutation = matches!(
+        invocation.request,
+        CommandInput::WorktreeLink(_) | CommandInput::WorktreeUnlink(_)
+    );
     let observes_target = matches!(
         invocation.request,
         CommandInput::Inspect(_) | CommandInput::Verify(_)
@@ -319,6 +326,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         || lock_update
         || waiver_mutation
         || creating_report
+        || worktree_mutation
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
@@ -338,6 +346,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 Access::RequestWaiver
             } else if lock_update {
                 Access::UpdateLock
+            } else if worktree_mutation {
+                Access::ManageContext
             } else if build
                 || planning
                 || applying
@@ -379,6 +389,47 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        match &mut invocation.request {
+            CommandInput::WorktreeList(_) => {
+                return crate::worktree_command::list(&host, &source, &context.call, &publications)
+                    .map(|data| CommandData::WorktreeList(Box::new(data)));
+            }
+            CommandInput::WorktreeLink(request) => {
+                let candidate = inputs
+                    .path(Path::new(&request.body.source_root.0))
+                    .ok()
+                    .and_then(absolute)
+                    .ok_or_else(|| {
+                        publications.error(c::ErrorCode::InvalidInput, "worktree.source-root")
+                    })?;
+                return crate::worktree_command::link(
+                    &host,
+                    &source,
+                    &state,
+                    &candidate,
+                    &context.call,
+                    &request.body,
+                    &mut request.request_id,
+                    &mut publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::WorktreeLink(Box::new(data)));
+            }
+            CommandInput::WorktreeUnlink(request) => {
+                return crate::worktree_command::unlink(
+                    &host,
+                    &context.call,
+                    &request.body,
+                    &mut request.request_id,
+                    &mut publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::WorktreeUnlink(Box::new(data)));
+            }
+            _ => {}
+        }
         match &invocation.request {
             CommandInput::SourceCompose(request) => {
                 return crate::source_command::compose(
@@ -1181,6 +1232,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
         ],
         Some(CommandData::Diff(view)) => vec![format!("{} changed fields", view.changes.len())],
+        Some(CommandData::WorktreeList(view)) => view.worktrees.iter().map(worktree_line).collect(),
+        Some(CommandData::WorktreeLink(view) | CommandData::WorktreeUnlink(view)) => {
+            match &view.resource {
+                Nullable::Value(member) => vec![worktree_line(member)],
+                Nullable::Null => vec![],
+            }
+        }
         Some(
             CommandData::SourceCompose(view)
             | CommandData::SourceCheck(view)
@@ -1440,6 +1498,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ReportCreate(_) => "Report saved",
                     CommandData::Inspect(_) => "Target observation",
                     CommandData::Diff(_) => "State comparison",
+                    CommandData::WorktreeList(_) => "Worktrees",
+                    CommandData::WorktreeLink(_) => "Worktree linked",
+                    CommandData::WorktreeUnlink(_) => "Worktree unlinked",
                     CommandData::SourceCompose(_) => "Source composition",
                     CommandData::SourceCheck(_) => "Source check",
                     CommandData::SourceShow(_) => "Source snapshot",
@@ -1483,6 +1544,17 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+
+fn worktree_line(view: &WorktreeView) -> String {
+    let state = if view.primary {
+        "primary"
+    } else if view.linked {
+        "linked"
+    } else {
+        "unlinked"
+    };
+    format!("{}  {state}", view.path.0)
 }
 
 fn gate_diagnostics(

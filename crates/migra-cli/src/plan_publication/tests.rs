@@ -573,10 +573,12 @@ pub(crate) struct FixtureCli<'a> {
     pub home: &'a Path,
 }
 impl FixtureCli<'_> {
+    #[track_caller]
     pub(crate) fn invoke(&self, args: &[&str]) -> serde_json::Value {
         self.invoke_status(args, 0)
     }
 
+    #[track_caller]
     fn invoke_status(&self, args: &[&str], exit: i32) -> serde_json::Value {
         let output = Command::new(self.executable)
             .args(args)
@@ -594,7 +596,12 @@ impl FixtureCli<'_> {
                     String::from_utf8_lossy(&output.stderr)
                 )
             });
-        assert_eq!(output.status.code(), Some(exit), "{result}");
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "arguments: {args:?}\n{result}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
         result
     }
 }
@@ -904,6 +911,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         matches!(replay.run, Nullable::Value(run) if run.status == w::cli::RunStatus::Succeeded && run.effect_status == w::EffectStatus::Complete)
     );
     if let Some(cli) = cli {
+        let primary_config = fs::read_to_string(cli.source.join("migra.toml")).unwrap();
         fs::write(cli.source.join("migra.toml"), b"# later source edit\n").unwrap();
         let shown = cli.invoke(&["run", "show", &run.run_id.0]);
         assert_eq!(shown["data"]["run"]["status"], "succeeded");
@@ -1099,6 +1107,81 @@ sources = [{id = "orders", file = "orders.toml"}, {id = "second", file = "second
             "orders-definition / second-definition"
         );
         assert_eq!(check["evidence_refs"].as_array().unwrap().len(), 2);
+
+        let linked_source = cli.source.with_file_name("parallel-checkout");
+        fs::create_dir(&linked_source).unwrap();
+        fs::write(linked_source.join("migra.toml"), &primary_config).unwrap();
+        let linked_cli = FixtureCli {
+            source: &linked_source,
+            home: cli.home,
+            executable: cli.executable,
+        };
+        let linked_path = linked_source.to_str().unwrap();
+        let link_arguments = [
+            "worktree",
+            "link",
+            linked_path,
+            "--request-id",
+            "fixture-worktree-link",
+        ];
+        let linked = cli.invoke(&link_arguments);
+        let member = &linked["data"]["resource"];
+        let id = member["worktree_id"].as_str().unwrap();
+        let revision = member["revision"].as_str().unwrap();
+        let primary = cli.invoke(&["worktree", "list"]);
+        assert_eq!(
+            primary["data"],
+            linked_cli.invoke(&["worktree", "list"])["data"]
+        );
+        assert_ne!(primary["data"]["worktrees"][0]["worktree_id"], id);
+
+        cli.invoke(&["env", "create", "migration-review-a"]);
+        cli.invoke(&["env", "create", "migration-review-b"]);
+        cli.invoke(&["context", "set", "--env", "migration-review-a"]);
+        let context = linked_cli.invoke(&["context", "set", "--env", "migration-review-b"]);
+        let context_revision = context["data"]["revision"].as_str().unwrap();
+        let original_primary = cli.invoke(&["context", "show"]);
+        let original_linked = linked_cli.invoke(&["context", "show"]);
+        assert_ne!(original_primary["data"], original_linked["data"]);
+        let clear = [
+            "context",
+            "clear",
+            "--if-revision",
+            context_revision,
+            "--request-id",
+            "fixture-worktree-clear",
+        ];
+        linked_cli.invoke(&clear);
+        assert_eq!(linked_cli.invoke(&clear)["data"]["replayed"], true);
+        assert_eq!(
+            cli.invoke(&["context", "show"])["data"],
+            original_primary["data"]
+        );
+
+        cli.invoke_status(&["worktree", "unlink", id, "--if-revision", "stale"], 4);
+        let unlink = [
+            "worktree",
+            "unlink",
+            id,
+            "--if-revision",
+            revision,
+            "--request-id",
+            "fixture-worktree-unlink",
+        ];
+        assert_eq!(cli.invoke(&unlink)["data"]["resource"]["linked"], false);
+        linked_cli.invoke_status(&["context", "show"], 3);
+        let original = cli.invoke(&link_arguments);
+        assert_eq!(original["data"]["resource"], linked["data"]["resource"]);
+        assert_eq!(original["data"]["replayed"], true);
+
+        let foreign = cli.source.with_file_name("foreign-checkout");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(
+            foreign.join("migra.toml"),
+            primary_config.replace("plan-project", "other-project"),
+        )
+        .unwrap();
+        cli.invoke_status(&["worktree", "link", foreign.to_str().unwrap()], 4);
     }
 }
 

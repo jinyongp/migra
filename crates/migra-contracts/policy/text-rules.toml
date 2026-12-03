@@ -44,7 +44,7 @@ commands = ["run_events"]
 profile = "list"
 commands = [
   "schema", "capabilities", "env_list", "target_list", "adapter_list",
-  "status", "plan_list", "test_list", "run_list", "artifact_list", "waiver_list",
+  "status", "plan_list", "test_list", "run_list", "artifact_list", "waiver_list", "worktree_list",
 ]
 
 [[command_profiles]]
@@ -53,7 +53,8 @@ commands = [
   "version", "init", "doctor", "env_show", "env_create", "env_update",
   "env_remove", "env_bind", "env_unbind", "target_show", "target_register",
   "target_update", "target_remove", "adapter_show", "adapter_check",
-  "adapter_install", "context_show", "context_set", "context_clear", "change_new",
+  "adapter_install", "context_show", "context_set", "context_clear",
+  "worktree_link", "worktree_unlink", "change_new",
   "change_show", "change_edit", "change_rebase", "change_split", "change_remove",
   "change_build", "source_compose", "source_check", "source_show", "document_check",
   "document_format", "document_upgrade", "lock_check", "lock_update", "inspect",

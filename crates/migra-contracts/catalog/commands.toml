@@ -490,6 +490,34 @@ parameters=[]
 constraints=[]
 
 [[commands]]
+id="worktree_link"
+path=["worktree","link"]
+summary="Associate an explicit checkout with this project's local catalog."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["optional_revision"]
+parameters=[{field_path="/body/source_root",spelling={type="positional",index=0,variadic=false},kind="path",required=true}]
+constraints=[]
+[[commands]]
+id="worktree_unlink"
+path=["worktree","unlink"]
+summary="Revoke a local checkout association at the supplied revision."
+profile="project_write"
+output_modes=["text","json"]
+parameter_sets=["revision"]
+parameters=[{field_path="/body/worktree_id",spelling={type="positional",index=0,variadic=false},kind="id",required=true}]
+constraints=[]
+[[commands]]
+id="worktree_list"
+path=["worktree","list"]
+summary="Show this project's original checkout and retained worktree associations."
+profile="project_read"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[]
+constraints=[]
+
+[[commands]]
 id="change_new"
 path=["change","new"]
 summary="Create an absent draft referencing optional existing TOML source."

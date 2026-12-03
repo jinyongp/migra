@@ -77,6 +77,10 @@ pub mod version;
 pub mod views;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod waiver_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod worktree_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod worktree_links;
 
 use migra_contracts::CommandDiagnostic;
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};

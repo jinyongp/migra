@@ -324,6 +324,10 @@ records! {
     ContextView { worktree_id: OpaqueId, selection: SelectionInput, revision: Nullable<Revision>, origin: ContextOrigin } optional {}
     ContextSetInput { selection: SelectionInput } optional { if_revision: Revision }
     ContextClearInput { if_revision: Revision } optional {}
+    WorktreeLinkInput { source_root: PathInput } optional { if_revision: Revision }
+    WorktreeUnlinkInput { worktree_id: OpaqueId, if_revision: Revision } optional {}
+    WorktreeView { worktree_id: OpaqueId, source_root: OpaqueId, path: AbsolutePath, revision: Nullable<Revision>, linked: bool, primary: bool } optional {}
+    WorktreeListData { project_id: OpaqueId, worktrees: Vec<WorktreeView> } optional {}
     RemovalPayload { previous: ArtifactRef, request_id: OpaqueId, operation_id: OpaqueId, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] evidence_refs: Vec<ArtifactRef> } optional {}
     AdapterView { id: String, version: ExactVersion, descriptor_ref: ArtifactRef, packaging: Packaging, runtime_profile: ProfileRef, installed: bool, installation_ref: Nullable<ArtifactRef>, locked: bool, trust: crate::ConditionStatus } optional {}
     AdapterShowInput { adapter_id: String } optional { version: ExactVersion }
@@ -910,6 +914,9 @@ macro_rules! for_each_cli_command {
         ContextShow ["context", "show"] $crate::cli::Empty => $crate::cli::ContextView;
         ContextSet ["context", "set"] $crate::cli::ContextSetInput => $crate::cli::MutationResult<$crate::cli::ContextView>;
         ContextClear ["context", "clear"] $crate::cli::ContextClearInput => $crate::cli::MutationResult<$crate::cli::Removed>;
+        WorktreeLink ["worktree", "link"] $crate::cli::WorktreeLinkInput => $crate::cli::MutationResult<$crate::cli::WorktreeView>;
+        WorktreeUnlink ["worktree", "unlink"] $crate::cli::WorktreeUnlinkInput => $crate::cli::MutationResult<$crate::cli::WorktreeView>;
+        WorktreeList ["worktree", "list"] $crate::cli::Empty => $crate::cli::WorktreeListData;
         ChangeNew ["change", "new"] $crate::cli::ChangeNewInput => $crate::cli::MutationResult<$crate::cli::DraftView>;
         ChangeShow ["change", "show"] $crate::cli::ChangeShowInput => $crate::cli::DraftView;
         ChangeEdit ["change", "edit"] $crate::cli::ChangeEditInput => $crate::cli::MutationResult<$crate::cli::DraftView>;

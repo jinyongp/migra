@@ -107,12 +107,19 @@ fn root_identity(
 }
 impl SourceDirectory {
     pub fn admit(root: Directory, ctx: &PlatformContext) -> Result<Self, PlatformError> {
+        Self::admit_shared(Arc::new(root), ctx)
+    }
+
+    pub(super) fn admit_shared(
+        root: Arc<Directory>,
+        ctx: &PlatformContext,
+    ) -> Result<Self, PlatformError> {
         live(ctx, PlatformPhase::Opened)?;
         catalog::source_root_current(&root, ctx)?;
         let profile = catalog::local_profile(&root, ctx)?;
         let (identity, device) = root_identity(&root, ctx)?;
         Ok(Self {
-            root: Arc::new(root),
+            root,
             identity,
             device,
             profile,
@@ -639,6 +646,22 @@ impl SourceDirectory {
     }
 }
 impl SourceFile {
+    pub fn require_private(&self) -> Result<(), PlatformError> {
+        self.current()?;
+        self.file.require_private_mode(false)?;
+        let stat = fs::fstat(&self.file.file)
+            .map_err(|cause| native_error(&self.file.ctx, cause, PlatformPhase::Opened, false))?;
+        if stat.st_nlink != 1 {
+            return Err(error(
+                &self.file.ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.current()
+    }
+
     pub(super) fn current(&self) -> Result<(), PlatformError> {
         catalog::source_root_current(&self.root, &self.file.ctx)?;
         if root_identity(&self.root, &self.file.ctx)?.0 != self.root_identity {

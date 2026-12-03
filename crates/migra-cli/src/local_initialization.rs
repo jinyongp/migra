@@ -50,6 +50,7 @@ pub enum InitializationHostCause {
     Scalar(codec::CodecFailure),
     Catalog(Box<NativeCatalogOutcome>),
     Objects(migra_platform::PlatformError),
+    Worktree(migra_core::ErrorCode),
 }
 pub struct InitializationHostFailure {
     pub original: InitializationHostCause,
@@ -66,6 +67,7 @@ pub struct LocalInitializationHost<S, P> {
     builtin_profile: BuiltinCatalogProfile,
     call: CallContext,
     read_only: bool,
+    _worktree_fence: Option<migra_platform::unix::source::SourceReaderGuard>,
 }
 enum HostOpenMode {
     Initialize,
@@ -266,6 +268,14 @@ where
                 return Err(failed(C::Denied { snapshot, verdict }));
             }
         }
+        let worktree_fence = if matches!(mode, HostOpenMode::Initialize) {
+            Some(
+                crate::worktree_links::initialization_fence(&roots, &call)
+                    .map_err(|error| failed(C::Worktree(error)))?,
+            )
+        } else {
+            None
+        };
         let builtin_profile = BuiltinCatalogProfile::new(roots.state().profile_id())
             .map_err(|cause| failed(C::Profile(cause)))?;
         let profile = retained_profile.unwrap_or_else(|| builtin_profile.profile().clone());
@@ -302,6 +312,7 @@ where
             builtin_profile,
             call,
             read_only,
+            _worktree_fence: worktree_fence,
         })
     }
     /// A fresh current permit is obtained for each consumer that takes ownership

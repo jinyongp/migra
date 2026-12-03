@@ -48,6 +48,7 @@ pub enum LocalProjectReadFailure {
     Catalog(Box<NativeCatalogOutcome>),
     Objects(PlatformError),
     Store(migra_store::management::ManagementStoreFailure),
+    Worktree(migra_core::ErrorCode),
 }
 pub struct LocalProjectOwner<S, P> {
     bootstrap: LocalInitializationHost<S, P>,
@@ -59,6 +60,7 @@ pub struct LocalProjectOwner<S, P> {
     identity: IdentityHandle,
     call: CallContext,
     access: ProjectAccess,
+    worktree: Option<crate::worktree_links::RoutedSource>,
 }
 /// Existing read frontend name; `open` always selects physical read-only owners.
 pub type LocalProjectReader<S, P> = LocalProjectOwner<S, P>;
@@ -237,6 +239,38 @@ where
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         use LocalProjectReadFailure as F;
+        use migra_host::local_roots::{LocalRootMode, RegisteredLocalRoots};
+        let copy_path = |path: &NativePath| match path {
+            NativePath::Unix { bytes } => NativePath::Unix {
+                bytes: bytes.clone(),
+            },
+            NativePath::Windows { utf16 } => NativePath::Windows {
+                utf16: utf16.clone(),
+            },
+        };
+        let requested_roots = RegisteredLocalRoots::open(
+            copy_path(&source_path),
+            copy_path(&state_path),
+            match access {
+                ProjectAccess::Read => LocalRootMode::ReadOnly,
+                ProjectAccess::Manage(_) => LocalRootMode::Existing,
+            },
+            &crate::local_initialization::native(&call),
+        )
+        .map_err(|failure| {
+            F::Host(InitializationHostFailure {
+                original: crate::local_initialization::InitializationHostCause::Roots(failure),
+                state_creation_attempted: false,
+            })
+        })?;
+        let worktree = crate::worktree_links::route(requested_roots, &call).map_err(F::Worktree)?;
+        let source_path = if let Some(attached) = &worktree {
+            crate::initialization_command::native(std::path::Path::new(
+                &attached.link.primary_root.0,
+            ))
+        } else {
+            source_path
+        };
         let bootstrap = match access {
             ProjectAccess::Read => {
                 LocalInitializationHost::open_history(
@@ -280,6 +314,16 @@ where
             w::raw_core::identity(&receipt.reservation.project_id).map_err(F::Scalar)?;
         if receipt.reservation.source_root.0 != bootstrap.roots().source_id().as_str() {
             return Err(F::WrongScope);
+        }
+        if let Some(attached) = &worktree {
+            if attached.link.anchor != *original.artifact()
+                || attached.link.project != receipt.reservation.project_id
+                || attached.roots.host_id() != bootstrap.roots().host_id()
+            {
+                return Err(F::WrongScope);
+            }
+            crate::worktree_links::match_project(&attached.roots, &attached.link.project, &call)
+                .map_err(F::Worktree)?;
         }
         let location =
             w::initialization_journal::project_catalog_location(&receipt.reservation.project_id)
@@ -413,6 +457,7 @@ where
             identity,
             call,
             access,
+            worktree,
         })
     }
     pub fn project_id(&self) -> &ProjectId {
@@ -425,7 +470,15 @@ where
         self.bootstrap.runtime()
     }
     pub fn roots(&self) -> &migra_host::local_roots::RegisteredLocalRoots {
+        self.worktree
+            .as_ref()
+            .map_or_else(|| self.bootstrap.roots(), |route| &route.roots)
+    }
+    pub(crate) fn primary_roots(&self) -> &migra_host::local_roots::RegisteredLocalRoots {
         self.bootstrap.roots()
+    }
+    pub(crate) fn linked_root(&self) -> Option<&w::worktree_links::Link> {
+        self.worktree.as_ref().map(|route| &route.link)
     }
     /// Historical metadata, without a live-retention or execution grant.
     pub fn creation(&self) -> &FrozenProjectCreation {

@@ -71,6 +71,7 @@ pub(crate) fn code(failure: &LocalProjectReadFailure) -> c::ErrorCode {
         F::Denied { .. } => c::ErrorCode::Denied,
         F::Incomplete(_) => c::ErrorCode::Unavailable,
         F::Objects(error) => crate::local_errors::native(&error.code),
+        F::Worktree(code) => *code,
         _ => c::ErrorCode::IntegrityFailed,
     }
 }
