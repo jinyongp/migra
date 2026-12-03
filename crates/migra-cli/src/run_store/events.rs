@@ -12,15 +12,49 @@ pub(crate) async fn read_events<E: Fn(CodecFailure) -> CodecError>(
     input: &RunEventsInput,
     call: &CallContext,
     publications: &Publications,
+    mut observe: Option<&mut dyn FnMut(&[RunEvent]) -> bool>,
 ) -> Result<RunEventsData, PortError> {
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.event-history");
     let deadline = call.deadline.unwrap_or_else(Instant::now);
     let mut latest = read(registry, stores, &input.run_id, call, publications)
         .await?
         .ok_or_else(|| publications.error(ErrorCode::NotFound, "run.id"))?;
-    while input.follow && !terminal(&latest.run.state) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining <= Duration::from_millis(350) {
+    let mut snapshot: Option<RunEventsData> = None;
+    let mut previous = None;
+    let mut sent = 0;
+    loop {
+        let complete = !input.follow || terminal(&latest.run.state);
+        if previous.as_ref() != Some(&latest.row.payload) {
+            previous = Some(latest.row.payload.clone());
+            let current = retained_range(
+                registry,
+                stores,
+                &latest,
+                input,
+                complete,
+                call,
+                publications,
+            )
+            .await?;
+            if let Some(last) = snapshot.as_ref().and_then(|data| data.events.last())
+                && current
+                    .events
+                    .get(sent - 1)
+                    .is_none_or(|event| event.cursor != last.cursor)
+            {
+                return Err(invalid());
+            }
+            let tail = current.events.get(sent..).ok_or_else(invalid)?;
+            let continues = observe.as_mut().is_none_or(|sink| sink(tail));
+            sent = current.events.len();
+            snapshot = Some(current);
+            if !continues {
+                break;
+            }
+        }
+        if complete
+            || deadline.saturating_duration_since(Instant::now()) <= Duration::from_millis(350)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -28,8 +62,20 @@ pub(crate) async fn read_events<E: Fn(CodecFailure) -> CodecError>(
             .await?
             .ok_or_else(invalid)?;
     }
-    let complete_follow = !input.follow || terminal(&latest.run.state);
-    let mut records = vec![(latest.row.payload, latest.run)];
+    snapshot.ok_or_else(invalid)
+}
+
+async fn retained_range<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    latest: &StoredRun,
+    input: &RunEventsInput,
+    complete_follow: bool,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<RunEventsData, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.event-history");
+    let mut records = vec![(latest.row.payload.clone(), latest.run.clone())];
     while let Some(prior) = &records.last().expect("original run").1.previous {
         if records.len() == 16 || records.iter().any(|(artifact, _)| artifact == prior) {
             return Err(invalid());

@@ -59,6 +59,23 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EventStream<'a, E> {
         max_event_bytes: usize,
     ) -> Result<Self, AssessmentError> {
         query(outcome)?;
+        let mut stream =
+            Self::following(codec, policy, request, options, context, max_event_bytes)?;
+        stream.facts.assessed_exit = outcome.assessment().assessment.code;
+        policy.assess(&stream.facts)?;
+        Ok(stream)
+    }
+
+    /// Starts framing observations delivered by the read-only run event owner.
+    /// Its assessment can carry no execution effect from the observed run.
+    pub fn following(
+        codec: &'a ProtocolCodec<'a, E>,
+        policy: &'a OutputPolicyEngine,
+        request: &CliRequest<RunEventsInput>,
+        options: &InvocationOptions,
+        context: &TextPresentationContext,
+        max_event_bytes: usize,
+    ) -> Result<Self, AssessmentError> {
         let safe_id = |id: &OpaqueId| !id.0.is_empty() && !id.0.chars().any(char::is_control);
         if request.api_version != 1
             || request.command != ["run", "events"]
@@ -82,8 +99,8 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EventStream<'a, E> {
             stderr_failed: false,
             quiet: options.quiet,
             stdout_is_terminal: context.stdout_is_terminal,
-            assessed_exit: outcome.assessment().assessment.code,
-            effect_status: outcome.effect_status(),
+            assessed_exit: 0,
+            effect_status: EffectStatus::None,
             last_complete_event_cursor: request.body.after.clone(),
             incomplete_event_cursor: None,
         };

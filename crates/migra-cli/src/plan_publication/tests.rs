@@ -28,6 +28,72 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+struct Follower {
+    child: std::process::Child,
+    events: std::sync::mpsc::Receiver<String>,
+}
+
+impl Follower {
+    fn start(cli: &FixtureCli<'_>, run: &OpaqueId) -> Self {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        let mut child = Command::new(cli.executable)
+            .args(["run", "events", &run.0, "--follow", "--output", "jsonl"])
+            .current_dir(cli.source)
+            .env("HOME", cli.home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, events) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, events }
+    }
+
+    fn next(&self) -> serde_json::Value {
+        let line = self
+            .events
+            .recv_timeout(std::time::Duration::from_secs(4))
+            .expect("next event is written while follow remains active");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn finish(&mut self) {
+        use std::io::Read;
+        use std::sync::mpsc::RecvTimeoutError;
+        assert_eq!(
+            self.events.recv_timeout(std::time::Duration::from_secs(4)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        let mut errors = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut errors)
+            .unwrap();
+        assert!(self.child.wait().unwrap().success(), "{errors}");
+        assert!(errors.is_empty(), "{errors}");
+    }
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 fn id<T>(value: &str) -> c::Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }
@@ -692,6 +758,16 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     assert!(
         matches!(before.run, Nullable::Value(run) if run.effect_status == w::EffectStatus::Unknown)
     );
+    let mut follower = cli.as_ref().map(|cli| {
+        let mut follower = Follower::start(cli, &run.run_id);
+        let reserved = follower.next();
+        let running = follower.next();
+        assert_eq!(reserved["payload"]["status"], "accepted");
+        assert_eq!(running["payload"]["status"], "running");
+        assert!(follower.child.try_wait().unwrap().is_none());
+        assert_ne!(reserved["cursor"], running["cursor"]);
+        follower
+    });
     if let Some(cli) = &cli {
         let shown = cli.invoke(&["run", "show", &run.run_id.0]);
         assert_eq!(shown["data"]["run"]["status"], "unknown");
@@ -774,6 +850,9 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         .await,
         publications,
     );
+    if let Some(follower) = &follower {
+        assert_eq!(follower.next()["payload"]["status"], "cancel_requested");
+    }
     let stale = run_store::store(
         registry,
         stores,
@@ -803,6 +882,10 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     assert!(run_store::same_attempt(&confirmed.run, &run));
     assert_eq!(confirmed.run.state, run.state);
     assert_eq!(confirmed.run.previous, Some(pending_cancel.row.payload));
+    if let Some(follower) = &mut follower {
+        assert_eq!(follower.next()["payload"]["status"], "succeeded");
+        follower.finish();
+    }
     let retained = must(
         run_store::read(registry, stores, &run.run_id, call, publications).await,
         publications,
@@ -842,6 +925,24 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             4,
         );
         assert!(bad_cursor["data"].is_null());
+        let rejected_follow = Command::new(cli.executable)
+            .args([
+                "run",
+                "events",
+                &run.run_id.0,
+                "--follow",
+                "--after",
+                "event:foreign",
+                "--output",
+                "jsonl",
+            ])
+            .current_dir(cli.source)
+            .env("HOME", cli.home)
+            .output()
+            .unwrap();
+        assert_eq!(rejected_follow.status.code(), Some(4));
+        assert!(rejected_follow.stdout.is_empty());
+        assert!(!rejected_follow.stderr.is_empty());
         let jsonl = Command::new(cli.executable)
             .args([
                 "run",

@@ -38,6 +38,11 @@ pub mod read_only;
 pub mod source;
 pub use directory_stage::StagedDirectory;
 
+pub fn terminal_columns(output: impl std::os::fd::AsFd) -> Option<u16> {
+    let columns = rustix::termios::tcgetwinsize(output).ok()?.ws_col;
+    (columns != 0).then_some(columns)
+}
+
 pub struct Directory {
     fd: OwnedFd,
     writable: bool,

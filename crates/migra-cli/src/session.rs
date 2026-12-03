@@ -34,6 +34,18 @@ pub enum RuntimeFailure {
         failure: Box<parse::ParseFailure>,
     },
     Reporting(Box<pipeline::ApplicationReportFailure>),
+    Delivery(AssessmentError),
+}
+
+pub enum RuntimeOutput {
+    Prepared(Box<pipeline::StaticResult>),
+    StreamEnded(Delivery),
+}
+
+impl From<pipeline::StaticResult> for RuntimeOutput {
+    fn from(value: pipeline::StaticResult) -> Self {
+        Self::Prepared(Box::new(value))
+    }
 }
 
 /// `invocation_id` is allocated by the invocation host before admission, never
@@ -57,6 +69,34 @@ where
     V: FnOnce() -> Result<VersionData, CodecError>,
     R: FnOnce(ParsedInvocation, OpaqueId) -> F,
     F: Future<Output = Result<pipeline::StaticResult, RuntimeFailure>>,
+{
+    execute_live(registry, codec, inputs, arguments, invocation_id, limits, presentation, version,
+        |invocation, id, _, _| async move { runtime(invocation, id).await.map(RuntimeOutput::from) },
+        stdout, stderr,
+    ).await
+}
+
+pub async fn execute_live<E, I, V, R, F, O, S>(
+    registry: &BuiltinRegistry<E>,
+    codec: &impl ContractCodec,
+    inputs: &I,
+    arguments: &[OsString],
+    invocation_id: OpaqueId,
+    limits: CodecLimits,
+    presentation: &TextPresentationContext,
+    version: V,
+    runtime: R,
+    stdout: &mut O,
+    stderr: &mut S,
+) -> Result<Delivery, SessionFailure>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    I: parse::InvocationInputs,
+    V: FnOnce() -> Result<VersionData, CodecError>,
+    R: FnOnce(ParsedInvocation, OpaqueId, &mut O, &mut S) -> F,
+    F: Future<Output = Result<RuntimeOutput, RuntimeFailure>>,
+    O: Write,
+    S: Write,
 {
     let invocation = match parse::admit(registry, codec, inputs, arguments, limits) {
         Ok(invocation) => invocation,
@@ -94,8 +134,10 @@ where
         Ok(pipeline::StaticDispatch::Runtime {
             invocation,
             invocation_id,
-        }) => match runtime(invocation, invocation_id.clone()).await {
-            Ok(result) => result,
+        }) => match runtime(invocation, invocation_id.clone(), stdout, stderr).await {
+            Ok(RuntimeOutput::Prepared(result)) => *result,
+            Ok(RuntimeOutput::StreamEnded(delivery)) => return Ok(delivery),
+            Err(RuntimeFailure::Delivery(cause)) => return Err(SessionFailure::Delivery(cause)),
             Err(RuntimeFailure::Reporting(failure)) => {
                 return Err(SessionFailure::Runtime(failure));
             }

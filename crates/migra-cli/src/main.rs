@@ -70,8 +70,8 @@ fn start() -> Result<u8, ()> {
     let presentation = TextPresentationContext {
         stdout_is_terminal: io::stdout().is_terminal(),
         stderr_is_terminal: io::stderr().is_terminal(),
-        stdout_columns: None,
-        stderr_columns: None,
+        stdout_columns: migra_platform::unix::terminal_columns(io::stdout()),
+        stderr_columns: migra_platform::unix::terminal_columns(io::stderr()),
         no_color: std::env::var_os("NO_COLOR").is_some(),
     };
     let version = || {
@@ -112,7 +112,7 @@ fn start() -> Result<u8, ()> {
     let mut stderr = io::stderr().lock();
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let result = {
-        let mut pending = std::pin::pin!(session::execute(
+        let mut pending = std::pin::pin!(session::execute_live(
             &registry,
             &codec,
             &inputs,
@@ -125,7 +125,7 @@ fn start() -> Result<u8, ()> {
             },
             &presentation,
             version,
-            |input, id| {
+            |input, id, _stdout, _stderr| {
                 match migra_cli::documents::execute(
                     registry_ref,
                     codec_ref,
@@ -135,7 +135,7 @@ fn start() -> Result<u8, ()> {
                     Arc::clone(catalog_ref),
                     presentation_ref,
                 ) {
-                    Ok(Some(result)) => return std::future::ready(Ok(result)),
+                    Ok(Some(result)) => return std::future::ready(Ok(result.into())),
                     Ok(None) => {}
                     Err(migra_cli::documents::DocumentFailure::Admission(failure)) => {
                         return std::future::ready(Err(RuntimeFailure::Admission {
@@ -204,33 +204,37 @@ fn start() -> Result<u8, ()> {
                         input.request,
                         migra_contracts::cli::CommandInput::RequestShow(_)
                     ) {
-                        return std::future::ready(executor.block_on(
-                            migra_cli::request_command::execute(
-                                registry_ref,
-                                codec_ref,
-                                inputs_ref,
-                                input,
-                                id,
-                                Arc::clone(catalog_ref),
-                                presentation_ref,
-                            ),
-                        ));
+                        return std::future::ready(
+                            executor
+                                .block_on(migra_cli::request_command::execute(
+                                    registry_ref,
+                                    codec_ref,
+                                    inputs_ref,
+                                    input,
+                                    id,
+                                    Arc::clone(catalog_ref),
+                                    presentation_ref,
+                                ))
+                                .map(session::RuntimeOutput::from),
+                        );
                     }
                     if matches!(input.request, migra_contracts::cli::CommandInput::Init(_)) {
-                        return std::future::ready(executor.block_on(
-                            migra_cli::initialization_command::execute(
-                                registry_ref,
-                                codec_ref,
-                                inputs_ref,
-                                input,
-                                id,
-                                Arc::clone(catalog_ref),
-                                presentation_ref,
-                            ),
-                        ));
+                        return std::future::ready(
+                            executor
+                                .block_on(migra_cli::initialization_command::execute(
+                                    registry_ref,
+                                    codec_ref,
+                                    inputs_ref,
+                                    input,
+                                    id,
+                                    Arc::clone(catalog_ref),
+                                    presentation_ref,
+                                ))
+                                .map(session::RuntimeOutput::from),
+                        );
                     }
                     return std::future::ready(executor.block_on(
-                        migra_cli::environment_command::execute(
+                        migra_cli::environment_command::execute_live(
                             registry_ref,
                             codec_ref,
                             inputs_ref,
@@ -238,6 +242,8 @@ fn start() -> Result<u8, ()> {
                             id,
                             Arc::clone(catalog_ref),
                             presentation_ref,
+                            _stdout,
+                            _stderr,
                         ),
                     ));
                 }

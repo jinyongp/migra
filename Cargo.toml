@@ -34,7 +34,7 @@ tokio-postgres-rustls = { version = "=0.14.0", default-features = false }
 # use the closed catalog; third-party raw logging stays off in every profile.
 log = { version = "=0.4.35", default-features = false, features = ["max_level_off", "release_max_level_off"] }
 serde_json_canonicalizer = "=0.4.1"
-rustix = { version = "=1.1.6", features = ["fs", "time", "process", "rand"] }
+rustix = { version = "=1.1.6", features = ["fs", "time", "process", "rand", "termios"] }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["cache", "modern_sqlite", "limits"] }
 
 [workspace.lints.rust]

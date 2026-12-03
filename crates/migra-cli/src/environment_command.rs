@@ -27,12 +27,99 @@ use migra_contracts::{
 use migra_core as c;
 use migra_platform::input::ExplicitInputs;
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
 };
 
-pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
+pub async fn execute_live<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
+    registry: &BuiltinRegistry<E>,
+    codec: &w::protocol::ProtocolCodec<'_, E>,
+    inputs: &ExplicitInputs<R>,
+    invocation: ParsedInvocation,
+    invocation_id: OpaqueId,
+    catalog: Arc<DiagnosticCatalog>,
+    presentation: &TextPresentationContext,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<crate::session::RuntimeOutput, RuntimeFailure> {
+    use crate::session::RuntimeOutput;
+    let following = match &invocation.request {
+        CommandInput::RunEvents(request)
+            if request.body.follow && invocation.options.output == OutputMode::Jsonl =>
+        {
+            Some(request)
+        }
+        _ => None,
+    };
+    let Some(request) = following else {
+        return execute(
+            registry,
+            codec,
+            inputs,
+            invocation,
+            invocation_id,
+            catalog,
+            presentation,
+            None,
+        )
+        .await
+        .map(RuntimeOutput::from);
+    };
+    let policy = output_policy::OutputPolicyEngine::new(registry.output_policy().clone())
+        .map_err(RuntimeFailure::Delivery)?;
+    let mut stream = crate::event_stream::EventStream::following(
+        codec,
+        &policy,
+        request,
+        &invocation.options,
+        presentation,
+        1024 * 1024,
+    )
+    .map_err(RuntimeFailure::Delivery)?;
+    let mut stopped = None;
+    let mut observe = |events: &[RunEvent]| {
+        for event in events {
+            match stream.emit(event, stdout, stderr) {
+                Ok(delivery) if delivery.failures.is_empty() => {}
+                Ok(delivery) => {
+                    stopped = Some(Ok(delivery));
+                    return false;
+                }
+                Err(_) => {
+                    stopped = Some(Err(RuntimeFailure::Delivery(
+                        classifier::AssessmentError::InvalidFacts(
+                            "Could not frame the observed run event.",
+                        ),
+                    )));
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let result = execute(
+        registry,
+        codec,
+        inputs,
+        invocation,
+        invocation_id,
+        catalog,
+        presentation,
+        Some(&mut observe),
+    )
+    .await;
+    if let Some(delivery) = stopped {
+        return delivery.map(RuntimeOutput::StreamEnded);
+    }
+    let mut result = result?;
+    // The final assessment and diagnostics still belong to the observed range.
+    // Events already written by the live sink are never written again.
+    result.output.stdout.clear();
+    Ok(result.into())
+}
+
+async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
     inputs: &ExplicitInputs<R>,
@@ -40,6 +127,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     invocation_id: OpaqueId,
     catalog: Arc<DiagnosticCatalog>,
     presentation: &TextPresentationContext,
+    event_observer: Option<&mut dyn FnMut(&[RunEvent]) -> bool>,
 ) -> Result<pipeline::StaticResult, RuntimeFailure> {
     let prepare = || -> Result<_, CodecFailure> {
         let (size, cursor, name) = match &invocation.request {
@@ -362,6 +450,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &request.body,
                 &context.call,
                 &publications,
+                event_observer,
             )
             .await
             .map(|events| CommandData::RunEvents(Box::new(events)));
@@ -758,7 +847,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .iter()
                 .map(|event| match &event.payload {
                     RunEventPayload::StateEvent { status, .. } => {
-                        format!("{}  {:?}", event.observed_at.0, status)
+                        format!(
+                            "{}  {}",
+                            event.observed_at.0,
+                            crate::run_store::status_label(*status)
+                        )
                     }
                     _ => format!("{}  Run observation", event.observed_at.0),
                 })
@@ -1001,7 +1094,17 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::LockUpdate(_) => "Worktree lock saved",
                     CommandData::DocumentFormat(_) => "Document formatted",
                     CommandData::DocumentUpgrade(_) => "Document proposal saved",
-                    _ => "Environments",
+                    CommandData::PlanCreate(_) => "Plan created",
+                    CommandData::PlanShow(_) => "Plan",
+                    CommandData::Apply(_) => "Migration run",
+                    CommandData::RunShow(_)
+                    | CommandData::RunWait(_)
+                    | CommandData::RunResume(_)
+                    | CommandData::RunReconcile(_)
+                    | CommandData::RunCancel(_) => "Run",
+                    CommandData::RunEvents(_) => "Run events",
+                    CommandData::EnvList(_) => "Environments",
+                    _ => "Project status",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {
                 "Requested record not found"

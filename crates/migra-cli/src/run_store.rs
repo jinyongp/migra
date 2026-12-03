@@ -24,6 +24,19 @@ use migra_store::management::LocalManagementStore;
 #[path = "run_store/events.rs"]
 pub(crate) mod events;
 
+pub(crate) fn status_label(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Accepted => "Reserved",
+        RunStatus::Running => "Running",
+        RunStatus::Paused => "Paused",
+        RunStatus::Succeeded => "Succeeded",
+        RunStatus::Failed => "Failed",
+        RunStatus::Unknown => "Outcome unknown",
+        RunStatus::CancelRequested => "Cancellation requested",
+        RunStatus::Cancelled => "Cancelled",
+    }
+}
+
 pub(crate) fn run_id(request: &OpaqueId) -> OpaqueId {
     OpaqueId(format!(
         "run:{}",
