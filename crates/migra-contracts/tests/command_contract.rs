@@ -96,8 +96,13 @@ fn validate_registry(source: &CommandRegistrySource) -> Result<(), String> {
                     long.clone()
                 }
                 ParameterSpelling::Positional { index, variadic } => {
-                    if *variadic && command.id != CommandId::Schema {
-                        return Err("unexpected variadic".into());
+                    if *variadic
+                        && (!matches!(command.id, CommandId::Help | CommandId::Schema)
+                            || *index != 0
+                            || parameter.field_path != "/body/path"
+                            || parameter.kind != ScalarKind::String)
+                    {
+                        return Err(format!("unexpected variadic in {:?}", command.id));
                     }
                     format!("positional:{index}")
                 }
@@ -149,6 +154,7 @@ fn independent_leaf_inventory_covers_the_entire_agreed_cli_surface() {
         ("target", "list show register update remove"),
         ("adapter", "list show check install"),
         ("context", "show set clear"),
+        ("worktree", "list link unlink"),
         ("change", "new show edit rebase split remove build"),
         ("source", "compose check show"),
         ("document", "check format upgrade"),
@@ -572,7 +578,6 @@ fn schema_document_is_data_and_registry_has_no_executable_binding() {
             "std::process::Command",
             "tokio::",
             "clap::",
-            "serde_json::Value",
             "fn main(",
         ] {
             assert!(

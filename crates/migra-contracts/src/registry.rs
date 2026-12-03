@@ -364,15 +364,15 @@ mod tests {
             ),
             (
                 "migra.project_request",
-                "a5f2f8b94f29da20481d96091e95a586bdf73fdfbbc69591ce86e25a269c2c20",
+                "e5d4a93f49e12e7faab062917f0fcba900878432d0b519cdce7830e3031d6621",
             ),
             (
                 "migra.ir",
-                "9f05247fd40c2f5532ac19fcac0a65aabee7b700f64846f69029e777e92f3562",
+                "cbf2e3564f49d7a0c1ebe99c6f8a987ed2bf1b4e6978473f1dde3f51b8de1ce3",
             ),
             (
                 "migra.candidate",
-                "78550990da1ca37f142d474007ee30adec34e1ce28ca5ef193251c72bbc12f6c",
+                "f799a3ed0ac83bd78c5343acdb562c48f7658dca479b85700cfa48f22107b392",
             ),
         ] {
             let reference = registry
@@ -392,7 +392,7 @@ mod tests {
             diagnostics: vec![],
         })
         .unwrap();
-        assert_eq!(registry.index().len(), 83);
+        assert_eq!(registry.index().len(), COMMAND_PATHS.len());
         for (_, path) in COMMAND_PATHS {
             let key = CommandKey {
                 executable: Program::Migra,

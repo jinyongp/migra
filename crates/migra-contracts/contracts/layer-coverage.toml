@@ -178,7 +178,7 @@ fields = ["kind", "ir_version", "context", "change_id", "resources", "inputs", "
 [[shape]]
 source = "crates/migra-core/src/domain.rs"
 item = "CandidateManifest"
-fields = ["kind", "candidate_version", "context", "ir", "source", "source_digest", "lock", "compiler", "writer_attempt", "schemas", "assets", "provenance"]
+fields = ["kind", "candidate_version", "context", "ir", "source", "source_digest", "lock", "compiler", "writer_attempt", "schemas", "assets", "provenance", "base_candidate"]
 
 [[shape]]
 source = "crates/migra-core/src/domain.rs"
@@ -238,7 +238,18 @@ methods = ["snapshot", "authorize", "revalidate"]
 [[shape]]
 source = "crates/migra-app/src/execution.rs"
 item = "TargetAdapter"
-methods = ["inspect", "read_authority", "initialize_authority", "open_guarded", "open_control"]
+methods = ["read_authority", "open_guarded", "open_control"]
+supertraits = ["TargetInspector", "AuthorityBootstrapper"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "TargetInspector"
+methods = ["inspect"]
+
+[[shape]]
+source = "crates/migra-app/src/execution.rs"
+item = "AuthorityBootstrapper"
+methods = ["initialize_authority"]
 
 [[shape]]
 source = "crates/migra-app/src/execution.rs"
@@ -308,7 +319,7 @@ methods = ["read", "close"]
 [[shape]]
 source = "crates/migra-app/src/storage.rs"
 item = "BlobUpload"
-methods = ["append", "finish", "abort"]
+methods = ["progress", "append", "finish", "abort"]
 
 [[shape]]
 source = "crates/migra-app/src/storage.rs"
@@ -333,7 +344,7 @@ methods = ["acquire", "transition", "read"]
 [[shape]]
 source = "crates/migra-app/src/storage.rs"
 item = "PrunePort"
-methods = ["prepare", "apply", "reconcile"]
+methods = ["prepare", "issued", "apply", "reconcile"]
 
 [[shape]]
 source = "crates/migra-catalog/src/lib.rs"
@@ -348,7 +359,8 @@ methods = ["read", "scan", "begin", "lookup_operation", "close"]
 [[shape]]
 source = "crates/migra-catalog/src/lib.rs"
 item = "CatalogTransaction"
-methods = ["check", "put", "pin", "resource", "tombstone", "commit", "rollback"]
+methods = ["check", "put", "pin", "resource", "tombstone", "commit", "rollback", "set_store_result"]
+default_methods = ["set_store_result"]
 
 [[shape]]
 source = "crates/migra-platform/src/lib.rs"
@@ -398,7 +410,7 @@ methods = ["peer", "read", "write", "close"]
 [[shape]]
 source = "crates/migra-contracts/src/commands.rs"
 item = "ContractCodec"
-methods = ["decode_request", "decode_artifact", "decode_installer", "encode_result", "encode_installer", "canonicalize", "schema"]
+methods = ["decode_request", "decode_artifact", "decode_installer", "encode_result", "encode_unselected_result", "encode_installer", "canonicalize", "schema"]
 
 [[shape]]
 source = "crates/migra-contracts/src/commands.rs"

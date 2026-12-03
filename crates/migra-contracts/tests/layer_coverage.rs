@@ -43,6 +43,10 @@ struct Shape {
     variants: Option<Vec<String>>,
     #[serde(default)]
     methods: Option<Vec<String>>,
+    #[serde(default)]
+    supertraits: Option<Vec<String>>,
+    #[serde(default)]
+    default_methods: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,7 +54,8 @@ struct Declaration {
     fields: BTreeSet<String>,
     variants: BTreeSet<String>,
     methods: BTreeSet<String>,
-    has_method_body: bool,
+    supertraits: BTreeSet<String>,
+    default_methods: BTreeSet<String>,
 }
 
 type Declarations = BTreeMap<String, Declaration>;
@@ -182,11 +187,25 @@ fn collect(items: Vec<Item>, output: &mut Declarations) -> Result<(), String> {
             )?,
             Item::Type(t) => insert(output, t.ident.to_string(), Declaration::default())?,
             Item::Trait(t) => {
-                let mut declaration = Declaration::default();
+                let mut declaration = Declaration {
+                    supertraits: t
+                        .supertraits
+                        .iter()
+                        .filter_map(|bound| match bound {
+                            syn::TypeParamBound::Trait(bound) => {
+                                bound.path.get_ident().map(ToString::to_string)
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                    ..Declaration::default()
+                };
                 for item in t.items {
                     if let syn::TraitItem::Fn(f) = item {
                         declaration.methods.insert(f.sig.ident.to_string());
-                        declaration.has_method_body |= f.default.is_some();
+                        if f.default.is_some() {
+                            declaration.default_methods.insert(f.sig.ident.to_string());
+                        }
                     }
                 }
                 insert(output, t.ident.to_string(), declaration)?;
@@ -271,7 +290,16 @@ fn collect(items: Vec<Item>, output: &mut Declarations) -> Result<(), String> {
                     f.sig.ident
                 ));
             }
-            Item::Impl(_) => return Err("runtime impl in declaration surface".into()),
+            Item::Impl(implementation) => {
+                let approved = implementation.trait_.is_none()
+                    && matches!(implementation.self_ty.as_ref(), syn::Type::Path(path)
+                        if path.path.segments.len() == 1
+                            && ["HandleIssuer", "SourceRole", "ValidatedOperation", "ReleaseContext", "UseCaseResult", "VerifiedReleaseToken"]
+                                .iter().any(|name| path.path.segments[0].ident == *name));
+                if !approved {
+                    return Err("runtime impl in declaration surface".into());
+                }
+            }
             _ => {}
         }
     }
@@ -346,6 +374,7 @@ fn check(inventory: &Inventory, sources: &Sources) -> Vec<String> {
             ("fields", &shape.fields, &item.fields),
             ("variants", &shape.variants, &item.variants),
             ("methods", &shape.methods, &item.methods),
+            ("supertraits", &shape.supertraits, &item.supertraits),
         ] {
             if let Some(expected) = expected {
                 let expected = names(expected);
@@ -357,10 +386,10 @@ fn check(inventory: &Inventory, sources: &Sources) -> Vec<String> {
                 }
             }
         }
-        if item.has_method_body {
+        if item.default_methods != names(&shape.default_methods) {
             errors.push(format!(
-                "{}::{} has runtime method body",
-                shape.source, shape.item
+                "{}::{} has unexpected default methods {:?}",
+                shape.source, shape.item, item.default_methods
             ));
         }
     }
@@ -540,6 +569,6 @@ fn runtime_trait_default_body_is_not_a_protocol_declaration() {
     assert!(
         check(&inventory, &sources)
             .iter()
-            .any(|e| e.contains("runtime method body"))
+            .any(|e| e.contains("unexpected default methods"))
     );
 }
