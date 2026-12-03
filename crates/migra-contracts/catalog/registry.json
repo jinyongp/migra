@@ -3311,6 +3311,36 @@
       "source": "artifact"
     },
     {
+      "definition": "PlanRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:9791bb5fd086c43f6e6fae126ec2231df0952671e453ac3f36975f4272667c91",
+        "id": "migra.plan_record",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "ExecutionManifest",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:e6e557af82834a515655a798c2fc3eea8e04ebcc638cd4e48cc82fa7e0d8bd7b",
+        "id": "migra.execution",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "ExecutionRuntimeClosure",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:78aa5ae42892ecdf534efe6aa588ab2a0b978bedcfd90c1136086cd55311181e",
+        "id": "migra.runtime_closure",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "PlanSetIndex",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

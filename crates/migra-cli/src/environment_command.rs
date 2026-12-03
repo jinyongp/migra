@@ -59,6 +59,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::ChangeShow(_) => (0, None, None),
             CommandInput::LockCheck(_) => (0, None, None),
             CommandInput::LockUpdate(_) => (0, None, None),
+            CommandInput::PlanShow(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -224,6 +225,17 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::PlanShow(request) = &invocation.request {
+            return crate::plan_command::show(
+                registry,
+                &stores,
+                &context.call,
+                &request.body.plan_id,
+                &publications,
+            )
+            .await
+            .map(|view| CommandData::PlanShow(Box::new(view)));
+        }
         if let CommandInput::LockCheck(request) = &invocation.request {
             return crate::lock_command::check(
                 registry,
@@ -476,6 +488,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
         Some(CommandData::LockUpdate(view)) => {
             let mut lines = Vec::new();

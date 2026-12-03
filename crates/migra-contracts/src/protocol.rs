@@ -150,6 +150,9 @@ artifacts! {
     Candidate,"migra.candidate",crate::domain::CandidateManifest;
     AuthorityBootstrap,"migra.authority_bootstrap",crate::execution::AuthorityBootstrapManifest;
     Plan,"migra.plan",crate::domain::BoundPlanManifest;
+    PlanRecord,"migra.plan_record",crate::cli::PlanRecord;
+    ExecutionManifest,"migra.execution",crate::execution::ExecutionManifest;
+    ExecutionRuntimeClosure,"migra.runtime_closure",crate::execution::ExecutionRuntimeClosure;
     PlanSet,"migra.plan_set",crate::domain::PlanSetIndex;
     Lock,"migra.lock",LockDocument;
     Adapter,"migra.adapter",crate::execution::AdapterDescriptor;

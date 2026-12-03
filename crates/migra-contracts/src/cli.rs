@@ -452,6 +452,7 @@ records! {
     PlanCreateInput { intent: PlanIntentInput, #[serde(default)] check: bool, selection: PlanSelectionInput } optional { values: ValuesInput }
     TargetEntry { id: String, target: OpaqueId, scope: OpaqueId, graph: OpaqueId } optional { env: String, binding: OpaqueId, to: ArtifactInput, values: ValuesInput }
     PlanSummary { id: OpaqueId, r#ref: ArtifactRef, intent: String, has_changes: bool, selection: BoundSelectionView, ready: bool, required_permissions: Vec<PermissionSpec>, diagnostics: Vec<CommandDiagnostic> } optional {}
+    PlanRecord { kind: PlanRecordKind, #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))] format_revision: u32, project_id: OpaqueId, request_id: OpaqueId, id: OpaqueId, manifest: ArtifactRef, selection: BoundSelectionView, required_permissions: Vec<PermissionSpec>, diagnostics: Vec<CommandDiagnostic>, ready_at_creation: bool } optional {}
     PlanSetEntry { input_id: String, selection: SelectionInput, child: Nullable<PlanSummary>, #[cfg_attr(feature = "schema", schemars(range(max = 8)))] exit_code: u8, diagnostics: Vec<CommandDiagnostic> } optional {}
     PlanShowInput { plan_id: OpaqueId } optional {}
     PlanListInput { page: PageInput } optional {}
@@ -587,6 +588,13 @@ pub enum PlanSelectionInput {
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
         expected_catalog_revision: Option<Revision>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PlanRecordKind {
+    #[serde(rename = "migra.plan_record")]
+    Record,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

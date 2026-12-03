@@ -210,6 +210,21 @@ pub enum ExecutionManifestKind {
     #[serde(rename = "migra.execution")]
     Execution,
 }
+record!(ExecutionRuntimeClosure {
+    kind: ExecutionRuntimeClosureKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    requirement: crate::storage::RuntimeRequirement,
+    project_lock: ArtifactRef,
+    schema_bundle: ArtifactRef,
+    providers: Vec<ArtifactRef>
+});
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ExecutionRuntimeClosureKind {
+    #[serde(rename = "migra.runtime_closure")]
+    Closure,
+}
 record!(Inspection { target: InspectionTarget, actual_identity: IdentityObservation, identity: CheckResult, profile_eligibility: CheckResult, scope: CheckResult, facts: Vec<Fact>, coverage: Coverage, stamp: ObservationStamp });
 union!(AuthorityLookup {
     Request { request_id: OpaqueId, meaning_digest: Digest }, Reservation { request_id: OpaqueId, meaning_digest: Digest },

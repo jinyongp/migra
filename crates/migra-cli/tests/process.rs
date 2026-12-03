@@ -62,6 +62,31 @@ fn run_with_home(directory: &Path, arguments: &[&str], home: Option<&Path>) -> O
 
 #[cfg(feature = "native-local")]
 #[test]
+fn plan_show_refuses_missing_plan_in_initialized_project() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let init = run_with_home(&source, &["init", "--output", "json"], Some(&home));
+    assert_eq!(init.status.code(), Some(0), "{:?}", init);
+    let output = run_with_home(
+        &source,
+        &["plan", "show", "missing-plan", "--output", "json"],
+        Some(&home),
+    );
+    let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(output.status.code(), Some(0), "{view}");
+    assert_eq!(view["effect_status"], "none", "{view}");
+    assert_eq!(
+        view["diagnostics"][0]["code"], "migra.observation.unavailable",
+        "{view}"
+    );
+    assert!(view["data"].is_null(), "{view}");
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn init_process_creates_project_and_restores_original_after_user_edit() {
     let fixture = Project::new();
     let source = fixture.0.join("checkout");
