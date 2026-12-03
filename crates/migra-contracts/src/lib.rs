@@ -41,6 +41,7 @@ pub mod semantic_json;
 pub mod storage;
 pub mod storage_codec;
 pub mod text;
+pub mod waiver;
 
 pub use assessment::*;
 pub use diagnostic::*;

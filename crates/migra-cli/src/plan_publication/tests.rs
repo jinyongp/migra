@@ -909,6 +909,42 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         assert_eq!(shown["data"]["run"]["status"], "succeeded");
         let exact = serde_json::to_value(receipt.artifact()).unwrap();
         assert_eq!(shown["data"]["receipt_ref"], exact);
+        let report = cli.invoke(&[
+            "report",
+            "create",
+            "--run",
+            &run.run_id.0,
+            "--render",
+            "json",
+            "--out",
+            "retained-run.json",
+            "--request-id",
+            "fixture-report",
+        ]);
+        assert_eq!(report["data"]["new_checks_performed"], false);
+        let bytes = fs::read(cli.source.join("retained-run.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["snapshot"]["receipt_ref"], exact);
+        let wrong = cli.invoke_status(
+            &[
+                "report",
+                "create",
+                "--run",
+                &run.run_id.0,
+                "--render",
+                "html",
+                "--out",
+                "retained-run.json",
+                "--request-id",
+                "fixture-second-report",
+            ],
+            4,
+        );
+        assert_eq!(wrong["outcome"], "rejected");
+        assert_eq!(
+            fs::read(cli.source.join("retained-run.json")).unwrap(),
+            bytes
+        );
         let events = cli.invoke(&["run", "events", &run.run_id.0]);
         assert_eq!(events["data"]["complete_for_requested_range"], true);
         let events = events["data"]["events"].as_array().unwrap();

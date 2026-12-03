@@ -629,7 +629,7 @@ fn clock(publications: &Publications) -> Result<d::Timestamp, PortError> {
         .map_err(|_| publications.error(ErrorCode::Unavailable, "apply.clock"))
 }
 
-fn target_binding(
+pub(crate) fn target_binding(
     target: &x::TargetBinding,
     publications: &Publications,
 ) -> Result<TargetBinding, PortError> {

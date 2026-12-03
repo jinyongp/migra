@@ -113,6 +113,7 @@ fn local(action: ManagementAction) -> Option<&'static str> {
         ManagementAction::UpdateLock => "update_lock",
         ManagementAction::PublishArtifact => "publish_artifact",
         ManagementAction::ManageSquash => "manage_squash",
+        ManagementAction::RequestWaiver => "request_waiver",
         ManagementAction::WriteOutput => "write_output",
         _ => return None,
     })
@@ -206,7 +207,6 @@ mod tests {
             Some("create_project")
         );
         for action in [
-            ManagementAction::RequestWaiver,
             ManagementAction::IssueWaiver,
             ManagementAction::RevokeWaiver,
             ManagementAction::RunScenario,
@@ -214,6 +214,10 @@ mod tests {
         ] {
             assert_eq!(local(action), None);
         }
+        assert_eq!(
+            local(ManagementAction::RequestWaiver),
+            Some("request_waiver")
+        );
     }
     #[test]
     fn owned_profile_bytes_identify_the_actual_fixed_data_and_preserve_its_domain() {

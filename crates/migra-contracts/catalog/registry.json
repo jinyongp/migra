@@ -6847,6 +6847,20 @@
           {
             "alternatives": [],
             "enum_values": [],
+            "field_path": "/body/findings",
+            "kind": "id",
+            "repeated": true,
+            "required": true,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--finding",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
             "field_path": "/body/justification",
             "kind": "string",
             "repeated": false,

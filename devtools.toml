@@ -101,6 +101,15 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--cli-journey"]
 [commands."test:run-history"]
 exec = ["python3", "scripts/test-run-history.py"]
 
+[commands."test:waiver-policy"]
+exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "waiver_command::tests"]
+
+[commands."test:plan-policy"]
+exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "policy_command::tests"]
+
+[commands."test:retained-report"]
+exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "report_command::tests"]
+
 [commands."test:native-installation"]
 exec = ["python3", "scripts/test-native-installation.py"]
 

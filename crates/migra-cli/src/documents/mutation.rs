@@ -578,7 +578,7 @@ fn registered_revision(
     )))
 }
 
-async fn upload(
+pub(crate) async fn upload(
     stores: &LocalManagementStore,
     operation: &OperationId,
     content: &BlobRef,

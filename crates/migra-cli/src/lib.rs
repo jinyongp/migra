@@ -56,6 +56,10 @@ mod plan_publication;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod plan_selection;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod policy_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod report_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod request_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod run_store;
@@ -65,6 +69,8 @@ mod target_registration;
 pub mod text;
 pub mod version;
 pub mod views;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod waiver_command;
 
 use migra_contracts::CommandDiagnostic;
 use migra_contracts::cli::{AbsolutePath, CommandData, CommandInput, InvocationOptions};

@@ -516,6 +516,40 @@ where
             .map_err(LocalProjectReadFailure::Objects)?;
         Ok(Arc::new(ObjectBytes::new(root, diagnostics)))
     }
+
+    pub(crate) async fn explicit_outputs<E: StoreDiagnostics + 'static>(
+        &self,
+        diagnostics: Arc<E>,
+        locator: migra_core::OutputRootId,
+        directory: Arc<migra_platform::unix::source::SourceDirectory>,
+    ) -> Result<impl migra_app::storage::ExplicitOutputPort, LocalProjectReadFailure> {
+        use LocalProjectReadFailure as F;
+        if !matches!(
+            self.access,
+            ProjectAccess::Manage(ManagementAction::WriteOutput)
+        ) {
+            return Err(F::WrongScope);
+        }
+        let context = self.authorize().await?;
+        let objects = self.objects(diagnostics.clone()).await?;
+        let catalog = Arc::new(migra_store::coordinator::StoreCoordinator::new(
+            self.runtime().session().clone(),
+            diagnostics,
+            context.actor.policy,
+        ));
+        let blobs = migra_store::blobs::LocalBlobs::new(catalog, objects).map_err(|error| {
+            F::Store(migra_store::management::ManagementStoreFailure::Catalog(
+                error,
+            ))
+        })?;
+        migra_store::outputs::LocalOutputs::new(Arc::new(blobs), [(locator, directory)]).map_err(
+            |error| {
+                F::Store(migra_store::management::ManagementStoreFailure::Catalog(
+                    error,
+                ))
+            },
+        )
+    }
     pub async fn stores<E, F, M>(
         &self,
         diagnostics: Arc<E>,

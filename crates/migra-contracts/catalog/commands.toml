@@ -955,7 +955,7 @@ summary="Create an absent waiver request without approving it."
 profile="project_write"
 output_modes=["text","json"]
 parameter_sets=[]
-parameters=[{field_path="/body/plan_id",spelling={type="flag",long="--plan-id"},kind="id",required=true},{field_path="/body/justification",spelling={type="flag",long="--justification"},kind="string",required=true},{field_path="/body/expires_at",spelling={type="flag",long="--expires-at"},kind="string",required=true}]
+parameters=[{field_path="/body/plan_id",spelling={type="flag",long="--plan-id"},kind="id",required=true},{field_path="/body/findings",spelling={type="flag",long="--finding"},kind="id",repeated=true,required=true},{field_path="/body/justification",spelling={type="flag",long="--justification"},kind="string",required=true},{field_path="/body/expires_at",spelling={type="flag",long="--expires-at"},kind="string",required=true}]
 constraints=[]
 [[commands]]
 id="waiver_issue"

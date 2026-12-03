@@ -24,6 +24,8 @@ pub(crate) enum Access {
     EditSource,
     PublishArtifact,
     UpdateLock,
+    RequestWaiver,
+    WriteOutput,
 }
 pub(crate) struct Session<S, P> {
     pub owner: LocalProjectOwner<S, P>,
@@ -105,6 +107,23 @@ pub(crate) async fn open(
                 source_callback,
                 policy_callback,
                 diagnostic_callback,
+            )
+            .await
+        }
+        Access::RequestWaiver | Access::WriteOutput => {
+            let action = if matches!(access, Access::RequestWaiver) {
+                c::ManagementAction::RequestWaiver
+            } else {
+                c::ManagementAction::WriteOutput
+            };
+            LocalProjectOwner::open_access(
+                source,
+                state,
+                call,
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+                crate::local_project::ProjectAccess::Manage(action),
             )
             .await
         }

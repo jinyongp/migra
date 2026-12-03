@@ -150,6 +150,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) => (0, None, None),
             CommandInput::PlanCreate(_) => (0, None, None),
+            CommandInput::PolicyShow(_) | CommandInput::PolicyCheck(_) => (0, None, None),
+            CommandInput::ReportCreate(_) => (0, None, None),
+            CommandInput::WaiverRequest(_)
+            | CommandInput::WaiverShow(_)
+            | CommandInput::WaiverIssue(_)
+            | CommandInput::WaiverList(_)
+            | CommandInput::WaiverRevoke(_) => (0, None, None),
             CommandInput::Apply(_)
             | CommandInput::RunShow(_)
             | CommandInput::RunReconcile(_)
@@ -283,12 +290,16 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         invocation.request,
         CommandInput::RunReconcile(_) | CommandInput::RunCancel(_)
     );
+    let waiver_mutation = crate::waiver_command::mutation(&invocation.request);
+    let creating_report = matches!(invocation.request, CommandInput::ReportCreate(_));
     let mutation = build
         || planning
         || applying
         || reconciling
         || document_edit
         || lock_update
+        || waiver_mutation
+        || creating_report
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
@@ -302,7 +313,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             native(&state),
             call.clone(),
             &publications,
-            if lock_update {
+            if creating_report {
+                Access::WriteOutput
+            } else if waiver_mutation {
+                Access::RequestWaiver
+            } else if lock_update {
                 Access::UpdateLock
             } else if build || planning || applying || reconciling {
                 Access::PublishArtifact
@@ -339,6 +354,45 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::ReportCreate(request) = &mut invocation.request {
+            let destination = inputs
+                .path(Path::new(&request.body.out.0))
+                .ok()
+                .and_then(absolute)
+                .ok_or_else(|| {
+                    publications.error(c::ErrorCode::InvalidInput, "report.output-path")
+                })?;
+            return crate::report_command::create(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body,
+                &destination,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|data| CommandData::ReportCreate(Box::new(data)));
+        }
+        if waiver_mutation
+            || matches!(
+                &invocation.request,
+                CommandInput::WaiverShow(_) | CommandInput::WaiverList(_)
+            )
+        {
+            return crate::waiver_command::run(
+                registry,
+                &stores,
+                host.roots().state(),
+                &context,
+                &mut invocation.request,
+                &mut publications,
+                &mut progress,
+            )
+            .await;
+        }
         if document_edit {
             return crate::documents::mutation::execute(
                 registry,
@@ -454,6 +508,30 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .await
             .map(|events| CommandData::RunEvents(Box::new(events)));
+        }
+        if let CommandInput::PolicyShow(request) = &invocation.request {
+            return crate::policy_command::show(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body.selection,
+                &publications,
+            )
+            .await
+            .map(|value| CommandData::PolicyShow(Box::new(value)));
+        }
+        if let CommandInput::PolicyCheck(request) = &invocation.request {
+            return crate::policy_command::check(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body.plan_id,
+                &publications,
+            )
+            .await
+            .map(|value| CommandData::PolicyCheck(Box::new(value)));
         }
         if let CommandInput::PlanCreate(request) = &mut invocation.request {
             return crate::plan_command::create(
@@ -684,6 +762,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .iter()
                     .flat_map(|check| check.diagnostics.iter().cloned())
                     .collect(),
+                CommandData::PolicyShow(view) | CommandData::PolicyCheck(view) => view
+                    .gate
+                    .checks
+                    .iter()
+                    .flat_map(|check| check.diagnostics.iter().cloned())
+                    .collect(),
                 CommandData::Apply(_) | CommandData::RunResume(_)
                     if progress.effect == Some(EffectStatus::Unknown) =>
                 {
@@ -820,6 +904,39 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
         }
     }
+    if matches!(invocation.request, CommandInput::PolicyCheck(_)) {
+        facts.contract = CompletionContract::Gate;
+        facts.required_condition = true;
+        if let Some(CommandData::PolicyCheck(view)) = &data {
+            facts.condition = crate::policy_command::condition(view);
+            match facts.condition {
+                ConditionStatus::Unsatisfied | ConditionStatus::Unknown => {
+                    let unknown = facts.condition == ConditionStatus::Unknown;
+                    facts.completion = if unknown {
+                        CompletionFact::Unknown
+                    } else {
+                        CompletionFact::NotReached
+                    };
+                    facts.failures.push(TypedFailureFact {
+                        basis: if unknown {
+                            FailureBasis::UnknownCondition
+                        } else {
+                            FailureBasis::UnsatisfiedCondition
+                        },
+                        category: if unknown {
+                            FailureCategory::Unknown
+                        } else {
+                            FailureCategory::Execution
+                        },
+                        phase: Phase::Observation,
+                        causal_rank: 0,
+                        obligation: FailureObligation::Contract,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
     let messages = diagnostics
         .iter()
         .map(|error| error.message.clone())
@@ -875,6 +992,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             PlanCreateData::Set { .. } => vec![],
         },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
+        Some(CommandData::PolicyCheck(view) | CommandData::PolicyShow(view)) => view
+            .gate
+            .checks
+            .iter()
+            .map(|check| {
+                let outcome = match check.status {
+                    ConditionStatus::Satisfied => "satisfied",
+                    ConditionStatus::Unsatisfied => "failed",
+                    ConditionStatus::Unknown => "unknown",
+                    ConditionStatus::NotChecked => "not checked",
+                };
+                format!("{}  {outcome}", check.code.replace('_', " "))
+            })
+            .collect(),
         Some(CommandData::DocumentFormat(view)) => vec![if progress.replayed {
             "Original formatting result restored.".into()
         } else if view.changed {
@@ -886,6 +1017,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             Nullable::Value(file) => vec![file.path.0.clone()],
             Nullable::Null => vec![],
         },
+        Some(CommandData::ReportCreate(view)) => vec![view.output.path.0.clone()],
         Some(CommandData::LockUpdate(view)) => {
             let mut lines = Vec::new();
             if view.mutation.replayed {
@@ -1096,6 +1228,14 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::DocumentUpgrade(_) => "Document proposal saved",
                     CommandData::PlanCreate(_) => "Plan created",
                     CommandData::PlanShow(_) => "Plan",
+                    CommandData::PolicyShow(_) => "Policy",
+                    CommandData::PolicyCheck(_) => "Plan policy",
+                    CommandData::WaiverRequest(_) => "Waiver requested",
+                    CommandData::WaiverIssue(_) => "Waiver issued",
+                    CommandData::WaiverRevoke(_) => "Waiver revoked",
+                    CommandData::WaiverShow(_) => "Waiver",
+                    CommandData::WaiverList(_) => "Waivers",
+                    CommandData::ReportCreate(_) => "Report saved",
                     CommandData::Apply(_) => "Migration run",
                     CommandData::RunShow(_)
                     | CommandData::RunWait(_)

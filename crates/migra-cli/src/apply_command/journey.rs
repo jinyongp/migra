@@ -341,6 +341,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         .as_str()
         .expect("created fixed plan");
     assert_eq!(planned["data"]["plan"]["has_changes"], true);
+    let policy = cli.invoke(&["policy", "check", "--plan-id", plan_id]);
+    assert_eq!(policy["condition_status"], "satisfied");
+    assert_eq!(policy["data"]["decisions"][0]["result"], "allow");
+    assert_eq!(policy["effect_status"], "none");
     let applied = cli.invoke(&["apply", "--plan", plan_id, "--request-id", "journey-apply"]);
     let run_id = applied["data"]["run"]["id"].as_str().expect("original run");
     let shown = cli.invoke(&["run", "show", run_id]);
