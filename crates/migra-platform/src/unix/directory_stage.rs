@@ -706,10 +706,10 @@ impl StagedDirectory {
     ) -> FsMutation<PublishedEntry<Identity>> {
         let reject = |error| FsMutation::Rejected { error };
         #[cfg(target_os = "linux")]
-        if self.profile.is_some() {
-            if let Err(e) = super::catalog::root_current(root, &self.ctx) {
-                return reject(e);
-            }
+        if self.profile.is_some()
+            && let Err(e) = super::catalog::root_current(root, &self.ctx)
+        {
+            return reject(e);
         }
         if !root.writable {
             return reject(error(

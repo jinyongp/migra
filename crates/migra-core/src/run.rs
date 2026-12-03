@@ -342,10 +342,10 @@ impl RunSemantics for StandardRunSemantics {
                             "Output must be visible from the original completed producer.",
                         ));
                     }
-                    if let OutputKnowledge::Available { values: old } = &effect.output {
-                        if old != values {
-                            return Err(reject("An observation cannot replace committed output."));
-                        }
+                    if let OutputKnowledge::Available { values: old } = &effect.output
+                        && old != values
+                    {
+                        return Err(reject("An observation cannot replace committed output."));
                     }
                 }
                 let contradictory = terminal(effect.completion)
@@ -409,10 +409,10 @@ impl RunSemantics for StandardRunSemantics {
                         "Recovered output must belong to the original committed producer.",
                     ));
                 }
-                if let OutputKnowledge::Available { values: old } = &effect.output {
-                    if *old != values {
-                        return Err(reject("Recovered output contradicts existing output."));
-                    }
+                if let OutputKnowledge::Available { values: old } = &effect.output
+                    && *old != values
+                {
+                    return Err(reject("Recovered output contradicts existing output."));
                 }
                 required_evidence.extend(evidence.iter().map(|e| e.artifact.clone()));
                 effect.evidence.extend(evidence);

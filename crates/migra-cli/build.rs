@@ -48,10 +48,10 @@ fn main() {
         if let Some(path) = git(&["rev-parse", "--git-path", "packed-refs"]) {
             watch(&path);
         }
-        if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-            if let Some(path) = git(&["rev-parse", "--git-path", &reference]) {
-                watch(&path);
-            }
+        if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"])
+            && let Some(path) = git(&["rev-parse", "--git-path", &reference])
+        {
+            watch(&path);
         }
     }
     println!("cargo::rerun-if-changed=src");

@@ -391,11 +391,11 @@ fn atomic(
             _ => unreachable!(),
         };
         operation(op, &scope, Some(&atomic.resource))?;
-        if let Step::Assert(v) = child {
-            if let Expectation::Typed { predicate, .. } = &v.expect {
-                for expr in predicate.bindings.values() {
-                    expression(expr, &scope)?;
-                }
+        if let Step::Assert(v) = child
+            && let Expectation::Typed { predicate, .. } = &v.expect
+        {
+            for expr in predicate.bindings.values() {
+                expression(expr, &scope)?;
             }
         }
         let mut qualified = path.to_vec();

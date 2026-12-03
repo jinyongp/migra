@@ -497,16 +497,15 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
                 "The candidate differs from its original compilation or metadata closure.",
             ));
         }
-        if let Some(writer) = &bundle.manifest.writer_attempt {
-            if writer_snapshot.as_ref() != Some(&writer.snapshot)
+        if let Some(writer) = &bundle.manifest.writer_attempt
+            && (writer_snapshot.as_ref() != Some(&writer.snapshot)
                 || writer.evidence.is_empty()
-                || !lock.get().writers.contains(&writer.writer)
-            {
-                return Err(fail(
-                    DomainViolationCode::IdentityMismatch,
-                    "The writer output is not bound to the original locked attempt.",
-                ));
-            }
+                || !lock.get().writers.contains(&writer.writer))
+        {
+            return Err(fail(
+                DomainViolationCode::IdentityMismatch,
+                "The writer output is not bound to the original locked attempt.",
+            ));
         }
         unique(bundle.manifest.assets.iter().map(|a| &a.path))?;
         unique(bundle.manifest.schemas.iter().map(|s| (&s.id, &s.revision)))?;
@@ -556,13 +555,13 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
                 "The plan references another candidate.",
             ));
         }
-        if let CandidateContext::Metadata { intent, .. } = &candidate.ir.context {
-            if **intent != plan.intent {
-                return Err(fail(
-                    DomainViolationCode::IdentityMismatch,
-                    "The metadata plan intent differs from its fixed candidate.",
-                ));
-            }
+        if let CandidateContext::Metadata { intent, .. } = &candidate.ir.context
+            && **intent != plan.intent
+        {
+            return Err(fail(
+                DomainViolationCode::IdentityMismatch,
+                "The metadata plan intent differs from its fixed candidate.",
+            ));
         }
         unique(plan.bindings.iter().map(|b| &b.resource))?;
         unique(plan.plan_inputs.iter().map(|i| &i.name))?;
