@@ -140,7 +140,7 @@ def main():
         assert [item["installation_id"] for item in listed["installations"]] == [first["installation_id"]]
         assert listed["retention"][0]["gc_state"] == "pinned", listed
         marker = next(
-            json.loads(path.read_bytes()) for path in state.glob("object-*/marker.json")
+            json.loads(path.read_bytes()) for path in (state / "objects").glob("object-*/marker.json")
             if json.loads(path.read_bytes())["subject"].get("artifact") == first["staging_evidence"][0]
         )
         assert marker["materialization_generation"] and marker["content"]["byte_length"] != "0"

@@ -168,7 +168,10 @@ impl InstallCatalog {
         // All exact runtime publications share the same catalog row and a
         // cooperating writer barrier, even with a different installation root.
         let resource = retained_object_name(&subject).map_err(|_| Error::Integrity)?;
-        let _guard = self.state.acquire_resource_writer(&resource[7..], ctx)?;
+        let objects =
+            self.state
+                .open_private_child("objects", RootMode::CreatePrivateIfAbsent, ctx)?;
+        let _guard = objects.acquire_resource_writer(&resource[7..], ctx)?;
         let operation = address("install", &id)?;
         let pending_pin = address("installation-pin", &operation)?;
         let mut reserved = self.one(&resource_key, &operation)?;
@@ -475,7 +478,9 @@ impl InstallCatalog {
             artifact: reference.clone(),
         };
         let name = retained_object_name(&subject).map_err(|_| Error::Integrity)?;
-        let root = self.state.clone();
+        let root =
+            self.state
+                .open_private_child("objects", RootMode::CreatePrivateIfAbsent, ctx)?;
         let _guard = root.acquire_resource_writer(&name[7..], ctx)?;
         let original = address("installer-receipt", &reference)?;
         let (resource, pending_pin) = self.reserve_receipt(&subject, &original)?;
@@ -648,9 +653,10 @@ impl InstallCatalog {
         if size > 65_536 {
             return Err(Error::Integrity);
         }
-        let directory = self
+        let objects = self
             .state
-            .open_private_child(&name, RootMode::ExistingReadOnly, ctx)?;
+            .open_private_child("objects", RootMode::ExistingReadOnly, ctx)?;
+        let directory = objects.open_private_child(&name, RootMode::ExistingReadOnly, ctx)?;
         let file = directory.read_file(ReadOpen {
             relative: relative("payload"),
             expected_identity: None,
