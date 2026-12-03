@@ -167,6 +167,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::ArtifactImport(_)
             | CommandInput::ArtifactExport(_)
             | CommandInput::ArtifactPublish(_) => (0, None, None),
+            CommandInput::SquashCreate(_)
+            | CommandInput::SquashCheck(_)
+            | CommandInput::SquashShow(_)
+            | CommandInput::SquashPublish(_)
+            | CommandInput::SquashRetire(_)
+            | CommandInput::SquashExplain(_)
+            | CommandInput::SquashRestoreSource(_) => (0, None, None),
             CommandInput::Inspect(_) | CommandInput::Diff(_) | CommandInput::Verify(_) => {
                 (0, None, None)
             }
@@ -327,7 +334,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     );
     let publishing_artifact = matches!(
         invocation.request,
-        CommandInput::ArtifactImport(_) | CommandInput::ArtifactPublish(_)
+        CommandInput::ArtifactImport(_)
+            | CommandInput::ArtifactPublish(_)
+            | CommandInput::SquashCreate(_)
+            | CommandInput::SquashPublish(_)
+            | CommandInput::SquashRetire(_)
+            | CommandInput::SquashRestoreSource(_)
     );
     let worktree_mutation = matches!(
         invocation.request,
@@ -335,7 +347,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     );
     let observes_target = matches!(
         invocation.request,
-        CommandInput::Inspect(_) | CommandInput::Verify(_)
+        CommandInput::Inspect(_) | CommandInput::Verify(_) | CommandInput::SquashExplain(_)
     ) || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
         || serving_worker
@@ -474,6 +486,31 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             _ => {}
         }
         match &mut invocation.request {
+            CommandInput::SquashExplain(request) => {
+                return crate::squash_command::explain(
+                    registry,
+                    &stores,
+                    &host,
+                    &context,
+                    &request.body,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::SquashExplain(Box::new(data)));
+            }
+            CommandInput::SquashRestoreSource(request) => {
+                return crate::squash_command::restore(
+                    registry,
+                    &stores,
+                    &request.body.squash_id,
+                    &mut request.request_id,
+                    &call,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::SquashRestoreSource(Box::new(data)));
+            }
             CommandInput::WorktreeList(_) => {
                 return crate::worktree_command::list(&host, &source, &context.call, &publications)
                     .map(|data| CommandData::WorktreeList(Box::new(data)));
@@ -611,6 +648,71 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .map(|data| CommandData::ReportCreate(Box::new(data)));
         }
         match &mut invocation.request {
+            CommandInput::SquashCreate(request) => {
+                return crate::squash_command::create(
+                    registry,
+                    &stores,
+                    &request.body,
+                    &mut request.request_id,
+                    &call,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::SquashCreate(Box::new(data)));
+            }
+            CommandInput::SquashCheck(request) => {
+                return crate::squash_command::check(
+                    registry,
+                    &stores,
+                    &request.body.squash_id,
+                    &call,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::SquashCheck(Box::new(data)));
+            }
+            CommandInput::SquashShow(request) => {
+                return crate::squash_command::show(
+                    registry,
+                    &stores,
+                    &request.body.squash_id,
+                    &call,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::SquashShow(Box::new(data)));
+            }
+            CommandInput::SquashPublish(request) => {
+                return crate::squash_command::transition(
+                    registry,
+                    &stores,
+                    &request.body.squash_id,
+                    &request.body.if_revision,
+                    None,
+                    &mut request.request_id,
+                    &call,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::SquashPublish(Box::new(data)));
+            }
+            CommandInput::SquashRetire(request) => {
+                return crate::squash_command::transition(
+                    registry,
+                    &stores,
+                    &request.body.squash_id,
+                    &request.body.if_revision,
+                    Some(&request.body.support_policy),
+                    &mut request.request_id,
+                    &call,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::SquashRetire(Box::new(data)));
+            }
             CommandInput::ArtifactShow(request) => {
                 return crate::artifact_command::show(
                     registry,
@@ -1317,6 +1419,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             Some(CommandData::Verify(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
             )),
+            Some(CommandData::SquashExplain(view)) => Some(crate::state_query::condition(
+                view.gate.checks.iter().map(|check| check.status),
+            )),
             Some(CommandData::SourceCheck(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
             )),
@@ -1501,6 +1606,10 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .iter()
             .map(|view| format!("{}  {}", view.r#ref.kind, view.r#ref.digest.0))
             .collect(),
+        Some(CommandData::SquashCreate(view) | CommandData::SquashShow(view)) => vec![
+            format!("{} original migrations", view.originals.len()),
+            format!("{} entry routes", view.entries.len()),
+        ],
         Some(CommandData::Inspect(view)) => vec![
             format!("{} confirmed checks", view.gate.checked_layers.len()),
             format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
@@ -1780,6 +1889,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ArtifactExport(_) => "Artifact archive saved",
                     CommandData::ArtifactImport(_) => "Artifact archive imported",
                     CommandData::ArtifactPublish(_) => "Artifact reference saved",
+                    CommandData::SquashCreate(_) => "Squash prepared",
+                    CommandData::SquashShow(_) => "Squash",
+                    CommandData::SquashCheck(_) => "Squash lineage verified",
+                    CommandData::SquashPublish(_) => "Squash published",
+                    CommandData::SquashRetire(_) => "Squash retired",
+                    CommandData::SquashExplain(_) => "Squash entry route",
+                    CommandData::SquashRestoreSource(_) => "Squash originals recovered",
                     CommandData::Inspect(_) => "Target observation",
                     CommandData::Diff(_) => "State comparison",
                     CommandData::WorktreeList(_) => "Worktrees",

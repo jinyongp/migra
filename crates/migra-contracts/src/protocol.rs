@@ -162,6 +162,7 @@ artifacts! {
     Lock,"migra.lock",LockDocument;
     Adapter,"migra.adapter",crate::execution::AdapterDescriptor;
     Squash,"migra.squash",crate::domain::SquashManifest;
+    SquashRecord,"migra.squash_record",crate::cli::SquashPackageRecord;
     Release,"migra.release",crate::release::ReleaseManifest;
     InstallBundle,"migra.install_bundle",crate::release::InstallBundle;
     ExportBundle,"migra.export_bundle",crate::cli::ExportBundle;

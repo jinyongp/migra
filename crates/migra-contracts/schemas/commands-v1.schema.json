@@ -421,6 +421,9 @@
           "$ref": "#/$defs/SquashManifest"
         },
         {
+          "$ref": "#/$defs/SquashPackageRecord"
+        },
+        {
           "$ref": "#/$defs/ReleaseManifest"
         },
         {
@@ -19677,6 +19680,22 @@
       ],
       "type": "object"
     },
+    "SquashEntryView": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "route_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "id",
+        "route_ref"
+      ],
+      "type": "object"
+    },
     "SquashExplainInput": {
       "additionalProperties": false,
       "properties": {
@@ -19805,6 +19824,14 @@
     "SquashKind": {
       "enum": [
         "migra.squash"
+      ],
+      "type": "string"
+    },
+    "SquashLifecycle": {
+      "enum": [
+        "prepared",
+        "published",
+        "retired"
       ],
       "type": "string"
     },
@@ -20131,6 +20158,112 @@
           "type": "object"
         }
       ]
+    },
+    "SquashOriginalRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "plan",
+        "receipt"
+      ],
+      "type": "object"
+    },
+    "SquashPackageKind": {
+      "enum": [
+        "migra.squash_record"
+      ],
+      "type": "string"
+    },
+    "SquashPackageRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "format_revision": {
+          "$ref": "#/$defs/FormatRevisionOne"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/SquashPackageKind"
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/SquashLifecycle"
+        },
+        "manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "originals": {
+          "items": {
+            "$ref": "#/$defs/SquashOriginalRecord"
+          },
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/SquashEntryView"
+          },
+          "type": "array"
+        },
+        "source_catalog_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "source_graph": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "support_policy": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "transition_meaning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "id",
+        "manifest",
+        "source_graph",
+        "originals",
+        "routes",
+        "lifecycle",
+        "support_policy",
+        "source_catalog_revision",
+        "meaning_digest"
+      ],
+      "type": "object"
     },
     "SquashPublishInput": {
       "additionalProperties": false,

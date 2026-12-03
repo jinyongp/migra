@@ -726,7 +726,7 @@ impl FixtureCli<'_> {
     }
 
     #[track_caller]
-    fn invoke_status(&self, args: &[&str], exit: i32) -> serde_json::Value {
+    pub(crate) fn invoke_status(&self, args: &[&str], exit: i32) -> serde_json::Value {
         let output = Command::new(self.executable)
             .args(args)
             .args(["--output", "json"])

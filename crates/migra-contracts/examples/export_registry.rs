@@ -225,6 +225,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("migra.lock", "LockDocument", "artifact", &artifacts),
         ("migra.adapter", "AdapterDescriptor", "artifact", &artifacts),
         ("migra.squash", "SquashManifest", "artifact", &artifacts),
+        (
+            "migra.squash_record",
+            "SquashPackageRecord",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.draft", "DraftRecord", "artifact", &artifacts),
         (
             "migra.build_input",

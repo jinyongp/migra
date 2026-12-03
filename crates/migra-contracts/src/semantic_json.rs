@@ -278,6 +278,25 @@ pub fn candidate_manifest(
 ) -> Result<crate::domain::CandidateManifest, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+
+pub fn squash_package(
+    value: &c::SquashManifest,
+) -> Result<crate::domain::SquashManifest, SemanticBridgeError> {
+    if !value.rewrites.is_empty()
+        || value.operations.iter().any(|mapping| {
+            mapping.disposition != c::SquashDisposition::Preserve
+                || !mapping.replacement.is_empty()
+                || mapping.rule.is_some()
+        })
+        || value
+            .entries
+            .iter()
+            .any(|entry| !matches!(entry.route, c::SquashRoute::OriginalContinue { .. }))
+    {
+        return Err(SemanticBridgeError::Unrepresentable);
+    }
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn source(
     value: &c::SourceSnapshot,
 ) -> Result<crate::domain::SourceSnapshot, SemanticBridgeError> {
@@ -525,6 +544,71 @@ records! {
     MetadataCandidateInput { project_id,intent,selection,expected_revisions,builtin_recipe,profiles,fixed_records }
     ScalarTargetSelection { registered_target_id,scope_id,graph_id,environment,binding_id }
     ResourcePlanSelection { resource,binding_ref,binding_revision,profile,environment }
+    OperationRef { candidate,step }
+    ObligationRef { id,revision }
+    SquashGraphNode { id,artifact,state }
+    SquashGraphEdge { id,from,to,recipe }
+    SquashGraphRange { nodes,edges,entries,exits,retained_internal_goals,external_dependencies }
+    LeafLineage { leaf,through }
+    SquashObligationMapping { source,replacement,mode,predicate,evidence }
+    SquashEntryCondition { structure,required_obligations,required_receipts,predicates,active_or_unknown_effects,empty_target }
+    SquashEntry { id,condition,route,obligations,required_inputs,profile }
+    PreservedBoundary { kind,before,after,contract }
+    PreservedSegment { original,reason,boundaries }
+    SquashReverseCheckpoint { entry_id,state,recipe,required_originals,required_data,eligibility,evidence }
+}
+labels!(ObligationMappingMode { OriginalReceipt=>"original_receipt",CurrentPredicate=>"current_predicate",
+    BootstrapEvidence=>"bootstrap_evidence",NotApplicableEmpty=>"not_applicable_empty",PreserveOriginal=>"preserve_original" });
+labels!(ActiveEffectPolicy { RequireReconciliation=>"require_reconciliation" });
+labels!(PreservedBoundaryKind { TransactionCommit=>"transaction_commit",Lock=>"lock",Authorization=>"authorization",
+    Checkpoint=>"checkpoint",Verification=>"verification",Cutover=>"cutover",ExternalDependency=>"external_dependency" });
+
+impl SemanticJson for c::SquashManifest {
+    fn json(&self) -> Value {
+        record([
+            ("kind", "migra.squash".to_owned().json()),
+            ("format_version", self.format_version.json()),
+            ("squash_id", self.squash_id.json()),
+            ("source_graph", self.source_graph.json()),
+            (
+                "source_catalog_revision",
+                self.source_catalog_revision.json(),
+            ),
+            ("source_artifacts", self.source_artifacts.json()),
+            ("parent_squashes", self.parent_squashes.json()),
+            ("leaf_lineage", self.leaf_lineage.json()),
+            ("range", self.range.json()),
+            ("operations", self.operations.json()),
+            ("entries", self.entries.json()),
+            ("rewrites", Value::Array(vec![])),
+            ("preserved_segments", self.preserved_segments.json()),
+            ("reverse_checkpoints", self.reverse_checkpoints.json()),
+            ("support_policy", self.support_policy.json()),
+            ("compiler", self.compiler.json()),
+            ("profiles", self.profiles.json()),
+            ("schemas", self.schemas.json()),
+            ("retained_assets", self.retained_assets.json()),
+            ("provenance", self.provenance.json()),
+        ])
+    }
+}
+impl SemanticJson for c::SquashOperationMapping {
+    fn json(&self) -> Value {
+        record([
+            ("disposition", "preserve".to_owned().json()),
+            ("source", self.source.json()),
+            ("replacement", self.replacement.json()),
+            ("evidence", self.evidence.json()),
+        ])
+    }
+}
+impl SemanticJson for c::SquashRoute {
+    fn json(&self) -> Value {
+        let c::SquashRoute::OriginalContinue { recipes } = self else {
+            return Value::Null;
+        };
+        tagged("original_continue", record([("recipes", recipes.json())]))
+    }
 }
 tagged_records! {
     InvokeStep=>"invoke" { header,operation }

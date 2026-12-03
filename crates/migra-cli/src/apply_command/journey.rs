@@ -364,6 +364,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let plan_id = planned["data"]["plan"]["id"]
         .as_str()
         .expect("created fixed plan");
+    let first_plan = plan_id.to_owned();
     assert_eq!(planned["data"]["plan"]["has_changes"], true);
     let policy = cli.invoke(&["policy", "check", "--plan-id", plan_id]);
     assert_eq!(policy["condition_status"], "satisfied");
@@ -477,6 +478,70 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         accepted["data"]["receipt_ref"]
     );
     assert_eq!(original["data"]["replayed"], true);
+    let squash_command = [
+        "squash",
+        "create",
+        "--from",
+        first_plan.as_str(),
+        "--to",
+        plan_id,
+        "--request-id",
+        "journey-squash",
+    ];
+    let squash = cli.invoke(&squash_command);
+    let manifest_id = squash["data"]["id"].as_str().unwrap();
+    let prepared_revision = squash["data"]["catalog_revision"].as_str().unwrap();
+    assert_eq!(squash["data"]["originals"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        cli.invoke(&["squash", "check", manifest_id])["data"]["checks"][0]["status"],
+        "satisfied"
+    );
+    cli.invoke_status(
+        &[
+            "squash",
+            "create",
+            "--from",
+            plan_id,
+            "--to",
+            first_plan.as_str(),
+        ],
+        4,
+    );
+    let publish = [
+        "squash",
+        "publish",
+        manifest_id,
+        "--if-revision",
+        prepared_revision,
+        "--request-id",
+        "journey-squash-publish",
+    ];
+    let published = cli.invoke(&publish);
+    assert_eq!(published["data"]["resource"]["lifecycle"], "published");
+    assert_eq!(cli.invoke(&publish)["data"]["replayed"], true);
+    assert_eq!(cli.invoke(&squash_command)["data"], squash["data"]);
+    let reclaimed = cli.invoke(&["squash", "restore-source", manifest_id]);
+    assert!(reclaimed["data"]["reused"].as_array().unwrap().len() > 2);
+    assert_eq!(reclaimed["data"]["recovered"], json!([]));
+    let explained = cli.invoke(&[
+        "squash",
+        "explain",
+        manifest_id,
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(
+        explained["data"]["reusable_receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(explained["data"]["route"].is_null());
 }
 
 struct WorkerProcess(std::process::Child);

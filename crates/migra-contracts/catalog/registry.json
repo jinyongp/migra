@@ -3540,6 +3540,16 @@
       "source": "artifact"
     },
     {
+      "definition": "SquashPackageRecord",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:a621f8a1eb9dc297ec5857f58f92315e0e84a40f4bd82e5c43338718b7d4068f",
+        "id": "migra.squash_record",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "DraftRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

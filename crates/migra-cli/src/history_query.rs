@@ -301,7 +301,7 @@ fn matches_filter(selection: &SelectionResolved, filter: &FilterInput) -> bool {
         )
 }
 
-async fn scan(
+pub(crate) async fn scan(
     stores: &LocalManagementStore,
     call: &CallContext,
     kind: &str,
@@ -396,7 +396,7 @@ fn cursor_value(
     .map_err(|_| publications.error(ErrorCode::InvalidInput, "history.cursor"))
 }
 
-fn entry_budget(call: &CallContext) -> u32 {
+pub(crate) fn entry_budget(call: &CallContext) -> u32 {
     call.budget
         .limits
         .iter()

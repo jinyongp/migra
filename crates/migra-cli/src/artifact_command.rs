@@ -185,32 +185,7 @@ pub(crate) async fn import<E: Fn(CodecFailure) -> CodecError>(
     let call = &context.call;
     let archive = archive_file::read(registry, content, publications)?;
     let operation = operation(stores, "artifact-import", request_id, call, publications)?;
-    for requirement in &archive.manifest.closure.runtimes {
-        if !stores
-            .observe_resource(
-                &ResourceSubject::RuntimeBytes {
-                    requirement: requirement.clone(),
-                },
-                call,
-            )?
-            .is_some_and(|entry| matches!(entry.state, ResourceState::Available {}))
-        {
-            return Err(publications.error(ErrorCode::NotFound, "artifact.required-runtime"));
-        }
-    }
-    for artifact in &archive.manifest.closure.protected_dependencies {
-        if !stores
-            .observe_resource(
-                &ResourceSubject::Artifact {
-                    artifact: artifact.clone(),
-                },
-                call,
-            )?
-            .is_some_and(|entry| matches!(entry.state, ResourceState::Available {}))
-        {
-            return Err(publications.error(ErrorCode::NotFound, "artifact.required-release"));
-        }
-    }
+    archive.admit_runtime(stores, call, publications)?;
     let root = &archive.manifest.root;
     let was_indexed = index_row(stores, root, call).await?.is_some();
     let intent_key = ProjectRecordKey::ArtifactNamedRef {
@@ -257,37 +232,9 @@ pub(crate) async fn import<E: Fn(CodecFailure) -> CodecError>(
         .await?;
         was_indexed
     };
-    for (blob, bytes) in &archive.blobs {
-        crate::documents::mutation::upload(
-            stores,
-            &operation,
-            blob,
-            bytes,
-            call,
-            publications,
-            progress,
-        )
+    archive
+        .restore(registry, stores, &operation, call, publications, progress)
         .await?;
-    }
-    for object in &archive.artifacts {
-        match objects::read(stores, object.artifact(), call, publications).await {
-            Ok(bytes) if bytes == object.bytes() => {}
-            Ok(_) => return Err(damaged(publications)),
-            Err(error) if error.code == ErrorCode::NotFound => {
-                objects::publish(
-                    stores,
-                    registry,
-                    &operation,
-                    object,
-                    call,
-                    publications,
-                    progress,
-                )
-                .await?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
     let row = index(
         registry,
         stores,
@@ -608,6 +555,7 @@ pub(crate) async fn put<E: Fn(CodecFailure) -> CodecError>(
         ProjectRecordKey::ArtifactIndex { artifact } => &artifact.digest.0,
         ProjectRecordKey::ArtifactNamedRef { name } => name,
         ProjectRecordKey::RequestReceipt { id } => &id.0,
+        ProjectRecordKey::Squash { id } => &id.0,
         _ => return Err(damaged(publications)),
     };
     let write_operation = objects::address(operation, "artifact-project-record", subject);

@@ -776,6 +776,20 @@ pub enum ExportBundleKind {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum SquashPackageKind {
+    #[serde(rename = "migra.squash_record")]
+    Record,
+}
+records! {
+    SquashOriginalRecord { plan: ArtifactRef, receipt: ArtifactRef } optional {}
+    SquashPackageRecord { kind: SquashPackageKind, format_revision: FormatRevisionOne, id: OpaqueId,
+        manifest: ArtifactRef, source_graph: ArtifactRef, originals: Vec<SquashOriginalRecord>,
+        routes: Vec<SquashEntryView>, lifecycle: SquashLifecycle, support_policy: ArtifactRef,
+        source_catalog_revision: Revision, meaning_digest: Digest } optional { archive: BlobRef, transition_meaning: Digest }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FormatRevisionOne(

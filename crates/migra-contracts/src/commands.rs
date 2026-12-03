@@ -468,6 +468,7 @@ pub enum ArtifactDocument {
     Lock(Box<LockDocument>),
     Adapter(Box<crate::execution::AdapterDescriptor>),
     Squash(Box<crate::domain::SquashManifest>),
+    SquashRecord(Box<crate::cli::SquashPackageRecord>),
     Release(Box<crate::release::ReleaseManifest>),
     InstallBundle(Box<crate::release::InstallBundle>),
     ExportBundle(Box<crate::cli::ExportBundle>),

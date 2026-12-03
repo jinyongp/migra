@@ -1,5 +1,7 @@
 //! A bounded single-file archive of exact artifact and blob bytes.
-use crate::{build_artifacts as objects, initialization_command::Publications};
+use crate::{
+    build_artifacts as objects, environment_outcome::Progress, initialization_command::Publications,
+};
 use migra_app::{
     foundation::{CallContext, PortError},
     storage::{BlobReadRequest, ReadRange},
@@ -12,7 +14,7 @@ use migra_contracts::{
     protocol::{FrozenProtocolArtifact, ProtocolCodec},
     registry::BuiltinRegistry,
     release::{ProfileRef, RelativePath},
-    storage::{ResourceSubject, RuntimeRequirement, StoredClosure},
+    storage::{ResourceState, ResourceSubject, RuntimeRequirement, StoredClosure},
 };
 use migra_core::{self as c, ErrorCode};
 use migra_store::management::LocalManagementStore;
@@ -33,6 +35,85 @@ pub(crate) struct Archive {
     pub manifest: ExportBundle,
     pub artifacts: Vec<FrozenProtocolArtifact>,
     pub blobs: Vec<(BlobRef, Vec<u8>)>,
+}
+
+impl Archive {
+    pub(crate) fn admit_runtime(
+        &self,
+        stores: &LocalManagementStore,
+        call: &CallContext,
+        publications: &Publications,
+    ) -> Result<(), PortError> {
+        let runtimes = self.manifest.closure.runtimes.iter().map(|requirement| {
+            ResourceSubject::RuntimeBytes {
+                requirement: requirement.clone(),
+            }
+        });
+        let releases = self
+            .manifest
+            .closure
+            .protected_dependencies
+            .iter()
+            .map(|artifact| ResourceSubject::Artifact {
+                artifact: artifact.clone(),
+            });
+        for subject in runtimes.chain(releases) {
+            if !stores
+                .observe_resource(&subject, call)?
+                .is_some_and(|entry| matches!(entry.state, ResourceState::Available {}))
+            {
+                return Err(publications.error(ErrorCode::NotFound, "artifact.required-runtime"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn restore<E: Fn(CodecFailure) -> CodecError>(
+        &self,
+        registry: &BuiltinRegistry<E>,
+        stores: &LocalManagementStore,
+        operation: &c::OperationId,
+        call: &CallContext,
+        publications: &Publications,
+        progress: &mut Progress,
+    ) -> Result<(Vec<ArtifactRef>, Vec<ArtifactRef>), PortError> {
+        self.admit_runtime(stores, call, publications)?;
+        for (blob, bytes) in &self.blobs {
+            crate::documents::mutation::upload(
+                stores,
+                operation,
+                blob,
+                bytes,
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+        }
+        let mut recovered = Vec::new();
+        let mut reused = Vec::new();
+        for object in &self.artifacts {
+            match objects::read(stores, object.artifact(), call, publications).await {
+                Ok(bytes) if bytes == object.bytes() => reused.push(object.artifact().clone()),
+                Ok(_) => return Err(invalid(publications)),
+                Err(error) if error.code == ErrorCode::NotFound => {
+                    objects::publish(
+                        stores,
+                        registry,
+                        operation,
+                        object,
+                        call,
+                        publications,
+                        progress,
+                    )
+                    .await?;
+                    recovered.push(object.artifact().clone());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((recovered, reused))
+    }
 }
 
 impl Graph {
@@ -352,13 +433,16 @@ pub(crate) fn read<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-async fn read_blob(
+pub(crate) async fn read_blob(
     stores: &LocalManagementStore,
     blob: c::BlobRef,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<u8>, PortError> {
     let length = blob.byte_length;
+    if length > MAX_BYTES as u64 {
+        return Err(budget(publications));
+    }
     let mut opened = stores
         .artifacts
         .open_blob(BlobReadRequest {
@@ -398,7 +482,7 @@ fn member_path(kind: &str, digest: &w::Digest) -> String {
     format!("{kind}/{}", digest.0.trim_start_matches("sha256:"))
 }
 
-fn blob_ref(bytes: &[u8]) -> BlobRef {
+pub(crate) fn blob_ref(bytes: &[u8]) -> BlobRef {
     BlobRef {
         digest: w::codec::sha256(bytes),
         byte_length: UInt64Decimal(bytes.len().to_string()),
