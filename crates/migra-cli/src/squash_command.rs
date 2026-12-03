@@ -18,6 +18,7 @@ use migra_contracts::{
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     domain as d,
+    foundation::Timestamp,
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
     storage::{ProjectRecord, ProjectRecordKey, StoreOperationResult},
@@ -35,6 +36,7 @@ pub(crate) struct Stored {
     pub(crate) record: SquashPackageRecord,
     manifest: d::SquashManifest,
     schema: w::SchemaRef,
+    retirement_eligible_at: Option<Timestamp>,
 }
 
 impl Stored {
@@ -64,6 +66,7 @@ impl Stored {
             validation: vec![record.source_graph, record.support_policy],
             lifecycle: record.lifecycle,
             catalog_revision: Nullable::Value(self.catalog.revision),
+            retirement_eligible_at: self.retirement_eligible_at,
         }
     }
 }
@@ -78,7 +81,7 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     progress: &mut Progress,
 ) -> Result<SquashView, PortError> {
     let bad = || invalid(publications);
-    if input.mode != SquashMode::Package {
+    if input.mode == SquashMode::Bootstrap {
         return Err(publications.error(ErrorCode::Unsupported, "squash.rewrite-profile"));
     }
     let operation =
@@ -116,7 +119,16 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
         publications,
     )
     .await?;
-    let package = squash_package::build(registry, stores, &range, &id, call, publications).await?;
+    let package = squash_package::build(
+        registry,
+        stores,
+        &range,
+        &id,
+        input.mode == SquashMode::Optimize,
+        call,
+        publications,
+    )
+    .await?;
     for document in [&package.graph, &package.support, &package.manifest]
         .into_iter()
         .chain(package.routes.iter().map(|(_, route)| route))
@@ -153,6 +165,7 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
         meaning_digest: meaning,
         archive: None,
         transition_meaning: None,
+        retirement_eligible_at_unix: None,
     };
     let artifact = objects::freeze(
         registry,
@@ -200,19 +213,45 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
 ) -> Result<GateResult, PortError> {
     let saved = require(registry, stores, id, call, publications).await?;
     validate(registry, stores, &saved, call, publications).await?;
+    let mut layers = vec!["squash.original_lineage".to_owned()];
+    let mut unchecked_layers = vec![w::cli::UncheckedLayer {
+        layer: "target_eligibility".into(),
+        reason: "A target observation is required to evaluate an entry route.".into(),
+    }];
+    if saved.record.lifecycle == SquashLifecycle::Prepared {
+        unchecked_layers.push(w::cli::UncheckedLayer {
+            layer: "squash.archive".into(),
+            reason: "Publication retains an exact archive of the original closure.".into(),
+        });
+    } else {
+        verified_archive(registry, stores, &saved.record, call, publications).await?;
+        layers.push("squash.archive".into());
+    }
+    if let Some(review) = bootstrap_review(registry, stores, &saved, call, publications).await? {
+        unchecked_layers.push(w::cli::UncheckedLayer {
+            layer: "squash.bootstrap_rewrite".into(),
+            reason: review["reason"]
+                .as_str()
+                .ok_or_else(|| invalid(publications))?
+                .into(),
+        });
+    }
     Ok(GateResult {
-        checks: vec![CheckResult {
-            code: "squash.original_lineage".into(),
-            status: ConditionStatus::Satisfied,
-            subject_ref: id.0.clone(),
-            evidence_refs: vec![saved.record.manifest, saved.record.source_graph],
-            diagnostics: vec![],
-        }],
-        checked_layers: vec!["squash.original_lineage".into()],
-        unchecked_layers: vec![w::cli::UncheckedLayer {
-            layer: "target_eligibility".into(),
-            reason: "A target observation is required to evaluate an entry route.".into(),
-        }],
+        checks: layers
+            .iter()
+            .map(|layer| CheckResult {
+                code: layer.clone(),
+                status: ConditionStatus::Satisfied,
+                subject_ref: id.0.clone(),
+                evidence_refs: vec![
+                    saved.record.manifest.clone(),
+                    saved.record.source_graph.clone(),
+                ],
+                diagnostics: vec![],
+            })
+            .collect(),
+        checked_layers: layers,
+        unchecked_layers,
     })
 }
 
@@ -231,10 +270,10 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
     let mut saved = require(registry, stores, id, call, publications).await?;
     let expected = w::raw_core::revision(revision)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "squash.catalog-revision"))?;
-    let (prior, next) = if support.is_some() {
-        (SquashLifecycle::Published, SquashLifecycle::Retired)
+    let prior = if support.is_some() {
+        SquashLifecycle::Published
     } else {
-        (SquashLifecycle::Prepared, SquashLifecycle::Published)
+        SquashLifecycle::Prepared
     };
     let operation = artifact_command::operation(
         stores,
@@ -257,7 +296,12 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
         original_write(registry, stores, id, &operation, call, publications).await?
     {
         if original.record.transition_meaning.as_ref() != Some(&meaning)
-            || original.record.lifecycle != next
+            || if support.is_some() {
+                original.record.retirement_eligible_at_unix.is_none()
+            } else {
+                original.record.lifecycle != SquashLifecycle::Published
+                    || original.record.retirement_eligible_at_unix.is_some()
+            }
         {
             return Err(publications.error(ErrorCode::Conflict, "squash.request-meaning"));
         }
@@ -277,7 +321,7 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
         return Err(publications.error(ErrorCode::Conflict, "squash.catalog-revision"));
     }
     validate(registry, stores, &saved, call, publications).await?;
-    if next == SquashLifecycle::Published {
+    if support.is_none() {
         let bytes =
             archive_file::capture(registry, stores, &saved.record.manifest, call, publications)
                 .await?;
@@ -293,10 +337,25 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
         )
         .await?;
         saved.record.archive = Some(blob);
+        saved.record.lifecycle = SquashLifecycle::Published;
     } else {
         verified_archive(registry, stores, &saved.record, call, publications).await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| publications.error(ErrorCode::Unavailable, "squash.retirement-clock"))?;
+        match retirement(saved.record.retirement_eligible_at_unix.as_ref(), now) {
+            Retirement::Announce(eligible) => {
+                saved.retirement_eligible_at =
+                    Some(retirement_timestamp(&eligible).ok_or_else(bad)?);
+                saved.record.retirement_eligible_at_unix = Some(eligible);
+            }
+            Retirement::Wait => {
+                return Err(publications.error(ErrorCode::Conflict, "squash.retirement-grace"));
+            }
+            Retirement::Finish => saved.record.lifecycle = SquashLifecycle::Retired,
+            Retirement::Invalid => return Err(bad()),
+        }
     }
-    saved.record.lifecycle = next;
     saved.record.transition_meaning = Some(meaning);
     let artifact = objects::freeze(
         registry,
@@ -319,6 +378,37 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
     progress.effect = Some(w::EffectStatus::Complete);
     progress.completed = true;
     Ok(transition_view(saved, false))
+}
+
+const RETIREMENT_GRACE: u64 = 90 * 24 * 60 * 60;
+
+#[derive(Debug, PartialEq)]
+enum Retirement {
+    Announce(w::UInt64Decimal),
+    Wait,
+    Finish,
+    Invalid,
+}
+
+fn retirement(existing: Option<&w::UInt64Decimal>, now: std::time::Duration) -> Retirement {
+    match existing {
+        Some(eligible) => match w::raw_core::unsigned(eligible) {
+            Ok(seconds) if seconds <= now.as_secs() => Retirement::Finish,
+            Ok(_) => Retirement::Wait,
+            Err(_) => Retirement::Invalid,
+        },
+        None => now
+            .as_secs()
+            .checked_add(RETIREMENT_GRACE + u64::from(now.subsec_nanos() != 0))
+            .map(|eligible| Retirement::Announce(w::UInt64Decimal(eligible.to_string())))
+            .unwrap_or(Retirement::Invalid),
+    }
+}
+
+fn retirement_timestamp(eligible: &w::UInt64Decimal) -> Option<Timestamp> {
+    let seconds = w::raw_core::unsigned(eligible).ok()?;
+    let time = migra_host::clock::from_unix(seconds, 0).ok()?;
+    Some(Timestamp(time.as_str().into()))
 }
 
 fn transition_view(saved: Stored, replayed: bool) -> MutationResult<SquashView> {
@@ -741,13 +831,25 @@ where
     let w::cli::BoundSelectionView::Database { selection } = &observed.selection else {
         return Err(invalid(publications));
     };
-    let within_original = selection.physical_target_id
-        == Nullable::Value(range.history.physical_target_id.clone())
-        && selection.target_incarnation
-            == Nullable::Value(range.history.target_incarnation.clone())
-        && selection.project_id == range.history.project_id
-        && selection.scope_id == range.history.scope_id
-        && selection.graph_id == Nullable::Value(range.history.graph_id.clone());
+    let history = match (
+        &selection.physical_target_id,
+        &selection.target_incarnation,
+        &selection.graph_id,
+    ) {
+        (Nullable::Value(physical), Nullable::Value(incarnation), Nullable::Value(graph))
+            if selection.project_id == range.history.project_id
+                && graph == &range.history.graph_id =>
+        {
+            Some(w::HistoryKey {
+                physical_target_id: physical.clone(),
+                target_incarnation: incarnation.clone(),
+                project_id: selection.project_id.clone(),
+                scope_id: selection.scope_id.clone(),
+                graph_id: graph.clone(),
+            })
+        }
+        _ => None,
+    };
     let ArtifactDocument::Data(data) = objects::document(
         stores,
         registry,
@@ -769,7 +871,6 @@ where
         call,
         &w::cli::FilterInput {
             selection: w::cli::SelectionInput {
-                target: Some(selection.target_ref.clone()),
                 scope: Some(selection.scope_id.clone()),
                 graph: Some(range.history.graph_id.clone()),
                 ..Default::default()
@@ -785,15 +886,14 @@ where
     let mut unresolved = Vec::new();
     let mut active = false;
     for row in retained.items {
-        if row.history_key == Nullable::Value(range.history.clone()) {
+        if matches!(&row.history_key, Nullable::Value(id) if Some(id) == history.as_ref()) {
             active |= !row.active_runs.is_empty();
             unresolved.extend(row.unresolved_effects);
         }
     }
     unresolved.sort_by(|left, right| left.0.cmp(&right.0));
     unresolved.dedup();
-    let eligible = within_original
-        && saved.record.lifecycle == SquashLifecycle::Published
+    let eligible = saved.record.lifecycle == SquashLifecycle::Published
         && !active
         && unresolved.is_empty()
         && retained.scope.complete_for_requested_scope
@@ -802,43 +902,46 @@ where
             .checks
             .iter()
             .all(|check| check.status == ConditionStatus::Satisfied);
-    let entry = if eligible {
-        range.originals.iter().position(|original| {
-            original
-                .record
-                .authority_revision
-                .as_ref()
-                .and_then(|after| w::raw_core::unsigned(after).ok())
-                .and_then(|after| after.checked_sub(1))
-                == revision
-                && revision.is_some()
-        })
-    } else {
-        None
-    };
-    let finished = eligible
-        && revision.is_some()
-        && range
-            .originals
-            .last()
-            .and_then(|original| original.record.authority_revision.as_ref())
-            .and_then(|after| w::raw_core::unsigned(after).ok())
-            == revision;
-    let route = entry
-        .and_then(|index| saved.record.routes.get(index))
-        .map(|view| view.route_ref.clone());
-    let reusable_receipts = entry
-        .or_else(|| finished.then_some(saved.record.originals.len()))
-        .map(|index| {
-            saved
-                .record
+    let prefix = match (eligible, history, revision) {
+        (true, Some(history), Some(revision)) => {
+            let scope: w::Revision = serde_json::from_value(state["scope_revision"].clone())
+                .map_err(|_| invalid(publications))?;
+            let (generation, receipts) = squash_history::read_history(
+                registry,
+                stores,
+                &history,
+                &scope,
+                call,
+                publications,
+            )
+            .await?;
+            if !matches!(&retained.consistency, w::cli::ReadConsistency::Snapshot { revision } if revision == &generation)
+            {
+                return Err(publications.error(ErrorCode::Conflict, "squash.catalog-revision"));
+            }
+            let first = range
                 .originals
-                .iter()
-                .take(index)
-                .map(|original| original.receipt.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+                .first()
+                .ok_or_else(|| invalid(publications))?;
+            let at_source_start = history == range.history
+                && matches!(&first.execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { scope_revision, .. } if scope_revision == &scope)
+                && first
+                    .record
+                    .authority_revision
+                    .as_ref()
+                    .and_then(|after| w::raw_core::unsigned(after).ok())
+                    .and_then(|after| after.checked_sub(1))
+                    == Some(revision);
+            squash_history::prefix_receipts(&range, &receipts, revision)
+                .or_else(|| at_source_start.then(Vec::new))
+        }
+        _ => None,
+    };
+    let route = prefix
+        .as_ref()
+        .and_then(|receipts| saved.record.routes.get(receipts.len()))
+        .map(|view| view.route_ref.clone());
+    let reusable_receipts = prefix.clone().unwrap_or_default();
     let remaining_obligations = saved
         .manifest
         .entries
@@ -847,7 +950,7 @@ where
         .flat_map(|entry| &entry.obligations)
         .map(|mapping| format!("{}@{}", mapping.source.id.0, mapping.source.revision.0))
         .collect();
-    let status = if route.is_some() || finished {
+    let status = if prefix.is_some() {
         ConditionStatus::Satisfied
     } else if saved.record.lifecycle == SquashLifecycle::Retired {
         ConditionStatus::Unsatisfied
@@ -896,6 +999,9 @@ pub(crate) async fn validate<E: Fn(CodecFailure) -> CodecError>(
         stores,
         &range,
         &saved.record.id,
+        bootstrap_review(registry, stores, saved, call, publications)
+            .await?
+            .is_some(),
         call,
         publications,
     )
@@ -915,6 +1021,28 @@ pub(crate) async fn validate<E: Fn(CodecFailure) -> CodecError>(
         return Err(invalid(publications));
     }
     Ok(range)
+}
+
+async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    saved: &Stored,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<serde_json::Value>, PortError> {
+    let ArtifactDocument::Data(policy) = objects::document(
+        stores,
+        registry,
+        &saved.record.support_policy,
+        call,
+        publications,
+    )
+    .await?
+    else {
+        return Err(invalid(publications));
+    };
+    let value = serde_json::to_value(policy).map_err(|_| invalid(publications))?;
+    Ok(value.get("bootstrap_review").cloned())
 }
 
 fn key(id: &OpaqueId) -> ProjectRecordKey {
@@ -1000,13 +1128,46 @@ async fn read_record<E: Fn(CodecFailure) -> CodecError>(
         || saved.source_graph != manifest.source_graph
         || saved.source_catalog_revision != manifest.source_catalog_revision
         || saved.support_policy != manifest.support_policy
+        || (saved.lifecycle == SquashLifecycle::Prepared
+            && saved.retirement_eligible_at_unix.is_some())
     {
         return Err(invalid(publications));
     }
+    let retirement_eligible_at = saved
+        .retirement_eligible_at_unix
+        .as_ref()
+        .map(|eligible| retirement_timestamp(eligible).ok_or_else(|| invalid(publications)))
+        .transpose()?;
     Ok(Stored {
         catalog: row,
         record: *saved,
         manifest: *manifest,
         schema: decoded.contract,
+        retirement_eligible_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn retirement_requires_a_complete_grace_period_from_the_first_notice() {
+        let now = Duration::new(1_800_000_000, 700_000_000);
+        let Retirement::Announce(eligible) = retirement(None, now) else {
+            panic!("expected a retirement notice");
+        };
+        let boundary = now.as_secs() + 90 * 86_400 + 1;
+        assert_eq!(eligible.0, boundary.to_string());
+        assert_eq!(retirement(Some(&eligible), now), Retirement::Wait);
+        assert_eq!(
+            retirement(Some(&eligible), Duration::new(boundary - 1, 999_999_999)),
+            Retirement::Wait
+        );
+        assert_eq!(
+            retirement(Some(&eligible), Duration::from_secs(boundary)),
+            Retirement::Finish
+        );
+    }
 }

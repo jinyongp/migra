@@ -746,7 +746,7 @@ records! {
     ArtifactPublishInput { artifact: ArtifactInput, ref_name: String } optional { if_revision: Revision }
     ArtifactPublishView { ref_name: String, artifact: ArtifactRef, revision: Revision } optional {}
     SquashCreateInput { from: ArtifactInput, to: ArtifactInput, #[serde(default)] mode: SquashMode } optional { #[cfg_attr(feature = "schema", schemars(length(min = 1)))] scope: Vec<ArtifactRef> }
-    SquashView { id: OpaqueId, candidate: ArtifactRef, manifest: ArtifactRef, manifest_schema: SchemaRef, source_graph_revision: Revision, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] originals: Vec<ArtifactRef>, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] entries: Vec<SquashEntryView>, reverse: Vec<SquashReverseView>, validation: Vec<ArtifactRef>, lifecycle: SquashLifecycle, catalog_revision: Nullable<Revision> } optional {}
+    SquashView { id: OpaqueId, candidate: ArtifactRef, manifest: ArtifactRef, manifest_schema: SchemaRef, source_graph_revision: Revision, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] originals: Vec<ArtifactRef>, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] entries: Vec<SquashEntryView>, reverse: Vec<SquashReverseView>, validation: Vec<ArtifactRef>, lifecycle: SquashLifecycle, catalog_revision: Nullable<Revision> } optional { retirement_eligible_at: Timestamp }
     SquashEntryView { id: String, route_ref: ArtifactRef } optional {}
     SquashReverseView { checkpoint: ArtifactRef, closure: Vec<ArtifactRef> } optional {}
     SquashIdInput { squash_id: OpaqueId } optional {}
@@ -786,7 +786,9 @@ records! {
     SquashPackageRecord { kind: SquashPackageKind, format_revision: FormatRevisionOne, id: OpaqueId,
         manifest: ArtifactRef, source_graph: ArtifactRef, originals: Vec<SquashOriginalRecord>,
         routes: Vec<SquashEntryView>, lifecycle: SquashLifecycle, support_policy: ArtifactRef,
-        source_catalog_revision: Revision, meaning_digest: Digest } optional { archive: BlobRef, transition_meaning: Digest }
+        source_catalog_revision: Revision, meaning_digest: Digest } optional {
+        archive: BlobRef, transition_meaning: Digest, retirement_eligible_at_unix: UInt64Decimal
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

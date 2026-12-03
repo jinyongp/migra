@@ -1501,6 +1501,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .map_or_else(Vec::new, |observation| {
                         gate_diagnostics(&view.gate, observation, &publications)
                     }),
+                CommandData::SquashExplain(view) => {
+                    gate_diagnostics(&view.gate, &view.squash.manifest, &publications)
+                }
                 CommandData::PlanCreate(view) => match view.as_ref() {
                     PlanCreateData::Set { children, .. } => {
                         crate::plan_set::diagnostics(children, &publications)
@@ -1828,6 +1831,18 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ],
         },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
+        Some(CommandData::SquashRetire(view)) => match &view.resource {
+            Nullable::Value(squash)
+                if squash.lifecycle == migra_contracts::cli::SquashLifecycle::Published =>
+            {
+                squash
+                    .retirement_eligible_at
+                    .iter()
+                    .map(|time| format!("Eligible to retire after {}", time.0))
+                    .collect()
+            }
+            _ => vec![],
+        },
         Some(CommandData::AdapterList(view)) => view.items.iter().map(adapter_line).collect(),
         Some(CommandData::AdapterShow(view)) => vec![
             adapter_line(view),
@@ -2230,6 +2245,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::SquashShow(_) => "Squash",
                     CommandData::SquashCheck(_) => "Squash lineage verified",
                     CommandData::SquashPublish(_) => "Squash published",
+                    CommandData::SquashRetire(view) if matches!(&view.resource, Nullable::Value(squash) if squash.lifecycle == migra_contracts::cli::SquashLifecycle::Published) => {
+                        "Squash retirement scheduled"
+                    }
                     CommandData::SquashRetire(_) => "Squash retired",
                     CommandData::SquashExplain(_) => "Squash entry route",
                     CommandData::SquashRestoreSource(_) => "Squash originals recovered",

@@ -44,10 +44,21 @@ fn signed_cli_registers_a_disjoint_scope() {
         .block_on(journey(Journey::Scope));
 }
 
+#[test]
+#[ignore = "devtools run test:postgres-squash-cli provisions a signed disposable database"]
+fn signed_cli_preserves_published_squash_lineage() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::Squash));
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Journey {
     LocalStore,
     Scope,
+    Squash,
     Complete,
 }
 
@@ -739,6 +750,17 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(verified["effect_status"], "none");
     assert_eq!(verified["data"]["gate"]["checks"][0]["status"], "satisfied");
     let applied = cli.invoke(&["apply", "--plan", plan_id, "--request-id", "journey-apply"]);
+    if mode == Journey::Squash {
+        check_squash_retirement(
+            &cli,
+            &source,
+            plan_id,
+            target_id,
+            second_target,
+            &candidate["data"]["candidate"],
+        );
+        return;
+    }
     let run_id = applied["data"]["run"]["id"].as_str().expect("original run");
     let diff_request = source.join("diff-input.json");
     fs::write(&diff_request, serde_json::to_vec(&json!({
@@ -1374,6 +1396,120 @@ recovery = { strategy = "transaction_receipt", receipt_schema = "migra.plan_run_
 payload = { file = "payload.json", bindings = {} }
 "#;
 const PAYLOAD: &[u8] = br#"{"kind":"create_table","table":{"schema":"public","name":"cli_journey_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
+
+fn check_squash_retirement(
+    cli: &FixtureCli<'_>,
+    source: &Path,
+    original: &str,
+    target: &str,
+    second: &str,
+    candidate: &Value,
+) {
+    let prepared = cli.invoke(&[
+        "squash", "create", "--from", original, "--to", original, "--mode", "optimize",
+    ]);
+    let data = &prepared["data"];
+    let id = data["id"].as_str().unwrap();
+    let revision = data["catalog_revision"].as_str().unwrap();
+    let check = cli.invoke(&["squash", "check", id]);
+    assert_eq!(
+        check["data"]["checked_layers"],
+        json!(["squash.original_lineage"])
+    );
+    assert!(
+        check["data"]["unchecked_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| layer["layer"] == "squash.bootstrap_rewrite"
+                && layer["reason"] == "requires_two_original_operations")
+    );
+    let published = cli.invoke(&["squash", "publish", id, "--if-revision", revision]);
+    let revision = published["data"]["revision"].as_str().unwrap();
+    assert_eq!(
+        cli.invoke(&["squash", "check", id])["data"]["checked_layers"],
+        json!(["squash.original_lineage", "squash.archive"])
+    );
+
+    let path = source.join("retire-request.json");
+    let mut retire = json!({
+        "api_version": 1, "command": ["squash", "retire"], "request_id": "fixture-retire-notice",
+        "body": {"squash_id": id, "if_revision": revision,
+            "support_policy": {"type": "exact", "artifact": data["validation"][1]}},
+    });
+    fs::write(&path, serde_json::to_vec(&retire).unwrap()).unwrap();
+    let command = ["squash", "retire", "--input", path.to_str().unwrap()];
+    let pending = cli.invoke(&command);
+    assert_eq!(pending["data"]["resource"]["lifecycle"], "published");
+    assert!(pending["data"]["resource"]["retirement_eligible_at"].is_string());
+    let replay = cli.invoke(&command);
+    assert_eq!(replay["data"]["replayed"], true);
+    assert_eq!(pending["data"]["resource"], replay["data"]["resource"]);
+    retire["request_id"] = json!("fixture-retire-early");
+    retire["body"]["if_revision"] = pending["data"]["revision"].clone();
+    fs::write(&path, serde_json::to_vec(&retire).unwrap()).unwrap();
+    cli.invoke_status(&command, 4);
+
+    let explained = cli.invoke(&[
+        "squash",
+        "explain",
+        id,
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(
+        explained["data"]["reusable_receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let restored = cli.invoke(&["squash", "restore-source", id]);
+    assert!(restored["data"]["reused"].as_array().unwrap().len() > 1);
+
+    let explain_second = [
+        "squash",
+        "explain",
+        id,
+        "--target",
+        second,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ];
+    let missing = cli.invoke_status(&explain_second, 6);
+    assert_eq!(missing["data"]["gate"]["checks"][0]["status"], "unknown");
+    assert_eq!(missing["data"]["reusable_receipts"], json!([]));
+    assert_eq!(missing["diagnostics"][0]["code"], "migra.condition.unknown");
+    let input = source.join("squash-local-history.json");
+    fs::write(&input, serde_json::to_vec(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"squash-other-plan",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate}},
+            "selection":{"type":"scalar","selection":{"target":second,"scope":"fixture-scope","graph":"fixture-graph"}},
+            "check":false},
+    })).unwrap()).unwrap();
+    let plan = cli.invoke(&["plan", "create", "--input", input.to_str().unwrap()]);
+    let local = cli.invoke(&[
+        "apply",
+        "--plan",
+        plan["data"]["plan"]["id"].as_str().unwrap(),
+    ]);
+    let covered = cli.invoke(&explain_second);
+    assert_eq!(covered["data"]["gate"]["checks"][0]["status"], "satisfied");
+    assert_eq!(
+        covered["data"]["reusable_receipts"],
+        json!([local["data"]["receipt_ref"]])
+    );
+    assert_ne!(
+        covered["data"]["reusable_receipts"],
+        explained["data"]["reusable_receipts"]
+    );
+}
 
 fn check_local_prune(
     cli: &FixtureCli<'_>,

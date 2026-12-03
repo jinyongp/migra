@@ -99,6 +99,48 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(publications.error(ErrorCode::Conflict, "squash.divergent-history"));
     }
+    let (source_revision, by_revision) = read_history(
+        registry,
+        stores,
+        history,
+        scope_revision,
+        call,
+        publications,
+    )
+    .await?;
+    let revisions = by_revision
+        .iter()
+        .map(|(revision, original)| (*revision, &original.plan))
+        .collect::<Vec<_>>();
+    let (from, to) = positions(&revisions, from, to).ok_or_else(|| incomplete(publications))?;
+    let originals = by_revision
+        .into_iter()
+        .filter_map(|(revision, original)| (from..=to).contains(&revision).then_some(original))
+        .collect::<Vec<_>>();
+    if originals.iter().any(|original| {
+        !matches!(original.manifest.intent, d::PlanIntent::Forward { .. })
+            || original.execution.admission_target.profile
+                != first_execution.admission_target.profile
+            || original.manifest.bindings.len() != 1
+            || original.manifest.bindings[0].selector.value != first.bindings[0].selector.value
+    }) {
+        return Err(publications.error(ErrorCode::Conflict, "squash.range-boundary"));
+    }
+    Ok(Range {
+        source_revision,
+        history: history.clone(),
+        originals,
+    })
+}
+
+pub(crate) async fn read_history<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    history: &HistoryKey,
+    scope_revision: &Revision,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(Revision, BTreeMap<u64, Original>), PortError> {
     let mut source_revision = None;
     let mut cursor = None;
     let mut by_revision = BTreeMap::new();
@@ -180,29 +222,56 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
             return Err(publications.error(ErrorCode::BudgetExceeded, "squash.history-budget"));
         }
     }
-    let revisions = by_revision
-        .iter()
-        .map(|(revision, original)| (*revision, &original.plan))
-        .collect::<Vec<_>>();
-    let (from, to) = positions(&revisions, from, to).ok_or_else(|| incomplete(publications))?;
-    let originals = by_revision
-        .into_iter()
-        .filter_map(|(revision, original)| (from..=to).contains(&revision).then_some(original))
-        .collect::<Vec<_>>();
-    if originals.iter().any(|original| {
-        !matches!(original.manifest.intent, d::PlanIntent::Forward { .. })
-            || original.execution.admission_target.profile
-                != first_execution.admission_target.profile
-            || original.manifest.bindings.len() != 1
-            || original.manifest.bindings[0].selector.value != first.bindings[0].selector.value
-    }) {
-        return Err(publications.error(ErrorCode::Conflict, "squash.range-boundary"));
+    Ok((
+        source_revision.ok_or_else(|| incomplete(publications))?,
+        by_revision,
+    ))
+}
+
+/// Find an exact contiguous prefix ending at the currently observed revision.
+/// Receipts are always taken from the selected history, even when source and
+/// target candidates are byte-identical.
+pub(crate) fn prefix_receipts(
+    range: &Range,
+    target: &BTreeMap<u64, Original>,
+    revision: u64,
+) -> Option<Vec<ArtifactRef>> {
+    let original = range.originals.first()?;
+    let matches = |observed: &Original, declared: &Original| {
+        matches!(observed.manifest.intent, d::PlanIntent::Forward { .. })
+            && observed.manifest.candidate == declared.manifest.candidate
+            && observed.execution.runtime_closure == declared.execution.runtime_closure
+            && observed.execution.recipe == declared.execution.recipe
+            && observed.execution.admission_target.profile
+                == declared.execution.admission_target.profile
+            && observed.manifest.bindings.len() == 1
+            && observed.manifest.bindings[0].selector.value
+                == declared.manifest.bindings[0].selector.value
+    };
+    let minimum = revision.saturating_sub((range.originals.len() - 1) as u64);
+    let mut prefix = None;
+    for (&start, _) in target
+        .range(minimum..=revision)
+        .filter(|(_, item)| matches(item, original))
+    {
+        let mut found = Vec::new();
+        for (index, declared) in range.originals.iter().enumerate() {
+            let expected = start.checked_add(index as u64)?;
+            let Some(observed) = target.get(&expected).filter(|item| matches(item, declared))
+            else {
+                break;
+            };
+            found.push(observed.receipt.clone());
+            if expected == revision {
+                if prefix.is_some() {
+                    return None;
+                }
+                prefix = Some(found);
+                break;
+            }
+        }
     }
-    Ok(Range {
-        source_revision: source_revision.ok_or_else(|| incomplete(publications))?,
-        history: history.clone(),
-        originals,
-    })
+    prefix
 }
 
 pub(crate) async fn fixed_plan<E: Fn(CodecFailure) -> CodecError>(

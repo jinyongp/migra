@@ -70,6 +70,8 @@ def main():
     cases.add_argument("--apply-cli", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
     cases.add_argument("--scope-cli", action="store_true")
+    cases.add_argument("--squash-cli", action="store_true")
+    cases.add_argument("--rewrite", action="store_true")
     cases.add_argument("--adapter-cli", action="store_true")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     options = parser.parse_args()
@@ -78,16 +80,21 @@ def main():
         test = "inspection::observe_explicit_targets_without_creating_authority"
     elif options.bootstrap:
         test = "inspection::bootstrap_requires_the_current_explicit_binding_and_permission"
+    elif options.rewrite:
+        test = "bootstrap_rewrite::folded_empty_table_has_the_same_order_types_nullability_and_owner"
     command = [
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    if options.apply_cli or options.cli_journey or options.adapter_cli or options.scope_cli:
+    signed = options.cli_journey or options.adapter_cli or options.scope_cli or options.squash_cli
+    if options.apply_cli or signed:
         test = (
             "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
             if options.cli_journey
             else "apply_command::tests::journey::signed_cli_registers_a_disjoint_scope"
             if options.scope_cli
+            else "apply_command::tests::journey::signed_cli_preserves_published_squash_lineage"
+            if options.squash_cli
             else "apply_command::tests::journey::signed_fixture_admits_locked_builtin_adapter_bundle"
             if options.adapter_cli
             else "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
@@ -97,7 +104,7 @@ def main():
             "--features", "bundled-sqlite", "--lib",
         ]
     cli = None
-    if options.cli_journey or options.adapter_cli or options.scope_cli:
+    if signed:
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
              "--bin", "migra", "--message-format=json"],
@@ -151,7 +158,7 @@ def main():
                 " -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key",
             ])
             wait_for_postgres(container)
-            if options.cli_journey:
+            if options.cli_journey or options.squash_cli:
                 run(["docker", "exec", container, "createdb", "-U", "migra_fixture", "migra_second_fixture"])
             bindings = json.loads(capture([
                 "docker", "inspect", "--format",
@@ -168,7 +175,8 @@ def main():
                 env["MIGRA_JOURNEY_CLI"] = cli
             subprocess.run(
                 [*command, test, "--", "--ignored", "--exact"],
-                env=env, timeout=180 if options.cli_journey else 60, check=True,
+                env=env, timeout=180 if options.cli_journey else 120 if options.squash_cli else 60,
+                check=True,
             )
         finally:
             live = subprocess.run(

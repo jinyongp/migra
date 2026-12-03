@@ -27597,6 +27597,19 @@
           "minItems": 1,
           "type": "array"
         },
+        "retirement_eligible_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "reverse": {
           "items": {
             "$ref": "#/$defs/SquashReverseView"

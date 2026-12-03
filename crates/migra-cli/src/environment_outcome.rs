@@ -41,6 +41,12 @@ pub(crate) fn condition_diagnostic(
             kind: missing,
             scope: facts.responsibility.clone(),
         });
+        if facts.request.is_none() && missing != MissingFactKind::OriginalRequestMapping {
+            facts.missing_facts.push(MissingFact {
+                kind: MissingFactKind::OriginalRequestMapping,
+                scope: facts.responsibility.clone(),
+            });
+        }
         "migra.condition.unknown"
     };
     publications

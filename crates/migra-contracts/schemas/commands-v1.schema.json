@@ -20328,6 +20328,19 @@
           },
           "type": "array"
         },
+        "retirement_eligible_at_unix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UInt64Decimal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "routes": {
           "items": {
             "$ref": "#/$defs/SquashEntryView"

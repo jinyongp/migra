@@ -101,6 +101,12 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--cli-journey"]
 [commands."test:postgres-scope-cli"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--scope-cli"]
 
+[commands."test:postgres-squash-cli"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--squash-cli"]
+
+[commands."test:postgres-bootstrap-rewrite"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--rewrite"]
+
 [commands."test:adapter-install"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--adapter-cli"]
 

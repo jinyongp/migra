@@ -1115,7 +1115,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:8657f1482f3df53a290a7e520aa0ed1fd7236d735f6147dfc25d9b3467a4caff",
+        "digest": "sha256:bf92e2c5a431af66707b5f831006fe8cbe6a3648e3c3f5843771f542828fec5f",
         "id": "migra.result.squash_create",
         "revision": 1
       }
@@ -1141,7 +1141,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:c16174e2814f608781b51fc641043e537ce4e0581b2b7d5f3033d9d296ef36c1",
+        "digest": "sha256:c77cba9fe0b6ee92494f0f7f944e8db8c9dac05bd29579052c82b886530c8db9",
         "id": "migra.result.squash_show",
         "revision": 1
       }
@@ -1154,7 +1154,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:ef774dfdd23819aa790b63fc6c94bcb61cb75bdf384780a8e98e689855aecb10",
+        "digest": "sha256:eb21b74bd35647590b4ee0758c11a2188cb27387abe59832e0397b2765325e20",
         "id": "migra.result.squash_explain",
         "revision": 1
       }
@@ -1167,7 +1167,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:e4697f6e8bdd52112f42577498f5848864d545a3c1d3ef7029d865f7e418a618",
+        "digest": "sha256:a025d4a4e479d07d74ca1cfa0dcc37df2bad539dae5cd5af85d055d24771ba8e",
         "id": "migra.result.squash_publish",
         "revision": 1
       }
@@ -1180,7 +1180,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:7baa9024271d012d8833ab5bb777cb6a2cfa6749c6b40bd8a65033f5516ba507",
+        "digest": "sha256:f22e3f5e1f558c4d260a843513230e31fb398b76dd93605983e359e864fbecc2",
         "id": "migra.result.squash_retire",
         "revision": 1
       }
@@ -2883,7 +2883,7 @@
       "definition": "Result_SquashCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:8657f1482f3df53a290a7e520aa0ed1fd7236d735f6147dfc25d9b3467a4caff",
+        "digest": "sha256:bf92e2c5a431af66707b5f831006fe8cbe6a3648e3c3f5843771f542828fec5f",
         "id": "migra.result.squash_create",
         "revision": 1
       },
@@ -2923,7 +2923,7 @@
       "definition": "Result_SquashShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c16174e2814f608781b51fc641043e537ce4e0581b2b7d5f3033d9d296ef36c1",
+        "digest": "sha256:c77cba9fe0b6ee92494f0f7f944e8db8c9dac05bd29579052c82b886530c8db9",
         "id": "migra.result.squash_show",
         "revision": 1
       },
@@ -2943,7 +2943,7 @@
       "definition": "Result_SquashExplain",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ef774dfdd23819aa790b63fc6c94bcb61cb75bdf384780a8e98e689855aecb10",
+        "digest": "sha256:eb21b74bd35647590b4ee0758c11a2188cb27387abe59832e0397b2765325e20",
         "id": "migra.result.squash_explain",
         "revision": 1
       },
@@ -2963,7 +2963,7 @@
       "definition": "Result_SquashPublish",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e4697f6e8bdd52112f42577498f5848864d545a3c1d3ef7029d865f7e418a618",
+        "digest": "sha256:a025d4a4e479d07d74ca1cfa0dcc37df2bad539dae5cd5af85d055d24771ba8e",
         "id": "migra.result.squash_publish",
         "revision": 1
       },
@@ -2983,7 +2983,7 @@
       "definition": "Result_SquashRetire",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7baa9024271d012d8833ab5bb777cb6a2cfa6749c6b40bd8a65033f5516ba507",
+        "digest": "sha256:f22e3f5e1f558c4d260a843513230e31fb398b76dd93605983e359e864fbecc2",
         "id": "migra.result.squash_retire",
         "revision": 1
       },
@@ -3543,7 +3543,7 @@
       "definition": "SquashPackageRecord",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a621f8a1eb9dc297ec5857f58f92315e0e84a40f4bd82e5c43338718b7d4068f",
+        "digest": "sha256:dcecefe4583d0a518ea39dada3bd2d9fe48209572438b670099bd548ce94e780",
         "id": "migra.squash_record",
         "revision": 1
       },

@@ -2,6 +2,10 @@
 use crate::{
     build_artifacts as objects, initialization_command::Publications, squash_history::Range,
 };
+use migra_adapter_postgres::{
+    payload::{CREATE_ADD_RULE, PayloadCodec},
+    sql::SqlBuildLimits,
+};
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w, OpaqueId,
@@ -76,6 +80,7 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     range: &Range,
     id: &OpaqueId,
+    optimize: bool,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Package, PortError> {
@@ -99,11 +104,15 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
         serde_json::json!({ "kind":"migra.original_squash_range", "history":range.history,
         "source_catalog_revision":range.source_revision, "versions": versions }),
     )?;
-    let support = freeze(
-        "migra.data",
-        serde_json::json!({ "kind":"migra.squash_support", "mode":"preserve_original",
-        "originals_required":true, "can_replace_target_history":false, "retire_requires_evidence":true }),
-    )?;
+    let mut policy = serde_json::json!({
+        "kind":"migra.squash_support", "mode":"preserve_original",
+        "originals_required":true, "can_replace_target_history":false, "retire_requires_evidence":true
+    });
+    if optimize {
+        policy["bootstrap_review"] =
+            bootstrap_review(registry, stores, range, call, publications).await?;
+    }
+    let support = freeze("migra.data", policy)?;
     let reference = |value: &w::ArtifactRef| w::raw_core::artifact(value).map_err(|_| bad());
     let profile = w::raw_core::runtime_profile(&original.execution.admission_target.profile)
         .map_err(|_| bad())?;
@@ -443,4 +452,69 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
         versions,
         routes,
     })
+}
+
+async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    range: &Range,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<serde_json::Value, PortError> {
+    let evidence = |reason: &str| {
+        serde_json::json!({
+            "rule": CREATE_ADD_RULE, "rule_version": 1, "reason": reason, "executable": false,
+        })
+    };
+    let [first, second] = range.originals.as_slice() else {
+        return Ok(evidence("requires_two_original_operations"));
+    };
+    let mut inputs = Vec::with_capacity(2);
+    for original in [first, second] {
+        let recipe = &original.execution.recipe;
+        let [d::Step::Invoke(step)] = recipe.steps.as_slice() else {
+            return Ok(evidence("original_operation_boundary"));
+        };
+        if !recipe.inputs.is_empty()
+            || !recipe.secrets.is_empty()
+            || !recipe.obligations.is_empty()
+            || !recipe.reverse.is_empty()
+            || !original.manifest.obligations.is_empty()
+            || !step.header.needs.is_empty()
+            || !step.operation.payload.bindings.is_empty()
+            || step.operation.r#type.0 != "postgresql.schema.transactional"
+            || step.operation.version.0 != 1
+            || step.operation.output.is_some()
+        {
+            return Ok(evidence("original_obligation_or_boundary"));
+        }
+        let template = &step.operation.payload.template;
+        let ArtifactDocument::Data(_) =
+            objects::document(stores, registry, template, call, publications).await?
+        else {
+            return Ok(evidence("requires_fixed_typed_payload"));
+        };
+        inputs.push((
+            template,
+            objects::read(stores, template, call, publications).await?,
+        ));
+    }
+    let replacement = PayloadCodec
+        .fold_bootstrap_table(
+            &inputs[0].1,
+            &inputs[1].1,
+            objects::limits(),
+            SqlBuildLimits {
+                statement_bytes: 65_536,
+                columns: 1_600,
+            },
+        )
+        .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "squash.bootstrap-payload"))?;
+    let Some(replacement) = replacement else {
+        return Ok(evidence("rule_does_not_match"));
+    };
+    let mut review = evidence("empty_isolated_entry_and_boundary_proof_required");
+    review["inputs"] = serde_json::json!([inputs[0].0, inputs[1].0]);
+    review["replacement"] = replacement;
+    Ok(review)
 }
