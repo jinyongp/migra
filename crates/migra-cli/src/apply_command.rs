@@ -125,7 +125,7 @@ where
     .digest;
     let view = plan_command::show(registry, stores, call, plan_id, publications).await?;
     if let Nullable::Value(core) = &view.core
-        && let d::PlanIntent::Recover { from_run } = &core.intent
+        && let Some(from_run) = crate::recovery_plan::original_run(&core.intent)
     {
         if request.detach || worker.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "apply.detached-recovery"));

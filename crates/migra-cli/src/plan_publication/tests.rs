@@ -1222,6 +1222,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
                 },
                 registered,
                 &run.run_id,
+                None,
                 call,
                 publications,
                 progress,
@@ -1251,6 +1252,53 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         let recovery_request = cli.invoke(&["request", "show", "fixture-recover-result"]);
         assert_eq!(recovery_request["data"]["run_id"], run.run_id.0);
         assert_eq!(recovery_request["data"]["disposition"], "committed");
+        let selected = SelectionInput {
+            target: Some(registered.selected.target.clone()),
+            scope: Some(registered.selected.scope.clone()),
+            graph: Some(registered.selected.graph.clone()),
+            ..Default::default()
+        };
+        assert!(
+            matches!(crate::recovery_plan::create(registry, stores, &id("fixture-wrong-repair"),
+            &w::codec::sha256(b"wrong correction evidence"), &selected, registered, &run.run_id, Some(&plan.r#ref), call, publications, progress).await,
+            Err(error) if error.code == ErrorCode::InvalidInput)
+        );
+        let repaired = must(
+            crate::recovery_plan::create(
+                registry,
+                stores,
+                &id("fixture-repair"),
+                &w::codec::sha256(b"exact correction evidence"),
+                &selected,
+                registered,
+                &run.run_id,
+                Some(receipt.artifact()),
+                call,
+                publications,
+                progress,
+            )
+            .await,
+            publications,
+        );
+        let PlanCreateData::Single { plan: fixed_repair } = repaired else {
+            panic!("scalar repair");
+        };
+        assert_eq!(fixed_repair.intent, "repair");
+        assert!(!fixed_repair.has_changes);
+        let command = [
+            "apply",
+            "--plan",
+            &fixed_repair.id.0,
+            "--request-id",
+            "fixture-repaired-receipt",
+        ];
+        let offered = cli.invoke(&command);
+        assert_eq!(offered["data"]["run"]["id"], run.run_id.0);
+        assert_eq!(
+            offered["data"]["receipt_ref"],
+            recovered["data"]["receipt_ref"]
+        );
+        assert_eq!(cli.invoke(&command)["data"]["replayed"], true);
         cli.invoke_status(
             &[
                 "apply",

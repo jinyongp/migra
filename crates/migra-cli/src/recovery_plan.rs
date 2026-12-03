@@ -27,6 +27,15 @@ use migra_store::management::LocalManagementStore;
 
 pub(crate) const APPLY: &str = "apply_recovery";
 
+pub(crate) fn original_run(intent: &d::PlanIntent) -> Option<&OpaqueId> {
+    match intent {
+        d::PlanIntent::Recover { from_run } | d::PlanIntent::Repair { from_run, .. } => {
+            Some(from_run)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -35,6 +44,7 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     selection: &SelectionInput,
     current: &RegisteredSelection,
     from_run: &OpaqueId,
+    correction: Option<&w::ArtifactRef>,
     call: &CallContext,
     publications: &Publications,
     progress: &mut Progress,
@@ -55,10 +65,7 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(invalid());
     };
-    if summary.r#ref != run.run.plan
-        || !summary.ready
-        || !matches!(core.intent, d::PlanIntent::Forward { .. })
-    {
+    if summary.r#ref != run.run.plan || !summary.ready || original_run(&core.intent).is_some() {
         return Err(invalid());
     }
     if current.selected.target != bound.target_ref
@@ -86,8 +93,16 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     let operation = w::raw_core::identity(&plan_id).map_err(|_| invalid())?;
     let request_id = OpaqueId(request.as_str().into());
     let project_id = OpaqueId(stores.project_id().as_str().into());
-    let intent = d::PlanIntent::Recover {
-        from_run: from_run.clone(),
+    let intent = if let Some(evidence) = correction {
+        check_correction(registry, stores, &run.run, evidence, call, publications).await?;
+        d::PlanIntent::Repair {
+            from_run: from_run.clone(),
+            correction_evidence: evidence.clone(),
+        }
+    } else {
+        d::PlanIntent::Recover {
+            from_run: from_run.clone(),
+        }
     };
     let link = d::RecoveryLink {
         run_id: run.run.run_id.clone(),
@@ -97,6 +112,11 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     core.recovery_link = Some(link.clone());
     core.retention
         .extend([run.row.payload.clone(), run.run.plan.clone()]);
+    if let Some(evidence) = correction
+        && !core.retention.contains(evidence)
+    {
+        core.retention.push(evidence.clone());
+    }
     manifest.intent = intent.clone();
     manifest.recovery_link = Some(link);
     manifest.retention = core.retention.clone();
@@ -201,6 +221,32 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     .await
 }
 
+async fn check_correction<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    run: &w::execution::RetainedRun,
+    evidence: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    use w::execution::RetainedRunState as State;
+    let conflict = || publications.error(ErrorCode::Conflict, "repair.correction-evidence");
+    let ArtifactDocument::PlanRunReceipt(receipt) =
+        objects::document(stores, registry, evidence, call, publications).await?
+    else {
+        return Err(publications.error(ErrorCode::InvalidInput, "repair.correction-kind"));
+    };
+    if !run_store::matches_receipt(run, &receipt)
+        || !match &run.state {
+            State::Committed { receipt } => receipt == evidence,
+            state => run_store::uncertain(state) && run.effect_id.is_some(),
+        }
+    {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 pub(crate) async fn execute<E, S, P>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -288,6 +334,24 @@ where
     if !traversed {
         return Err(publications.error(ErrorCode::Conflict, "apply.original-run-revision"));
     }
+    let correction = match &plan.intent {
+        d::PlanIntent::Repair {
+            correction_evidence,
+            ..
+        } => {
+            check_correction(
+                registry,
+                stores,
+                &run.run,
+                correction_evidence,
+                call,
+                publications,
+            )
+            .await?;
+            Some(correction_evidence)
+        }
+        _ => None,
+    };
     let mut request_record = d::ProjectRequestRecord {
         kind: d::ProjectRequestKind::MigraProjectRequest,
         format_version: 1,
@@ -350,6 +414,9 @@ where
             phase: Phase::Observation,
             ..publications.error(ErrorCode::Unavailable, "apply.recovery-observation")
         });
+    }
+    if correction.is_some_and(|expected| result.receipt_ref != Nullable::Value(expected.clone())) {
+        return Err(publications.error(ErrorCode::Conflict, "repair.original-receipt"));
     }
     let retained = objects::freeze(
         registry,
@@ -462,7 +529,7 @@ pub(crate) async fn request_view<E: Fn(CodecFailure) -> CodecError>(
             else {
                 return Err(invalid());
             };
-            let d::PlanIntent::Recover { from_run } = &plan.intent else {
+            let Some(from_run) = original_run(&plan.intent) else {
                 return Err(invalid());
             };
             (

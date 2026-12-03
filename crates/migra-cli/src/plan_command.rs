@@ -312,6 +312,29 @@ where
                 selection,
                 &admitted,
                 from_run,
+                None,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+        }
+        PlanIntentInput::Repair {
+            from_run,
+            correction_evidence,
+        } => {
+            let [evidence] = correction_evidence.as_slice() else {
+                return Err(publications.error(ErrorCode::Unsupported, "repair.correction-profile"));
+            };
+            return crate::recovery_plan::create(
+                registry,
+                stores,
+                &id,
+                &meaning,
+                selection,
+                &admitted,
+                from_run,
+                Some(evidence),
                 call,
                 publications,
                 progress,
@@ -745,7 +768,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 | PlanIntent::Revert { .. }
                 | PlanIntent::Adopt { .. }
         ) || !execution.units.is_empty()
-            && !matches!(manifest.intent, PlanIntent::Recover { .. }),
+            && crate::recovery_plan::original_run(&manifest.intent).is_none(),
         selection: record.selection,
         ready: record.ready_at_creation,
         required_permissions: record.required_permissions,
