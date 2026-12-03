@@ -915,6 +915,27 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         fs::write(cli.source.join("migra.toml"), b"# later source edit\n").unwrap();
         let shown = cli.invoke(&["run", "show", &run.run_id.0]);
         assert_eq!(shown["data"]["run"]["status"], "succeeded");
+        let plans = cli.invoke(&["plan", "list"]);
+        assert!(
+            plans["data"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == plan.id.0)
+        );
+        let runs = cli.invoke(&["run", "list", "--target", "fixture-target"]);
+        assert!(
+            runs["data"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == run.run_id.0)
+        );
+        let status = cli.invoke(&["status", "--target", "fixture-target"]);
+        let history = &status["data"]["items"][0];
+        assert_eq!(history["history_key"]["graph_id"], "fixture-graph");
+        assert_eq!(history["authority_state"], "unknown");
+        assert_eq!(history["coverage"][0]["status"], "unknown");
         let exact = serde_json::to_value(receipt.artifact()).unwrap();
         assert_eq!(shown["data"]["receipt_ref"], exact);
         let report = cli.invoke(&[

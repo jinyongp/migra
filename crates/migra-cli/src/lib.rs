@@ -26,6 +26,8 @@ mod environment_mutation;
 mod environment_outcome;
 pub mod event_stream;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod history_query;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod initialization_command;
 mod initialization_outcome;
 pub mod inputs;

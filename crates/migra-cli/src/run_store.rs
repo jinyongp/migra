@@ -99,7 +99,6 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<StoredRun>, PortError> {
-    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.retained-state");
     w::raw_core::identity::<c::identity::Run>(id)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "run.id"))?;
     let Some(row) = stores
@@ -113,6 +112,19 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Ok(None);
     };
+    read_row(registry, stores, row, call, publications)
+        .await
+        .map(Some)
+}
+
+pub(crate) async fn read_row<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    row: ProjectRecord,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<StoredRun, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.retained-state");
     let bytes = objects::read(stores, &row.payload, call, publications).await?;
     let decoded = ProtocolCodec::new(registry)
         .verify_artifact(&row.payload, &bytes, objects::limits())
@@ -121,13 +133,13 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
         return Err(invalid());
     };
     if decoded.contract != row.schema
-        || &run.run_id != id
+        || row.key != run_key(&run.run_id)
         || run.project_id.0 != stores.project_id().as_str()
-        || run_id(&run.request_id) != *id
+        || run_id(&run.request_id) != run.run_id
     {
         return Err(invalid());
     }
-    Ok(Some(StoredRun { row, run: *run }))
+    Ok(StoredRun { row, run: *run })
 }
 
 pub(crate) async fn project<E: Fn(CodecFailure) -> CodecError>(

@@ -152,6 +152,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::LockCheck(_) => (0, None, None),
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) => (0, None, None),
+            CommandInput::PlanList(_) | CommandInput::RunList(_) | CommandInput::Status(_) => {
+                (0, None, None)
+            }
             CommandInput::PlanCreate(_) => (0, None, None),
             CommandInput::PolicyShow(_) | CommandInput::PolicyCheck(_) => (0, None, None),
             CommandInput::SourceCompose(_)
@@ -389,6 +392,42 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        match &invocation.request {
+            CommandInput::PlanList(request) => {
+                return crate::history_query::plans(
+                    registry,
+                    &stores,
+                    &context.call,
+                    &request.body.page,
+                    &publications,
+                )
+                .await
+                .map(|page| CommandData::PlanList(Box::new(page)));
+            }
+            CommandInput::RunList(request) => {
+                return crate::history_query::runs(
+                    registry,
+                    &stores,
+                    &context.call,
+                    &request.body,
+                    &publications,
+                )
+                .await
+                .map(|page| CommandData::RunList(Box::new(page)));
+            }
+            CommandInput::Status(request) => {
+                return crate::history_query::status(
+                    registry,
+                    &stores,
+                    &context.call,
+                    &request.body.filter,
+                    &publications,
+                )
+                .await
+                .map(|page| CommandData::Status(Box::new(page)));
+            }
+            _ => {}
+        }
         match &mut invocation.request {
             CommandInput::WorktreeList(_) => {
                 return crate::worktree_command::list(&host, &source, &context.call, &publications)
@@ -1140,6 +1179,41 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .collect::<Vec<_>>();
     let mut consequences = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
+        Some(CommandData::PlanList(view)) => view
+            .items
+            .iter()
+            .map(|plan| format!("{}  {}", plan.id.0, plan.intent))
+            .collect(),
+        Some(CommandData::RunList(view)) => view
+            .items
+            .iter()
+            .map(|run| {
+                format!(
+                    "{}  {}",
+                    run.id.0,
+                    crate::run_store::status_label(run.status)
+                )
+            })
+            .collect(),
+        Some(CommandData::Status(view)) => view
+            .items
+            .iter()
+            .filter_map(|row| {
+                let BoundSelectionView::Database { selection } = &row.selection else {
+                    return None;
+                };
+                let graph = match &selection.graph_id {
+                    Nullable::Value(graph) => graph.0.as_str(),
+                    Nullable::Null => "unknown",
+                };
+                Some(format!(
+                    "{} / {} / {graph}  {} unresolved effects",
+                    selection.target_ref.0,
+                    selection.scope_id.0,
+                    row.unresolved_effects.len()
+                ))
+            })
+            .collect(),
         Some(
             CommandData::Apply(view)
             | CommandData::RunShow(view)
@@ -1488,6 +1562,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     }
                     CommandData::PlanCreate(_) => "Plan created",
                     CommandData::PlanShow(_) => "Plan",
+                    CommandData::PlanList(_) => "Fixed plans",
+                    CommandData::RunList(_) => "Migration runs",
+                    CommandData::Status(_) => "Known migration histories",
                     CommandData::PolicyShow(_) => "Policy",
                     CommandData::PolicyCheck(_) => "Plan policy",
                     CommandData::WaiverRequest(_) => "Waiver requested",
