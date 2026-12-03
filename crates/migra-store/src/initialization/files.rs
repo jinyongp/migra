@@ -22,10 +22,10 @@ pub enum InitialFilesAdmissionFailure {
     InvalidInput,
     BudgetExceeded,
     Deadline,
-    MappingChanged(InitializationReservationObservation),
+    MappingChanged(Box<InitializationReservationObservation>),
     AuthorizationDenied {
         snapshot: Box<AuthorizationSnapshot>,
-        verdict: DeniedVerdict,
+        verdict: Box<DeniedVerdict>,
     },
     InvalidAuthorization {
         snapshot: Box<AuthorizationSnapshot>,
@@ -130,9 +130,10 @@ pub(crate) async fn authorize(
         .await
         .map_err(F::Port)?
     {
-        AuthorizationDecision::Denied { snapshot, verdict } => {
-            Err(F::AuthorizationDenied { snapshot, verdict })
-        }
+        AuthorizationDecision::Denied { snapshot, verdict } => Err(F::AuthorizationDenied {
+            snapshot,
+            verdict: Box::new(verdict),
+        }),
         AuthorizationDecision::Allowed {
             snapshot, verdict, ..
         } => {
@@ -206,7 +207,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
             {
                 original
             }
-            original => return Err(F::MappingChanged(original)),
+            original => return Err(F::MappingChanged(Box::new(original))),
         };
         if files.is_empty()
             || files.len() > 32

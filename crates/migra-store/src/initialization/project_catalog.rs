@@ -69,10 +69,10 @@ impl<C: CatalogOpen, V: CatalogView + Send, E: crate::diagnostics::StoreDiagnost
             } => {
                 let actual = restore_mapping(original, revision).map_err(F::Protocol)?;
                 if !same_mapping(&actual, mapping) {
-                    return Err(F::MappingChanged(observed));
+                    return Err(F::MappingChanged(Box::new(observed)));
                 }
             }
-            original => return Err(F::MappingChanged(original)),
+            original => return Err(F::MappingChanged(Box::new(original))),
         }
         authorize(context, self.authorization, self.journal.scope()).await?;
         let operation_id = creation_operation(&mapping.operation_id);

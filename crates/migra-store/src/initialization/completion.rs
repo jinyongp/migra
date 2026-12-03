@@ -16,14 +16,14 @@ pub enum InitialCompletionFailure {
     ResultUnconfirmed(Box<InitialResultObservation>),
     ProjectUnconfirmed {
         operation_id: c::OperationId,
-        original: CatalogOperationObservation,
+        original: Box<CatalogOperationObservation>,
     },
     AdoptionUnconfirmed {
         operation_id: c::OperationId,
-        original: CatalogOperationObservation,
+        original: Box<CatalogOperationObservation>,
     },
     PinNotLive {
-        original: Option<PinRecord>,
+        original: Option<Box<PinRecord>>,
     },
 }
 pub enum InitialCompletionObservation {
@@ -351,7 +351,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             original => {
                 return Err(F::AdoptionUnconfirmed {
                     operation_id: adoption_operation,
-                    original: original.clone(),
+                    original: Box::new(original.clone()),
                 });
             }
         };
@@ -393,7 +393,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             original => {
                 return Err(F::ProjectUnconfirmed {
                     operation_id: project_operation,
-                    original,
+                    original: Box::new(original),
                 });
             }
         };
@@ -449,7 +449,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                 || !matches!(value.state, PinState::Active { .. } | PinState::Held { .. })
             {
                 return Err(F::PinNotLive {
-                    original: Some(value),
+                    original: Some(Box::new(value)),
                 });
             }
             checks.push(CatalogReadCondition {

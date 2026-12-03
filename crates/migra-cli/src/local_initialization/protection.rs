@@ -23,7 +23,7 @@ pub enum InitialLockFailure {
     Port(PortError),
     Scalar(codec::CodecFailure),
     PinNotLive {
-        original: Option<PinRecord>,
+        original: Option<Box<PinRecord>>,
     },
     BodyMismatch,
     Deadline,
@@ -245,7 +245,9 @@ where
         {
             Ok(())
         } else {
-            Err(F::PinNotLive { original })
+            Err(F::PinNotLive {
+                original: original.map(Box::new),
+            })
         }
     }
 }

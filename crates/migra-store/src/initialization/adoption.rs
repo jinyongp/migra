@@ -15,7 +15,7 @@ pub enum InitialAdoptionFailure {
     SelectionMismatch,
     ResultNotBound,
     ResultUnconfirmed(Box<InitialResultObservation>),
-    PinNotLive { original: Option<PinRecord> },
+    PinNotLive { original: Option<Box<PinRecord>> },
 }
 
 #[cfg(test)]
@@ -257,7 +257,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                 || matches!(value.state, PinState::Released { .. })
             {
                 return Err(F::PinNotLive {
-                    original: Some(value),
+                    original: Some(Box::new(value)),
                 });
             }
             changes.checks.push(CatalogReadCondition {
