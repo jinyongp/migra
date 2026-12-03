@@ -122,8 +122,8 @@ fn installer_dependency_boundary_has_no_app_store_adapter_or_authoring() {
         assert!(!manifest.contains(forbidden), "{forbidden}");
     }
     assert!(
-        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/main.rs")
-            .exists()
+            .is_file()
     );
 }

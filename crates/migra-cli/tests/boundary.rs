@@ -60,10 +60,9 @@ fn dispatch_consumers_receive_the_complete_parsed_transport_and_body() {
 }
 
 #[test]
-fn frontend_is_an_abstract_boundary_without_a_product_entry_or_provider() {
+fn frontend_keeps_process_io_in_separate_product_modules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!root.join("src/main.rs").exists());
-    assert!(!root.join("src/bin").exists());
+    assert!(root.join("src/main.rs").is_file());
     let source = fs::read_to_string(root.join("src/lib.rs")).unwrap();
     for required in [
         "pub trait CliFrontend",

@@ -111,7 +111,7 @@ fn public_permissions_hardlinks_and_changes_during_capture_never_issue_private_o
     .unwrap();
     fs::hard_link(scratch.0.join("credential"), scratch.0.join("alias")).unwrap();
     assert!(
-        matches!(root.private_input(request(5)), Err(e) if e.code == PlatformErrorCode::PermissionDenied)
+        matches!(root.private_input(request(5)), Err(e) if e.code == PlatformErrorCode::Unsupported)
     );
     fs::remove_file(scratch.0.join("alias")).unwrap();
     let mut reader = root

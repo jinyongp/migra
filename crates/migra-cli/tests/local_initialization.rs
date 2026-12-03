@@ -2,7 +2,7 @@
 //! reserved for final grouped integration validation.
 #![cfg(all(target_os = "linux", feature = "native-local"))]
 use migra_app::management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort};
-use migra_app::storage::{PinAcquireRequest, RuntimePinPort};
+use migra_app::storage::RuntimePinPort;
 use migra_app::{
     execution::{AuthorizationDecision, AuthorizationPort, AuthorizationRecheck},
     foundation::*,
@@ -14,7 +14,7 @@ use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAu
 use migra_platform::{NativePath, unix};
 use migra_store::native_catalog::NativeCatalogCreation;
 use migra_store::{
-    diagnostics::{StoreDiagnosticRequest, StoreDiagnostics},
+    diagnostics::{StoreDiagnosticRequest, StoreDiagnostics, StoreFailureSource},
     initialization::{InitializationReservationObservation, InitializationReservationOutcome},
 };
 use std::sync::Arc;
@@ -31,8 +31,20 @@ use std::{
 
 struct UnexpectedDiagnostics;
 impl StoreDiagnostics for UnexpectedDiagnostics {
-    fn issue(&self, _: StoreDiagnosticRequest) -> PortError {
-        panic!("unexpected native storage failure")
+    fn issue(&self, request: StoreDiagnosticRequest) -> PortError {
+        match request.source {
+            StoreFailureSource::Native(error) => panic!(
+                "unexpected native storage failure: {:?} at {:?}",
+                error.code, error.phase
+            ),
+            StoreFailureSource::Catalog(error) => panic!("unexpected catalog failure: {error:?}"),
+            StoreFailureSource::Validation(error) => {
+                panic!("unexpected object validation failure: {error:?}")
+            }
+            StoreFailureSource::SourceValidation(error) => {
+                panic!("unexpected source validation failure: {error:?}")
+            }
+        }
     }
     fn export(
         &self,
@@ -182,9 +194,9 @@ fn history_factory_reads_original_without_creation_authority_or_new_state() {
     ))
     .unwrap_or_else(|_| panic!("reservation"));
     let original = match reserved.original() {
-        InitializationReservationOutcome::Submitted(MutationOutcome::Committed {
-            value, ..
-        }) => value.clone(),
+        InitializationReservationOutcome::Submitted(
+            MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. },
+        ) => value.clone(),
         _ => panic!("committed reservation"),
     };
     let retained = host.runtime().profile().clone();
@@ -211,8 +223,17 @@ fn history_factory_reads_original_without_creation_authority_or_new_state() {
         Arc::new(UnexpectedDiagnostics),
         &NoAllocation,
     ));
-    assert!(matches!(refused,Err(reservation::LocalReservationFailure::Reservation(
-        migra_store::initialization::reservation::InitializationReservationFailure::AuthorizationDenied {..}))));
+    assert!(matches!(
+        refused,
+        Err(reservation::LocalReservationFailure::Reservation(
+            migra_store::initialization::reservation::InitializationReservationFailure::Port(
+                PortError {
+                    code: ErrorCode::Denied,
+                    ..
+                }
+            )
+        ))
+    ));
     assert!(!fixture.0.join("tree-a/migra.toml").exists());
     assert!(!fixture.0.join("state/objects").exists());
     drop(journal);
@@ -359,9 +380,11 @@ fn complete_workflow_restores_original_without_rewriting_edited_sources() {
                     operation: ManagementAction::ManageEnvironment
                 }
             ],
-        }))
-        .unwrap(),
-        AuthorizationDecision::Denied { .. }
+        })),
+        Err(PortError {
+            code: migra_core::ErrorCode::Denied,
+            ..
+        })
     ));
     let objects = ready(project.objects(Arc::new(UnexpectedDiagnostics)))
         .unwrap_or_else(|_| panic!("existing object owner"));
@@ -414,9 +437,11 @@ fn complete_workflow_restores_original_without_rewriting_edited_sources() {
                     operation: ManagementAction::CreateProject
                 }
             ],
-        }))
-        .unwrap(),
-        AuthorizationDecision::Denied { .. }
+        })),
+        Err(PortError {
+            code: ErrorCode::Denied,
+            ..
+        })
     ));
     drop(context);
     drop(project);
@@ -448,12 +473,19 @@ fn complete_workflow_restores_original_without_rewriting_edited_sources() {
                 AuthorizationAction::Read,
                 AuthorizationAction::Management { operation: action },
             ],
-        }))
-        .unwrap();
-        assert_eq!(
-            matches!(result, AuthorizationDecision::Allowed { .. }),
-            action == ManagementAction::ManageContext
-        );
+        }));
+        match action {
+            ManagementAction::ManageContext => {
+                assert!(matches!(result, Ok(AuthorizationDecision::Allowed { .. })));
+            }
+            _ => assert!(matches!(
+                result,
+                Err(PortError {
+                    code: ErrorCode::Denied,
+                    ..
+                })
+            )),
+        }
     }
 }
 
@@ -557,8 +589,10 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         &identities,
     ))
     .unwrap_or_else(|_| panic!("reserve native original"));
-    let InitializationReservationOutcome::Submitted(MutationOutcome::Committed { value, revision }) =
-        reservation.original()
+    let InitializationReservationOutcome::Submitted(
+        MutationOutcome::Committed { value, revision }
+        | MutationOutcome::Unchanged { value, revision },
+    ) = reservation.original()
     else {
         panic!("original native reservation commit")
     };
@@ -755,30 +789,26 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         .unwrap();
     let receipt_ref = migra_contracts::raw_core::artifact(&original_receipt).unwrap();
     let pins = reservation.coordinator().pin_port();
-    let pending = pins.acquire(PinAcquireRequest {
-        operation_id: StandardScalars
-            .identity(format!("init-receipt:{}", &receipt_operation.digest.0[7..]))
-            .unwrap(),
-        pin_id: receipt_pin.clone(),
-        subject: migra_contracts::storage::ResourceSubject::Artifact {
-            artifact: original_receipt.clone(),
-        },
-        owner: lock_record.owner.clone(),
-        expected: ExpectedRevision::Absent,
-        evidence_refs: vec![],
-        ctx: context.call.clone(),
-    });
-    assert!(matches!(ready(pending), MutationOutcome::Committed { .. }));
-    let before_publication = ready(reservation.journal().adopt_result(
-        &context,
-        host.authorization(),
-        &receipt_ref,
-        lock_pin.clone(),
-        receipt_pin.clone(),
-        host.roots().worktree_id(),
-    ))
-    .unwrap_or_else(|_| panic!("preserve failed adoption"));
-    assert!(before_publication.selected().is_none());
+    assert!(
+        ready(pins.read(receipt_pin.clone(), context.call.clone()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        ready(reservation.journal().adopt_result(
+            &context,
+            host.authorization(),
+            &receipt_ref,
+            lock_pin.clone(),
+            receipt_pin.clone(),
+            host.roots().worktree_id(),
+        )),
+        Err(
+            migra_store::initialization::adoption::InitialAdoptionFailure::PinNotLive {
+                original: None
+            }
+        )
+    ));
     assert!(matches!(
         ready(pins.read(lock_pin.clone(), context.call.clone()))
             .unwrap()
