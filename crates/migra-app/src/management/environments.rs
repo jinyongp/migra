@@ -51,13 +51,13 @@ pub enum EnvironmentChangeFailure {
         observed: Revision,
     },
     NameInUse {
-        original: NameObservation,
+        original: Box<NameObservation>,
     },
     ActiveBindings {
         binding_ids: Vec<OpaqueId>,
     },
     AlreadyRemoved {
-        original: RemovalPayload,
+        original: Box<RemovalPayload>,
     },
     InvalidRemoval,
 }
@@ -90,7 +90,7 @@ impl EnvironmentLimits {
             EnvironmentState::Active { name, binding_ids } => (name, binding_ids),
             EnvironmentState::Removed { removal } => {
                 return Err(EnvironmentChangeFailure::AlreadyRemoved {
-                    original: removal.clone(),
+                    original: Box::new(removal.clone()),
                 });
             }
         };
@@ -121,7 +121,9 @@ fn claim_name(
                 return Err(EnvironmentChangeFailure::InvalidObservation);
             }
             if matches!(original.record.state, UniqueIndexState::Bound {}) {
-                return Err(EnvironmentChangeFailure::NameInUse { original });
+                return Err(EnvironmentChangeFailure::NameInUse {
+                    original: Box::new(original),
+                });
             }
             ExpectedRevision::Exact {
                 revision: original.revision,

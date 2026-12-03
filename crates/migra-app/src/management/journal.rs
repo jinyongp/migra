@@ -44,14 +44,14 @@ pub enum ManagementReservationFailure {
     Deadline,
     AuthorizationDenied {
         snapshot: Box<AuthorizationSnapshot>,
-        verdict: DeniedVerdict,
+        verdict: Box<DeniedVerdict>,
     },
     InvalidAuthorization {
         snapshot: Box<AuthorizationSnapshot>,
         verdict: Box<PermitVerdict>,
     },
     Conflict {
-        original: ProjectRequestEntry,
+        original: Box<ProjectRequestEntry>,
     },
     InvalidIdentity {
         original: AllocatedIdentity,
@@ -129,7 +129,10 @@ impl ManagementJournal<'_> {
             .map_err(F::Port)?
         {
             AuthorizationDecision::Denied { snapshot, verdict } => {
-                return Err(F::AuthorizationDenied { snapshot, verdict });
+                return Err(F::AuthorizationDenied {
+                    snapshot,
+                    verdict: Box::new(verdict),
+                });
             }
             AuthorizationDecision::Allowed {
                 snapshot, verdict, ..
@@ -159,7 +162,9 @@ impl ManagementJournal<'_> {
             return if same_original(&original, &intent) {
                 Ok(ManagementReservation::Existing(original))
             } else {
-                Err(F::Conflict { original })
+                Err(F::Conflict {
+                    original: Box::new(original),
+                })
             };
         }
         let original = self

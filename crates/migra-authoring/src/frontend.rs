@@ -22,9 +22,9 @@ use migra_core::{self as c, ScalarSemantics, StandardScalars};
 pub struct FrontendDiagnostic {
     pub kind: Failure,
     pub source: c::VirtualPath,
-    pub read_failure: Option<toml::ReadFailure>,
-    pub expected_digest: Option<c::Digest>,
-    pub observed_digest: Option<c::Digest>,
+    pub read_failure: Option<Box<toml::ReadFailure>>,
+    pub expected_digest: Option<Box<c::Digest>>,
+    pub observed_digest: Option<Box<c::Digest>>,
 }
 pub struct BuiltinTomlFrontend<D> {
     reader: c::ReaderProfile,
@@ -257,13 +257,13 @@ impl<D> BuiltinTomlFrontend<D> {
         let observed = digest(&hash, input.source.digest.domain().as_str());
         if observed != input.source.digest {
             let mut error = Self::failure(&input, Failure::GeneratedBlobMismatch);
-            error.expected_digest = Some(input.source.digest.clone());
-            error.observed_digest = Some(observed);
+            error.expected_digest = Some(Box::new(input.source.digest.clone()));
+            error.observed_digest = Some(Box::new(observed));
             return Err(error);
         }
         let parsed = toml::read(&input.source.bytes, limits).map_err(|failure| {
             let mut error = Self::failure(&input, failure.kind);
-            error.read_failure = Some(failure);
+            error.read_failure = Some(Box::new(failure));
             error
         })?;
         if kind(&parsed.document) != input.kind {
@@ -344,7 +344,7 @@ impl<D: Fn(FrontendDiagnostic) -> PortError + Send + Sync> TomlFrontend for Buil
                 (self.errors)(FrontendDiagnostic {
                     kind: failure.kind,
                     source: source.path.clone(),
-                    read_failure: Some(failure),
+                    read_failure: Some(Box::new(failure)),
                     expected_digest: None,
                     observed_digest: None,
                 })
@@ -396,7 +396,7 @@ impl<D: Fn(FrontendDiagnostic) -> PortError + Send + Sync> FormatProvider
         )
         .map_err(|read| {
             let mut error = failure(read.kind);
-            error.read_failure = Some(read);
+            error.read_failure = Some(Box::new(read));
             (self.errors)(error)
         })?;
         let hash = codec::domain_digest(original.source.digest.domain().as_str(), &formatted.bytes)
