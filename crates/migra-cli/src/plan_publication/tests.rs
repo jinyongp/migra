@@ -501,13 +501,13 @@ async fn scenario(cli: Option<&Path>) {
     .await;
 }
 
-struct FixtureCli<'a> {
-    executable: &'a Path,
-    source: &'a Path,
-    home: &'a Path,
+pub(crate) struct FixtureCli<'a> {
+    pub executable: &'a Path,
+    pub source: &'a Path,
+    pub home: &'a Path,
 }
 impl FixtureCli<'_> {
-    fn invoke(&self, args: &[&str]) -> serde_json::Value {
+    pub(crate) fn invoke(&self, args: &[&str]) -> serde_json::Value {
         let output = Command::new(self.executable)
             .args(args)
             .args(["--output", "json"])
@@ -709,7 +709,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     }
 }
 
-fn admit_fixture_runtime(
+pub(crate) fn admit_fixture_runtime(
     catalog: &migra_store::native_catalog::OpenedNativeCatalog,
     runtime: &s::RuntimeRequirement,
     call: &CallContext,

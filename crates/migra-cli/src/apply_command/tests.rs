@@ -35,6 +35,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_arch = "x86_64")]
+#[path = "journey.rs"]
+mod journey;
+
 fn id<T>(value: &str) -> Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }

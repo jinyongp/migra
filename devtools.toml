@@ -95,6 +95,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--bootstrap"]
 [commands."test:postgres-apply"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--apply-cli"]
 
+[commands."test:postgres-cli-journey"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--cli-journey"]
+
 [commands."test:run-history"]
 exec = ["python3", "scripts/test-run-history.py"]
 

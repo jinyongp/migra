@@ -68,6 +68,7 @@ def main():
     cases.add_argument("--inspection", action="store_true")
     cases.add_argument("--bootstrap", action="store_true")
     cases.add_argument("--apply-cli", action="store_true")
+    cases.add_argument("--cli-journey", action="store_true")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     options = parser.parse_args()
     test = "schema_effect_and_original_result_survive_new_sessions"
@@ -79,12 +80,33 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    if options.apply_cli:
-        test = "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
+    if options.apply_cli or options.cli_journey:
+        test = (
+            "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
+            if options.cli_journey
+            else "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
+        )
         command = [
             "cargo", "test", "--locked", "-p", "migra-cli",
             "--features", "bundled-sqlite", "--lib",
         ]
+    cli = None
+    if options.cli_journey:
+        build = subprocess.run(
+            ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
+             "--bin", "migra", "--message-format=json"],
+            check=True, stdout=subprocess.PIPE, text=True, timeout=480,
+        )
+        candidates = [
+            event["executable"] for line in build.stdout.splitlines()
+            if (event := json.loads(line)).get("reason") == "compiler-artifact"
+            and event.get("executable")
+            and event["target"]["name"] == "migra"
+            and event["target"]["kind"] == ["bin"]
+        ]
+        if len(candidates) != 1:
+            raise RuntimeError("expected one built migra CLI")
+        cli = candidates[0]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
     image = capture(
         ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]
@@ -123,6 +145,8 @@ def main():
                 "MIGRA_PG_FIXTURE_FILES": str(directory),
                 "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
             }
+            if cli is not None:
+                env["MIGRA_JOURNEY_CLI"] = cli
             subprocess.run(
                 [*command, test, "--", "--ignored", "--exact"],
                 env=env, timeout=60, check=True,
