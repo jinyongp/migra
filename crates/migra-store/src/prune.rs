@@ -130,6 +130,33 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             .and_then(|snapshot| snapshot.assess(candidates))
             .map_err(|e| self.owner().error(e, None, call))
     }
+    fn issued_generation(
+        &self,
+        operation: &core::OperationId,
+        evidence: &wire::ArtifactRef,
+        call: &CallContext,
+    ) -> Result<Option<wire::Revision>, PortError> {
+        match self
+            .owner()
+            .lookup(bridge::child(operation, "proposal"), call)?
+        {
+            CatalogOperationObservation::NotRecorded {} => Ok(None),
+            CatalogOperationObservation::Committed { commit, .. }
+                if commit.changed.is_empty()
+                    && commit.observed.is_empty()
+                    && commit.store_result.is_none()
+                    && commit.result_ref.as_ref() == Some(evidence) =>
+            {
+                Ok(Some(commit.generation))
+            }
+            _ => Err(self.invalid(
+                CatalogErrorCode::Corrupt,
+                "The issued cleanup proposal could not be restored.",
+                Some(operation.clone()),
+                call,
+            )),
+        }
+    }
     fn blocked(
         &self,
         assessment: RetentionAssessment,
@@ -267,17 +294,69 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
         {
             return self.blocked(assessment, vec![evidence], &request.ctx);
         }
+        // Only the first generation actually issued for this preparation can
+        // be applied. A caller can recompute the public scope digest and a
+        // retry can observe a later generation, so neither proves issuance.
+        let generation =
+            match self.issued_generation(&request.operation_id, &evidence, &request.ctx)? {
+                Some(generation) => generation,
+                None => match self.owner().catalog.execute(
+                    bridge::child(&request.operation_id, "proposal"),
+                    CatalogChanges {
+                        request_digest: Some(digest),
+                        expected_generation: Some(assessment.generation),
+                        result_ref: Some(evidence.clone()),
+                        ..Default::default()
+                    },
+                    &request.ctx,
+                ) {
+                    CatalogCommitOutcome::Committed { value, .. }
+                    | CatalogCommitOutcome::Unchanged { value, .. } => value.generation,
+                    CatalogCommitOutcome::Rejected { error } => {
+                        return Err(self.owner().error(
+                            error,
+                            Some(request.operation_id),
+                            &request.ctx,
+                        ));
+                    }
+                    CatalogCommitOutcome::Unknown { .. } => {
+                        return Err(self.invalid(
+                            CatalogErrorCode::StorageUnavailable,
+                            "The original cleanup proposal requires reconciliation.",
+                            Some(request.operation_id),
+                            &request.ctx,
+                        ));
+                    }
+                },
+            };
+        let scope_digest = scope_digest(
+            self.owner().catalog.scope(),
+            &generation,
+            &request.candidates,
+        )
+        .ok_or_else(|| {
+            self.invalid(
+                CatalogErrorCode::Invalid,
+                "The issued cleanup scope cannot be encoded.",
+                Some(request.operation_id.clone()),
+                &request.ctx,
+            )
+        })?;
         Ok(PruneDecision::Eligible {
             proposal: PruneProposal {
                 id: wire::OpaqueId(request.operation_id.as_str().into()),
-                catalog_generation: assessment.generation,
+                catalog_generation: generation,
                 candidates: request.candidates,
                 retention_evidence: vec![evidence],
-                scope_digest: assessment.scope_digest,
+                scope_digest,
             },
         })
     }
-    async fn validate_proposal(&self, request: &PruneApply) -> Result<(), PortError> {
+    async fn validate_proposal(
+        &self,
+        request: &PruneApply,
+        original_apply: bool,
+    ) -> Result<(), PortError> {
         let bad = || {
             self.invalid(
                 CatalogErrorCode::Invalid,
@@ -318,6 +397,23 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
         };
         if operation_id != request.proposal.id || candidates != request.proposal.candidates {
             return Err(bad());
+        }
+        if !original_apply
+            && self
+                .issued_generation(
+                    &original,
+                    &request.proposal.retention_evidence[0],
+                    &request.ctx,
+                )?
+                .as_ref()
+                != Some(&request.proposal.catalog_generation)
+        {
+            return Err(self.invalid(
+                CatalogErrorCode::Conflict,
+                "The cleanup proposal differs from its issued catalog generation.",
+                Some(request.operation_id.clone()),
+                &request.ctx,
+            ));
         }
         let reference =
             wire::raw_core::artifact(&request.proposal.retention_evidence[0]).map_err(|_| bad())?;
@@ -626,7 +722,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
                 _ => return uncertain(),
             }
         }
-        if let Err(error) = self.validate_proposal(&request).await {
+        if let Err(error) = self.validate_proposal(&request, existing).await {
             return if existing {
                 uncertain()
             } else {

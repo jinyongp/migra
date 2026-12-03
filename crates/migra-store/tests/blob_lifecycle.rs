@@ -423,7 +423,7 @@ fn fixed_storage_evidence_round_trips_without_pinning_observed_subjects() {
 fn prune_preserves_racing_pins_and_foreign_files_and_observes_original_missing_bytes() {
     use migra_app::storage::{PruneApply, PrunePort, PrunePrepare};
     use migra_store::{prune::LocalPrune, retention::RetentionLimits};
-    for scenario in ["racing-pin", "foreign-file", "missing"] {
+    for scenario in ["racing-pin", "foreign-file", "missing", "stale-generation"] {
         let fixture = Fixture::new();
         let bytes = b"preserved unless original cleanup succeeds";
         let mut upload = fixture.begin("input", bytes);
@@ -552,6 +552,55 @@ fn prune_preserves_racing_pins_and_foreign_files_and_observes_original_missing_b
             "foreign-file" => {
                 std::fs::write(path.join("foreign.txt"), b"preserve foreign bytes").unwrap()
             }
+            "stale-generation" => {
+                let outcome = fixture.session.execute(
+                    operation("unrelated-catalog-operation"),
+                    migra_store::catalog::CatalogChanges::default(),
+                    &call(),
+                );
+                let CatalogCommitOutcome::Unchanged { revision, .. } = outcome else {
+                    panic!("the unrelated catalog operation should only advance the journal");
+                };
+                let stored = ready(prune.prepare(PrunePrepare {
+                    operation_id: operation("prepare"),
+                    candidates: vec![candidate.clone()],
+                    ctx: call(),
+                }))
+                .unwrap();
+                assert!(
+                    matches!(stored, PruneDecision::Eligible { proposal: original } if original == proposal)
+                );
+                let mut changed = proposal.clone();
+                changed.catalog_generation = revision.clone();
+                changed.scope_digest = codec::canonical_json(
+                    "migra/prune-scope/1/jcs-rfc8785-v1",
+                    &serde_json::json!({
+                        "view": fixture.session.scope(),
+                        "generation": revision,
+                        "candidates": changed.candidates,
+                    }),
+                )
+                .unwrap()
+                .digest;
+                assert!(matches!(
+                    ready(
+                        prune.apply(PruneApply {
+                            operation_id: operation("changed-generation"),
+                            expected: StandardScalars
+                                .revision(changed.catalog_generation.0.clone())
+                                .unwrap(),
+                            proposal: changed,
+                            ctx: call(),
+                        })
+                    ),
+                    MutationOutcome::Rejected {
+                        error: PortError {
+                            code: core::ErrorCode::Conflict,
+                            ..
+                        }
+                    }
+                ));
+            }
             _ => std::fs::remove_dir_all(&path).unwrap(),
         }
         let outcome = ready(
@@ -593,7 +642,7 @@ fn prune_preserves_racing_pins_and_foreign_files_and_observes_original_missing_b
                     std::fs::read(path.join("foreign.txt")).unwrap(),
                     b"preserve foreign bytes"
                 );
-            } else {
+            } else if scenario == "racing-pin" {
                 assert!(
                     matches!(ready(prune.prepare(PrunePrepare { operation_id: operation("prepare"),
                     candidates: vec![candidate], ctx: call() })), Ok(PruneDecision::Blocked { pins, .. })
