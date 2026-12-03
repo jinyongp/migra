@@ -345,6 +345,17 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(policy["condition_status"], "satisfied");
     assert_eq!(policy["data"]["decisions"][0]["result"], "allow");
     assert_eq!(policy["effect_status"], "none");
+    let inspection = cli.invoke(&[
+        "inspect",
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(inspection["effect_status"], "none");
+    assert!(inspection["data"]["observation_ref"]["digest"].is_string());
     let applied = cli.invoke(&["apply", "--plan", plan_id, "--request-id", "journey-apply"]);
     let run_id = applied["data"]["run"]["id"].as_str().expect("original run");
     let shown = cli.invoke(&["run", "show", run_id]);

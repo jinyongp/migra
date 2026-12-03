@@ -65,6 +65,8 @@ pub mod request_command;
 mod run_store;
 pub mod session;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod state_query;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod target_registration;
 pub mod text;
 pub mod version;

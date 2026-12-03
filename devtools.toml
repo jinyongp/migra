@@ -107,6 +107,9 @@ exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--l
 [commands."test:plan-policy"]
 exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "policy_command::tests"]
 
+[commands."test:fixed-state-diff"]
+exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "state_query::tests"]
+
 [commands."test:retained-report"]
 exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "report_command::tests"]
 

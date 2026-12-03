@@ -152,6 +152,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::PlanCreate(_) => (0, None, None),
             CommandInput::PolicyShow(_) | CommandInput::PolicyCheck(_) => (0, None, None),
             CommandInput::ReportCreate(_) => (0, None, None),
+            CommandInput::Inspect(_) | CommandInput::Diff(_) => (0, None, None),
             CommandInput::WaiverRequest(_)
             | CommandInput::WaiverShow(_)
             | CommandInput::WaiverIssue(_)
@@ -292,6 +293,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     );
     let waiver_mutation = crate::waiver_command::mutation(&invocation.request);
     let creating_report = matches!(invocation.request, CommandInput::ReportCreate(_));
+    let observes_target = matches!(invocation.request, CommandInput::Inspect(_))
+        || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
         || planning
         || applying
@@ -319,7 +322,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 Access::RequestWaiver
             } else if lock_update {
                 Access::UpdateLock
-            } else if build || planning || applying || reconciling {
+            } else if build || planning || applying || reconciling || observes_target {
                 Access::PublishArtifact
             } else if document_edit {
                 Access::EditSource
@@ -354,6 +357,30 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::Inspect(request) = &invocation.request {
+            return crate::state_query::inspect(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body,
+                &publications,
+            )
+            .await
+            .map(|data| CommandData::Inspect(Box::new(data)));
+        }
+        if let CommandInput::Diff(request) = &invocation.request {
+            return crate::state_query::diff(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body,
+                &publications,
+            )
+            .await
+            .map(|data| CommandData::Diff(Box::new(data)));
+        }
         if let CommandInput::ReportCreate(request) = &mut invocation.request {
             let destination = inputs
                 .path(Path::new(&request.body.out.0))
@@ -1018,6 +1045,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             Nullable::Null => vec![],
         },
         Some(CommandData::ReportCreate(view)) => vec![view.output.path.0.clone()],
+        Some(CommandData::Inspect(view)) => vec![
+            format!("{} confirmed checks", view.gate.checked_layers.len()),
+            format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
+        ],
+        Some(CommandData::Diff(view)) => vec![format!("{} changed fields", view.changes.len())],
         Some(CommandData::LockUpdate(view)) => {
             let mut lines = Vec::new();
             if view.mutation.replayed {
@@ -1236,6 +1268,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::WaiverShow(_) => "Waiver",
                     CommandData::WaiverList(_) => "Waivers",
                     CommandData::ReportCreate(_) => "Report saved",
+                    CommandData::Inspect(_) => "Target observation",
+                    CommandData::Diff(_) => "State comparison",
                     CommandData::Apply(_) => "Migration run",
                     CommandData::RunShow(_)
                     | CommandData::RunWait(_)
