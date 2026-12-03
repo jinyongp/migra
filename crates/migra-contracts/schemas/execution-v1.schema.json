@@ -7548,15 +7548,19 @@
           "type": "array",
           "uniqueItems": true
         },
-        "profile": {
-          "$ref": "#/$defs/FixedRuntimeProfileRef"
+        "profile_id": {
+          "$ref": "#/$defs/OpaqueId"
         },
         "requirements": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "runtime_manifest": {
           "$ref": "#/$defs/ArtifactRef"
         }
       },
       "required": [
-        "profile",
+        "profile_id",
+        "runtime_manifest",
         "operations",
         "capabilities",
         "requirements"

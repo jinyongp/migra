@@ -299,7 +299,8 @@ pub struct CapabilityDeclaration {
     pub conformance: ConformanceDeclaration,
 }
 pub struct ProfileDescriptor {
-    pub profile: RuntimeProfileRef,
+    pub profile_id: ProfileId,
+    pub runtime_manifest: ArtifactRef,
     pub operations: Vec<OperationKey>,
     pub capabilities: Vec<CapabilityDeclaration>,
     pub requirements: ArtifactRef,

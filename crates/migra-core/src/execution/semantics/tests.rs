@@ -76,7 +76,8 @@ fn descriptor() -> AdapterDescriptor {
             recovery_schema: None,
         }],
         profiles: vec![ProfileDescriptor {
-            profile: profile(),
+            profile_id: profile().profile_id,
+            runtime_manifest: profile().runtime_manifest,
             operations: vec![key()],
             capabilities: vec![],
             requirements: artifact("migra.data"),

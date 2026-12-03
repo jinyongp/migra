@@ -314,7 +314,7 @@ impl<V: ExecutionEvidenceVerifier> ExecutionSemantics for StandardExecutionSeman
         for item in &descriptor.profiles {
             spend(&mut entries, item.operations.len())?;
             spend(&mut entries, item.capabilities.len())?;
-            if !profiles.insert(&item.profile) {
+            if !profiles.insert(&item.profile_id) {
                 return Err(invalid("The adapter repeats an exact runtime profile."));
             }
             let mut keys = BTreeSet::new();
@@ -334,7 +334,9 @@ impl<V: ExecutionEvidenceVerifier> ExecutionSemantics for StandardExecutionSeman
                     return Err(invalid("The profile repeats a capability name."));
                 }
             }
-            if &item.profile == profile {
+            if item.profile_id == profile.profile_id
+                && item.runtime_manifest == profile.runtime_manifest
+            {
                 active = Some((item, keys));
             }
         }

@@ -3364,7 +3364,7 @@
       "definition": "AdapterDescriptor",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:de5865f05a1990fc52ccc615a4ee25c2072b5bd7ea0efff5b67e045e9738497e",
+        "digest": "sha256:8c8c8c1695404c8ad9e6b1a9e849ffdfc3d8ed12c8c4ba9ea1a390ba1a1aa148",
         "id": "migra.adapter",
         "revision": 1
       },

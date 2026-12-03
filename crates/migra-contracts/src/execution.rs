@@ -159,7 +159,7 @@ record!(OperationDescriptor { key: OperationKey, payload_schema: SchemaRef,
     #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] roles: Vec<Role>, supports_atomic_group: bool, supports_batch_chunk: bool, supports_state_satisfaction: bool } optional { output_schema: SchemaRef, recovery_schema: SchemaRef });
 union!(ConformanceDeclaration { NotRun, Recorded { report: ArtifactRef, scope: ArtifactRef } });
 record!(CapabilityDeclaration { name: RegistryKey, declared: bool, conformance: ConformanceDeclaration } optional { constraints: SchemaRef });
-record!(ProfileDescriptor { profile: FixedRuntimeProfileRef,
+record!(ProfileDescriptor { profile_id: OpaqueId, runtime_manifest: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] operations: Vec<OperationKey>, capabilities: Vec<CapabilityDeclaration>, requirements: ArtifactRef });
 record!(AdapterDescriptor { adapter_id: OpaqueId, provider_id: OpaqueId, package: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] roles: Vec<Role>, operations: Vec<OperationDescriptor>, profiles: Vec<ProfileDescriptor> });
