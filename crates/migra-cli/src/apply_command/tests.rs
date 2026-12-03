@@ -217,10 +217,9 @@ async fn foreground() {
                 .unwrap(),
         })
         .unwrap();
-    let GuardAcquisition::Acquired(mut guard) =
-        DatabaseGuard::acquire(connect().await.unwrap(), deadline)
-            .await
-            .unwrap()
+    let Some(mut guard) = DatabaseGuard::acquire(connect().await.unwrap(), deadline)
+        .await
+        .unwrap()
     else {
         panic!("bootstrap guard must be available");
     };
@@ -1041,7 +1040,7 @@ async fn foreground() {
     let acquired = DatabaseGuard::acquire(connect().await.unwrap(), deadline)
         .await
         .unwrap_or_else(|_| panic!("acquire fixture guard"));
-    let GuardAcquisition::Acquired(mut guarded) = acquired else {
+    let Some(mut guarded) = acquired else {
         panic!("owned fixture guard");
     };
     assert!(matches!(

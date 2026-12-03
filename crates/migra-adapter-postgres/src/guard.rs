@@ -17,11 +17,6 @@ const LIMITS: QueryLimits = QueryLimits {
     total_bytes: 1024,
 };
 
-pub enum GuardAcquisition {
-    Acquired(DatabaseGuard),
-    /// Actual negative lock reply. No retry loop or alternate guard is chosen.
-    Busy,
-}
 pub struct DatabaseGuard {
     session: PgSession,
     backend_pid: i32,
@@ -59,21 +54,22 @@ fn lock_reply(rows: &[Vec<QueryValue>], expected_pid: i32) -> Result<bool, Drive
 impl DatabaseGuard {
     /// A fresh owned driver session is consumed; it is never exposed for raw
     /// SQL/native scripts or returned to a pool while holding this guard.
+    /// An empty result records a negative lock reply from this session.
     pub async fn acquire(
         mut session: PgSession,
         deadline: Instant,
-    ) -> Result<GuardAcquisition, DriverFailure> {
+    ) -> Result<Option<Self>, DriverFailure> {
         session.admit_fresh_guard()?;
         let backend_pid = session.facts().backend_pid;
         let statement = session.prepare(ACQUIRE, &[], deadline).await?;
         let reply = session.query(&statement, &[], LIMITS, deadline).await?;
         if lock_reply(reply.rows(), backend_pid)? {
-            Ok(GuardAcquisition::Acquired(Self {
+            Ok(Some(Self {
                 session,
                 backend_pid,
             }))
         } else {
-            Ok(GuardAcquisition::Busy)
+            Ok(None)
         }
     }
     pub fn facts(&self) -> ServerSessionFacts {

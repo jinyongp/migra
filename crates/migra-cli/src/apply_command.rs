@@ -7,7 +7,7 @@ use crate::{
 use migra_adapter_postgres::{
     credentials::{CredentialConnect, connect_with_credential},
     driver::{DriverFailure, PgSession},
-    guard::{DatabaseGuard, GuardAcquisition},
+    guard::DatabaseGuard,
     ledger::{
         AbsentColumnWitness, AuthorityIdentity, BootstrapFailure, LedgerMutation,
         LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome, ScopedLedgerTarget,
@@ -1311,10 +1311,9 @@ async fn dispatch(
     let error =
         |failure, _: &CallContext| postgres_error(publications, failure, "apply.postgresql");
     let (session, deadline) = connect(&prepared, lease, &error).await?;
-    let GuardAcquisition::Acquired(mut guarded) =
-        DatabaseGuard::acquire(session, deadline)
-            .await
-            .map_err(|failure| error(failure, &prepared.call))?
+    let Some(mut guarded) = DatabaseGuard::acquire(session, deadline)
+        .await
+        .map_err(|failure| error(failure, &prepared.call))?
     else {
         return Err(publications.error(ErrorCode::Conflict, "apply.guard-busy"));
     };

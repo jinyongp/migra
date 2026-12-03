@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     driver::{DriverStage, TransactionEndFailure},
-    guard::{DatabaseGuard, GuardAcquisition},
+    guard::DatabaseGuard,
     ledger::{
         AuthorityBootstrapOutcome, BootstrapDestination, BootstrapFailure, BootstrapMetadata,
         BootstrapMode,
@@ -185,7 +185,7 @@ impl<'a> PostgresBootstrapper<'a> {
                 .await
                 .map_err(|_| issue(F::Deadline, &call))??;
         }
-        let GuardAcquisition::Acquired(mut guard) = DatabaseGuard::acquire(session, deadline)
+        let Some(mut guard) = DatabaseGuard::acquire(session, deadline)
             .await
             .map_err(|error| issue(F::Driver(error), &call))?
         else {

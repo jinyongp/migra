@@ -6,7 +6,7 @@ use migra_adapter_postgres::{
         DriverLimits, Endpoint, Password, PgSession, QueryLimits, QueryValue, ServerRequirement,
         TlsTrust, TransactionEndFailure,
     },
-    guard::{DatabaseGuard, GuardAcquisition},
+    guard::DatabaseGuard,
     ledger::{
         AuthorityBootstrapOutcome, AuthorityIdentity, BootstrapDestination, BootstrapFailure,
         BootstrapMetadata, BootstrapMode, LedgerMutation, LedgerPreparation, LedgerRecordKey,
@@ -139,10 +139,9 @@ impl Fixture {
     }
 
     async fn guard(&self, deadline: Instant) -> DatabaseGuard {
-        let GuardAcquisition::Acquired(writer) =
-            DatabaseGuard::acquire(self.connect(deadline).await, deadline)
-                .await
-                .expect("take writer guard")
+        let Some(writer) = DatabaseGuard::acquire(self.connect(deadline).await, deadline)
+            .await
+            .expect("take writer guard")
         else {
             panic!("isolated database must have no competing writer")
         };
@@ -190,7 +189,7 @@ async fn scenario(fixture: Fixture) {
         DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
             .await
             .expect("probe competing writer"),
-        GuardAcquisition::Busy
+        None
     ));
 
     let bootstrap = BootstrapMetadata {
@@ -301,10 +300,9 @@ async fn scenario(fixture: Fixture) {
         .await
         .expect("release writer guard");
 
-    let GuardAcquisition::Acquired(mut replay_writer) =
-        DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
-            .await
-            .expect("reopen writer")
+    let Some(mut replay_writer) = DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+        .await
+        .expect("reopen writer")
     else {
         panic!("original guard was released")
     };

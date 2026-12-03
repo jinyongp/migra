@@ -2,7 +2,7 @@ use super::{Fixture, digest};
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{DriverLimits, Endpoint, QueryLimits, QueryValue, ServerRequirement, TlsTrust},
-    guard::{DatabaseGuard, GuardAcquisition},
+    guard::DatabaseGuard,
     inspection::{
         BootstrapPreparation, InspectionFailure, InspectionRegistration, PostgresBootstrapper,
         PostgresInspector, RegisteredScope, bootstrap_credential_purpose, credential_purpose,
@@ -728,10 +728,9 @@ async fn bootstrap_scenario(fixture: Fixture) {
         expected_record_revision: None,
         record: b"fixed typed-table receipt".to_vec(),
     };
-    let GuardAcquisition::Acquired(mut guard) =
-        DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
-            .await
-            .unwrap()
+    let Some(mut guard) = DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+        .await
+        .unwrap()
     else {
         panic!("fixture guard was busy");
     };
@@ -757,10 +756,9 @@ async fn bootstrap_scenario(fixture: Fixture) {
     };
     assert_eq!(receipt.authority_revision, 2);
     guard.release(deadline).await.unwrap();
-    let GuardAcquisition::Acquired(mut replay) =
-        DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
-            .await
-            .unwrap()
+    let Some(mut replay) = DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+        .await
+        .unwrap()
     else {
         panic!("fixture guard was busy on replay");
     };
