@@ -156,10 +156,10 @@ impl DiagnosticArchive {
             }
         }
         for (key, (core, wire, _)) in staged {
-            if let Some(original) = records.entries.get(&key) {
-                if original != &(core.clone(), wire.clone()) {
-                    return Err(invalid());
-                }
+            if let Some((original_core, original_wire)) = records.entries.get(&key)
+                && (original_core != &core || original_wire != &wire)
+            {
+                return Err(invalid());
             }
         }
         // Rebuild entries from the admitted batch only after all checks pass.

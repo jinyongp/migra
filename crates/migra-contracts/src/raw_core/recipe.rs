@@ -20,8 +20,9 @@ pub(super) fn bytes(value: &d::Base64Bytes, budget: &mut ValueBudget) -> Result<
         .checked_sub(length)
         .ok_or_else(exhausted)?;
     let mut output = Vec::with_capacity(length);
-    for (index, part) in raw.chunks_exact(4).enumerate() {
-        let last = index + 1 == raw.len() / 4;
+    let (groups, _) = raw.as_chunks::<4>();
+    for (index, part) in groups.iter().enumerate() {
+        let last = index + 1 == groups.len();
         let pad = if last { padding } else { 0 };
         let mut bits = 0u32;
         for (position, &byte) in part.iter().enumerate() {

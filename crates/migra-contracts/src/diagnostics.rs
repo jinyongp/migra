@@ -571,10 +571,10 @@ impl DiagnosticCatalog {
             }
         }
         for (slot, value) in &facts.context_slots {
-            if let ContextSlotValue::Observed { value } = value {
-                if !context_value(*slot, value, facts, diagnostic)? {
-                    return Err(DiagnosticPublicationError::InvalidFacts);
-                }
+            if let ContextSlotValue::Observed { value } = value
+                && !context_value(*slot, value, facts, diagnostic)?
+            {
+                return Err(DiagnosticPublicationError::InvalidFacts);
             }
         }
         if let Some(request) = &facts.request {
@@ -588,11 +588,10 @@ impl DiagnosticCatalog {
                     request.session_generation.as_ref(),
                 ),
             ] {
-                if let (Some(expected), Some(actual)) = (id, facts.context_slots.get(&slot)) {
-                    if !matches!(actual,ContextSlotValue::Observed { value } if matches!(value.as_ref(),ContextObservedValue::Identity { namespace,value } if *namespace==slot && value==expected))
-                    {
-                        return Err(DiagnosticPublicationError::InvalidFacts);
-                    }
+                if let (Some(expected), Some(actual)) = (id, facts.context_slots.get(&slot))
+                    && !matches!(actual,ContextSlotValue::Observed { value } if matches!(value.as_ref(),ContextObservedValue::Identity { namespace,value } if *namespace==slot && value==expected))
+                {
+                    return Err(DiagnosticPublicationError::InvalidFacts);
                 }
             }
             for (slot, expected) in [
@@ -605,19 +604,18 @@ impl DiagnosticCatalog {
                     request.observed_revision.as_ref(),
                 ),
             ] {
-                if let (Some(expected), Some(actual)) = (expected, facts.context_slots.get(&slot)) {
-                    if !matches!(actual,ContextSlotValue::Observed { value } if matches!(value.as_ref(),ContextObservedValue::Revision { value } if value==expected))
-                    {
-                        return Err(DiagnosticPublicationError::InvalidFacts);
-                    }
+                if let (Some(expected), Some(actual)) = (expected, facts.context_slots.get(&slot))
+                    && !matches!(actual,ContextSlotValue::Observed { value } if matches!(value.as_ref(),ContextObservedValue::Revision { value } if value==expected))
+                {
+                    return Err(DiagnosticPublicationError::InvalidFacts);
                 }
             }
         }
         for value in facts.evidence_slots.values() {
-            if let EvidenceSlotValue::Available { evidence_refs } = value {
-                if evidence_refs.is_empty() || evidence_refs.iter().any(|e| !safe(&e.subject)) {
-                    return Err(DiagnosticPublicationError::InvalidFacts);
-                }
+            if let EvidenceSlotValue::Available { evidence_refs } = value
+                && (evidence_refs.is_empty() || evidence_refs.iter().any(|e| !safe(&e.subject)))
+            {
+                return Err(DiagnosticPublicationError::InvalidFacts);
             }
         }
         if matches!(&facts.dispatch,DispatchKnowledge::NotSent { evidence_refs }|DispatchKnowledge::Sent { evidence_refs } if evidence_refs.is_empty())

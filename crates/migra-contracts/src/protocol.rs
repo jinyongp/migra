@@ -55,10 +55,10 @@ fn declared_field(schema_path: &str, missing: Option<&str>) -> Option<String> {
     let mut fields = vec![];
     let mut segments = schema_path.split('/');
     while let Some(segment) = segments.next() {
-        if segment == "properties" {
-            if let Some(field) = segments.next() {
-                fields.push(field.to_owned());
-            }
+        if segment == "properties"
+            && let Some(field) = segments.next()
+        {
+            fields.push(field.to_owned());
         }
     }
     if let Some(field) = missing {

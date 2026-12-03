@@ -59,7 +59,7 @@ pub fn digest(value: &w::Digest, domain: &str) -> Result<c::Digest> {
         .filter(|value| value.len() == 64)
         .ok_or_else(|| invalid(()))?;
     let mut bytes = [0; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let hex = |byte| match byte {
             b'0'..=b'9' => Ok(byte - b'0'),
             b'a'..=b'f' => Ok(byte - b'a' + 10),
