@@ -146,7 +146,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::TargetShow(_) => (0, None, None),
             CommandInput::AdapterList(_)
             | CommandInput::AdapterShow(_)
-            | CommandInput::AdapterCheck(_) => (0, None, None),
+            | CommandInput::AdapterCheck(_)
+            | CommandInput::AdapterInstall(_) => (0, None, None),
             CommandInput::ContextShow(_) => (0, None, None),
             CommandInput::WorktreeList(_)
             | CommandInput::WorktreeLink(_)
@@ -346,7 +347,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::SquashPublish(_)
             | CommandInput::SquashRetire(_)
             | CommandInput::SquashRestoreSource(_)
-    );
+    ) || matches!(&invocation.request, CommandInput::AdapterInstall(request) if matches!(request.body, AdapterInstallInput::Bundle { .. }));
     let worktree_mutation = matches!(
         invocation.request,
         CommandInput::WorktreeLink(_) | CommandInput::WorktreeUnlink(_)
@@ -543,6 +544,63 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .await?
                 .check(&request.body, &publications)
                 .map(|data| CommandData::AdapterCheck(Box::new(data)));
+            }
+            CommandInput::AdapterInstall(request) => {
+                let data = match &request.body {
+                    AdapterInstallInput::Locked { lock_file } => {
+                        let lock = lock_file
+                            .as_ref()
+                            .map(|path| {
+                                inputs.file(Path::new(&path.0), 1_048_576).map_err(|error| {
+                                    publications.error(
+                                        crate::local_errors::native(&error.code),
+                                        "adapter.lock-file",
+                                    )
+                                })
+                            })
+                            .transpose()?;
+                        let inventory = crate::adapter_command::inspect(
+                            registry,
+                            &stores,
+                            host.roots(),
+                            lock.as_deref(),
+                            &call,
+                            &publications,
+                        )
+                        .await?;
+                        if lock.is_none() {
+                            inventory.check_native_lock(host.roots(), &call, &publications)?;
+                        }
+                        let result = inventory
+                            .installed(registry, &stores, &call, &publications)
+                            .await?;
+                        progress.completed = true;
+                        progress.effect = Some(EffectStatus::None);
+                        result
+                    }
+                    AdapterInstallInput::Bundle { bundle } => {
+                        let bytes = inputs
+                            .file(Path::new(&bundle.0), crate::archive_file::MAX_BYTES as u64)
+                            .map_err(|error| {
+                                publications.error(
+                                    crate::local_errors::native(&error.code),
+                                    "adapter.bundle-file",
+                                )
+                            })?;
+                        crate::adapter_command::install_bundle(
+                            registry,
+                            &stores,
+                            &host,
+                            &bytes,
+                            &mut request.request_id,
+                            &call,
+                            &publications,
+                            &mut progress,
+                        )
+                        .await?
+                    }
+                };
+                return Ok(CommandData::AdapterInstall(Box::new(data)));
             }
             CommandInput::SquashExplain(request) => {
                 return crate::squash_command::explain(
@@ -1694,6 +1752,32 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ],
         },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
+        Some(CommandData::AdapterList(view)) => view.items.iter().map(adapter_line).collect(),
+        Some(CommandData::AdapterShow(view)) => vec![
+            adapter_line(view),
+            format!("Profile {}", view.runtime_profile.id.0),
+        ],
+        Some(CommandData::AdapterInstall(view)) => {
+            let mut lines = view.adapters.iter().map(adapter_line).collect::<Vec<_>>();
+            lines.push(format!(
+                "{} files materialized, {} reused",
+                view.materialized.len(),
+                view.reused.len()
+            ));
+            lines
+        }
+        Some(CommandData::AdapterCheck(view)) => view
+            .checks
+            .iter()
+            .map(|check| {
+                let status = match check.status {
+                    ConditionStatus::Satisfied => "verified",
+                    ConditionStatus::Unsatisfied => "needs attention",
+                    ConditionStatus::Unknown | ConditionStatus::NotChecked => "unverified",
+                };
+                format!("{}  {status}", check.subject_ref)
+            })
+            .collect(),
         Some(CommandData::TestList(view)) => {
             view.cases.iter().map(|case| case.id.clone()).collect()
         }
@@ -1998,6 +2082,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::AdapterList(_) => "Locked adapters",
                     CommandData::AdapterShow(_) => "Adapter",
                     CommandData::AdapterCheck(_) => "Adapter check",
+                    CommandData::AdapterInstall(_) => "Adapter package available",
                     CommandData::EnvBind(_) => "Environment binding saved",
                     CommandData::EnvUnbind(_) => "Environment binding removed",
                     CommandData::ContextShow(_) => "Worktree context",
@@ -2150,6 +2235,15 @@ fn assess_wait(facts: &mut TypedFailureFacts, status: RunStatus) {
         RunStatus::Unknown | RunStatus::CancelRequested => CompletionFact::Unknown,
         _ => CompletionFact::WaitExpired,
     };
+}
+
+fn adapter_line(view: &AdapterView) -> String {
+    let status = if view.installed {
+        "available"
+    } else {
+        "unavailable"
+    };
+    format!("{} {}  {status}", view.id, view.version.0)
 }
 
 fn draft_lines(view: &DraftView) -> Vec<String> {

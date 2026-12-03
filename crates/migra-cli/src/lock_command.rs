@@ -28,9 +28,6 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     selector: &LockSelector,
     publications: &Publications,
 ) -> Result<LockCheckData, PortError> {
-    if matches!(selector, LockSelector::Adapter { .. }) {
-        return Err(publications.error(ErrorCode::Unsupported, "lock.adapter-profile"));
-    }
     let RegisteredLock {
         record,
         document: lock,
@@ -135,6 +132,33 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
             diagnostics: vec![],
         });
         closure.extend(observed);
+    } else if let LockSelector::Adapter { id } = selector {
+        let inventory = crate::adapter_command::inspect(
+            registry,
+            stores,
+            roots,
+            Some(&bytes),
+            call,
+            publications,
+        )
+        .await?;
+        let adapter = inventory.check(
+            &w::cli::AdapterCheckInput {
+                adapter_id: Some(id.clone()),
+                lock_file: None,
+            },
+            publications,
+        )?;
+        for check in &adapter.checks {
+            for evidence in &check.evidence_refs {
+                if !closure.contains(evidence) {
+                    closure.push(evidence.clone());
+                }
+            }
+        }
+        gate.checks.extend(adapter.checks);
+        gate.checked_layers.extend(adapter.checked_layers);
+        gate.unchecked_layers.extend(adapter.unchecked_layers);
     }
     Ok(LockCheckData {
         lock_revision: record.revision,
@@ -307,7 +331,7 @@ pub(crate) fn condition(view: &LockCheckData) -> Status {
         .gate
         .checks
         .iter()
-        .any(|check| check.status == Status::Unknown)
+        .any(|check| matches!(check.status, Status::Unknown | Status::NotChecked))
     {
         Status::Unknown
     } else {

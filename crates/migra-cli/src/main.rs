@@ -168,6 +168,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::AdapterList(_)
                         | migra_contracts::cli::CommandInput::AdapterShow(_)
                         | migra_contracts::cli::CommandInput::AdapterCheck(_)
+                        | migra_contracts::cli::CommandInput::AdapterInstall(_)
                         | migra_contracts::cli::CommandInput::ContextShow(_)
                         | migra_contracts::cli::CommandInput::ContextSet(_)
                         | migra_contracts::cli::CommandInput::ContextClear(_)

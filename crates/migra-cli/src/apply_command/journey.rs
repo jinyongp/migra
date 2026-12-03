@@ -1,5 +1,5 @@
 //! The product CLI performs the journey. The fixture provisions a private
-//! signing policy, a builtin profile and one disposable database authority.
+//! signing policy, a builtin profile and disposable database authorities.
 use super::*;
 use crate::{
     build_command,
@@ -21,10 +21,20 @@ fn signed_cli_retains_first_plan_and_run() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(journey());
+        .block_on(journey(false));
 }
 
-async fn journey() {
+#[test]
+#[ignore = "devtools run test:adapter-install provisions a signed local fixture"]
+fn signed_fixture_admits_locked_builtin_adapter_bundle() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(true));
+}
+
+async fn journey(adapters_only: bool) {
     let files = PathBuf::from(std::env::var_os("MIGRA_PG_FIXTURE_FILES").unwrap());
     let binary = PathBuf::from(std::env::var_os("MIGRA_JOURNEY_CLI").unwrap());
     let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
@@ -63,7 +73,12 @@ id = "fixture"
 adapter = "postgresql"
 endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "fixture" }} }}
 credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
-"#, address.port())).unwrap();
+[[connections]]
+id = "second-fixture"
+adapter = "postgresql"
+endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_second_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "fixture" }} }}
+credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
+"#, address.port(), address.port())).unwrap();
     let declared = cli.invoke(&[
         "target",
         "register",
@@ -78,6 +93,20 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let target_id = declared["data"]["resource"]["id"]
         .as_str()
         .expect("registered target");
+    let second = cli.invoke(&[
+        "target",
+        "register",
+        "Second database",
+        "--adapter",
+        "postgresql",
+        "--connection-ref",
+        "second-fixture",
+        "--scope-ref",
+        "fixture-scope",
+    ]);
+    let second_target = second["data"]["resource"]["id"]
+        .as_str()
+        .expect("second registered target");
     let invocation = OpaqueId("signed-cli-fixture-setup".into());
     let call = initialization_command::call(&invocation).unwrap();
     let catalog = Arc::new(DiagnosticCatalog::builtin().unwrap());
@@ -296,30 +325,77 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(adapter["data"]["trust"], "satisfied");
     let checked = cli.invoke(&["adapter", "check"]);
     assert_eq!(checked["data"]["checks"][0]["status"], "satisfied");
+    let locked_install = cli.invoke(&["adapter", "install", "--locked"]);
+    assert_eq!(
+        locked_install["data"]["adapters"][0]["id"],
+        "migra.postgres"
+    );
+    assert!(
+        locked_install["data"]["reused"]
+            .as_array()
+            .is_some_and(|bytes| !bytes.is_empty())
+    );
+    fs::write(source.join("export-adapter.json"), serde_json::to_vec(&json!({
+        "api_version": 1, "command": ["artifact", "export"],
+        "body": {"artifact": {"type":"exact", "artifact": descriptor.artifact()}, "out": "adapter.migra"},
+    })).unwrap()).unwrap();
+    cli.invoke(&["artifact", "export", "--input", "export-adapter.json"]);
+    let bundle_install = [
+        "adapter",
+        "install",
+        "--bundle",
+        "adapter.migra",
+        "--request-id",
+        "journey-builtin-adapter",
+    ];
+    let imported = cli.invoke(&bundle_install);
+    assert_eq!(imported["data"]["adapters"][0]["installed"], true);
+    assert_eq!(
+        cli.invoke(&bundle_install)["data"]["receipt_ref"],
+        imported["data"]["receipt_ref"]
+    );
+    assert_eq!(
+        cli.invoke(&["request", "show", "journey-builtin-adapter"])["data"]["disposition"],
+        "committed"
+    );
+    let adapter_lock = cli.invoke(&["lock", "check", "--adapter", "migra.postgres"]);
+    assert_eq!(adapter_lock["condition_status"], "satisfied");
+    if adapters_only {
+        return;
+    }
     let selection = SelectionInput {
         target: Some(OpaqueId(target_id.into())),
         scope: Some(OpaqueId("fixture-scope".into())),
         graph: Some(OpaqueId("fixture-graph".into())),
         ..Default::default()
     };
-    let target = must(
-        stores
-            .projects
-            .read(ProjectRecordRead {
-                project_id: stores.project_id().clone(),
-                key: ProjectRecordKey::Target {
-                    id: OpaqueId(target_id.into()),
-                },
-                ctx: call.clone(),
-            })
-            .await,
-        &publications,
-    )
-    .unwrap();
-    initialize_authority(
-        &files, &state, address, major, &target, &profile, &cli, &selection,
-    )
-    .await;
+    for (target, database) in [
+        (target_id, "migra_fixture"),
+        (second_target, "migra_second_fixture"),
+    ] {
+        let row = must(
+            stores
+                .projects
+                .read(ProjectRecordRead {
+                    project_id: stores.project_id().clone(),
+                    key: ProjectRecordKey::Target {
+                        id: OpaqueId(target.into()),
+                    },
+                    ctx: call.clone(),
+                })
+                .await,
+            &publications,
+        )
+        .unwrap();
+        let selected = SelectionInput {
+            target: Some(OpaqueId(target.into())),
+            ..selection.clone()
+        };
+        initialize_authority(
+            &files, &state, address, major, &row, &profile, &cli, &selected, database,
+        )
+        .await;
+    }
     let diagnosed = cli.invoke(&[
         "doctor",
         "--live",
@@ -815,6 +891,72 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         "journey-column-apply",
     ]);
     assert_eq!(added["data"]["run"]["status"], "succeeded");
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version": 1, "command": ["plan", "create"], "request_id": "journey-column-repair-plan",
+        "body": {"intent": {"type": "repair", "from_run": added["data"]["run"]["id"],
+            "correction_evidence": [added["data"]["receipt_ref"]]}, "selection": {"type": "scalar", "selection": selection}},
+    })).unwrap()).unwrap();
+    let repair = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    assert_eq!(repair["data"]["plan"]["intent"], "repair");
+    let repaired = cli.invoke(&[
+        "apply",
+        "--plan",
+        repair["data"]["plan"]["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(
+        repaired["data"]["receipt_ref"],
+        added["data"]["receipt_ref"]
+    );
+
+    let payload = std::str::from_utf8(PAYLOAD)
+        .unwrap()
+        .replace("cli_journey_table", "cli_independent_targets");
+    fs::write(source.join("payload.json"), payload).unwrap();
+    let draft = cli.invoke(&["change", "show", draft_id]);
+    let candidate = cli.invoke(&[
+        "change",
+        "build",
+        draft_id,
+        "--if-revision",
+        draft["data"]["revision"].as_str().unwrap(),
+    ]);
+    let targets = json!([
+        { "id": "tenant-eu", "target": second_target, "scope": "fixture-scope", "graph": "fixture-graph" },
+        { "id": "regional-preview", "target": target_id, "scope": "fixture-scope", "graph": "fixture-graph" },
+    ]);
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version": 1, "command": ["plan", "create"], "request_id": "journey-target-set",
+        "body": {"intent": {"type": "forward", "to": {"type":"exact", "artifact": candidate["data"]["candidate"] }},
+            "selection": {"type": "targets", "targets": targets}},
+    })).unwrap()).unwrap();
+    let set = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    let children = set["data"]["children"].as_array().unwrap();
+    assert_eq!(children[0]["input_id"], "tenant-eu");
+    assert_eq!(children[1]["input_id"], "regional-preview");
+    let first = &children[0]["child"];
+    let second = &children[1]["child"];
+    assert_ne!(
+        first["selection"]["selection"]["physical_target_id"],
+        second["selection"]["selection"]["physical_target_id"]
+    );
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    let executed_first = cli.invoke(&["apply", "--plan", first_id]);
+    assert_eq!(executed_first["data"]["run"]["status"], "succeeded");
+    let second_originals = cli.invoke(&["run", "list", "--target", target_id]);
+    assert!(
+        !second_originals["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|run| run["plan_id"] == second_id)
+    );
+    let executed_second = cli.invoke(&["apply", "--plan", second_id]);
+    assert_eq!(executed_second["data"]["run"]["status"], "succeeded");
+    assert_ne!(
+        executed_first["data"]["run"]["id"],
+        executed_second["data"]["run"]["id"]
+    );
 }
 
 struct WorkerProcess(std::process::Child);
@@ -928,6 +1070,7 @@ async fn initialize_authority(
     profile: &d::FixedRuntimeProfileRef,
     cli: &FixtureCli<'_>,
     selection: &SelectionInput,
+    database: &str,
 ) {
     let ProjectRecordKey::Target { id: target_id } = &row.key else {
         panic!("fixture target record")
@@ -936,7 +1079,7 @@ async fn initialize_authority(
         address: (*address.ip()).into(),
         port: address.port(),
         server_name: "localhost".into(),
-        database: "migra_fixture".into(),
+        database: database.into(),
         user: "migra_fixture".into(),
         application_name: "migra isolated journey bootstrap".into(),
         connect_timeout: Duration::from_secs(5),
@@ -990,7 +1133,7 @@ async fn initialize_authority(
     bytes.extend_from_slice(&u32::try_from(*oid).unwrap().to_be_bytes());
     let digest = w::codec::domain_digest("migra/postgresql-database-identity/1", &bytes).unwrap();
     let physical = id(&format!("postgresql:{}", &digest.0[7..]));
-    let incarnation = id("journey-incarnation");
+    let incarnation = id(&format!("journey-incarnation:{database}"));
     let scope = artifact(json!({"type":"postgresql.schemas","version":1,"names":["public"]})).1;
     let mut target = InspectionTarget {
         registered_target_id: id(&target_id.0),
@@ -1016,7 +1159,10 @@ async fn initialize_authority(
     let policies = state.join("connection-policies");
     let policy = policies.join(&key.0[7..]);
     let credentials = policy.join("credentials");
-    for directory in [&policies, &policy, &credentials] {
+    if !policies.exists() {
+        private_dir(&policies);
+    }
+    for directory in [&policy, &credentials] {
         private_dir(directory);
     }
     let mut payload = json!({
@@ -1046,19 +1192,20 @@ async fn initialize_authority(
     assert_eq!(absent["effect_status"], "none");
     let plan_input = cli.source.join("baseline-input.json");
     fs::write(&plan_input, serde_json::to_vec(&json!({
-        "api_version":1, "command":["plan","create"], "request_id":"journey-baseline-plan",
+        "api_version":1, "command":["plan","create"], "request_id":format!("journey-baseline-plan:{database}"),
         "body":{"intent":{"type":"baseline", "state":absent["data"]["observation_ref"],
             "management_scope":absent["data"]["selection"]["selection"]["resolved_extent"],"initialize_authority":true},
             "selection":{"type":"scalar","selection":selection}, "check":false},
     })).unwrap()).unwrap();
     let plan = cli.invoke(&["plan", "create", "--input", plan_input.to_str().unwrap()]);
     assert_eq!(plan["data"]["plan"]["intent"], "baseline");
+    let request_id = format!("journey-baseline-apply:{database}");
     let command = [
         "apply",
         "--plan",
         plan["data"]["plan"]["id"].as_str().unwrap(),
         "--request-id",
-        "journey-baseline-apply",
+        request_id.as_str(),
     ];
     let created = cli.invoke(&command);
     assert_eq!(created["data"]["run"]["status"], "succeeded");

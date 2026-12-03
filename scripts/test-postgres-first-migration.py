@@ -69,6 +69,7 @@ def main():
     cases.add_argument("--bootstrap", action="store_true")
     cases.add_argument("--apply-cli", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
+    cases.add_argument("--adapter-cli", action="store_true")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     options = parser.parse_args()
     test = "schema_effect_and_original_result_survive_new_sessions"
@@ -80,10 +81,12 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    if options.apply_cli or options.cli_journey:
+    if options.apply_cli or options.cli_journey or options.adapter_cli:
         test = (
             "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
             if options.cli_journey
+            else "apply_command::tests::journey::signed_fixture_admits_locked_builtin_adapter_bundle"
+            if options.adapter_cli
             else "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
         )
         command = [
@@ -91,7 +94,7 @@ def main():
             "--features", "bundled-sqlite", "--lib",
         ]
     cli = None
-    if options.cli_journey:
+    if options.cli_journey or options.adapter_cli:
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
              "--bin", "migra", "--message-format=json"],
@@ -108,6 +111,17 @@ def main():
             raise RuntimeError("expected one built migra CLI")
         cli = candidates[0]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
+    if options.adapter_cli:
+        with tempfile.TemporaryDirectory(prefix="migra-builtin-adapter-") as tmp:
+            env = os.environ | {
+                "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:1",
+                "MIGRA_PG_FIXTURE_FILES": str(Path(tmp).resolve()),
+                "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
+                "MIGRA_JOURNEY_CLI": cli,
+            }
+            subprocess.run([*command, test, "--", "--ignored", "--exact"],
+                           env=env, timeout=60, check=True)
+        return
     image = capture(
         ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]
     )
@@ -134,6 +148,8 @@ def main():
                 " -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key",
             ])
             wait_for_postgres(container)
+            if options.cli_journey:
+                run(["docker", "exec", container, "createdb", "-U", "migra_fixture", "migra_second_fixture"])
             bindings = json.loads(capture([
                 "docker", "inspect", "--format",
                 '{{json (index .NetworkSettings.Ports "5432/tcp")}}', container,
@@ -149,7 +165,7 @@ def main():
                 env["MIGRA_JOURNEY_CLI"] = cli
             subprocess.run(
                 [*command, test, "--", "--ignored", "--exact"],
-                env=env, timeout=60, check=True,
+                env=env, timeout=180 if options.cli_journey else 60, check=True,
             )
         finally:
             live = subprocess.run(

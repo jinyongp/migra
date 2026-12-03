@@ -1,18 +1,23 @@
 //! Describe the exact adapters selected by the lock without launching them.
 use crate::{build_artifacts as objects, initialization_command::Publications, lock_command};
-use migra_app::foundation::{CallContext, PortError};
+use migra_app::{
+    foundation::{CallContext, PortError},
+    planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
+    storage::{ProjectRecordRead, ProjectRequestEntry, ProjectRequestReserve},
+};
 use migra_contracts::{
-    self as w, ArtifactRef, ConditionStatus, Nullable, OpaqueId, Revision,
+    self as w, ArtifactRef, BlobRef, ConditionStatus, Nullable, OpaqueId, Revision,
     cli::{
-        AdapterCheckInput, AdapterShowInput, AdapterView, CheckResult, GateResult, OmittedScope,
-        Packaging, Page, PageInput, UncheckedLayer,
+        AdapterCheckInput, AdapterInstallData, AdapterShowInput, AdapterView, CheckResult,
+        GateResult, OmittedScope, Packaging, Page, PageInput, UncheckedLayer,
     },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError, LockDocument},
     registry::BuiltinRegistry,
     release::ProfileRef,
+    storage::{ProjectRecordKey, ResourceState, ResourceSubject},
 };
-use migra_core::ErrorCode;
+use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
 use migra_host::{cached_release::verify_cached_release, local_roots::RegisteredLocalRoots};
 use migra_store::management::LocalManagementStore;
 use std::collections::BTreeMap;
@@ -22,6 +27,375 @@ pub(crate) struct Inventory {
     lock: ArtifactRef,
     adapters: Vec<(AdapterView, Option<ArtifactRef>)>,
     omitted: Vec<OmittedScope>,
+}
+
+const INSTALL: &str = "adapter_install";
+
+fn install_key(operation: &c::OperationId, suffix: &str) -> ProjectRecordKey {
+    ProjectRecordKey::ArtifactNamedRef {
+        name: format!(
+            "migra.adapter-install.{suffix}.{}",
+            &w::codec::sha256(operation.as_str().as_bytes()).0[7..]
+        ),
+    }
+}
+
+pub(crate) fn is_install(entry: &ProjectRequestEntry) -> bool {
+    matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if command_id.as_str() == INSTALL)
+}
+
+pub(crate) async fn install_view<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    entry: &ProjectRequestEntry,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<w::cli::RequestData, PortError> {
+    let bad = || publications.error(ErrorCode::IntegrityFailed, "adapter.original-install");
+    let ProjectRequestState::Prepared {
+        operation_id,
+        closure,
+        compile_attempt: None,
+    } = &entry.record.state
+    else {
+        return Err(bad());
+    };
+    let intent = w::semantic_json::artifact_ref(closure).map_err(|_| bad())?;
+    let ArtifactDocument::Data(data) =
+        objects::document(stores, registry, &intent, call, publications).await?
+    else {
+        return Err(bad());
+    };
+    let value = serde_json::to_value(data).map_err(|_| bad())?;
+    let descriptor = value["descriptor"].as_str().ok_or_else(bad)?;
+    let result = stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: install_key(operation_id, "result"),
+            ctx: call.clone(),
+        })
+        .await?;
+    if let Some(result) = &result {
+        let ArtifactDocument::Data(data) =
+            objects::document(stores, registry, &result.payload, call, publications).await?
+        else {
+            return Err(bad());
+        };
+        let data = serde_json::to_value(data).map_err(|_| bad())?;
+        if data["bundle"] != value["bundle"] || data["lock"] != value["lock"] {
+            return Err(bad());
+        }
+    }
+    let disposition = if result.is_some() {
+        w::cli::RequestDisposition::Committed
+    } else {
+        w::cli::RequestDisposition::Unknown
+    };
+    let now = migra_host::clock::observe()
+        .map_err(|_| publications.error(ErrorCode::Unavailable, "adapter.request-clock"))?;
+    Ok(w::cli::RequestData {
+        request_id: OpaqueId(entry.record.request_id.as_str().into()),
+        semantic_digest: w::semantic_json::digest(
+            &entry.record.meaning_digest,
+            crate::plan_publication::MEANING,
+        )
+        .map_err(|_| bad())?,
+        resource_refs: vec![descriptor.into()],
+        run_id: Nullable::Null,
+        receipt_ref: result.map_or(Nullable::Null, |row| Nullable::Value(row.payload)),
+        disposition,
+        observed_at: w::foundation::Timestamp(now.utc.as_str().into()),
+        replayed: false,
+    })
+}
+
+pub(crate) async fn install_bundle<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    host: &crate::local_project::LocalProjectOwner<S, P>,
+    bytes: &[u8],
+    request: &mut Option<OpaqueId>,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut crate::environment_outcome::Progress,
+) -> Result<AdapterInstallData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(migra_host::local_authorization::LocalAuthorizationFault, &CallContext) -> PortError
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    P: Fn(migra_host::authorization::AuthorizationFault, &CallContext) -> PortError
+        + Send
+        + Sync
+        + Clone,
+{
+    let bad = || publications.error(ErrorCode::IntegrityFailed, "adapter.package-closure");
+    let roots = host.roots();
+    let bundle = crate::archive_file::read(registry, bytes, publications)?;
+    let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+    let root = &bundle.manifest.root;
+    let profiles = lock
+        .document
+        .profiles
+        .iter()
+        .filter(|profile| &profile.descriptor == root)
+        .collect::<Vec<_>>();
+    if root.kind != "migra.adapter"
+        || profiles.is_empty()
+        || profiles.iter().any(|profile| {
+            profile.adapter_id.0 != migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id
+        })
+    {
+        return Err(publications.error(ErrorCode::Unsupported, "adapter.verified-builtin-bundle"));
+    }
+    let operation =
+        crate::artifact_command::operation(stores, "adapter-install", request, call, publications)?;
+    let id: c::RequestId =
+        w::raw_core::identity(request.as_ref().expect("allocated request id"))
+            .map_err(|_| publications.error(ErrorCode::InvalidInput, "adapter.request-id"))?;
+    let mode = crate::plan_publication::MEANING;
+    let digest = w::codec::sha256(bytes);
+    let semantic = w::codec::canonical_json(
+        mode,
+        &serde_json::json!({"command":INSTALL,"project":stores.project_id().as_str(),
+        "lock":lock.record.payload,"bundle":digest}),
+    )
+    .map_err(|_| bad())?;
+    let meaning = w::raw_core::digest(&semantic.digest, mode).map_err(|_| bad())?;
+    let registered = stores
+        .projects
+        .lookup_request(stores.project_id().clone(), id.clone(), call.clone())
+        .await?;
+    if registered
+        .as_ref()
+        .is_some_and(|entry| !is_install(entry) || entry.record.meaning_digest != meaning)
+    {
+        return Err(publications.error(ErrorCode::Conflict, "adapter.original-install"));
+    }
+    if registered.is_none() {
+        let errors = publications.clone();
+        use migra_store::initialization::supersession::InitializationRequestObservation as Init;
+        match host
+            .initialization_request(&id, move |authority, call| errors.store(authority, call))
+            .await
+            .map_err(|error| crate::local_project_session::failure(publications, error))?
+        {
+            Init::NotRecorded => {}
+            Init::Recorded { .. } => {
+                return Err(publications.error(ErrorCode::Conflict, "adapter.request-identity"));
+            }
+            Init::Unresolved { .. } => {
+                return Err(publications.error(ErrorCode::Unavailable, "adapter.request-history"));
+            }
+        }
+    }
+    let lock_key = w::codec::sha256(format!("adapter-bundle:{}", root.digest.0).as_bytes());
+    let _writer = roots
+        .state()
+        .acquire_resource_writer(&lock_key.0[7..], &crate::local_initialization::native(call))
+        .map_err(|error| {
+            publications.error(
+                crate::local_errors::native(&error.code),
+                "adapter.package-writer",
+            )
+        })?;
+    let key = |suffix| install_key(&operation, suffix);
+    let row = |suffix| {
+        stores.projects.read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: key(suffix),
+            ctx: call.clone(),
+        })
+    };
+    if let Some(saved) = row("result").await? {
+        let ArtifactDocument::Data(data) =
+            objects::document(stores, registry, &saved.payload, call, publications).await?
+        else {
+            return Err(bad());
+        };
+        let value = serde_json::to_value(data).map_err(|_| bad())?;
+        if value["bundle"] != digest.0 || value["lock"] != lock.record.payload.digest.0 {
+            return Err(publications.error(ErrorCode::Conflict, "adapter.original-install"));
+        }
+        let mut result: AdapterInstallData =
+            serde_json::from_str(value["result"].as_str().ok_or_else(bad)?).map_err(|_| bad())?;
+        result.receipt_ref = Nullable::Value(saved.payload);
+        progress.replayed = true;
+        progress.completed = true;
+        progress.effect = Some(w::EffectStatus::None);
+        return Ok(result);
+    }
+    if lock_command::file_status(roots, &lock.record.payload, call, publications)?
+        != ConditionStatus::Satisfied
+    {
+        return Err(publications.error(ErrorCode::Conflict, "adapter.worktree-lock"));
+    }
+    let pin = lock
+        .document
+        .cli
+        .as_ref()
+        .ok_or_else(|| publications.error(ErrorCode::Conflict, "adapter.release-pin"))?;
+    let image = lock_command::running_image(call, publications)?;
+    let identity = crate::version::build_identity(*image.sha256()).map_err(|_| bad())?;
+    let release = verify_cached_release(roots.state(), &pin.version, identity.target, call)
+        .map_err(|error| lock_command::cache_failure(publications, &error))?;
+    let runtime = release.runtime_identity(1).map_err(|_| bad())?;
+    runtime
+        .admit_running_image(&lock.document, &image)
+        .map_err(|_| publications.error(ErrorCode::Denied, "adapter.release-identity"))?;
+    let descriptor = bundle
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.artifact() == root)
+        .ok_or_else(bad)?;
+    let ArtifactDocument::Adapter(descriptor) = w::protocol::ProtocolCodec::new(registry)
+        .verify_artifact(root, descriptor.bytes(), objects::limits())
+        .map_err(|_| bad())?
+        .value
+    else {
+        return Err(bad());
+    };
+    for profile in profiles {
+        if descriptor.adapter_id != profile.adapter_id
+            || !descriptor.profiles.iter().any(|declared| {
+                declared.profile_id == profile.profile_id
+                    && declared.runtime_manifest == profile.runtime_manifest
+            })
+            || !release
+                .manifest()
+                .profiles
+                .reader_profiles
+                .iter()
+                .any(|registered| {
+                    registered.id == profile.profile_id
+                        && registered.revision == profile.runtime_manifest.format_revision
+                        && registered.digest == profile.runtime_manifest.digest
+                })
+        {
+            return Err(publications.error(ErrorCode::Denied, "adapter.bundle-profile"));
+        }
+    }
+    let mut assets = BTreeMap::new();
+    for asset in &bundle.manifest.assets {
+        assets.insert(asset.blob.digest.0.clone(), asset.blob.clone());
+    }
+    let (installed, intent_ref) = if let Some(prior) = row("intent").await? {
+        let ArtifactDocument::Data(data) =
+            objects::document(stores, registry, &prior.payload, call, publications).await?
+        else {
+            return Err(bad());
+        };
+        let value = serde_json::to_value(data).map_err(|_| bad())?;
+        if value["bundle"] != digest.0 || value["lock"] != lock.record.payload.digest.0 {
+            return Err(publications.error(ErrorCode::Conflict, "adapter.original-install"));
+        }
+        (
+            serde_json::from_value::<Vec<String>>(value["present"].clone()).map_err(|_| bad())?,
+            prior.payload,
+        )
+    } else {
+        let mut present = Vec::new();
+        for (id, blob) in &assets {
+            if stores
+                .observe_resource(&ResourceSubject::Blob { blob: blob.clone() }, call)?
+                .is_some_and(|resource| matches!(resource.state, ResourceState::Available {}))
+            {
+                present.push(id.clone());
+            }
+        }
+        let intent = objects::freeze(
+            registry,
+            "migra.data",
+            serde_json::json!({"bundle":digest,"lock":lock.record.payload.digest,"descriptor":root.digest,"present":present}),
+            publications,
+        )?;
+        let prior = crate::artifact_command::put(
+            registry,
+            stores,
+            &operation,
+            key("intent"),
+            &intent,
+            migra_core::ExpectedRevision::Absent,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        (present, prior.payload)
+    };
+    let closure = w::raw_core::artifact(&intent_ref).map_err(|_| bad())?;
+    let reserved = crate::build_command::effect(
+        stores
+            .projects
+            .reserve_request(ProjectRequestReserve {
+                project_id: stores.project_id().clone(),
+                ctx: call.clone(),
+                record: ProjectRequestRecord {
+                    request_id: id,
+                    meaning_digest: meaning,
+                    workflow: ProjectRequestWorkflow::Management {
+                        command_id: StandardScalars.name(INSTALL.into()).expect("fixed command"),
+                    },
+                    state: ProjectRequestState::Prepared {
+                        operation_id: operation.clone(),
+                        closure: closure.clone(),
+                        compile_attempt: None,
+                    },
+                },
+            })
+            .await,
+        publications,
+        progress,
+    )?;
+    if !matches!(reserved.record.state, ProjectRequestState::Prepared { operation_id, closure: found, compile_attempt: None }
+        if operation_id == operation && found == closure)
+    {
+        return Err(bad());
+    }
+    bundle
+        .restore(registry, stores, &operation, call, publications, progress)
+        .await?;
+    let mut inventory = inspect(registry, stores, roots, None, call, publications).await?;
+    if inventory.lock != lock.record.payload {
+        return Err(publications.error(ErrorCode::Conflict, "adapter.worktree-lock"));
+    }
+    inventory
+        .adapters
+        .retain(|(adapter, _)| &adapter.descriptor_ref == root);
+    inventory.omitted.clear();
+    let mut data = inventory
+        .installed(registry, stores, call, publications)
+        .await?;
+    (data.reused, data.materialized) = assets
+        .into_values()
+        .partition(|blob| installed.contains(&blob.digest.0));
+    let result = objects::freeze(
+        registry,
+        "migra.data",
+        serde_json::json!({
+            "bundle": digest, "lock": lock.record.payload.digest, "result": serde_json::to_string(&data).map_err(|_| bad())?,
+        }),
+        publications,
+    )?;
+    let saved = crate::artifact_command::put(
+        registry,
+        stores,
+        &operation,
+        key("result"),
+        &result,
+        migra_core::ExpectedRevision::Absent,
+        call,
+        publications,
+        progress,
+    )
+    .await?;
+    data.receipt_ref = Nullable::Value(saved.payload);
+    progress.completed = true;
+    progress.effect = Some(w::EffectStatus::Complete);
+    Ok(data)
 }
 
 pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
@@ -187,6 +561,86 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
 }
 
 impl Inventory {
+    pub(crate) fn check_native_lock(
+        &self,
+        roots: &RegisteredLocalRoots,
+        call: &CallContext,
+        publications: &Publications,
+    ) -> Result<(), PortError> {
+        if lock_command::file_status(roots, &self.lock, call, publications)?
+            != ConditionStatus::Satisfied
+        {
+            return Err(publications.error(ErrorCode::Conflict, "adapter.worktree-lock"));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn installed<E: Fn(CodecFailure) -> CodecError>(
+        self,
+        registry: &BuiltinRegistry<E>,
+        stores: &LocalManagementStore,
+        call: &CallContext,
+        publications: &Publications,
+    ) -> Result<AdapterInstallData, PortError> {
+        if !self.omitted.is_empty() {
+            return Err(publications.error(ErrorCode::Unsupported, "adapter.local-provider"));
+        }
+        let mut adapters = Vec::new();
+        let mut reused = BTreeMap::new();
+        for (adapter, package) in self.adapters {
+            if !adapter.installed {
+                let code = if adapter.trust == ConditionStatus::Unknown {
+                    ErrorCode::Unavailable
+                } else {
+                    ErrorCode::Conflict
+                };
+                return Err(publications.error(code, "adapter.locked-bytes"));
+            }
+            let package = package
+                .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "adapter.package"))?;
+            let ArtifactDocument::Adapter(descriptor) = objects::document(
+                stores,
+                registry,
+                &adapter.descriptor_ref,
+                call,
+                publications,
+            )
+            .await?
+            else {
+                return Err(publications.error(ErrorCode::IntegrityFailed, "adapter.descriptor"));
+            };
+            let runtime = descriptor
+                .profiles
+                .iter()
+                .find(|profile| profile.profile_id == adapter.runtime_profile.id)
+                .map(|profile| profile.runtime_manifest.clone())
+                .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "adapter.profile"))?;
+            for member in [&adapter.descriptor_ref, &package, &runtime] {
+                if !reused.contains_key(&member.digest.0) {
+                    let bytes = objects::read(stores, member, call, publications).await?;
+                    reused.insert(
+                        member.digest.0.clone(),
+                        crate::archive_file::blob_ref(&bytes),
+                    );
+                }
+            }
+            adapters.push(adapter);
+        }
+        let reused = reused
+            .into_values()
+            .map(|blob| (blob.digest.0.clone(), blob))
+            .collect::<BTreeMap<_, BlobRef>>()
+            .into_values()
+            .collect();
+        Ok(AdapterInstallData {
+            adapters,
+            materialized: vec![],
+            reused,
+            missing: vec![],
+            receipt_ref: Nullable::Null,
+        })
+    }
+
     pub(crate) fn page(
         self,
         stores: &LocalManagementStore,

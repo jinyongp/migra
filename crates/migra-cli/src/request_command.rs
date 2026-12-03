@@ -719,6 +719,16 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 )
                 .await;
             }
+            if crate::adapter_command::is_install(&entry) {
+                return crate::adapter_command::install_view(
+                    registry,
+                    &stores,
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if crate::lock_update::is_pin_update(&entry) {
                 return crate::lock_update::show(
                     registry,

@@ -678,6 +678,9 @@ async fn exercise_artifact_archive<E: Fn(CodecFailure) -> CodecError>(
         target.invoke(&["adapter", "check"])["data"]["checks"],
         serde_json::json!([])
     );
+    let install = target.invoke(&["adapter", "install", "--locked"]);
+    assert_eq!(install["effect_status"], "none");
+    assert_eq!(install["data"]["adapters"], serde_json::json!([]));
     assert_eq!(
         target.invoke(&["artifact", "list"])["data"]["items"],
         serde_json::json!([])
