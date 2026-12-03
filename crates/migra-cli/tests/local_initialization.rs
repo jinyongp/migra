@@ -129,10 +129,13 @@ fn call(invocation: &str) -> CallContext {
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "migra-cli-local-init-{}-{}",
+            "migra-cli-local-init-{}-{}-{}",
             std::process::id(),
-            unix::monotonic_ns()
+            unix::monotonic_ns(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         fs::create_dir(path.join("tree-a")).unwrap();

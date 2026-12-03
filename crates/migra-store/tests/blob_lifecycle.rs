@@ -1707,10 +1707,13 @@ impl Fixture {
         Arc::new(CatalogSession::new(view, scope))
     }
     fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "migra-blob-flow-{}-{}",
+            "migra-blob-flow-{}-{}-{}",
             std::process::id(),
-            unix::monotonic_ns()
+            unix::monotonic_ns(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::DirBuilder::new()
             .mode(0o700)
