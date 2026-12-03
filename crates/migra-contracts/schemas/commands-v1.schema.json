@@ -2037,6 +2037,19 @@
     "BuildInputSnapshot": {
       "additionalProperties": false,
       "properties": {
+        "base_candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "draft_id": {
           "$ref": "#/$defs/OpaqueId"
         },
@@ -2244,6 +2257,19 @@
             "$ref": "#/$defs/AssetEntry"
           },
           "type": "array"
+        },
+        "base_candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "candidate_version": {
           "format": "uint8",
@@ -7816,6 +7842,19 @@
     "CompilationProjection": {
       "additionalProperties": false,
       "properties": {
+        "base_candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "build_inputs": {
           "items": {
             "$ref": "#/$defs/CompileInput"
@@ -9971,6 +10010,19 @@
     "DraftRecord": {
       "additionalProperties": false,
       "properties": {
+        "base_candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "draft_id": {
           "$ref": "#/$defs/OpaqueId"
         },

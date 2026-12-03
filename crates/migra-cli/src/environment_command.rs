@@ -206,6 +206,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::ContextClear(_)
             | CommandInput::ChangeNew(_)
             | CommandInput::ChangeEdit(_)
+            | CommandInput::ChangeRebase(_)
             | CommandInput::ChangeSplit(_)
             | CommandInput::ChangeRemove(_)
             | CommandInput::ChangeBuild(_) => (0, None, None),
@@ -321,7 +322,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let document_edit = crate::documents::mutation::handles(&invocation.request)
         || matches!(
             invocation.request,
-            CommandInput::ChangeEdit(_) | CommandInput::ChangeSplit(_)
+            CommandInput::ChangeEdit(_)
+                | CommandInput::ChangeRebase(_)
+                | CommandInput::ChangeSplit(_)
         );
     let capturing_source = match &invocation.request {
         CommandInput::SourceCompose(request) => {
@@ -938,6 +941,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 &mut progress,
             )
             .await;
+        }
+        if let CommandInput::ChangeRebase(request) = &mut invocation.request {
+            return crate::draft_rebase::rebase(
+                registry,
+                &stores,
+                &host,
+                &context,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|data| CommandData::ChangeRebase(Box::new(data)));
         }
         if let CommandInput::ChangeSplit(request) = &mut invocation.request {
             return crate::draft_split::split(
@@ -1923,18 +1940,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
             lines
         }
-        Some(CommandData::ChangeNew(value) | CommandData::ChangeEdit(value)) => {
-            match &value.resource {
-                Nullable::Value(view) => {
-                    let mut lines = draft_lines(view);
-                    if value.replayed {
-                        lines.insert(0, "Original draft result restored.".into());
-                    }
-                    lines
+        Some(
+            CommandData::ChangeNew(value)
+            | CommandData::ChangeEdit(value)
+            | CommandData::ChangeRebase(value),
+        ) => match &value.resource {
+            Nullable::Value(view) => {
+                let mut lines = draft_lines(view);
+                if value.replayed {
+                    lines.insert(0, "Original draft result restored.".into());
                 }
-                Nullable::Null => vec![],
+                lines
             }
-        }
+            Nullable::Null => vec![],
+        },
         Some(CommandData::ChangeShow(view)) => draft_lines(view),
         Some(CommandData::ChangeSplit(view)) => view
             .drafts
@@ -2119,6 +2138,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ContextClear(_) => "Worktree selection cleared",
                     CommandData::ChangeNew(_) => "Draft created",
                     CommandData::ChangeEdit(_) => "Draft saved",
+                    CommandData::ChangeRebase(_) => "Draft base updated",
                     CommandData::ChangeSplit(_) => "Draft split",
                     CommandData::ChangeShow(_) => "Draft",
                     CommandData::ChangeRemove(_) => "Draft removed",
@@ -2280,6 +2300,9 @@ fn draft_lines(view: &DraftView) -> Vec<String> {
     let mut lines = vec![view.name.clone(), format!("Draft {}", view.id.0)];
     if let SourceInput::File { source_file } = &view.source {
         lines.push(format!("Source {}", source_file.0));
+    }
+    if let Some(base) = &view.base_candidate {
+        lines.push(format!("Base {}", base.digest.0));
     }
     lines.push(format!("Revision {}", view.revision.0));
     lines

@@ -2977,6 +2977,19 @@
     "CompilationSnapshot": {
       "additionalProperties": false,
       "properties": {
+        "base_candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "build_inputs": {
           "items": {
             "$ref": "#/$defs/CompileInput"

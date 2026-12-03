@@ -719,6 +719,17 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 )
                 .await;
             }
+            if crate::draft_rebase::is_rebase(&entry) {
+                return crate::draft_rebase::request_view(
+                    registry,
+                    &stores,
+                    owner.roots(),
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if crate::draft_split::is_split(&entry) {
                 return crate::draft_split::request_view(
                     registry,

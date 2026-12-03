@@ -373,8 +373,15 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
         bundle: CandidateBundle,
         input: CandidateValidationInput,
     ) -> Result<Validated<CandidateBundle>, DomainViolation> {
-        let (lock, expected_source, source_digest, context, compiler, writer_snapshot) = match input
-        {
+        let (
+            lock,
+            expected_source,
+            source_digest,
+            context,
+            compiler,
+            writer_snapshot,
+            base_candidate,
+        ) = match input {
             CandidateValidationInput::SourceCompilation { snapshot } => {
                 self.validate_source(snapshot.source.clone(), self.policy.source_budget.clone())?;
                 if self
@@ -443,6 +450,7 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
                     },
                     snapshot.lock.compiler.clone(),
                     Some(snapshot.snapshot_digest),
+                    snapshot.base_candidate,
                 )
             }
             CandidateValidationInput::MetadataBuild { input, lock } => {
@@ -461,7 +469,7 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
                 };
                 let source_digest = source.digest.clone();
                 let compiler = lock.compiler.clone();
-                (*lock, source, source_digest, context, compiler, None)
+                (*lock, source, source_digest, context, compiler, None, None)
             }
         };
         let lock_proofs = self.attest(&self.policy.lock_schema, &lock.artifact)?;
@@ -477,6 +485,12 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
             || bundle.manifest.source_digest != source_digest
             || bundle.manifest.lock != lock.get().artifact
             || bundle.manifest.compiler != compiler
+            || bundle.manifest.base_candidate != base_candidate
+            || bundle
+                .manifest
+                .base_candidate
+                .as_ref()
+                .is_some_and(|base| base.kind.as_str() != "migra.candidate")
         {
             return Err(fail(
                 DomainViolationCode::IdentityMismatch,

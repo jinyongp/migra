@@ -118,6 +118,7 @@ mod tests {
             },
             status: DraftStatus::Active,
             owning_worktree: Some(w::OpaqueId("first-worktree".into())),
+            base_candidate: None,
         };
         let id = record.draft_id.clone();
         let project = StandardScalars.identity("project".into()).unwrap();

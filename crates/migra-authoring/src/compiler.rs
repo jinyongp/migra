@@ -385,6 +385,7 @@ where
                 graph_id,
                 source,
                 build_inputs: request.build_inputs,
+                base_candidate: None,
                 snapshot_digest: checked_snapshot.clone(),
             };
             // The fixed compilation projection excludes its own digest. Use its

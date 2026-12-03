@@ -20,6 +20,7 @@ pub struct FrozenChange {
     pub lock: c::LockSnapshot,
     pub graph_id: c::GraphId,
     pub build_inputs: Vec<c::CompileInput>,
+    pub base_candidate: Option<c::ArtifactRef>,
 }
 
 pub struct FrozenFile {
@@ -188,6 +189,7 @@ pub fn compile(
         lock: change.lock,
         graph_id: change.graph_id,
         build_inputs: change.build_inputs,
+        base_candidate: change.base_candidate,
         snapshot_digest: policy.lock_schema.digest.clone(),
     };
     let compilation = backend

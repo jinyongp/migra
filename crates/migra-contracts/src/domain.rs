@@ -616,6 +616,9 @@ record!(
         pub project_id: OpaqueId,
         pub graph_id: OpaqueId,
         pub build_inputs: Vec<CompileInput>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        pub base_candidate: Option<ArtifactRef>,
     }
 );
 record!(
@@ -752,6 +755,9 @@ record!(
         pub graph_id: OpaqueId,
         pub build_inputs: Vec<CompileInput>,
         pub snapshot_digest: Digest,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        pub base_candidate: Option<ArtifactRef>,
     }
 );
 record!(
@@ -801,6 +807,9 @@ record!(
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type": "null"})))]
         pub writer_attempt: Option<WriterAttemptRef>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        pub base_candidate: Option<ArtifactRef>,
         pub schemas: Vec<SchemaRef>,
         pub assets: Vec<AssetEntry>,
         pub provenance: ArtifactRef,
@@ -1749,6 +1758,9 @@ record!(
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type": "null"})))]
         pub owning_worktree: Option<OpaqueId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        pub base_candidate: Option<ArtifactRef>,
     }
 );
 record!(
@@ -1846,6 +1858,9 @@ record!(
         pub draft_record_revision: Revision,
         pub graph_id: OpaqueId,
         pub source: ArtifactRef,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        pub base_candidate: Option<ArtifactRef>,
     }
 );
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

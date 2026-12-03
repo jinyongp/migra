@@ -413,7 +413,7 @@ pub enum AdapterInstallInput {
 }
 
 records! {
-    DraftView { id: OpaqueId, name: String, revision: Revision, source: SourceInput, source_digest: Digest, graph_ids: Vec<OpaqueId>, candidate_refs: Vec<ArtifactRef> } optional {}
+    DraftView { id: OpaqueId, name: String, revision: Revision, source: SourceInput, source_digest: Digest, graph_ids: Vec<OpaqueId>, candidate_refs: Vec<ArtifactRef> } optional { base_candidate: ArtifactRef }
     ChangeShowInput { draft: OpaqueId } optional {}
     ChangeNewInput { name: String } optional { source_file: PathInput }
     ChangeEditInput { draft: OpaqueId, if_revision: Revision, edit: ChangeEdit } optional {}

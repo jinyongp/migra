@@ -137,6 +137,9 @@ where
         )
         .await?;
         let source = drafts::observe(&original, &expected, roots, call, publications)?;
+        if original.base_candidate.is_some() {
+            return Err(publications.error(ErrorCode::Unsupported, "draft.split-rebased-boundary"));
+        }
         if source.0.revision != input.if_revision {
             return Err(publications.error(ErrorCode::Conflict, "draft.split-revision"));
         }
@@ -621,6 +624,7 @@ fn split_views(
             source_digest: draft.original_source_digest,
             graph_ids: draft.graphs,
             candidate_refs: vec![],
+            base_candidate: draft.base_candidate,
         });
     }
     Ok(views)

@@ -70,6 +70,7 @@ pub async fn compile(
     stores: &LocalManagementStore,
     snapshot: &CapturedSourceSnapshot,
     graph_id: &w::OpaqueId,
+    base_candidate: Option<&w::ArtifactRef>,
     request: &BuildInput,
     mut call: CallContext,
     publications: &Publications,
@@ -132,6 +133,22 @@ pub async fn compile(
     }
     let mut fixed = frontend.fixed_bytes();
     fixed.push(compiler_bytes);
+    if let Some(base) = base_candidate {
+        let bytes = build_artifacts::read(stores, base, &call, publications).await?;
+        let manifest: w::domain::CandidateManifest =
+            serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        if base.kind != "migra.candidate"
+            || manifest.lock != lock_reference
+            || !matches!(&manifest.context, w::domain::CandidateContext::Graph { project_id, graph_id: graph }
+                if project_id.0 == stores.project_id().as_str() && graph == graph_id)
+        {
+            return Err(publications.error(c::ErrorCode::Conflict, "build.base-candidate"));
+        }
+        fixed.push(SchemaValidationBytes {
+            reference: w::raw_core::artifact(base).map_err(|_| malformed())?,
+            bytes,
+        });
+    }
     for item in &lock.schemas.documents {
         if fixed.iter().all(|object| object.reference != item.artifact) {
             let reference =
@@ -298,6 +315,10 @@ pub async fn compile(
             lock,
             graph_id: w::raw_core::identity(graph_id).map_err(|_| malformed())?,
             build_inputs,
+            base_candidate: base_candidate
+                .map(w::raw_core::artifact)
+                .transpose()
+                .map_err(|_| malformed())?,
         },
         fixed,
         &lowering,

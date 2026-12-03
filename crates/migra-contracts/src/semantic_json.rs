@@ -336,6 +336,11 @@ pub fn compilation(
         project_id: crate::OpaqueId(value.project_id.as_str().into()),
         graph_id: crate::OpaqueId(value.graph_id.as_str().into()),
         build_inputs: inputs,
+        base_candidate: value
+            .base_candidate
+            .as_ref()
+            .map(artifact_ref)
+            .transpose()?,
     })
 }
 pub fn metadata_input(
@@ -534,7 +539,7 @@ records! {
     WriterAttemptRef { attempt_id,request_id,snapshot,writer,output,evidence }
     CompileInput { name,r#type,value }
     AssetEntry { path,media_type,blob,sensitivity }
-    CandidateManifest { kind,candidate_version,context,ir,source,source_digest,lock,compiler,writer_attempt,schemas,assets,provenance }
+    CandidateManifest { kind,candidate_version,context,ir,source,source_digest,lock,compiler,writer_attempt,base_candidate,schemas,assets,provenance }
     HistoryKey { physical_target_id,target_incarnation,project_id,scope_id,graph_id }
     GraphRevision { graph_id,graph_revision }
     PlanBinding { resource,identity,binding_ref,binding_revision,selector,profile }
@@ -913,6 +918,7 @@ mod tests {
             project_id: id("project"),
             graph_id: id("main"),
             build_inputs: vec![],
+            base_candidate: None,
             snapshot_digest: hash,
         };
         // This checks the projection only; no valid lock/source proof is asserted.

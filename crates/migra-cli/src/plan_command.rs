@@ -560,6 +560,20 @@ where
             "plan.authority-initialization-required",
         ));
     }
+    if matches!(&input.intent, PlanIntentInput::Forward { .. })
+        && let Some(base) = &candidate.base_candidate
+    {
+        crate::reverse_plan::check_current_base(
+            registry,
+            stores,
+            &admitted,
+            &observed,
+            base,
+            call,
+            publications,
+        )
+        .await?;
+    }
     let reverse = if let Some(original) = original {
         Some(
             crate::reverse_plan::observe(

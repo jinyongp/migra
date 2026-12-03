@@ -361,6 +361,9 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let adapter_lock = cli.invoke(&["lock", "check", "--adapter", "migra.postgres"]);
     assert_eq!(adapter_lock["condition_status"], "satisfied");
     if adapters_only {
+        drop(stores);
+        drop(owner);
+        check_rebase_authoring(&cli, &source);
         return;
     }
     let selection = SelectionInput {
@@ -907,6 +910,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         repaired["data"]["receipt_ref"],
         added["data"]["receipt_ref"]
     );
+    let older_candidate = candidate["data"]["candidate"].clone();
 
     let payload = std::str::from_utf8(PAYLOAD)
         .unwrap()
@@ -957,6 +961,56 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         executed_first["data"]["run"]["id"],
         executed_second["data"]["run"]["id"]
     );
+
+    fs::write(
+        source.join("payload.json"),
+        std::str::from_utf8(PAYLOAD)
+            .unwrap()
+            .replace("cli_journey_table", "cli_rebased_target"),
+    )
+    .unwrap();
+    let mut draft = cli.invoke(&["change", "show", draft_id]);
+    for (id, base, expected_exit) in [
+        ("older", &older_candidate, 4),
+        ("current", &candidate["data"]["candidate"], 0),
+    ] {
+        fs::write(&request, serde_json::to_vec(&json!({
+            "api_version": 1, "command": ["change", "rebase"], "request_id": format!("journey-rebase-{id}"),
+            "body": {"draft": draft_id, "if_revision": draft["data"]["revision"],
+                "onto": {"type": "exact", "artifact": base}},
+        })).unwrap()).unwrap();
+        let rebased = cli.invoke(&["change", "rebase", "--input", request.to_str().unwrap()]);
+        let new = cli.invoke(&[
+            "change",
+            "build",
+            draft_id,
+            "--if-revision",
+            rebased["data"]["resource"]["revision"].as_str().unwrap(),
+        ]);
+        fs::write(&request, serde_json::to_vec(&json!({
+            "api_version": 1, "command": ["plan", "create"], "request_id": format!("journey-rebased-plan-{id}"),
+            "body": {"intent": {"type": "forward", "to": {"type": "exact", "artifact": new["data"]["candidate"]}},
+                "selection": {"type": "scalar", "selection": selection}},
+        })).unwrap()).unwrap();
+        let planned = cli.invoke_status(
+            &["plan", "create", "--input", request.to_str().unwrap()],
+            expected_exit,
+        );
+        if expected_exit == 0 {
+            let applied = cli.invoke(&[
+                "apply",
+                "--plan",
+                planned["data"]["plan"]["id"].as_str().unwrap(),
+            ]);
+            assert_eq!(applied["data"]["run"]["status"], "succeeded");
+        } else {
+            assert_eq!(
+                planned["diagnostics"][0]["code"], "migra.storage.transition_conflict",
+                "{planned}"
+            );
+        }
+        draft = cli.invoke(&["change", "show", draft_id]);
+    }
 }
 
 struct WorkerProcess(std::process::Child);
@@ -1022,6 +1076,77 @@ recovery = { strategy = "transaction_receipt", receipt_schema = "migra.plan_run_
 payload = { file = "payload.json", bindings = {} }
 "#;
 const PAYLOAD: &[u8] = br#"{"kind":"create_table","table":{"schema":"public","name":"cli_journey_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
+
+fn check_rebase_authoring(cli: &FixtureCli<'_>, source: &Path) {
+    fs::write(source.join("change.toml"), EDIT).unwrap();
+    fs::write(source.join("payload.json"), PAYLOAD).unwrap();
+    let draft = cli.invoke(&[
+        "change",
+        "new",
+        "--name",
+        "Rebase draft",
+        "--source-file",
+        "change.toml",
+    ]);
+    let draft_id = draft["data"]["resource"]["id"].as_str().unwrap();
+    let revision = draft["data"]["resource"]["revision"].as_str().unwrap();
+    let original = cli.invoke(&["change", "build", draft_id, "--if-revision", revision]);
+    let base = &original["data"]["candidate"];
+    fs::write(
+        source.join("payload.json"),
+        std::str::from_utf8(PAYLOAD)
+            .unwrap()
+            .replace("cli_journey_table", "cli_rebased_table"),
+    )
+    .unwrap();
+    let current = cli.invoke(&["change", "show", draft_id]);
+    let request = source.join("rebase.json");
+    let write_request = |id, revision| {
+        fs::write(&request, serde_json::to_vec(&json!({
+            "api_version": 1, "command": ["change", "rebase"], "request_id": id,
+            "body": {"draft": draft_id, "if_revision": revision, "onto": {"type": "exact", "artifact": base}},
+        })).unwrap()).unwrap();
+    };
+    let arguments = ["change", "rebase", "--input", request.to_str().unwrap()];
+    write_request("rebase-stale", revision);
+    let stale = cli.invoke_status(&arguments, 4);
+    assert_eq!(
+        stale["diagnostics"][0]["code"], "migra.storage.transition_conflict",
+        "{stale}"
+    );
+    write_request(
+        "rebase-original",
+        current["data"]["revision"].as_str().unwrap(),
+    );
+    let rebased = cli.invoke(&arguments);
+    let new = &rebased["data"]["resource"];
+    assert_eq!(&new["base_candidate"], base);
+    assert_ne!(new["revision"], current["data"]["revision"]);
+    assert_eq!(cli.invoke(&arguments)["data"]["resource"], *new);
+    assert_eq!(
+        cli.invoke(&["request", "show", "rebase-original"])["data"]["receipt_ref"],
+        rebased["data"]["receipt_ref"]
+    );
+    let next = cli.invoke(&[
+        "change",
+        "build",
+        draft_id,
+        "--if-revision",
+        new["revision"].as_str().unwrap(),
+    ]);
+    assert_ne!(&next["data"]["candidate"], base);
+    fs::write(
+        &request,
+        serde_json::to_vec(&json!({
+            "api_version": 1, "command": ["artifact", "show"],
+            "body": {"artifact": {"type": "exact", "artifact": next["data"]["candidate"]}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let shown = cli.invoke(&["artifact", "show", "--input", request.to_str().unwrap()]);
+    assert!(shown["data"]["closure"].as_array().unwrap().contains(base));
+}
 
 type FixedSchema = (w::SchemaRef, w::protocol::FrozenProtocolArtifact);
 fn schemas<E: Fn(CodecFailure) -> CodecError>(

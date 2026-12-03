@@ -42,6 +42,14 @@ fn conflict(publications: &Publications) -> PortError {
     publications.error(ErrorCode::Conflict, "reverse.original-history")
 }
 
+struct Version {
+    run: run_store::StoredRun,
+    receipt: ArtifactRef,
+    revision: u64,
+    manifest: d::BoundPlanManifest,
+    execution: x::ExecutionManifest,
+}
+
 pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -50,13 +58,34 @@ pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Original, PortError> {
-    struct Version {
-        run: run_store::StoredRun,
-        receipt: ArtifactRef,
-        revision: u64,
-        manifest: d::BoundPlanManifest,
-        execution: x::ExecutionManifest,
+    let mut versions = versions(registry, stores, selected, call, publications).await?;
+    let latest = versions
+        .pop()
+        .ok_or_else(|| publications.error(ErrorCode::NotFound, "reverse.original-effect"))?;
+    if !matches!(latest.manifest.intent, d::PlanIntent::Forward { .. })
+        || latest.run.run.effect_id.is_none()
+    {
+        return Err(publications.error(ErrorCode::Unsupported, "reverse.original-effect"));
     }
+    original_intent(
+        registry,
+        stores,
+        intent,
+        call,
+        publications,
+        versions,
+        latest,
+    )
+    .await
+}
+
+async fn versions<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    selected: &RegisteredSelection,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Vec<Version>, PortError> {
     let mut cursor = None;
     let mut generation = None;
     let mut versions = Vec::new();
@@ -64,7 +93,7 @@ pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
     let budget = history_query::entry_budget(call);
     loop {
         if observed >= budget {
-            return Err(publications.error(ErrorCode::BudgetExceeded, "reverse.history-budget"));
+            return Err(publications.error(ErrorCode::BudgetExceeded, "plan.history-budget"));
         }
         let page = history_query::scan(
             stores,
@@ -79,7 +108,7 @@ pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
             .as_ref()
             .is_some_and(|prior| prior != &page.generation)
         {
-            return Err(conflict(publications));
+            return Err(publications.error(ErrorCode::Conflict, "plan.catalog-revision"));
         }
         observed += page.items.len() as u32;
         generation = Some(page.generation);
@@ -120,7 +149,7 @@ pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
                 || matches!(run.run.state, x::RetainedRunState::Reserved {})
             {
                 return Err(
-                    publications.error(ErrorCode::Unavailable, "reverse.original-unresolved")
+                    publications.error(ErrorCode::Unavailable, "plan.original-effect-unresolved")
                 );
             }
             let x::RetainedRunState::Committed { receipt } = &run.run.state else {
@@ -164,14 +193,57 @@ pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(conflict(publications));
     }
-    let latest = versions
-        .pop()
-        .ok_or_else(|| publications.error(ErrorCode::NotFound, "reverse.original-effect"))?;
-    if !matches!(latest.manifest.intent, d::PlanIntent::Forward { .. })
-        || latest.run.run.effect_id.is_none()
-    {
-        return Err(publications.error(ErrorCode::Unsupported, "reverse.original-effect"));
+    Ok(versions)
+}
+
+pub(crate) async fn check_current_base<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    selected: &RegisteredSelection,
+    observed: &plan_observation::TargetObservation,
+    base: &ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    let versions = versions(registry, stores, selected, call, publications).await?;
+    let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
+    else {
+        return Err(publications.error(ErrorCode::Unavailable, "plan.base-authority"));
+    };
+    let c::ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: Some(incarnation),
+        authority_presence: c::AuthorityPresence::Present,
+    } = value.as_ref()
+    else {
+        return Err(publications.error(ErrorCode::Unavailable, "plan.base-authority"));
+    };
+    let latest_matches = versions.last().is_some_and(|latest| {
+        latest.manifest.candidate == *base
+            && latest.run.run.effect_id.is_some()
+            && matches!(latest.manifest.intent, d::PlanIntent::Forward { .. } | d::PlanIntent::Adopt { .. })
+            && i64::try_from(latest.revision).ok() == observed.authority_revision
+            && matches!(&latest.execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { history, .. }
+                if history.project_id.0 == stores.project_id().as_str()
+                    && history.physical_target_id.0 == physical_target_id.as_str()
+                    && history.target_incarnation.0 == incarnation.as_str())
+    });
+    if latest_matches {
+        Ok(())
+    } else {
+        Err(publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current"))
     }
+}
+
+async fn original_intent<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    intent: &PlanIntentInput,
+    call: &CallContext,
+    publications: &Publications,
+    versions: Vec<Version>,
+    latest: Version,
+) -> Result<Original, PortError> {
     let intent = match intent {
         PlanIntentInput::Revert { change } => {
             if change != &latest.execution.recipe.change_id {

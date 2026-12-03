@@ -625,6 +625,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                     source_digest: source_digest.clone(),
                     graph_ids: graph_ids.clone(),
                     candidate_refs: vec![],
+                    base_candidate: None,
                 }),
                 revision: Nullable::Value(revision),
                 disposition,

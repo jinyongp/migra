@@ -166,6 +166,7 @@ where
                 draft_record_revision: record_revision,
                 graph_id: selected,
                 source: snapshot.manifest,
+                base_candidate: working.base_candidate.clone(),
             };
             let value = serde_json::to_value(prepared).map_err(|_| invalid())?;
             let frozen = objects::freeze(registry, "migra.build_input", value, publications)?;
@@ -282,6 +283,7 @@ where
         stores,
         &snapshot,
         &selected,
+        prepared.base_candidate.as_ref(),
         request,
         call.clone(),
         publications,

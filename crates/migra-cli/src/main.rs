@@ -177,6 +177,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::WorktreeList(_)
                         | migra_contracts::cli::CommandInput::ChangeNew(_)
                         | migra_contracts::cli::CommandInput::ChangeEdit(_)
+                        | migra_contracts::cli::CommandInput::ChangeRebase(_)
                         | migra_contracts::cli::CommandInput::ChangeSplit(_)
                         | migra_contracts::cli::CommandInput::ChangeShow(_)
                         | migra_contracts::cli::CommandInput::ChangeRemove(_)

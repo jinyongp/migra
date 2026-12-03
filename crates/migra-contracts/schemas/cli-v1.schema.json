@@ -8157,6 +8157,19 @@
     "DraftView": {
       "additionalProperties": false,
       "properties": {
+        "base_candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "candidate_refs": {
           "items": {
             "$ref": "#/$defs/ArtifactRef"

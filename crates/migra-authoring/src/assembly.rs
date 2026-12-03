@@ -312,6 +312,7 @@ impl<D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeErro
             lock: input.snapshot.lock.artifact.clone(),
             compiler: input.snapshot.lock.compiler.clone(),
             writer_attempt: input.writer_attempt,
+            base_candidate: input.snapshot.base_candidate.clone(),
             schemas: input.snapshot.lock.schemas.roots.clone(),
             assets: assets.into_values().collect(),
             provenance,

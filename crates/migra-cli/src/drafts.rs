@@ -243,6 +243,7 @@ pub(crate) fn observe(
         source_digest,
         graph_ids: draft.graphs.clone(),
         candidate_refs: vec![],
+        base_candidate: draft.base_candidate.clone(),
     };
     Ok((view, entries, bytes))
 }
@@ -635,5 +636,6 @@ pub async fn register(
         },
         status: DraftStatus::Active,
         owning_worktree: Some(w::OpaqueId(roots.worktree_id().as_str().into())),
+        base_candidate: None,
     })
 }

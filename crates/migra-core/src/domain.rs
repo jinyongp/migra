@@ -455,6 +455,7 @@ pub struct CompilationSnapshot {
     pub project_id: ProjectId,
     pub graph_id: GraphId,
     pub build_inputs: Vec<CompileInput>,
+    pub base_candidate: Option<ArtifactRef>,
     pub snapshot_digest: Digest,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -491,6 +492,7 @@ pub struct CandidateManifest {
     pub lock: ArtifactRef,
     pub compiler: PinnedComponent,
     pub writer_attempt: Option<WriterAttemptRef>,
+    pub base_candidate: Option<ArtifactRef>,
     pub schemas: Vec<SchemaRef>,
     pub assets: Vec<AssetEntry>,
     pub provenance: ArtifactRef,

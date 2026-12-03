@@ -468,6 +468,7 @@ fn snapshot(backend: &FixedBackend<Export>, lock: c::LockSnapshot) -> c::Compila
         graph_id: StandardScalars.identity("main".into()).unwrap(),
         lock,
         build_inputs: vec![],
+        base_candidate: None,
         snapshot_digest: file_digest,
     };
     snapshot.snapshot_digest = backend
@@ -817,6 +818,7 @@ fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
                 lock: lock.clone(),
                 graph_id: StandardScalars.identity("migration-graph".into()).unwrap(),
                 build_inputs,
+                base_candidate: None,
             },
             template.fixed_bytes(),
             &lowering,
