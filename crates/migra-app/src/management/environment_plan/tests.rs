@@ -166,7 +166,20 @@ fn worktree_context_preparation_preserves_original_bytes_and_requires_exact_upda
         &fixture.call,
     )
     .unwrap_or_else(|_| panic!("clear exact context"));
-    assert_eq!(cleared.documents().len(), 2);
+    assert_eq!(cleared.documents().len(), 1);
+    assert!(
+        cleared
+            .result()
+            .record()
+            .read_conditions
+            .iter()
+            .any(|fence| {
+                matches!(&fence.key, ManagementRecordKey::ContextForWorktree { worktree_id }
+            if worktree_id.0 == "worktree")
+                    && matches!(&fence.expected, ManagementExpectedRevision::Exact { revision }
+                if revision == &rows[1].revision)
+            })
+    );
     let prepared = codec
         .prepare(cleared.result(), cleared.documents(), &clear, &at, bounds())
         .unwrap();

@@ -58,7 +58,8 @@ fn explicit_files_are_bound_to_the_invocation_directory_and_byte_limit() {
 #[test]
 fn fifo_and_directory_inputs_reject_without_blocking_for_a_writer() {
     let scratch = Scratch::new();
-    rustix::fs::mkfifo(
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
         scratch.0.join("pipe"),
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
     )
