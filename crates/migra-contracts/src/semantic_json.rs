@@ -34,6 +34,11 @@ pub fn plan_selection(
 ) -> Result<crate::domain::PlanSelection, SemanticBridgeError> {
     serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
 }
+pub fn inspection_target(
+    value: &c::InspectionTarget,
+) -> Result<crate::execution::InspectionTarget, SemanticBridgeError> {
+    serde_json::from_value(value.json()).map_err(|_| SemanticBridgeError::Unrepresentable)
+}
 pub fn component(
     value: &c::PinnedComponent,
 ) -> Result<crate::domain::PinnedComponent, SemanticBridgeError> {

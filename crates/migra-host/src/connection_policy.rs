@@ -1,0 +1,619 @@
+//! Host-owned PostgreSQL observation admission over exact target and secret scopes.
+use crate::{
+    authorization::{AuthenticatedSubject, AuthorizationSource},
+    clock,
+};
+use migra_app::foundation::{CallContext, PortError, PortFuture};
+use migra_contracts::{self as w, commands::CodecLimits};
+use migra_core::*;
+use migra_platform::{
+    self as p, NativeOperationId, NativePath, PlatformContext, PlatformErrorCode, ReadOpen,
+    RelativePath, RootMode, unix::catalog::ManagedDirectory,
+};
+use serde::Deserialize;
+use std::{
+    collections::VecDeque,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionPolicy {
+    pub project_id: w::OpaqueId,
+    pub target: w::execution::InspectionTarget,
+    pub address: IpAddr,
+    pub certificate_authority: w::BlobRef,
+    pub trust_ref: String,
+    pub secret_ref: String,
+    pub credential_provider_id: String,
+    pub secret_provider: w::ArtifactRef,
+    pub minimum_server_version: u32,
+    pub valid_until: w::domain::Timestamp,
+}
+
+pub struct RegisteredConnectionPolicy {
+    state: Arc<ManagedDirectory>,
+    key: String,
+    original: Vec<u8>,
+    document: ConnectionPolicy,
+}
+
+impl RegisteredConnectionPolicy {
+    pub fn load(
+        state: Arc<ManagedDirectory>,
+        project: &ProjectId,
+        target: &RegisteredTargetId,
+        call: &CallContext,
+    ) -> Result<Self, ErrorCode> {
+        let key = w::codec::canonical_json(
+            "migra/connection-policy-path/1/jcs-rfc8785-v1",
+            &serde_json::json!({"project": project.as_str(), "target": target.as_str()}),
+        )
+        .map_err(|_| ErrorCode::InvalidInput)?;
+        let key = key.digest.0[7..].to_owned();
+        let original = read_policy_asset(&state, &key, "policy.json", call, 65_536)?;
+        let document: ConnectionPolicy = serde_json::from_value(
+            w::codec::parse_json(
+                &original,
+                &CodecLimits {
+                    max_bytes: w::UInt64Decimal("65536".into()),
+                    max_depth: 24,
+                    max_items: w::UInt64Decimal("1024".into()),
+                },
+            )
+            .map_err(|_| ErrorCode::IntegrityFailed)?,
+        )
+        .map_err(|_| ErrorCode::IntegrityFailed)?;
+        if document.project_id.0 != project.as_str()
+            || document.target.registered_target_id.0 != target.as_str()
+            || document.target.requested_scope.is_none()
+            || document.trust_ref.is_empty()
+            || document.secret_ref.is_empty()
+            || document.credential_provider_id.is_empty()
+            || ![17, 18].contains(&(document.minimum_server_version / 10000))
+        {
+            return Err(ErrorCode::Denied);
+        }
+        Ok(Self {
+            state,
+            key,
+            original,
+            document,
+        })
+    }
+
+    pub fn document(&self) -> &ConnectionPolicy {
+        &self.document
+    }
+
+    pub fn tls_root(&self, call: &CallContext) -> Result<Vec<u8>, ErrorCode> {
+        let bytes = read_policy_asset(&self.state, &self.key, "ca.der", call, 65_536)?;
+        if self.document.certificate_authority.digest != w::codec::sha256(&bytes)
+            || self.document.certificate_authority.byte_length.0 != bytes.len().to_string()
+        {
+            return Err(ErrorCode::IntegrityFailed);
+        }
+        Ok(bytes)
+    }
+
+    pub fn credential_directory(
+        &self,
+        call: &CallContext,
+    ) -> Result<p::unix::Directory, ErrorCode> {
+        let context = native(call, 65_536);
+        directory(&self.state, &self.key, &context)?
+            .open_directory(
+                RelativePath {
+                    segments: vec![NativePath::Unix {
+                        bytes: b"credentials".to_vec(),
+                    }],
+                },
+                &context,
+            )
+            .map_err(platform)
+    }
+
+    fn current(&self, call: &CallContext) -> Result<(), ErrorCode> {
+        let current = read_policy_asset(&self.state, &self.key, "policy.json", call, 65_536)?;
+        if current != self.original {
+            return Err(ErrorCode::Conflict);
+        }
+        Ok(())
+    }
+}
+
+fn native(call: &CallContext, bytes: u64) -> PlatformContext {
+    PlatformContext {
+        operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
+        deadline_monotonic_ns: call.deadline.map(|deadline| {
+            p::unix::monotonic_ns().saturating_add(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .min(u128::from(u64::MAX)) as u64,
+            )
+        }),
+        max_read_bytes: bytes,
+        max_write_bytes: 0,
+        max_entries: 16,
+        max_processes: 0,
+    }
+}
+
+fn platform(error: p::PlatformError) -> ErrorCode {
+    match error.code {
+        PlatformErrorCode::Missing => ErrorCode::NotFound,
+        PlatformErrorCode::PermissionDenied => ErrorCode::Denied,
+        PlatformErrorCode::IdentityChanged => ErrorCode::Conflict,
+        PlatformErrorCode::BudgetExceeded => ErrorCode::BudgetExceeded,
+        PlatformErrorCode::Corrupt | PlatformErrorCode::InvalidPath => ErrorCode::IntegrityFailed,
+        _ => ErrorCode::Unavailable,
+    }
+}
+
+fn directory(
+    state: &ManagedDirectory,
+    key: &str,
+    ctx: &PlatformContext,
+) -> Result<ManagedDirectory, ErrorCode> {
+    state
+        .open_private_child("connection-policies", RootMode::ExistingReadOnly, ctx)
+        .map_err(platform)?
+        .open_private_child(key, RootMode::ExistingReadOnly, ctx)
+        .map_err(platform)
+}
+
+fn read_policy_asset(
+    state: &ManagedDirectory,
+    key: &str,
+    file: &str,
+    call: &CallContext,
+    maximum: u64,
+) -> Result<Vec<u8>, ErrorCode> {
+    let ctx = native(call, maximum);
+    let mut reader = directory(state, key, &ctx)?
+        .private_input(ReadOpen {
+            relative: RelativePath {
+                segments: vec![NativePath::Unix {
+                    bytes: file.as_bytes().to_vec(),
+                }],
+            },
+            expected_identity: None,
+            max_bytes: maximum,
+            ctx,
+        })
+        .map_err(platform)?;
+    let mut bytes = vec![0; reader.byte_length() as usize];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        let count = reader.read_into(&mut bytes[filled..]).map_err(platform)?;
+        if count == 0 {
+            return Err(ErrorCode::IntegrityFailed);
+        }
+        filled += count;
+    }
+    reader.finish().map_err(platform)?;
+    Ok(bytes)
+}
+
+/// An authenticated session is still required. The local project owner cannot
+/// grant these actions without the separately retained, current host policy.
+pub struct ConnectionAuthorization<S, E> {
+    base: Arc<S>,
+    policy: Arc<RegisteredConnectionPolicy>,
+    target: InspectionTarget,
+    provider: ArtifactRef,
+    policy_ref: ArtifactRef,
+    revision: Revision,
+    until: Timestamp,
+    call: CallContext,
+    issued: Mutex<VecDeque<AuthorizationSnapshot>>,
+    errors: E,
+}
+
+impl<S, E> ConnectionAuthorization<S, E> {
+    pub fn new(
+        base: Arc<S>,
+        policy: Arc<RegisteredConnectionPolicy>,
+        target: InspectionTarget,
+        call: CallContext,
+        errors: E,
+    ) -> Result<Self, ErrorCode> {
+        if w::semantic_json::inspection_target(&target).map_err(|_| ErrorCode::IntegrityFailed)?
+            != policy.document.target
+        {
+            return Err(ErrorCode::Denied);
+        }
+        let provider = w::raw_core::artifact(&policy.document.secret_provider)
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let until = StandardScalars
+            .timestamp(policy.document.valid_until.0.clone())
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let value = w::codec::parse_json(
+            &policy.original,
+            &CodecLimits {
+                max_bytes: w::UInt64Decimal("65536".into()),
+                max_depth: 24,
+                max_items: w::UInt64Decimal("1024".into()),
+            },
+        )
+        .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let canonical = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value)
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let policy_ref = w::raw_core::artifact(&w::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: canonical.digest.clone(),
+            byte_length: w::UInt64Decimal(canonical.bytes.len().to_string()),
+        })
+        .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let revision = StandardScalars
+            .revision(canonical.digest.0)
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        Ok(Self {
+            base,
+            policy,
+            target,
+            provider,
+            policy_ref,
+            revision,
+            until,
+            call,
+            issued: Mutex::new(VecDeque::new()),
+            errors,
+        })
+    }
+    fn permits(
+        &self,
+        identity: &AuthenticatedSubject,
+        scope: &AuthorizationScope,
+    ) -> Vec<AuthorizationAction> {
+        match scope {
+            AuthorizationScope::Connection { target } if target == &self.target => {
+                vec![AuthorizationAction::Observe]
+            }
+            AuthorizationScope::Secret {
+                provider,
+                purpose:
+                    ExecutionSecretPurpose::Authentication {
+                        issuer,
+                        principal,
+                        audience,
+                        target,
+                        allowed_actions,
+                        renewable: false,
+                    },
+            } if provider == &self.provider
+                && issuer == &identity.issuer
+                && principal == &identity.principal
+                && audience == &identity.audience
+                && matches!(target.as_ref(), CredentialTarget::Unresolved { target } if target == &self.target)
+                && matches!(allowed_actions.as_slice(), [action] if action.as_str() == "observe") =>
+            {
+                vec![
+                    AuthorizationAction::ResolveSecret,
+                    AuthorizationAction::DeliverSecret,
+                ]
+            }
+            _ => vec![],
+        }
+    }
+}
+
+impl<S: Send + Sync, E: Fn(ErrorCode, &CallContext) -> PortError + Send + Sync>
+    AuthorizationEvidenceVerifier for ConnectionAuthorization<S, E>
+{
+    fn verify(&self, snapshot: &AuthorizationSnapshot) -> Result<(), Diagnostics> {
+        let failed = |code| (self.errors)(code, &self.call).diagnostics;
+        self.policy.current(&self.call).map_err(failed)?;
+        let issued = self
+            .issued
+            .lock()
+            .map_err(|_| failed(ErrorCode::Internal))?;
+        if issued.iter().any(|record| record == snapshot) {
+            Ok(())
+        } else {
+            Err(failed(ErrorCode::Denied))
+        }
+    }
+}
+
+impl<S: AuthorizationSource, E: Fn(ErrorCode, &CallContext) -> PortError + Send + Sync>
+    AuthorizationSource for ConnectionAuthorization<S, E>
+{
+    fn authenticate_current<'a>(
+        &'a self,
+        call: &'a CallContext,
+    ) -> PortFuture<'a, Result<AuthenticatedSubject, PortError>> {
+        self.base.authenticate_current(call)
+    }
+
+    fn snapshot<'a>(
+        &'a self,
+        call: &'a CallContext,
+        identity: &'a AuthenticatedSubject,
+        scope: AuthorizationScope,
+        actions: Vec<AuthorizationAction>,
+    ) -> PortFuture<'a, Result<AuthorizationSnapshot, PortError>> {
+        Box::pin(async move {
+            let failure = |code| (self.errors)(code, call);
+            let subject = self.base.authenticate_current(call).await?;
+            if identity.issuer != subject.issuer
+                || identity.actor != subject.actor
+                || identity.principal != subject.principal
+                || identity.audience != subject.audience
+                || identity.evidence != subject.evidence
+            {
+                return Err(failure(ErrorCode::Denied));
+            }
+            self.policy.current(call).map_err(failure)?;
+            let observed_at = clock::observe()
+                .map_err(|_| failure(ErrorCode::Unavailable))?
+                .utc;
+            let stamp = ObservationStamp {
+                observed_at: observed_at.clone(),
+                evidence: vec![subject.evidence, self.policy_ref.clone()],
+            };
+            let allowed = self.permits(identity, &scope);
+            let rules = (!allowed.is_empty())
+                .then(|| AuthorizationRule {
+                    effect: RuleEffect::Permit,
+                    principal: identity.principal.clone(),
+                    actions: allowed,
+                    scope: scope.clone(),
+                    valid_from: None,
+                    valid_until: Some(self.until.clone()),
+                })
+                .into_iter()
+                .collect();
+            let snapshot = AuthorizationSnapshot {
+                actor: ActorScope {
+                    actor: identity.actor.clone(),
+                    principal: identity.principal.clone(),
+                    issuer: identity.issuer.clone(),
+                    audience: identity.audience.clone(),
+                    policy: self.policy_ref.clone(),
+                    policy_revision: self.revision.clone(),
+                },
+                scope,
+                actions,
+                rules,
+                trust: CheckResult::Satisfied {
+                    stamp: stamp.clone(),
+                },
+                revocation: CheckResult::Satisfied {
+                    stamp: stamp.clone(),
+                },
+                revocation_revision: self.revision.clone(),
+                evaluated_at: observed_at,
+                source_policy: self.policy_ref.clone(),
+                stamp,
+            };
+            let mut issued = self
+                .issued
+                .lock()
+                .map_err(|_| failure(ErrorCode::Internal))?;
+            if issued.len() == 32 {
+                issued.pop_front();
+            }
+            issued.push_back(snapshot.clone());
+            Ok(snapshot)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authorization::PolicyAuthorization;
+    use crate::local_authorization::{LocalAuthorizationRegistration, LocalAuthorizationSource};
+    use migra_app::execution::{
+        AuthorizationDecision, AuthorizationPort, AuthorizationQuery, AuthorizationRecheck,
+    };
+    use std::{
+        fs,
+        future::Future,
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, OpenOptionsExt},
+        },
+        path::PathBuf,
+        task::{Context, Poll, Waker},
+    };
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn check<T>(future: impl Future<Output = T>) -> T {
+        let Poll::Ready(value) = std::pin::pin!(future)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("local policy source suspended");
+        };
+        value
+    }
+    fn id<T>(value: &str) -> Id<T> {
+        StandardScalars.identity(value.into()).unwrap()
+    }
+    fn error(code: ErrorCode) -> PortError {
+        PortError {
+            code,
+            diagnostics: vec![],
+            retry: Retry::Never,
+            phase: Phase::Observation,
+        }
+    }
+    fn artifact(label: &str) -> ArtifactRef {
+        let fixed =
+            w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &serde_json::json!(label))
+                .unwrap();
+        w::raw_core::artifact(&w::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: fixed.digest,
+            byte_length: w::UInt64Decimal(fixed.bytes.len().to_string()),
+        })
+        .unwrap()
+    }
+    fn directory_at(path: &std::path::Path) {
+        fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+
+    #[test]
+    fn connection_policy_fences_exact_scope_action_and_changed_owner_policy() {
+        let unique = crate::clock::observe()
+            .unwrap_or_else(|_| panic!("native clock"))
+            .utc;
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "migra-connection-policy-{}-{}",
+            std::process::id(),
+            unique.as_str()
+        )));
+        directory_at(&fixture.0);
+        let call = CallContext {
+            correlation_id: id("connection-policy-test"),
+            deadline: None,
+            budget: ResourceBudget {
+                limits: Default::default(),
+            },
+        };
+        let root = p::unix::Directory::open(p::RootOpen {
+            path: NativePath::Unix {
+                bytes: fixture.0.as_os_str().as_bytes().to_vec(),
+            },
+            mode: RootMode::ExistingReadWrite,
+            ctx: native(&call, 65_536),
+        })
+        .unwrap_or_else(|_| panic!("fixture directory"));
+        let root = Arc::new(
+            ManagedDirectory::admit(root, &native(&call, 65_536))
+                .unwrap_or_else(|_| panic!("fixture owner")),
+        );
+        let target = InspectionTarget {
+            registered_target_id: id("target"),
+            binding: artifact("binding"),
+            binding_revision: StandardScalars.revision("binding-1".into()).unwrap(),
+            profile: RuntimeProfileRef {
+                adapter_id: id("migra.postgres"),
+                descriptor: artifact("descriptor"),
+                profile_id: id("profile"),
+                runtime_manifest: artifact("runtime"),
+            },
+            expected_identity: None,
+            requested_scope: Some(artifact("scope")),
+        };
+        let project = id("project");
+        let name = w::codec::canonical_json(
+            "migra/connection-policy-path/1/jcs-rfc8785-v1",
+            &serde_json::json!({"project":"project","target":"target"}),
+        )
+        .unwrap()
+        .digest
+        .0;
+        let policies = fixture.0.join("connection-policies");
+        let directory = policies.join(&name[7..]);
+        directory_at(&policies);
+        directory_at(&directory);
+        let path = directory.join("policy.json");
+        let original = serde_json::json!({
+            "project_id":"project",
+            "target":w::semantic_json::inspection_target(&target).unwrap(),
+            "address":"127.0.0.1",
+            "certificate_authority":{"digest":w::codec::sha256(b"ca"),"byte_length":"2"},
+            "trust_ref":"ca", "secret_ref":"password", "credential_provider_id":"local",
+            "secret_provider":w::semantic_json::artifact_ref(&artifact("provider")).unwrap(),
+            "minimum_server_version":180000,
+            "valid_until":"2099-01-01T00:00:00Z"
+        });
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap()
+            .write_all(&serde_json::to_vec(&original).unwrap())
+            .unwrap();
+        let registered = RegisteredConnectionPolicy::load(
+            root.clone(),
+            &project,
+            &target.registered_target_id,
+            &call,
+        )
+        .unwrap_or_else(|_| panic!("retained policy"));
+        let base = LocalAuthorizationSource::new(
+            LocalAuthorizationRegistration {
+                scope: AuthorizationScope::Project {
+                    project_id: project,
+                },
+                root,
+                management: vec![],
+                max_observations: 8,
+                max_path_segments: 32,
+            },
+            call.clone(),
+            |_, _: &CallContext| error(ErrorCode::Denied),
+        )
+        .unwrap_or_else(|_| panic!("local identity"));
+        let authority = PolicyAuthorization::new(
+            Arc::new(
+                ConnectionAuthorization::new(
+                    Arc::new(base),
+                    Arc::new(registered),
+                    target.clone(),
+                    call.clone(),
+                    |code, _: &CallContext| error(code),
+                )
+                .unwrap(),
+            ),
+            AuthorizationLimits {
+                max_actions: 4,
+                max_rules: 2,
+                max_evidence: 4,
+            },
+            |fault: crate::authorization::AuthorizationFault, _: &CallContext| error(fault.code),
+        );
+        let identity = check(authority.authenticate_current(&call))
+            .unwrap_or_else(|_| panic!("local identity"));
+        let scope = AuthorizationScope::Connection {
+            target: target.clone(),
+        };
+        let authorize = |scope, action| {
+            check(authority.authorize(AuthorizationQuery {
+                ctx: &call,
+                identity: &identity,
+                scope,
+                actions: vec![action],
+            }))
+            .unwrap_or_else(|_| panic!("policy observation"))
+        };
+        let AuthorizationDecision::Allowed { handle, .. } =
+            authorize(scope.clone(), AuthorizationAction::Observe)
+        else {
+            panic!("exact connection did not receive its observation grant")
+        };
+        assert!(matches!(
+            authorize(scope.clone(), AuthorizationAction::Dispatch),
+            AuthorizationDecision::Denied { .. }
+        ));
+        let mut stale = target;
+        stale.binding_revision = StandardScalars.revision("binding-2".into()).unwrap();
+        assert!(matches!(
+            authorize(
+                AuthorizationScope::Connection { target: stale },
+                AuthorizationAction::Observe
+            ),
+            AuthorizationDecision::Denied { .. }
+        ));
+        fs::write(path, b"{}").unwrap();
+        assert!(matches!(check(authority.revalidate(AuthorizationRecheck {
+            ctx: &call, handle: &handle, scope, actions: vec![AuthorizationAction::Observe],
+        })), Err(error) if error.code == ErrorCode::Conflict));
+    }
+}
