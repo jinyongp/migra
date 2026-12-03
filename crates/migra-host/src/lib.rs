@@ -16,6 +16,8 @@ pub mod local_authorization;
 pub mod local_roots;
 pub mod protected;
 pub mod secrets;
+#[cfg(target_os = "linux")]
+pub mod trusted_program;
 
 use migra_app::execution::{
     AdapterMaterializationPort, AuthorizationPort, RunnerPort, SecretProvider, WriterPort,

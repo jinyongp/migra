@@ -67,7 +67,49 @@ fn arguments(
     Ok(())
 }
 pub fn spawn(request: LaunchRequest) -> SpawnResult<Child> {
+    spawn_with_stdin(request, None)
+}
+
+/// Supply an exact bounded input without a producer thread or a writable pipe
+/// inherited by the child. The file is rewound and sealed before launch.
+pub fn spawn_with_input(request: LaunchRequest, input: &[u8]) -> SpawnResult<Child> {
+    spawn_with_stdin(request, Some(input))
+}
+
+fn stdin(input: &[u8], ctx: &PlatformContext) -> Result<Stdio, PlatformError> {
+    live(ctx, PlatformPhase::Staged)?;
+    if input.len() as u64 > ctx.max_write_bytes {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::BudgetExceeded,
+            PlatformPhase::Staged,
+            false,
+        ));
+    }
+    let native = |cause| native_error(ctx, cause, PlatformPhase::Staged, false);
+    let fd = fs::memfd_create(
+        "migra-program-input",
+        fs::MemfdFlags::CLOEXEC | fs::MemfdFlags::ALLOW_SEALING,
+    )
+    .map_err(native)?;
+    let file = File::from(fd);
+    file.write_all_at(input, 0)
+        .map_err(|cause| io_error(ctx, cause, PlatformPhase::Staged, false))?;
+    let seals =
+        fs::SealFlags::WRITE | fs::SealFlags::SHRINK | fs::SealFlags::GROW | fs::SealFlags::SEAL;
+    fs::fcntl_add_seals(&file, seals).map_err(native)?;
+    Ok(Stdio::from(file))
+}
+
+fn spawn_with_stdin(request: LaunchRequest, input: Option<&[u8]>) -> SpawnResult<Child> {
     if let Err(error) = admission(&request) {
+        return SpawnResult::Rejected { error };
+    }
+    let input = match input.map(|bytes| stdin(bytes, &request.ctx)).transpose() {
+        Ok(input) => input.unwrap_or_else(Stdio::null),
+        Err(error) => return SpawnResult::Rejected { error },
+    };
+    if let Err(error) = live(&request.ctx, PlatformPhase::BeforeOpen) {
         return SpawnResult::Rejected { error };
     }
     let mut command = Command::new(request.executable.launch_path());
@@ -76,7 +118,7 @@ pub fn spawn(request: LaunchRequest) -> SpawnResult<Child> {
         .args(&request.argv)
         .env_clear()
         .envs(&request.environment)
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // Both opened capabilities remain alive through the child's exec. Their
