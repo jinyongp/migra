@@ -318,20 +318,25 @@ pub(crate) async fn read(
             (AuthorityPresence::Unknown, None, None)
         }
         Ok(AuthorityMetadataObservation::Found(metadata)) => {
-            match codec.restore_bootstrap(&metadata) {
-                Ok(record)
-                    if record.physical_target_id == physical
-                        && authority_context.is_none_or(|(expected, extent)| {
-                            authority_scope_matches(&record, expected, extent)
-                        }) =>
-                {
+            if let Ok(record) = codec.restore_bootstrap(&metadata) {
+                let admitted = if let Some((expected, extent)) = authority_context {
+                    crate::ledger::scope_admission::read(&mut transaction, Some(expected), deadline)
+                        .await?
+                        .matches(&record, expected, extent, scope)
+                } else {
+                    true
+                };
+                if record.physical_target_id == physical && admitted {
                     (
                         AuthorityPresence::Present,
                         Some(record.target_incarnation),
                         Some(metadata.revision),
                     )
+                } else {
+                    (AuthorityPresence::Unknown, None, None)
                 }
-                _ => (AuthorityPresence::Unknown, None, None),
+            } else {
+                (AuthorityPresence::Unknown, None, None)
             }
         }
         Err(error) if denied(&error) => (AuthorityPresence::Unknown, None, None),

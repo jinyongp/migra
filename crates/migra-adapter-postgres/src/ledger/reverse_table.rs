@@ -329,6 +329,7 @@ impl PgSession {
                 &metadata,
                 authority,
                 &expected,
+                false,
                 deadline,
             )
             .await?

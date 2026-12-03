@@ -2,9 +2,7 @@
 //! authenticated record codec; no opaque bytes are promoted to validated reports.
 use super::*;
 use crate::{
-    observation::{authority_scope_matches, relations_absent},
-    record_codec::PostgresRecordCodec,
-    sql::GeneratedStatement,
+    observation::relations_absent, record_codec::PostgresRecordCodec, sql::GeneratedStatement,
 };
 use migra_app::execution::{ArtifactRef, BootstrapContext, EffectId, RunId};
 
@@ -17,8 +15,8 @@ pub use reverse_table::{
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
 const READ_JOURNAL: &str = "SELECT namespace, id_left, id_right, expected_record_revision, expected_authority_revision, meaning_domain, meaning_sha256, record, result_record_revision, result_authority_revision FROM \"_migra\".\"journal\" WHERE request_id = $1";
-const INSERT_RECORD: &str = "INSERT INTO \"_migra\".\"records\" (namespace, id_left, id_right, revision, record) VALUES ($1, $2, $3, 1, $4)";
-const UPDATE_RECORD: &str = "UPDATE \"_migra\".\"records\" SET revision = revision + 1, record = $4 WHERE namespace = $1 AND id_left = $2 AND id_right = $3 AND revision = $5";
+pub(super) const INSERT_RECORD: &str = "INSERT INTO \"_migra\".\"records\" (namespace, id_left, id_right, revision, record) VALUES ($1, $2, $3, 1, $4)";
+pub(super) const UPDATE_RECORD: &str = "UPDATE \"_migra\".\"records\" SET revision = revision + 1, record = $4 WHERE namespace = $1 AND id_left = $2 AND id_right = $3 AND revision = $5";
 const ADVANCE: &str = "UPDATE \"_migra\".\"authority\" SET revision = revision + 1 WHERE singleton AND revision = $1 AND physical_target_id = $2 AND target_incarnation = $3";
 const JOURNAL: &str = "INSERT INTO \"_migra\".\"journal\" (request_id, namespace, id_left, id_right, expected_record_revision, expected_authority_revision, meaning_domain, meaning_sha256, record, result_record_revision, result_authority_revision) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
 
@@ -36,8 +34,11 @@ pub enum LedgerRecordKey {
 }
 impl LedgerRecordKey {
     fn validate(&self) -> Result<(), DriverFailure> {
-        let (_, left, right) = self.parts();
-        if left.len() > 1024 || right.len() > 1024 {
+        let (namespace, left, right) = self.parts();
+        if left.len() > 1024
+            || right.len() > 1024
+            || namespace == "admission" && super::scope_admission::reserved(left)
+        {
             return Err(failure(
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,
@@ -78,6 +79,7 @@ pub struct ScopedLedgerTarget<'a> {
 }
 impl LedgerMutation {
     fn validate(&self) -> Result<(), DriverFailure> {
+        self.key.validate()?;
         let (_, left, right) = self.key.parts();
         if self.request_id.as_str().len() > 1024
             || left.len() > 1024
@@ -172,6 +174,7 @@ impl PgSession {
                 &metadata,
                 &original.authority,
                 &target,
+                false,
                 deadline,
             )
             .await?
@@ -271,6 +274,7 @@ async fn scoped_authority_matches(
     metadata: &AuthorityMetadata,
     identity: &AuthorityIdentity,
     expected: &ScopedLedgerTarget<'_>,
+    installing_scope: bool,
     deadline: Instant,
 ) -> Result<bool, DriverFailure> {
     if metadata.bootstrap.physical_target_id != identity.physical_target_id
@@ -284,7 +288,18 @@ async fn scoped_authority_matches(
         .restore_bootstrap(metadata)
         .map_err(|_| invalid())?;
     Ok(physical == identity.physical_target_id
-        && authority_scope_matches(&bootstrap, expected.context, expected.scope)
+        && if installing_scope {
+            bootstrap.binding.context.project_id == expected.context.project_id
+        } else {
+            super::scope_admission::read(transaction, Some(expected.context), deadline)
+                .await?
+                .matches(
+                    &bootstrap,
+                    expected.context,
+                    expected.scope,
+                    Some(expected.schemas),
+                )
+        }
         && !expected.schemas.is_empty()
         && expected.schemas.len() <= 128
         && scope_matches(transaction, expected.schemas, deadline).await?)
@@ -427,7 +442,7 @@ impl DatabaseGuard {
         original: LedgerMutation,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
-        self.prepare_mutation(original, None, None, false, deadline)
+        self.prepare_mutation(original, None, None, false, false, deadline)
             .await
     }
 
@@ -449,7 +464,7 @@ impl DatabaseGuard {
                 DriverStage::BeforeRequest,
             ));
         }
-        self.prepare_mutation(original, Some(expected), None, false, deadline)
+        self.prepare_mutation(original, Some(expected), None, false, false, deadline)
             .await
     }
 
@@ -472,7 +487,7 @@ impl DatabaseGuard {
             return Err(invalid());
         }
         let prepared = self
-            .prepare_mutation(original, Some(expected), None, true, deadline)
+            .prepare_mutation(original, Some(expected), None, true, false, deadline)
             .await?;
         match prepared {
             LedgerPreparation::Ready(mut pending) => {
@@ -512,7 +527,7 @@ impl DatabaseGuard {
         }
         let schemas = expected.schemas;
         match self
-            .prepare_mutation(original, Some(expected), None, false, deadline)
+            .prepare_mutation(original, Some(expected), None, false, false, deadline)
             .await?
         {
             LedgerPreparation::Ready(mut pending) => {
@@ -571,6 +586,7 @@ impl DatabaseGuard {
             Some(expected),
             Some(witness.clone()),
             true,
+            false,
             deadline,
         )
         .await
@@ -590,7 +606,7 @@ impl DatabaseGuard {
             return Err(invalid());
         }
         match self
-            .prepare_mutation(original, Some(expected), None, true, deadline)
+            .prepare_mutation(original, Some(expected), None, true, false, deadline)
             .await?
         {
             LedgerPreparation::Ready(mut pending) => {
@@ -611,12 +627,69 @@ impl DatabaseGuard {
         }
     }
 
+    pub async fn prepare_scope_transition(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        previous: Option<&super::ScopeAdmission>,
+        next: &super::ScopeAdmission,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if !matches!(original.key, LedgerRecordKey::Effect { .. })
+            || expected.context.project_id.as_str() != next.project_id.0
+            || expected.context.scope_id.as_str() != next.scope_id.0
+            || expected.context.graph_id.is_some()
+            || !expected.absent_relations.is_empty()
+            || expected.schemas != next.schemas
+            || migra_contracts::raw_core::artifact(&next.extent)
+                .ok()
+                .as_ref()
+                != Some(expected.scope)
+        {
+            return Err(invalid());
+        }
+        let codec = expected.codec;
+        match self
+            .prepare_mutation(original, Some(expected), None, false, true, deadline)
+            .await?
+        {
+            LedgerPreparation::Ready(mut pending) => {
+                let AuthorityMetadataObservation::Found(metadata) =
+                    pending.transaction.observe_metadata(deadline).await?
+                else {
+                    return Err(invalid());
+                };
+                let bootstrap = codec.restore_bootstrap(&metadata).map_err(|_| invalid())?;
+                let current = super::scope_admission::read(
+                    &mut pending.transaction.transaction,
+                    None,
+                    deadline,
+                )
+                .await?;
+                let Some(revision) = current.transition(&bootstrap, previous, next) else {
+                    return rollback_conflict(pending.transaction, deadline).await;
+                };
+                super::scope_admission::write(
+                    &mut pending.transaction.transaction,
+                    next,
+                    revision,
+                    deadline,
+                )
+                .await?;
+                pending.metadata_only = true;
+                Ok(LedgerPreparation::Ready(pending))
+            }
+            prior => Ok(prior),
+        }
+    }
+
     async fn prepare_mutation(
         &mut self,
         original: LedgerMutation,
         expected: Option<ScopedLedgerTarget<'_>>,
         reverse: Option<ReverseWitness>,
         current_catalog: bool,
+        installing_scope: bool,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         original.validate()?;
@@ -644,6 +717,7 @@ impl DatabaseGuard {
                 &metadata,
                 &original.authority,
                 expected,
+                installing_scope,
                 deadline,
             )
             .await?

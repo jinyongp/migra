@@ -294,7 +294,7 @@ async fn foreground() {
     });
     private_file(&policy_path, &serde_json::to_vec(&document).unwrap());
     private_file(&policy.join("ca.der"), &ca);
-    private_file(&credentials.join("password"), &fs::read(password).unwrap());
+    private_file(&credentials.join("password"), &fs::read(&password).unwrap());
 
     let scope_revision = w::Revision("scope:1".into());
     let snapshot = ScopeSnapshot {
@@ -955,4 +955,139 @@ async fn foreground() {
             .await
             .is_err()
     );
+    // The failed query invalidated the old session. The scope probe owns a
+    // fresh session and the transition uses the same DB-wide migration guard.
+    let mut observer = connect().await.unwrap();
+    let create = observer
+        .prepare("CREATE SCHEMA warehouse", &[], deadline)
+        .await
+        .unwrap();
+    observer.execute(&create, &[], deadline).await.unwrap();
+    let scope = |name: &str| {
+        let selector = must(
+            objects::freeze(
+                &registry,
+                "migra.data",
+                serde_json::json!({"type":"postgresql.schemas","version":1,"names":[name]}),
+                &publications,
+            ),
+            &publications,
+        );
+        migra_adapter_postgres::ledger::ScopeAdmission {
+            project_id: OpaqueId("fixture-project".into()),
+            scope_id: OpaqueId("warehouse".into()),
+            revision: w::Revision("warehouse-r1".into()),
+            extent: selector.artifact().clone(),
+            schemas: vec![name.into()],
+            graphs: vec![OpaqueId("warehouse-graph".into())],
+        }
+    };
+    let desired = scope("warehouse");
+    let overlap = scope("public");
+    let scope_context = migra_app::execution::BootstrapContext {
+        project_id: id("fixture-project"),
+        scope_id: id("warehouse"),
+        graph_id: None,
+    };
+    let desired_extent = w::raw_core::artifact(&desired.extent).unwrap();
+    let overlap_extent = w::raw_core::artifact(&overlap.extent).unwrap();
+    let target = |extent, schemas| ScopedLedgerTarget {
+        endpoint: &endpoint,
+        context: &scope_context,
+        scope: extent,
+        schemas,
+        absent_relations: &[],
+        codec: &codec,
+    };
+    let overlap_observed = observer
+        .inspect_scope_transition(
+            target(&overlap_extent, &overlap.schemas),
+            &authority,
+            &overlap,
+            deadline,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!overlap_observed.eligible);
+    let proposed = observer
+        .inspect_scope_transition(
+            target(&desired_extent, &desired.schemas),
+            &authority,
+            &desired,
+            deadline,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(proposed.eligible && proposed.previous.is_none());
+    assert_eq!(proposed.authority_revision, 7);
+    let original = LedgerMutation {
+        authority: authority.clone(),
+        request_id: id("fixture-warehouse-scope"),
+        meaning_digest: w::raw_core::digest(
+            &w::codec::sha256(b"warehouse transition"),
+            crate::plan_publication::MEANING,
+        )
+        .unwrap(),
+        expected_authority_revision: 7,
+        expected_record_revision: None,
+        key: LedgerRecordKey::Effect {
+            run_id: id("fixture-warehouse-run"),
+            effect_id: id("fixture-warehouse-effect"),
+        },
+        record: b"warehouse scope receipt".to_vec(),
+    };
+    let acquired = DatabaseGuard::acquire(connect().await.unwrap(), deadline)
+        .await
+        .unwrap_or_else(|_| panic!("acquire fixture guard"));
+    let GuardAcquisition::Acquired(mut guarded) = acquired else {
+        panic!("owned fixture guard");
+    };
+    assert!(matches!(
+        guarded
+            .prepare_scope_transition(
+                original.clone(),
+                target(&overlap_extent, &overlap.schemas),
+                None,
+                &overlap,
+                deadline
+            )
+            .await
+            .unwrap(),
+        LedgerPreparation::Conflict
+    ));
+    let LedgerPreparation::Ready(pending) = guarded
+        .prepare_scope_transition(
+            original.clone(),
+            target(&desired_extent, &desired.schemas),
+            None,
+            &desired,
+            deadline,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("eligible disjoint scope")
+    };
+    let LedgerWriteOutcome::Committed(receipt) = pending.commit(deadline).await else {
+        panic!("scope commit");
+    };
+    assert_eq!(receipt.authority_revision, 8);
+    assert!(
+        matches!(guarded.prepare_scope_transition(original, target(&desired_extent, &desired.schemas),
+        None, &desired, deadline).await.unwrap(), LedgerPreparation::Original(receipt)
+        if receipt.authority_revision == 8 && receipt.record == b"warehouse scope receipt")
+    );
+    let active = observer
+        .inspect_scope_transition(
+            target(&desired_extent, &desired.schemas),
+            &authority,
+            &desired,
+            deadline,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.previous.as_ref(), Some(&desired));
 }

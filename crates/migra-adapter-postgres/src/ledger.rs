@@ -14,7 +14,9 @@ use migra_app::foundation::PortError;
 use std::{future::Future, time::Instant};
 use tokio_postgres::types::{ToSql, Type};
 mod records;
+pub(crate) mod scope_admission;
 pub use records::*;
+pub use scope_admission::{ScopeAdmission, ScopeTransitionObservation};
 
 const RECORD_LIMIT: usize = 1024 * 1024;
 const READ_LIMITS: QueryLimits = QueryLimits {
@@ -415,6 +417,18 @@ impl DatabaseGuard {
                 };
             }
         };
+        if let Err(error) = scope_admission::seed(
+            &mut transaction.transaction,
+            destination.required_schemas,
+            deadline,
+        )
+        .await
+        {
+            return AuthorityBootstrapOutcome::Unknown {
+                original,
+                failure: BootstrapFailure::Driver(error),
+            };
+        }
         match transaction.commit(deadline).await {
             Ok(_) => AuthorityBootstrapOutcome::Created(metadata),
             Err(error) => AuthorityBootstrapOutcome::Unknown {
