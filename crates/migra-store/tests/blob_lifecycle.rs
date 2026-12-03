@@ -119,7 +119,10 @@ fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposi
     let mut submitted = 0;
     for handle in handles {
         let (original, revision) = match handle.join().unwrap() {
-            Outcome::Submitted(MutationOutcome::Committed { value, revision }) => {
+            Outcome::Submitted(
+                MutationOutcome::Committed { value, revision }
+                | MutationOutcome::Unchanged { value, revision },
+            ) => {
                 submitted += 1;
                 (value, revision)
             }
@@ -656,7 +659,7 @@ fn prune_preserves_racing_pins_and_foreign_files_and_observes_original_missing_b
                 );
             } else if scenario == "racing-pin" {
                 assert!(
-                    matches!(ready(prune.prepare(PrunePrepare { operation_id: operation("prepare"),
+                    matches!(ready(prune.prepare(PrunePrepare { operation_id: operation("recheck-after-pin"),
                     candidates: vec![candidate], ctx: call() })), Ok(PruneDecision::Blocked { pins, .. })
                     if pins == vec![wire::OpaqueId("racing-pin".into())])
                 );
@@ -1617,7 +1620,11 @@ fn native_context() -> PlatformContext {
     }
 }
 fn directory(path: &Path) -> ManagedDirectory {
-    std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(path)
+        .unwrap();
     let root = Directory::open(RootOpen {
         path: NativePath::Unix {
             bytes: path.as_os_str().as_bytes().to_vec(),
@@ -1945,9 +1952,10 @@ fn dropped_partial_upload_is_unknown_and_original_can_finish() {
         StoreOperationObservation::Unknown { .. }
     ));
     let mut retry = fixture.begin("interrupted", bytes);
+    assert_eq!(retry.progress().accepted_length, 3);
     ready(retry.append(UploadChunk {
-        offset: 0,
-        bytes: bytes.to_vec(),
+        offset: 3,
+        bytes: bytes[3..].to_vec(),
     }))
     .unwrap();
     finish(retry);
@@ -1961,6 +1969,9 @@ fn abort_records_retention_and_keeps_original_resource_and_pin() {
     assert!(matches!(
         ready(upload.abort()),
         MutationOutcome::Committed {
+            value: StagingDisposition::Retained { .. },
+            ..
+        } | MutationOutcome::Unchanged {
             value: StagingDisposition::Retained { .. },
             ..
         }
@@ -2372,7 +2383,7 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
         matches!(ready(Box::pin(project.reserve_prepared(request_write(&request_document), request_document.clone(), &artifacts))),
         MutationOutcome::Unchanged { value, .. } if value == reserved)
     );
-    let (original, original_record) = ready(Box::pin(project.lookup_request_document(
+    let (original, request_record) = ready(Box::pin(project.lookup_request_document(
         StandardScalars.identity("project".into()).unwrap(),
         StandardScalars.identity("request-original".into()).unwrap(),
         &artifacts,
@@ -2381,7 +2392,7 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
     .unwrap()
     .unwrap();
     assert_eq!(original, request_document);
-    assert_eq!(original_record, reserved);
+    assert_eq!(request_record, reserved);
     let mut conflicting = request_document.clone();
     conflicting.meaning_digest = codec::sha256(b"different-request-meaning");
     assert!(

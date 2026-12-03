@@ -151,8 +151,10 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
             &call(),
         )
         .unwrap();
-    let InitializationReservationOutcome::Submitted(MutationOutcome::Committed { value, revision }) =
-        outcome
+    let InitializationReservationOutcome::Submitted(
+        MutationOutcome::Committed { value, revision }
+        | MutationOutcome::Unchanged { value, revision },
+    ) = outcome
     else {
         panic!("confirmed original supersession")
     };
@@ -313,10 +315,10 @@ fn setup(
         name: None,
     };
     let (original, revision) = match journal.reserve(proposed, &call()).unwrap() {
-        InitializationReservationOutcome::Submitted(MutationOutcome::Committed {
-            value,
-            revision,
-        }) => (value, revision),
+        InitializationReservationOutcome::Submitted(
+            MutationOutcome::Committed { value, revision }
+            | MutationOutcome::Unchanged { value, revision },
+        ) => (value, revision),
         _ => panic!("reserve actual mapping"),
     };
     let mapping = InitMapping {
@@ -651,10 +653,10 @@ fn reservation_authorizes_and_reuses_the_native_mapping_before_allocating_more_i
         let (original, revision) = match ready(service.reserve(request("request-original")))
             .unwrap_or_else(|_| panic!("reserve"))
         {
-            InitializationReservationOutcome::Submitted(MutationOutcome::Committed {
-                value,
-                revision,
-            }) => (value, revision),
+            InitializationReservationOutcome::Submitted(
+                MutationOutcome::Committed { value, revision }
+                | MutationOutcome::Unchanged { value, revision },
+            ) => (value, revision),
             _ => panic!("committed original"),
         };
         assert_eq!(

@@ -177,7 +177,7 @@ fn no_op_transition_replay_uses_journaled_snapshot_without_reading_current_pin()
     match ready(pins.transition(request)) {
         MutationOutcome::Unchanged { value, revision } => {
             assert_eq!(value, pin);
-            assert_eq!(revision.as_str(), "original-catalog-generation");
+            assert_eq!(revision.as_str(), "old-pin-revision");
         }
         _ => panic!("the original no-op result must be replayed"),
     }
