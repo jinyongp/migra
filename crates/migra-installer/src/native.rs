@@ -178,7 +178,7 @@ impl Runtime {
                 if failure.effect != EffectStatus::Unknown {
                     failure.effect = EffectStatus::Partial;
                 }
-                return Err((failure, Some(InstallerData::Install(data))));
+                return Err((failure, Some(Box::new(InstallerData::Install(data)))));
             }
         }
         Ok((InstallerData::Install(data), EffectStatus::Complete))
@@ -242,13 +242,13 @@ impl Runtime {
                 };
                 Err((
                     failure,
-                    Some(InstallerData::Activate(ActivateData {
+                    Some(Box::new(InstallerData::Activate(ActivateData {
                         installation_id: input.installation_id,
                         activation_status,
                         selection: Nullable::Null,
                         previous_selection: Nullable::Null,
                         recovery: nullable(recovery),
-                    })),
+                    }))),
                 ))
             }
         }
@@ -355,7 +355,7 @@ fn install_data(record: InstallationRecord, replayed: bool) -> InstallData {
     }
 }
 
-fn rejected(error: Failure) -> (Failure, Option<InstallerData>) {
+fn rejected(error: Failure) -> (Failure, Option<Box<InstallerData>>) {
     (error, None)
 }
 
@@ -431,7 +431,7 @@ fn recovery(error: &InstallCatalogError, request_id: &OpaqueId) -> Option<Recove
 fn publication_error(
     error: InstallCatalogError,
     request_id: &OpaqueId,
-) -> (Failure, Option<InstallerData>) {
+) -> (Failure, Option<Box<InstallerData>>) {
     let recovery = recovery(&error, request_id);
     let failure = catalog_failure(error);
     let data = recovery.map(|hint| {
@@ -454,5 +454,5 @@ fn publication_error(
             recovery: Nullable::Value(hint),
         })
     });
-    (failure, data)
+    (failure, data.map(Box::new))
 }

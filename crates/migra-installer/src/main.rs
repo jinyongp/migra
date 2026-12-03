@@ -66,7 +66,7 @@ impl Failure {
     }
 }
 
-type CommandResult = Result<(InstallerData, EffectStatus), (Failure, Option<InstallerData>)>;
+type CommandResult = Result<(InstallerData, EffectStatus), (Failure, Option<Box<InstallerData>>)>;
 
 fn main() -> ExitCode {
     match run() {
@@ -158,7 +158,7 @@ fn run() -> Result<u8, ()> {
                 CommandOutcome::Rejected
             };
             out.effect_status = failure.effect;
-            out.data = data.map_or(Nullable::Null, Nullable::Value);
+            out.data = data.map_or(Nullable::Null, |data| Nullable::Value(*data));
             let catalog = DiagnosticCatalog::builtin().map_err(|_| ())?;
             let mut facts = catalog.input_facts(
                 out.invocation_id.clone(),
