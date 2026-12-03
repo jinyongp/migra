@@ -4,7 +4,7 @@ use crate::{
 };
 use migra_app::{
     foundation::{CallContext, PortError},
-    storage::{BlobReadRequest, ReadRange},
+    storage::{BlobReadRequest, ReadRange, StoreOperationObservation},
 };
 use migra_contracts::{
     self as w, ArtifactRef, BlobRef, UInt64Decimal,
@@ -14,7 +14,9 @@ use migra_contracts::{
     protocol::{FrozenProtocolArtifact, ProtocolCodec},
     registry::BuiltinRegistry,
     release::{ProfileRef, RelativePath},
-    storage::{ResourceState, ResourceSubject, RuntimeRequirement, StoredClosure},
+    storage::{
+        ResourceState, ResourceSubject, RuntimeRequirement, StoreOperationResult, StoredClosure,
+    },
 };
 use migra_core::{self as c, ErrorCode};
 use migra_store::management::LocalManagementStore;
@@ -94,7 +96,32 @@ impl Archive {
         let mut reused = Vec::new();
         for object in &self.artifacts {
             match objects::read(stores, object.artifact(), call, publications).await {
-                Ok(bytes) if bytes == object.bytes() => reused.push(object.artifact().clone()),
+                Ok(bytes) if bytes == object.bytes() => {
+                    let publication =
+                        objects::address(operation, "publish", &object.artifact().digest.0);
+                    match stores
+                        .artifacts
+                        .resolve_operation(publication, call.clone())
+                        .await?
+                    {
+                        StoreOperationObservation::NotRecorded => {
+                            reused.push(object.artifact().clone())
+                        }
+                        StoreOperationObservation::Committed {
+                            result: StoreOperationResult::ArtifactPublished { publication },
+                            ..
+                        } if &publication.artifact == object.artifact() => {
+                            recovered.push(object.artifact().clone());
+                        }
+                        StoreOperationObservation::Rejected { error } => return Err(error),
+                        StoreOperationObservation::Unknown { .. } => {
+                            progress.effect = Some(w::EffectStatus::Unknown);
+                            return Err(publications
+                                .error(ErrorCode::Unavailable, "artifact.original-restoration"));
+                        }
+                        _ => return Err(invalid(publications)),
+                    }
+                }
                 Ok(_) => return Err(invalid(publications)),
                 Err(error) if error.code == ErrorCode::NotFound => {
                     objects::publish(

@@ -654,6 +654,43 @@ async fn exercise_artifact_archive<E: Fn(CodecFailure) -> CodecError>(
         serde_json::to_value(root.artifact()).unwrap()
     );
     let archive = cli.source.join("archive.migra");
+    let original = must(
+        crate::archive_file::read(registry, &fs::read(&archive).unwrap(), publications),
+        publications,
+    );
+    let (recovered, reused) = must(
+        original
+            .restore(
+                registry,
+                stores,
+                &id("fixture-archive"),
+                call,
+                publications,
+                progress,
+            )
+            .await,
+        publications,
+    );
+    assert_eq!(
+        recovered,
+        [child.artifact().clone(), root.artifact().clone()]
+    );
+    assert!(reused.is_empty());
+    let (recovered, reused) = must(
+        original
+            .restore(
+                registry,
+                stores,
+                &id("fixture-other-archive-request"),
+                call,
+                publications,
+                progress,
+            )
+            .await,
+        publications,
+    );
+    assert!(recovered.is_empty());
+    assert_eq!(reused, [child.artifact().clone(), root.artifact().clone()]);
     let cold = fixture.join("archive-receiver");
     let cold_home = fixture.join("archive-receiver-home");
     fs::create_dir(&cold).unwrap();
