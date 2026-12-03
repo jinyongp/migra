@@ -485,6 +485,8 @@ records! {
     TestShowInput { suite: PathInput, case_id: String } optional {}
     TestCaseView { id: String, description: String, setup_effects: Vec<EffectSpec>, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] assertions: Vec<String>, cleanup_effects: Vec<EffectSpec> } optional {}
     TestCaseResult { id: String, setup: GateResult, assertion: GateResult, cleanup: GateResult, run_ids: Vec<OpaqueId>, evidence_refs: Vec<ArtifactRef> } optional {}
+    TestSetupRecord { fixture: OpaqueId, suite: ArtifactRef, enrollment: Digest, history: crate::HistoryKey, selection: SelectionInput, candidate: ArtifactRef } optional {}
+    TestResultRecord { setup: ArtifactRef, fixture: OpaqueId, suite_ref: ArtifactRef, cases: Vec<TestCaseResult> } optional {}
     TestRunData { suite_ref: ArtifactRef, fixture: OpaqueId, cases: Vec<TestCaseResult>, result_ref: ArtifactRef, fixture_retained: bool } optional {}
     TestListData { suite_ref: ArtifactRef, cases: Vec<TestCaseView> } optional {}
     TestShowData { suite_ref: ArtifactRef, case: TestCaseView } optional {}

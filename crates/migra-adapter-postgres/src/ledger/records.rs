@@ -152,6 +152,69 @@ pub enum LedgerRecordObservation {
     },
 }
 impl PgSession {
+    /// A registered fixture must use its private database owner connection.
+    /// Superusers and the owner remain trusted database administrators.
+    pub async fn inspect_private_fixture(
+        &mut self,
+        authority: &AuthorityIdentity,
+        target: ScopedLedgerTarget<'_>,
+        require_empty: bool,
+        deadline: Instant,
+    ) -> Result<bool, DriverFailure> {
+        const ISOLATED: &str = r#"SELECT
+            d.datdba = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = SESSION_USER)
+            AND NOT EXISTS (
+                SELECT FROM pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) acl
+                WHERE acl.grantee <> d.datdba AND acl.privilege_type = 'CONNECT'
+            )
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.roleid = d.datdba)
+            AND NOT EXISTS (
+                SELECT FROM pg_catalog.pg_stat_activity a
+                WHERE a.datid = d.oid AND a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid()
+            )
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)
+            AND (NOT $1 OR NOT EXISTS (
+                SELECT FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('_migra', 'information_schema')
+                AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+            ))
+            FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()"#;
+        let pid = self.facts().backend_pid;
+        let mut transaction = self.transaction(mode(true), deadline).await?;
+        let metadata = observe_metadata(&mut transaction, deadline).await?;
+        let mut eligible = false;
+        if let AuthorityMetadataObservation::Found(metadata) = metadata
+            && (!require_empty || metadata.revision == 1)
+            && scoped_authority_matches(
+                &mut transaction,
+                pid,
+                &metadata,
+                authority,
+                &target,
+                false,
+                deadline,
+            )
+            .await?
+        {
+            let stmt = transaction
+                .prepare(ISOLATED, &[Type::BOOL], deadline)
+                .await?;
+            let rows = transaction
+                .query(&stmt, &[&require_empty], READ_LIMITS, deadline)
+                .await?;
+            eligible = match rows.rows() {
+                [row] => match row.as_slice() {
+                    [QueryValue::Boolean(value)] => *value,
+                    _ => return Err(invalid()),
+                },
+                _ => return Err(invalid()),
+            };
+        }
+        transaction.commit(deadline).await.map_err(end_error)?;
+        Ok(eligible)
+    }
+
     /// Observe the original journal entry in a read-only transaction. A missing
     /// entry only establishes what was visible in this snapshot.
     pub async fn read_scoped_original(

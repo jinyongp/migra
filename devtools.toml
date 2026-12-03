@@ -107,6 +107,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--squash-cli"]
 [commands."test:postgres-bootstrap-rewrite"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--rewrite"]
 
+[commands."test:postgres-scenario"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--scenario-cli"]
+
 [commands."test:adapter-install"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--adapter-cli"]
 

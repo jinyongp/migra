@@ -54,11 +54,22 @@ fn signed_cli_preserves_published_squash_lineage() {
         .block_on(journey(Journey::Squash));
 }
 
+#[test]
+#[ignore = "devtools run test:postgres-scenario provisions a signed disposable fixture"]
+fn signed_cli_runs_an_owned_forward_scenario() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::Scenario));
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Journey {
     LocalStore,
     Scope,
     Squash,
+    Scenario,
     Complete,
 }
 
@@ -655,6 +666,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         "declared_profile":worker_profile.artifact(),"runtime":requirement,
         "valid_until":"2099-01-01T00:00:00Z",
     })).unwrap());
+    let worktree_id = owner.roots().worktree_id().as_str().to_owned();
     drop(stores);
     drop(owner);
 
@@ -679,6 +691,16 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         "--request-id",
         "journey-build",
     ]);
+    if mode == Journey::Scenario {
+        check_scenario(
+            &cli,
+            &state,
+            &worktree_id,
+            second_target,
+            &candidate["data"]["candidate"],
+        );
+        return;
+    }
     let request = source.join("plan-input.json");
     fs::write(&request, serde_json::to_vec(&json!({
         "api_version":1,"command":["plan","create"],"request_id":"journey-plan",
@@ -1396,6 +1418,89 @@ recovery = { strategy = "transaction_receipt", receipt_schema = "migra.plan_run_
 payload = { file = "payload.json", bindings = {} }
 "#;
 const PAYLOAD: &[u8] = br#"{"kind":"create_table","table":{"schema":"public","name":"cli_journey_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
+
+fn check_scenario(
+    cli: &FixtureCli<'_>,
+    state: &Path,
+    worktree: &str,
+    target: &str,
+    candidate: &Value,
+) {
+    let identity = cli.invoke(&[
+        "inspect",
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    let binding = &identity["data"]["selection"]["selection"];
+    let suite = cli.source.join("fixture-test.toml");
+    fs::write(&suite, format!(r#"kind = "migra.test_suite"
+dsl_version = 1
+suite_id = "private-forward"
+[[scenarios]]
+id = "first-table"
+entry = {{ kind = "empty" }}
+candidate = {{ kind = "artifact", artifact = {{ kind = "migra.candidate", format_revision = 1, digest = {}, byte_length = {} }} }}
+fixtures = []
+runner = {{ runtime_ref = "migra.builtin", executable = "migra", argv = [], cwd = "fixture", env = {{}}, effects = [] }}
+expectations = [{{ kind = "success", phase = "migration" }}]
+cleanup = {{kind = "retain" }}
+checks = ["forward"]
+"#, candidate["digest"], candidate["byte_length"])).unwrap();
+    let fixture = "private-fixture";
+    let suite = suite.to_str().unwrap();
+    let declaration = cli.invoke(&["test", "list", "--suite", suite]);
+    let command = [
+        "test",
+        "run",
+        "--suite",
+        suite,
+        "--fixture",
+        fixture,
+        "--request-id",
+        "fixture-test",
+    ];
+    let missing = cli.invoke_status(&command, 8);
+    assert_eq!(missing["effect_status"], "none");
+    let folder = state.join("fixtures");
+    let key = migra_host::fixture_registration::enrollment_key(
+        &id("journey-project"),
+        &OpaqueId(fixture.into()),
+    )
+    .unwrap();
+    let enrolled = folder.join(key);
+    private_dir(&folder);
+    private_dir(&enrolled);
+    private_file(&enrolled.join("enrollment.json"), &serde_json::to_vec(&json!({
+        "fixture_id": fixture, "project_id": "journey-project", "worktree_id": worktree,
+        "suite": declaration["data"]["suite_ref"],
+        "selection": {"target": target, "scope": "fixture-scope", "graph": "fixture-graph"},
+        "physical_target_id": binding["physical_target_id"], "target_incarnation": binding["target_incarnation"],
+        "valid_until": "2099-01-01T00:00:00Z",
+    })).unwrap());
+    let result = cli.invoke(&command);
+    assert_eq!(result["data"]["fixture_retained"], true);
+    assert_eq!(
+        result["data"]["cases"][0]["assertion"]["checks"][0]["status"],
+        "satisfied"
+    );
+    assert_eq!(
+        result["data"]["cases"][0]["run_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let again = cli.invoke(&command);
+    assert_eq!(again["data"], result["data"]);
+    assert_eq!(
+        cli.invoke(&["request", "show", "fixture-test"])["data"]["receipt_ref"],
+        result["data"]["result_ref"],
+    );
+}
 
 fn check_squash_retirement(
     cli: &FixtureCli<'_>,

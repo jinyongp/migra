@@ -220,7 +220,7 @@ pub(crate) fn condition(checks: impl IntoIterator<Item = ConditionStatus>) -> Co
     result
 }
 
-async fn observe_postgres<E, S, P>(
+pub(crate) async fn observe_postgres<E, S, P>(
     registry: &BuiltinRegistry<E>,
     host: &LocalProjectOwner<S, P>,
     stores: &LocalManagementStore,

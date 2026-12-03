@@ -154,7 +154,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::WorktreeUnlink(_) => (0, None, None),
             CommandInput::ChangeShow(_) => (0, None, None),
             CommandInput::LockCheck(_) | CommandInput::Doctor(_) => (0, None, None),
-            CommandInput::TestList(_) | CommandInput::TestShow(_) => (0, None, None),
+            CommandInput::TestList(_) | CommandInput::TestShow(_) | CommandInput::TestRun(_) => {
+                (0, None, None)
+            }
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) | CommandInput::PlanExport(_) => (0, None, None),
             CommandInput::PlanList(_) | CommandInput::RunList(_) | CommandInput::Status(_) => {
@@ -337,6 +339,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         _ => false,
     };
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
+    let testing = matches!(invocation.request, CommandInput::TestRun(_));
     let serving_worker = matches!(invocation.request, CommandInput::WorkerServe(_));
     let applying = matches!(
         invocation.request,
@@ -374,6 +377,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::Capabilities(_)
     ) || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
+        || testing
         || serving_worker
         || planning
         || applying
@@ -406,6 +410,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             } else if worktree_mutation {
                 Access::ManageContext
             } else if build
+                || testing
                 || serving_worker
                 || planning
                 || applying
@@ -1242,6 +1247,15 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .await
             .map(|view| CommandData::PlanShow(Box::new(view)));
         }
+        if let CommandInput::TestRun(request) = &mut invocation.request {
+            let bytes = inputs.file(Path::new(&request.body.suite.0), 1_048_576)
+                .map_err(|error| publications.error(crate::local_errors::native(&error.code), "test.suite-file"))?;
+            let suite = crate::scenario_command::read(registry, &bytes, &publications)?;
+            return crate::scenario_command::native::run(
+                registry, &stores, &host, &context, suite, &request.body.fixture,
+                &mut request.request_id, &mut publications, &mut progress,
+            ).await.map(|data| CommandData::TestRun(Box::new(data)));
+        }
         let suite_query = match &invocation.request {
             CommandInput::TestList(request) => Some((&request.body.suite, None)),
             CommandInput::TestShow(request) => {
@@ -1504,6 +1518,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 CommandData::SquashExplain(view) => {
                     gate_diagnostics(&view.gate, &view.squash.manifest, &publications)
                 }
+                CommandData::TestRun(view) => view
+                    .cases
+                    .iter()
+                    .flat_map(|case| {
+                        gate_diagnostics(&case.assertion, &view.result_ref, &publications)
+                    })
+                    .collect(),
                 CommandData::PlanCreate(view) => match view.as_ref() {
                     PlanCreateData::Set { children, .. } => {
                         crate::plan_set::diagnostics(children, &publications)
@@ -1665,6 +1686,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::SourceCheck(_)
             | CommandInput::Doctor(_)
             | CommandInput::AdapterCheck(_)
+            | CommandInput::TestRun(_)
             | CommandInput::SquashExplain(_)
     ) {
         facts.contract = CompletionContract::Gate;
@@ -1679,6 +1701,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )),
             Some(CommandData::SquashExplain(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
+            )),
+            Some(CommandData::TestRun(view)) => Some(crate::state_query::condition(
+                view.cases
+                    .iter()
+                    .flat_map(|case| case.assertion.checks.iter())
+                    .map(|check| check.status),
             )),
             Some(CommandData::AdapterCheck(view)) => Some(crate::state_query::condition(
                 view.checks.iter().map(|check| check.status),
@@ -1868,6 +1896,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 };
                 format!("{}  {status}", check.subject_ref)
             })
+            .collect(),
+        Some(CommandData::TestRun(view)) => view
+            .cases
+            .iter()
+            .take(8)
+            .map(|case| {
+                let passed = case
+                    .assertion
+                    .checks
+                    .iter()
+                    .all(|check| check.status == ConditionStatus::Satisfied);
+                format!("{}  {}", case.id, if passed { "passed" } else { "failed" })
+            })
+            .chain(view.fixture_retained.then(|| "Fixture retained.".into()))
             .collect(),
         Some(CommandData::TestList(view)) => {
             view.cases.iter().map(|case| case.id.clone()).collect()
@@ -2211,6 +2253,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ChangeBuild(_) => "Candidate built",
                     CommandData::LockCheck(_) => "Project lock",
                     CommandData::Doctor(_) => "Project diagnostics",
+                    CommandData::TestRun(_) => "Test run",
                     CommandData::TestList(_) => "Test scenarios",
                     CommandData::TestShow(_) => "Test scenario",
                     CommandData::LockUpdate(_) => "Worktree lock saved",

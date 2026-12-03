@@ -761,6 +761,16 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 )
                 .await;
             }
+            if crate::scenario_command::native::handles(&entry) {
+                return crate::scenario_command::native::request_view(
+                    registry,
+                    &stores,
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if crate::adapter_command::is_install(&entry) {
                 return crate::adapter_command::install_view(
                     registry,

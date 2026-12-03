@@ -217,6 +217,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::Verify(_)
                         | migra_contracts::cli::CommandInput::TestList(_)
                         | migra_contracts::cli::CommandInput::TestShow(_)
+                        | migra_contracts::cli::CommandInput::TestRun(_)
                         | migra_contracts::cli::CommandInput::Apply(_)
                         | migra_contracts::cli::CommandInput::RunShow(_)
                         | migra_contracts::cli::CommandInput::RunList(_)

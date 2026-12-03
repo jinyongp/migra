@@ -9,6 +9,8 @@ pub mod connection_policy;
 #[cfg(target_os = "linux")]
 pub mod credential_files;
 #[cfg(target_os = "linux")]
+pub mod fixture_registration;
+#[cfg(target_os = "linux")]
 pub mod identities;
 #[cfg(target_os = "linux")]
 pub mod local_authorization;

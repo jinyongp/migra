@@ -8,6 +8,7 @@ use migra_contracts::{
     commands::{CodecError, ContractCodec, ContractId, TypedDocument},
     documents::{
         AuthoredDocument, TestCandidate, TestCleanup, TestExpectation, TestPhase, TestScenario,
+        TestSuiteDocument,
     },
     recovery::{EffectKind, EffectSpec},
     registry::BuiltinRegistry,
@@ -17,7 +18,11 @@ use migra_core::ErrorCode;
 pub(crate) struct Suite {
     reference: ArtifactRef,
     cases: Vec<TestCaseView>,
+    document: TestSuiteDocument,
 }
+
+#[path = "scenario_run.rs"]
+pub(crate) mod native;
 
 pub(crate) fn read<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
@@ -50,13 +55,17 @@ pub(crate) fn read<E: Fn(CodecFailure) -> CodecError>(
     };
     let mut seen = std::collections::BTreeSet::new();
     let mut cases = Vec::new();
-    for scenario in suite.scenarios {
+    for scenario in &suite.scenarios {
         if !seen.insert(scenario.id.0.clone()) {
             return Err(publications.error(ErrorCode::Conflict, "test.duplicate-case"));
         }
-        cases.push(case(scenario));
+        cases.push(case(scenario.clone()));
     }
-    Ok(Suite { reference, cases })
+    Ok(Suite {
+        reference,
+        cases,
+        document: suite,
+    })
 }
 
 impl Suite {
