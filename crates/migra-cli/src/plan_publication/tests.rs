@@ -508,6 +508,10 @@ pub(crate) struct FixtureCli<'a> {
 }
 impl FixtureCli<'_> {
     pub(crate) fn invoke(&self, args: &[&str]) -> serde_json::Value {
+        self.invoke_status(args, 0)
+    }
+
+    fn invoke_status(&self, args: &[&str], exit: i32) -> serde_json::Value {
         let output = Command::new(self.executable)
             .args(args)
             .args(["--output", "json"])
@@ -518,12 +522,13 @@ impl FixtureCli<'_> {
         let result: serde_json::Value =
             serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
                 panic!(
-                    "stdout: {}\nstderr: {}",
+                    "arguments: {args:?}\nexit: {}\nstdout: {}\nstderr: {}",
+                    output.status,
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 )
             });
-        assert_eq!(output.status.code(), Some(0), "{result}");
+        assert_eq!(output.status.code(), Some(exit), "{result}");
         result
     }
 }
@@ -578,14 +583,99 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         effect_id: Some(OpaqueId("fixture-committed-effect".into())),
         accepted_at: timestamp.clone(),
         updated_at: timestamp,
-        state: x::RetainedRunState::Dispatching {},
+        state: x::RetainedRunState::Reserved {},
+        previous: None,
     };
-    let original = must(
+    let reserved = must(
         run_store::store(
             registry,
             stores,
             &run,
             None,
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    let mut cancelled = run.clone();
+    cancelled.request_id = OpaqueId("fixture-pre-dispatch-cancel".into());
+    cancelled.run_id = run_store::run_id(&cancelled.request_id);
+    cancelled.attempt_id = OpaqueId("fixture-cancel-attempt".into());
+    let before_cancel = must(
+        run_store::store(
+            registry,
+            stores,
+            &cancelled,
+            None,
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    cancelled.state = x::RetainedRunState::Cancelled {};
+    let after_cancel = must(
+        run_store::store(
+            registry,
+            stores,
+            &cancelled,
+            Some(&before_cancel),
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    cancelled.state = x::RetainedRunState::Dispatching {};
+    let stale = run_store::store(
+        registry,
+        stores,
+        &cancelled,
+        Some(&before_cancel),
+        vec![],
+        call,
+        publications,
+        progress,
+    )
+    .await;
+    assert!(matches!(stale, Err(error) if error.code == ErrorCode::Conflict));
+    let view = must(
+        run_store::project(registry, stores, &after_cancel, true, call, publications).await,
+        publications,
+    );
+    assert!(
+        matches!(view.run, Nullable::Value(run) if run.status == w::cli::RunStatus::Cancelled && run.effect_status == w::EffectStatus::None)
+    );
+    assert!(!view.resume_allowed);
+    if let Some(cli) = &cli {
+        let waiting = cli.invoke_status(
+            &[
+                "run",
+                "wait",
+                &run.run_id.0,
+                "--until",
+                "completed",
+                "--wait-timeout",
+                "1ms",
+            ],
+            7,
+        );
+        assert_eq!(waiting["data"]["run"]["status"], "accepted");
+    }
+    run.state = x::RetainedRunState::Dispatching {};
+    let original = must(
+        run_store::store(
+            registry,
+            stores,
+            &run,
+            Some(&reserved),
             vec![],
             call,
             publications,
@@ -610,6 +700,19 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         let request = cli.invoke(&["request", "show", &run.request_id.0]);
         assert_eq!(request["data"]["disposition"], "unknown");
         assert_eq!(request["data"]["run_id"], run.run_id.0);
+        let uncertain = cli.invoke_status(
+            &[
+                "run",
+                "wait",
+                &run.run_id.0,
+                "--until",
+                "completed",
+                "--wait-timeout",
+                "1ms",
+            ],
+            6,
+        );
+        assert_eq!(uncertain["data"]["run"]["status"], "unknown");
     }
     let receipt = must(
         objects::freeze(
@@ -655,11 +758,13 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     )
     .await;
     assert!(matches!(invalid, Err(error) if error.code == ErrorCode::Conflict));
-    let confirmed = must(
+    let mut pending_cancel = run.clone();
+    pending_cancel.state = x::RetainedRunState::CancelRequested {};
+    let pending_cancel = must(
         run_store::store(
             registry,
             stores,
-            &run,
+            &pending_cancel,
             Some(&original),
             vec![],
             call,
@@ -669,7 +774,35 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         .await,
         publications,
     );
-    assert_eq!(confirmed.run, run);
+    let stale = run_store::store(
+        registry,
+        stores,
+        &run,
+        Some(&original),
+        vec![],
+        call,
+        publications,
+        progress,
+    )
+    .await;
+    assert!(matches!(stale, Err(error) if error.code == ErrorCode::Conflict));
+    let confirmed = must(
+        run_store::store(
+            registry,
+            stores,
+            &run,
+            Some(&pending_cancel),
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    assert!(run_store::same_attempt(&confirmed.run, &run));
+    assert_eq!(confirmed.run.state, run.state);
+    assert_eq!(confirmed.run.previous, Some(pending_cancel.row.payload));
     let retained = must(
         run_store::read(registry, stores, &run.run_id, call, publications).await,
         publications,
@@ -693,6 +826,42 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         assert_eq!(shown["data"]["run"]["status"], "succeeded");
         let exact = serde_json::to_value(receipt.artifact()).unwrap();
         assert_eq!(shown["data"]["receipt_ref"], exact);
+        let events = cli.invoke(&["run", "events", &run.run_id.0]);
+        assert_eq!(events["data"]["complete_for_requested_range"], true);
+        let events = events["data"]["events"].as_array().unwrap();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0]["payload"]["status"], "accepted");
+        assert_eq!(events[1]["payload"]["status"], "running");
+        assert_eq!(events[2]["payload"]["status"], "cancel_requested");
+        assert_eq!(events[3]["payload"]["status"], "succeeded");
+        let cursor = events[2]["cursor"].as_str().unwrap();
+        let tail = cli.invoke(&["run", "events", &run.run_id.0, "--after", cursor]);
+        assert_eq!(tail["data"]["events"], serde_json::json!([events[3]]));
+        let bad_cursor = cli.invoke_status(
+            &["run", "events", &run.run_id.0, "--after", "event:foreign"],
+            4,
+        );
+        assert!(bad_cursor["data"].is_null());
+        let jsonl = Command::new(cli.executable)
+            .args([
+                "run",
+                "events",
+                &run.run_id.0,
+                "--output",
+                "jsonl",
+                "--after",
+                cursor,
+            ])
+            .current_dir(cli.source)
+            .env("HOME", cli.home)
+            .output()
+            .unwrap();
+        assert_eq!(jsonl.status.code(), Some(0));
+        assert!(jsonl.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&jsonl.stdout).unwrap(),
+            events[3]
+        );
         let request = cli.invoke(&["request", "show", &run.request_id.0]);
         assert_eq!(request["data"]["disposition"], "committed");
         assert_eq!(request["data"]["run_id"], run.run_id.0);

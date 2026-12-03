@@ -21,6 +21,9 @@ use migra_contracts::{
 use migra_core::{self as c, ErrorCode};
 use migra_store::management::LocalManagementStore;
 
+#[path = "run_store/events.rs"]
+pub(crate) mod events;
+
 pub(crate) fn run_id(request: &OpaqueId) -> OpaqueId {
     OpaqueId(format!(
         "run:{}",
@@ -36,6 +39,44 @@ fn run_key(id: &OpaqueId) -> ProjectRecordKey {
 pub(crate) struct StoredRun {
     pub row: ProjectRecord,
     pub run: RetainedRun,
+}
+
+pub(crate) fn uncertain(state: &RetainedRunState) -> bool {
+    matches!(
+        state,
+        RetainedRunState::Dispatching {}
+            | RetainedRunState::CancelRequested {}
+            | RetainedRunState::Unknown { .. }
+    )
+}
+
+pub(crate) fn transition(from: &RetainedRunState, to: &RetainedRunState) -> bool {
+    use RetainedRunState::*;
+    match from {
+        Reserved {} => matches!(to, Dispatching {} | Cancelled {}),
+        Dispatching {} => matches!(
+            to,
+            Committed { .. } | Rejected { .. } | Unknown { .. } | CancelRequested {}
+        ),
+        CancelRequested {} => matches!(to, Committed { .. } | Cancelled {}),
+        Unknown { .. } => matches!(to, Committed { .. } | CancelRequested {}),
+        Committed { .. } | Rejected { .. } | Cancelled {} => false,
+    }
+}
+
+pub(crate) fn same_attempt(left: &RetainedRun, right: &RetainedRun) -> bool {
+    left.project_id == right.project_id
+        && left.kind == right.kind
+        && left.format_revision == right.format_revision
+        && left.run_id == right.run_id
+        && left.attempt_id == right.attempt_id
+        && left.request_id == right.request_id
+        && left.meaning_digest == right.meaning_digest
+        && left.plan_id == right.plan_id
+        && left.plan == right.plan
+        && left.runtime == right.runtime
+        && left.accepted_at == right.accepted_at
+        && left.effect_id == right.effect_id
 }
 
 pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
@@ -87,6 +128,24 @@ pub(crate) async fn project<E: Fn(CodecFailure) -> CodecError>(
     let run = &original.run;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.result-receipt");
     let (status, effect, receipt_ref, unresolved_effects) = match &run.state {
+        RetainedRunState::Reserved {} => (
+            RunStatus::Accepted,
+            EffectStatus::NotStarted,
+            Nullable::Null,
+            vec![],
+        ),
+        RetainedRunState::CancelRequested {} => (
+            RunStatus::CancelRequested,
+            EffectStatus::Unknown,
+            Nullable::Null,
+            run.effect_id.clone().into_iter().collect(),
+        ),
+        RetainedRunState::Cancelled {} => (
+            RunStatus::Cancelled,
+            EffectStatus::None,
+            Nullable::Null,
+            vec![],
+        ),
         RetainedRunState::Dispatching {} | RetainedRunState::Unknown { .. } => (
             RunStatus::Unknown,
             EffectStatus::Unknown,
@@ -141,7 +200,7 @@ pub(crate) async fn project<E: Fn(CodecFailure) -> CodecError>(
         } else {
             OutputAvailability::Available
         },
-        resume_allowed: false,
+        resume_allowed: matches!(run.state, RetainedRunState::Reserved {}),
         replacement_run: Nullable::Null,
     })
 }
@@ -176,29 +235,24 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
         return Err(invalid());
     }
     match original {
-        None if !matches!(run.state, RetainedRunState::Dispatching {}) => return Err(invalid()),
+        None if !matches!(run.state, RetainedRunState::Reserved {}) => return Err(invalid()),
         Some(original) => {
-            let mut retained = original.run.clone();
-            if !matches!(
-                retained.state,
-                RetainedRunState::Dispatching {} | RetainedRunState::Unknown { .. }
-            ) || matches!(run.state, RetainedRunState::Dispatching {})
-            {
+            if !transition(&original.run.state, &run.state) {
                 return Err(publications.error(ErrorCode::Conflict, "run.original-transition"));
             }
-            retained.state = run.state.clone();
-            retained.updated_at = run.updated_at.clone();
-            if &retained != run {
+            if !same_attempt(&original.run, run) {
                 return Err(publications.error(ErrorCode::Conflict, "run.original-identity"));
             }
         }
         _ => {}
     }
     let operation = w::raw_core::identity(&run.run_id).map_err(|_| invalid())?;
+    let mut retained = run.clone();
+    retained.previous = original.map(|record| record.row.payload.clone());
     let frozen = objects::freeze(
         registry,
         "migra.retained_run",
-        serde_json::to_value(run).map_err(|_| invalid())?,
+        serde_json::to_value(&retained).map_err(|_| invalid())?,
         publications,
     )?;
     let request_key = ProjectRecordKey::RequestReceipt {
@@ -239,23 +293,21 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
         _ => return Err(publications.error(ErrorCode::Conflict, "run.request-history")),
     };
     let projected = match run.state {
-        RetainedRunState::Dispatching {} => d::ProjectRequestState::Prepared {
+        RetainedRunState::Reserved {}
+        | RetainedRunState::Dispatching {}
+        | RetainedRunState::CancelRequested {}
+        | RetainedRunState::Unknown { .. } => d::ProjectRequestState::Prepared {
             operation_id: run.attempt_id.clone(),
             closure: frozen.artifact().clone(),
             compile_attempt: None,
         },
-        RetainedRunState::Committed { .. } | RetainedRunState::Rejected { .. } => {
-            d::ProjectRequestState::Completed {
-                result: Box::new(d::ProjectRequestResult::Management {
-                    result: frozen.artifact().clone(),
-                }),
-                observed_at: run.updated_at.clone(),
-            }
-        }
-        RetainedRunState::Unknown { .. } => d::ProjectRequestState::Prepared {
-            operation_id: run.attempt_id.clone(),
-            closure: frozen.artifact().clone(),
-            compile_attempt: None,
+        RetainedRunState::Committed { .. }
+        | RetainedRunState::Rejected { .. }
+        | RetainedRunState::Cancelled {} => d::ProjectRequestState::Completed {
+            result: Box::new(d::ProjectRequestResult::Management {
+                result: frozen.artifact().clone(),
+            }),
+            observed_at: run.updated_at.clone(),
         },
     };
     let request = objects::freeze(
@@ -275,6 +327,9 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
         publications,
     )?;
     let write = objects::address(&operation, "run-commit", &frozen.artifact().digest.0);
+    // A competing invocation must hit the row CAS, even if both writers chose
+    // the same timestamp and exact next state.
+    let write = objects::address(&write, "run-writer", call.correlation_id.as_str());
     let mut writes = vec![];
     for (key, document, expected) in [
         (run_key(&run.run_id), &frozen, record_revision),
@@ -313,7 +368,7 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
             ctx: call.clone(),
         });
     }
-    build_command::effect(
+    let result = build_command::effect(
         stores
             .projects
             .compare_batch(ProjectRecordBatch {
@@ -328,13 +383,19 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
         publications,
         progress,
     )?;
-    let actual = read(registry, stores, &run.run_id, call, publications)
-        .await?
-        .ok_or_else(invalid)?;
-    if actual.row.payload != *frozen.artifact() || actual.run != *run {
+    let [row, request_row]: [ProjectRecord; 2] =
+        result.records.try_into().map_err(|_| invalid())?;
+    if row.key != run_key(&run.run_id)
+        || row.payload != *frozen.artifact()
+        || request_row.key
+            != (ProjectRecordKey::RequestReceipt {
+                id: run.request_id.clone(),
+            })
+        || request_row.payload != *request.artifact()
+    {
         return Err(invalid());
     }
-    Ok(actual)
+    Ok(StoredRun { row, run: retained })
 }
 
 pub(crate) fn text_lines(view: &RunData) -> Vec<String> {
@@ -354,6 +415,11 @@ pub(crate) fn text_lines(view: &RunData) -> Vec<String> {
             RunStatus::Succeeded => "Changes committed",
             RunStatus::Failed => "Execution rejected",
             RunStatus::Unknown => "Original commit outcome unresolved",
+            RunStatus::Cancelled => "Run cancelled",
+            RunStatus::CancelRequested => {
+                "Cancellation recorded. Original effect remains unresolved."
+            }
+            RunStatus::Accepted => "Run reserved. Dispatch has not started.",
             _ => "Execution pending",
         }
         .into(),

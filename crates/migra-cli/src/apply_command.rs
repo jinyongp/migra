@@ -42,6 +42,8 @@ const EFFECT_MEANING: &str = "migra/execution_request_meaning/1/jcs-rfc8785-v1";
 #[cfg(all(test, feature = "bundled-sqlite"))]
 mod tests;
 
+#[path = "apply_command/control.rs"]
+pub(crate) mod control;
 #[path = "apply_command/reconcile.rs"]
 pub(crate) mod reconcile;
 
@@ -95,35 +97,40 @@ where
     )
     .map_err(|_| invalid(publications))?
     .digest;
-    if let Some(original) = run_store::read(registry, stores, &run_id, call, publications).await? {
+    let existing = run_store::read(registry, stores, &run_id, call, publications).await?;
+    if let Some(original) = &existing {
         if original.run.meaning_digest != meaning || original.run.request_id != request_id {
             return Err(publications.error(ErrorCode::Conflict, "apply.request-meaning"));
         }
-        return original_result(
-            registry,
-            stores,
-            &original,
-            true,
-            call,
-            publications,
-            progress,
-        )
-        .await;
+        if !matches!(original.run.state, x::RetainedRunState::Reserved {}) {
+            return original_result(
+                registry,
+                stores,
+                original,
+                true,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+        }
     }
-    if stores
-        .projects
-        .lookup_request(
-            stores.project_id().clone(),
-            request_key.clone(),
-            call.clone(),
-        )
-        .await?
-        .is_some()
+    if existing.is_none()
+        && stores
+            .projects
+            .lookup_request(
+                stores.project_id().clone(),
+                request_key.clone(),
+                call.clone(),
+            )
+            .await?
+            .is_some()
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.request-identity"));
     }
     let errors = publications.clone();
-    match host.initialization_request(&request_key, move |authority, call| errors.store(authority, call)).await
+    if existing.is_none() {
+        match host.initialization_request(&request_key, move |authority, call| errors.store(authority, call)).await
         .map_err(|failure| crate::local_project_session::failure(publications, failure))?
     {
         migra_store::initialization::supersession::InitializationRequestObservation::NotRecorded => {}
@@ -131,6 +138,7 @@ where
             return Err(publications.error(ErrorCode::Conflict, "apply.request-identity")),
         migra_store::initialization::supersession::InitializationRequestObservation::Unresolved { .. } =>
             return Err(publications.error(ErrorCode::Unavailable, "apply.request-history")),
+    }
     }
     let view = plan_command::show(registry, stores, call, plan_id, publications).await?;
     let (Nullable::Value(summary), Nullable::Value(core)) = (view.summary, view.core) else {
@@ -276,7 +284,10 @@ where
         }
         _ => return Err(invalid(publications)),
     };
-    let accepted = clock(publications)?;
+    let accepted = match &existing {
+        Some(original) => original.run.accepted_at.clone(),
+        None => clock(publications)?,
+    };
     let mut run = x::RetainedRun {
         kind: x::RetainedRunKind::Run,
         format_revision: 1,
@@ -290,8 +301,9 @@ where
         attempt_id: OpaqueId(format!("attempt:{}", &run_id.0[4..])),
         accepted_at: accepted.clone(),
         updated_at: accepted,
-        state: x::RetainedRunState::Dispatching {},
+        state: x::RetainedRunState::Reserved {},
         effect_id: effect.as_ref().map(|(id, _)| id.clone()),
+        previous: None,
     };
     let authorization_revision = observed
         .authority_revision
@@ -374,17 +386,112 @@ where
         ));
     }
     publications.error_phase = w::Phase::Materialization;
-    let original = run_store::store(
+    let reserved = match existing {
+        Some(original) if original.run == run => original,
+        Some(_) => return Err(invalid(publications)),
+        None => {
+            let reservation = run_store::store(
+                registry,
+                stores,
+                &run,
+                None,
+                fences.clone(),
+                call,
+                publications,
+                progress,
+            )
+            .await;
+            match reservation {
+                Ok(reserved) => reserved,
+                Err(error) if error.code == ErrorCode::Conflict => {
+                    let Some(winner) =
+                        run_store::read(registry, stores, &run_id, call, publications).await?
+                    else {
+                        return Err(error);
+                    };
+                    if winner.run.request_id != run.request_id
+                        || winner.run.meaning_digest != run.meaning_digest
+                    {
+                        return Err(error);
+                    }
+                    return original_result(
+                        registry,
+                        stores,
+                        &winner,
+                        true,
+                        call,
+                        publications,
+                        progress,
+                    )
+                    .await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    run.updated_at = clock(publications)?;
+    run.state = x::RetainedRunState::Dispatching {};
+    let original = match run_store::store(
         registry,
         stores,
         &run,
-        None,
+        Some(&reserved),
         fences,
         call,
         publications,
         progress,
     )
-    .await?;
+    .await
+    {
+        Ok(record) => record,
+        Err(error) if error.code == ErrorCode::Conflict => {
+            let latest = run_store::read(registry, stores, &run_id, call, publications).await?;
+            if let Some(latest) = latest
+                && latest.row.revision != reserved.row.revision
+            {
+                return original_result(
+                    registry,
+                    stores,
+                    &latest,
+                    true,
+                    call,
+                    publications,
+                    progress,
+                )
+                .await;
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(pending) = run_store::read(registry, stores, &run_id, call, publications).await?
+        && matches!(pending.run.state, x::RetainedRunState::CancelRequested {})
+        && pending.run.previous.as_ref() == Some(&original.row.payload)
+    {
+        run.state = x::RetainedRunState::Cancelled {};
+        run.updated_at = clock(publications)?;
+        let cancelled = run_store::store(
+            registry,
+            stores,
+            &run,
+            Some(&pending),
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        return original_result(
+            registry,
+            stores,
+            &cancelled,
+            false,
+            call,
+            publications,
+            progress,
+        )
+        .await;
+    }
     let result = if let Some((statement, prepared, binding, effect_id)) = statements {
         dispatch(
             prepared,
@@ -470,6 +577,31 @@ where
             match run_store::read(registry, stores, &run_id, call, publications).await? {
                 Some(winner) if matches!(&winner.run.state, x::RetainedRunState::Committed { receipt: original } if original == receipt.artifact()) => {
                     Ok(winner)
+                }
+                Some(winner)
+                    if matches!(winner.run.state, x::RetainedRunState::CancelRequested {}) =>
+                {
+                    match run.state {
+                        x::RetainedRunState::Unknown { .. } => Ok(winner),
+                        x::RetainedRunState::Committed { .. }
+                        | x::RetainedRunState::Rejected { .. } => {
+                            if matches!(run.state, x::RetainedRunState::Rejected { .. }) {
+                                run.state = x::RetainedRunState::Cancelled {};
+                            }
+                            run_store::store(
+                                registry,
+                                stores,
+                                &run,
+                                Some(&winner),
+                                vec![],
+                                call,
+                                publications,
+                                progress,
+                            )
+                            .await
+                        }
+                        _ => Err(error),
+                    }
                 }
                 _ => Err(error),
             }
@@ -785,7 +917,13 @@ async fn original_result<E: Fn(CodecFailure) -> CodecError>(
                 diagnostics,
             ))
         }
-        x::RetainedRunState::Dispatching {} | x::RetainedRunState::Unknown { .. } => {
+        x::RetainedRunState::Reserved {} | x::RetainedRunState::Cancelled {} => {
+            progress.effect = Some(EffectStatus::None);
+            run_store::project(registry, stores, original, replayed, call, publications).await
+        }
+        x::RetainedRunState::Dispatching {}
+        | x::RetainedRunState::Unknown { .. }
+        | x::RetainedRunState::CancelRequested {} => {
             progress.effect = Some(EffectStatus::Unknown);
             run_store::project(registry, stores, original, replayed, call, publications).await
         }

@@ -269,6 +269,33 @@ impl Publications {
             self.fallback_wire.clone()
         })
     }
+    pub(crate) fn run_outcome(&self, status: w::cli::RunStatus) -> Vec<CommandDiagnostic> {
+        use w::cli::RunStatus;
+        let (diagnostic, code) = match status {
+            RunStatus::Failed => ("migra.execution.operation_failed", c::ErrorCode::Conflict),
+            RunStatus::Cancelled => ("migra.wait.cancelled", c::ErrorCode::CancelledBeforeStart),
+            RunStatus::Unknown => ("migra.execution.outcome_unknown", c::ErrorCode::Unavailable),
+            RunStatus::CancelRequested => (
+                "migra.execution.cancellation_unconfirmed",
+                c::ErrorCode::Unavailable,
+            ),
+            RunStatus::Accepted | RunStatus::Running | RunStatus::Paused => {
+                ("migra.wait.deadline_exceeded", c::ErrorCode::Unavailable)
+            }
+            RunStatus::Succeeded => return vec![],
+        };
+        let error = issued(
+            &self.catalog,
+            &self.archive,
+            self.facts.clone(),
+            diagnostic,
+            BTreeMap::new(),
+            code,
+            Phase::Observation,
+        )
+        .unwrap_or_else(|_| self.error(code, "run.original-outcome"));
+        self.wire(&error)
+    }
     pub(crate) fn store(
         &self,
         authority: &c::ArtifactRef,

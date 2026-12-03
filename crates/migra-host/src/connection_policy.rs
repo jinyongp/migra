@@ -293,6 +293,7 @@ impl<S, E> ConnectionAuthorization<S, E> {
                     AuthorizationAction::Observe,
                     AuthorizationAction::Admit,
                     AuthorizationAction::Dispatch,
+                    AuthorizationAction::Cancel,
                 ]
             }
             AuthorizationScope::Secret {

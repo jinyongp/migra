@@ -648,8 +648,13 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 };
                 let disposition = match run.status {
                     w::cli::RunStatus::Succeeded => RequestDisposition::Committed,
-                    w::cli::RunStatus::Failed => RequestDisposition::Rejected,
-                    w::cli::RunStatus::Unknown => RequestDisposition::Unknown,
+                    w::cli::RunStatus::Failed | w::cli::RunStatus::Cancelled => {
+                        RequestDisposition::Rejected
+                    }
+                    w::cli::RunStatus::Unknown | w::cli::RunStatus::CancelRequested => {
+                        RequestDisposition::Unknown
+                    }
+                    w::cli::RunStatus::Accepted => RequestDisposition::Accepted,
                     _ => return Err(invalid()),
                 };
                 let observed = migra_host::clock::observe().map_err(|_| {

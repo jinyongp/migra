@@ -137,18 +137,44 @@ pub fn prepare_application<E: Fn(CodecFailure) -> CodecError>(
             stdout_is_terminal: context.stdout_is_terminal,
             assessed_exit: assessment.assessment.code,
             effect_status: assessment.effect_status,
-            last_complete_event_cursor: None,
+            last_complete_event_cursor: match &invocation.request {
+                cli::CommandInput::RunEvents(request)
+                    if invocation.options.output == OutputMode::Jsonl =>
+                {
+                    request.body.after.clone()
+                }
+                _ => None,
+            },
             incomplete_event_cursor: None,
         };
         let directive = policy.assess(&facts)?;
-        let output = output::result(
-            codec,
-            spec,
-            &result,
-            &invocation.options,
-            transcript.clone(),
-            result_receipt.clone(),
-        )?;
+        let output = if invocation.options.output == OutputMode::Jsonl
+            && spec.key.path == ["run", "events"]
+        {
+            let mut stdout = Vec::new();
+            if let Nullable::Value(CommandData::RunEvents(data)) = &result.data {
+                let codec = migra_contracts::protocol::ProtocolCodec::new(registry);
+                for event in &data.events {
+                    stdout.extend(output::event(&codec, event)?.stdout);
+                }
+            }
+            output::PreparedOutput {
+                stdout,
+                stderr: transcript
+                    .as_ref()
+                    .map_or_else(Vec::new, |text| text.stderr.as_bytes().to_vec()),
+                result_receipt: None,
+            }
+        } else {
+            output::result(
+                codec,
+                spec,
+                &result,
+                &invocation.options,
+                transcript.clone(),
+                result_receipt.clone(),
+            )?
+        };
         Ok(StaticResult {
             result,
             output,

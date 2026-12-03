@@ -17299,6 +17299,19 @@
         "plan_id": {
           "$ref": "#/$defs/OpaqueId"
         },
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "project_id": {
           "$ref": "#/$defs/OpaqueId"
         },
@@ -17347,7 +17360,46 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "const": "reserved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
               "const": "dispatching",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancel_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancelled",
               "type": "string"
             }
           },

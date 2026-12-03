@@ -402,6 +402,7 @@ async fn foreground() {
         accepted_at: now.clone(),
         updated_at: now,
         state: x::RetainedRunState::Dispatching {},
+        previous: None,
     };
     let receipt = freeze_receipt(&registry, &run, Some(2), &publications)
         .unwrap_or_else(|_| panic!("freeze original receipt"));

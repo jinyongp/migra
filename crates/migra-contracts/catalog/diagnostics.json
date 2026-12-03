@@ -1878,6 +1878,12 @@
       "parameters": {},
       "owner": "migra-store"
     },
+    "migra.wait.cancelled": {
+      "group": "incomplete",
+      "summary": "The original run has a confirmed cancellation outcome",
+      "template": "The original run was cancelled.",
+      "parameters": {}
+    },
     "migra.wait.cancelled_before_start": {
       "group": "incomplete",
       "summary": "This execution attempt was cancelled before verified dispatch",

@@ -22,10 +22,7 @@ where
         .await?
         .ok_or_else(|| publications.error(ErrorCode::NotFound, "run.id"))?;
     let run = &original.run;
-    if !matches!(
-        run.state,
-        x::RetainedRunState::Dispatching {} | x::RetainedRunState::Unknown { .. }
-    ) {
+    if !run_store::uncertain(&run.state) {
         return run_store::project(registry, stores, &original, true, call, publications).await;
     }
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.original-plan");
@@ -175,10 +172,23 @@ where
             let winner = run_store::read(registry, stores, run_id, call, publications)
                 .await?
                 .ok_or_else(invalid)?;
-            if winner.run.state != reconciled.state {
+            if winner.run.state == reconciled.state {
+                winner
+            } else if matches!(winner.run.state, x::RetainedRunState::CancelRequested {}) {
+                run_store::store(
+                    registry,
+                    stores,
+                    &reconciled,
+                    Some(&winner),
+                    vec![],
+                    call,
+                    publications,
+                    progress,
+                )
+                .await?
+            } else {
                 return Err(error);
             }
-            winner
         }
         Err(error) => return Err(error),
     };

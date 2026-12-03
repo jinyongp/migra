@@ -3334,7 +3334,7 @@
       "definition": "RetainedRun",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7172624a6ce48ee1eae7c01dba4ba07f9d3ae3f05a58aece5de9e0edec165d93",
+        "digest": "sha256:79e58a179229483dd8be77ebc4f9f6146b00679ba8d5ac481fa88bc8f5dc5b58",
         "id": "migra.retained_run",
         "revision": 1
       },

@@ -61,9 +61,13 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) => (0, None, None),
             CommandInput::PlanCreate(_) => (0, None, None),
-            CommandInput::Apply(_) | CommandInput::RunShow(_) | CommandInput::RunReconcile(_) => {
-                (0, None, None)
-            }
+            CommandInput::Apply(_)
+            | CommandInput::RunShow(_)
+            | CommandInput::RunReconcile(_)
+            | CommandInput::RunResume(_)
+            | CommandInput::RunWait(_)
+            | CommandInput::RunCancel(_)
+            | CommandInput::RunEvents(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -181,8 +185,14 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
-    let applying = matches!(invocation.request, CommandInput::Apply(_));
-    let reconciling = matches!(invocation.request, CommandInput::RunReconcile(_));
+    let applying = matches!(
+        invocation.request,
+        CommandInput::Apply(_) | CommandInput::RunResume(_)
+    );
+    let reconciling = matches!(
+        invocation.request,
+        CommandInput::RunReconcile(_) | CommandInput::RunCancel(_)
+    );
     let mutation = build
         || planning
         || applying
@@ -283,6 +293,58 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .await
             .map(|value| CommandData::RunReconcile(Box::new(value)));
+        }
+        if let CommandInput::RunResume(request) = &invocation.request {
+            return crate::apply_command::control::resume(
+                registry,
+                &stores,
+                &context,
+                &host,
+                &request.body.run_id,
+                request.body.runner.as_ref(),
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|view| CommandData::RunResume(Box::new(view)));
+        }
+        if let CommandInput::RunWait(request) = &invocation.request {
+            return crate::apply_command::control::wait(
+                registry,
+                &stores,
+                &request.body.run_id,
+                &context.call,
+                invocation.options.wait_timeout.as_ref(),
+                &publications,
+            )
+            .await
+            .map(|view| CommandData::RunWait(Box::new(view)));
+        }
+        if let CommandInput::RunCancel(request) = &invocation.request {
+            return crate::apply_command::control::cancel(
+                registry,
+                &stores,
+                &context,
+                &host,
+                &request.body.run_id,
+                request.body.wait,
+                invocation.options.wait_timeout.as_ref(),
+                &publications,
+                &mut progress,
+            )
+            .await
+            .map(|view| CommandData::RunCancel(Box::new(view)));
+        }
+        if let CommandInput::RunEvents(request) = &invocation.request {
+            return crate::run_store::events::read_events(
+                registry,
+                &stores,
+                &request.body,
+                &context.call,
+                &publications,
+            )
+            .await
+            .map(|events| CommandData::RunEvents(Box::new(events)));
         }
         if let CommandInput::PlanCreate(request) = &mut invocation.request {
             return crate::plan_command::create(
@@ -513,10 +575,24 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .iter()
                     .flat_map(|check| check.diagnostics.iter().cloned())
                     .collect(),
-                CommandData::Apply(_) if progress.effect == Some(EffectStatus::Unknown) => {
+                CommandData::Apply(_) | CommandData::RunResume(_)
+                    if progress.effect == Some(EffectStatus::Unknown) =>
+                {
                     publications.wire(
                         &publications.error(c::ErrorCode::Unavailable, "apply.original-outcome"),
                     )
+                }
+                CommandData::RunWait(view)
+                | CommandData::Apply(view)
+                | CommandData::RunResume(view) => match &view.run {
+                    Nullable::Value(run) => publications.run_outcome(run.status),
+                    Nullable::Null => vec![],
+                },
+                CommandData::RunCancel(view)
+                    if matches!(&invocation.request, CommandInput::RunCancel(req) if req.body.wait)
+                        && !view.confirmed_terminal =>
+                {
+                    publications.run_outcome(view.run.status)
                 }
                 _ => vec![],
             };
@@ -531,7 +607,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         diagnostics
     };
     let mut facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
-    if let Some(CommandData::Apply(value)) = &data {
+    if let Some(CommandData::Apply(value) | CommandData::RunResume(value)) = &data {
         if progress.effect == Some(EffectStatus::Unknown) {
             facts.completion = w::CompletionFact::Unknown;
         } else {
@@ -542,6 +618,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         {
             facts.required_effect = false;
         }
+        if let Nullable::Value(run) = &value.run
+            && run.status == RunStatus::Cancelled
+        {
+            assess_wait(&mut facts, run.status);
+        }
     }
     if let Some(CommandData::RunReconcile(value)) = &data {
         facts.contract = CompletionContract::Query;
@@ -551,6 +632,28 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if let Nullable::Value(run) = &value.run {
             facts.queried_subject_effect = Some(run.effect_status);
         }
+    }
+    if let Some(CommandData::RunWait(value)) = &data
+        && let Nullable::Value(run) = &value.run
+    {
+        assess_wait(&mut facts, run.status);
+    }
+    if let Some(CommandData::RunCancel(value)) = &data {
+        if matches!(&invocation.request, CommandInput::RunCancel(req) if req.body.wait) {
+            if value.confirmed_terminal {
+                facts.contract = CompletionContract::Completion;
+                facts.required_completion = true;
+            } else {
+                assess_wait(&mut facts, value.run.status);
+            }
+        } else if value.requested {
+            facts.contract = CompletionContract::Acceptance;
+            facts.completion = CompletionFact::AcceptedDurably;
+        } else {
+            facts.contract = CompletionContract::Query;
+            facts.queried_subject_effect = Some(value.run.effect_status);
+        }
+        facts.required_effect = false;
     }
     if let CommandInput::PlanCreate(request) = &invocation.request {
         facts.required_condition = request.body.check;
@@ -608,8 +711,39 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let mut consequences = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
         Some(
-            CommandData::Apply(view) | CommandData::RunShow(view) | CommandData::RunReconcile(view),
+            CommandData::Apply(view)
+            | CommandData::RunShow(view)
+            | CommandData::RunReconcile(view)
+            | CommandData::RunResume(view)
+            | CommandData::RunWait(view),
         ) => crate::run_store::text_lines(view),
+        Some(CommandData::RunCancel(view)) => vec![
+            format!("Run {}", view.run.id.0),
+            if view.confirmed_terminal {
+                "Run is terminal.".into()
+            } else {
+                "Cancellation recorded. Original effect remains unresolved.".into()
+            },
+        ],
+        Some(CommandData::RunEvents(view)) => {
+            let mut lines = view
+                .events
+                .iter()
+                .map(|event| match &event.payload {
+                    RunEventPayload::StateEvent { status, .. } => {
+                        format!("{}  {:?}", event.observed_at.0, status)
+                    }
+                    _ => format!("{}  Run observation", event.observed_at.0),
+                })
+                .collect::<Vec<_>>();
+            if lines.is_empty() {
+                lines.push("No further retained events.".into());
+            }
+            if !view.complete_for_requested_range {
+                lines.push("The requested range is incomplete.".into());
+            }
+            lines
+        }
         Some(CommandData::PlanCreate(view)) => match view.as_ref() {
             PlanCreateData::Single { plan } => {
                 let mut lines = crate::plan_command::summary_lines(plan);
@@ -858,6 +992,26 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+
+fn assess_wait(facts: &mut TypedFailureFacts, status: RunStatus) {
+    facts.contract = CompletionContract::Wait;
+    facts.required_completion = true;
+    facts.completion = match status {
+        RunStatus::Succeeded => CompletionFact::Met,
+        RunStatus::Failed | RunStatus::Cancelled => {
+            facts.failures.push(TypedFailureFact {
+                basis: FailureBasis::ConfirmedExecutionFailure,
+                category: FailureCategory::Execution,
+                phase: Phase::Observation,
+                causal_rank: 0,
+                obligation: FailureObligation::Contract,
+            });
+            CompletionFact::NotReached
+        }
+        RunStatus::Unknown | RunStatus::CancelRequested => CompletionFact::Unknown,
+        _ => CompletionFact::WaitExpired,
+    };
 }
 
 fn draft_lines(view: &DraftView) -> Vec<String> {

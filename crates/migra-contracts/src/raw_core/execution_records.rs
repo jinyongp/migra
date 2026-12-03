@@ -108,6 +108,13 @@ fn inspection(
             .transpose()?,
     })
 }
+
+pub fn inspection_target(
+    value: &e::InspectionTarget,
+    budget: &mut ValueBudget,
+) -> Result<c::InspectionTarget> {
+    inspection(value, budget)
+}
 pub(super) fn target(
     value: &e::TargetBinding,
     budget: &mut ValueBudget,

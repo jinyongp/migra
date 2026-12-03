@@ -12,7 +12,7 @@ mod execution;
 pub use execution::{operation, step};
 #[path = "raw_core/execution_records.rs"]
 pub(crate) mod execution_records;
-pub use execution_records::{admission_record, bootstrap_record, effect_ticket};
+pub use execution_records::{admission_record, bootstrap_record, effect_ticket, inspection_target};
 #[path = "raw_core/execution_reports.rs"]
 pub(crate) mod execution_reports;
 pub use execution_reports::{dispatch_report, effect_observation};

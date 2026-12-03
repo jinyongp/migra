@@ -260,9 +260,12 @@ record!(RetainedRun {
     accepted_at: Timestamp,
     updated_at: Timestamp,
     state: RetainedRunState
-} optional { effect_id: OpaqueId });
+} optional { effect_id: OpaqueId, previous: ArtifactRef });
 union!(RetainedRunState {
+    Reserved {},
     Dispatching {},
+    CancelRequested {},
+    Cancelled {},
     Committed { receipt: ArtifactRef },
     Rejected { error: Box<ErrorDto> },
     Unknown { diagnostics: Vec<CommandDiagnostic> },
