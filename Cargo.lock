@@ -852,7 +852,6 @@ dependencies = [
  "clap_complete",
  "migra-app",
  "migra-authoring",
- "migra-catalog",
  "migra-contracts",
  "migra-core",
  "migra-host",

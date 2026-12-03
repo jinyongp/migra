@@ -6,7 +6,6 @@ use migra_app::{foundation::MutationOutcome, management::InitMapping};
 use migra_authoring::initialization::{
     BuiltinProjectTemplate, InitialProjectFailure, PreparedInitialProject,
 };
-use migra_catalog::sqlite::{SqliteView, native::SqliteCatalog};
 use migra_contracts::{
     initialization_journal as rules,
     storage::{CatalogCommitOutcome, ExpectedRevision, SourceFileWrite},
@@ -18,9 +17,10 @@ use migra_store::{
     initialization::{
         InitializationReservationObservation, InitializationReservationOutcome,
         files::{InitialFiles, InitialFilesAdmissionFailure, InitialFilesPublication},
-        project_catalog::{InitialCatalog, InitialCatalogPublication, InitialCatalogRegistration},
+        project_catalog::InitialCatalogRegistration,
         reservation::restore_mapping,
     },
+    native_catalog::{NativeInitialCatalog, NativeInitialCatalogPublication},
     objects::ObjectBytes,
 };
 
@@ -40,7 +40,7 @@ pub struct PreparedLocalProject {
     mapping: InitMapping,
     source: PreparedInitialProject,
     bound_meaning: Digest,
-    catalog: InitialCatalogPublication<SqliteView>,
+    catalog: NativeInitialCatalogPublication,
 }
 impl PreparedLocalProject {
     pub(super) fn into_parts(
@@ -49,7 +49,7 @@ impl PreparedLocalProject {
         InitMapping,
         PreparedInitialProject,
         Digest,
-        InitialCatalogPublication<SqliteView>,
+        NativeInitialCatalogPublication,
     ) {
         (self.mapping, self.source, self.bound_meaning, self.catalog)
     }
@@ -57,7 +57,7 @@ impl PreparedLocalProject {
         mapping: InitMapping,
         source: PreparedInitialProject,
         bound_meaning: Digest,
-        catalog: InitialCatalogPublication<SqliteView>,
+        catalog: NativeInitialCatalogPublication,
     ) -> Self {
         Self {
             mapping,
@@ -72,7 +72,7 @@ impl PreparedLocalProject {
     pub fn source(&self) -> &PreparedInitialProject {
         &self.source
     }
-    pub fn catalog(&self) -> &InitialCatalogPublication<SqliteView> {
+    pub fn catalog(&self) -> &NativeInitialCatalogPublication {
         &self.catalog
     }
 }
@@ -149,20 +149,21 @@ where
             .map_err(F::Boundary)?,
             profile: self.runtime.profile().clone(),
         };
-        let catalog = SqliteCatalog::from_shared_roots([(
-            OpaqueId("local-state".into()),
+        let catalog = NativeInitialCatalog::register(
+            registration.location.root_locator.clone(),
             self.roots.state().clone(),
-        )])
+        )
         .map_err(F::Catalog)?;
-        let catalog = InitialCatalog {
-            journal: reserved.journal(),
-            catalog: &catalog,
-            authorization: &self.authorization,
-            registration: &registration,
-        }
-        .create(&context, &mapping)
-        .await
-        .map_err(F::Admission)?;
+        let catalog = catalog
+            .create(
+                reserved.journal(),
+                &self.authorization,
+                &registration,
+                &context,
+                &mapping,
+            )
+            .await
+            .map_err(F::Admission)?;
         Ok(PreparedLocalProject {
             mapping,
             source,

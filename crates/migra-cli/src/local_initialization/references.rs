@@ -14,7 +14,6 @@ use migra_app::{
     storage::{ProjectRecordBatch, ProjectRecordWrite},
 };
 use migra_authoring::initialization::PreparedInitialProject;
-use migra_catalog::sqlite::SqliteView;
 use migra_contracts::{
     self as w,
     commands::{CodecError, CodecLimits, ContractId},
@@ -25,13 +24,13 @@ use migra_contracts::{
 };
 use migra_store::{
     catalog::CatalogSession,
-    coordinator::StoreCoordinator,
     diagnostics::StoreDiagnostics,
     initialization::{
         InitializationReservationObservation, adoption::InitialAdoptionOutcome,
         files::InitialFilesPublication, project_catalog::InitialCatalogPublication,
         reservation::restore_mapping, result::InitialResultBinding,
     },
+    native_catalog::NativeStoreCoordinator,
     projects::ProjectRecords,
 };
 
@@ -55,7 +54,7 @@ pub struct InitialReferenceReport<E> {
     pub source: PreparedInitialProject,
     pub source_publication: InitialFilesPublication,
     pub catalog_creation: InitialCatalogPublication<()>,
-    pub project: Arc<StoreCoordinator<SqliteView, E>>,
+    pub project: Arc<NativeStoreCoordinator<E>>,
     pub operation_id: OperationId,
     pub original: Option<MutationOutcome<ProjectBatchResult>>,
     pub failure: Option<InitialReferenceFailure>,

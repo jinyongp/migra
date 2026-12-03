@@ -1,7 +1,21 @@
 //! Open actual host-registered local catalog owners without constructing fake
 //! storage ports or falling back from failed open to create/upgrade.
-use crate::catalog::{self, CatalogSession};
-use migra_app::foundation::CallContext;
+use crate::{
+    catalog::{self, CatalogSession},
+    coordinator::StoreCoordinator,
+    diagnostics::StoreDiagnostics,
+    initialization::{
+        InitializationJournal,
+        files::InitialFilesAdmissionFailure,
+        project_catalog::{InitialCatalog, InitialCatalogPublication, InitialCatalogRegistration},
+    },
+    management::preparation::ManagementPreparationJournal,
+};
+use migra_app::{
+    execution::AuthorizationPort,
+    foundation::{CallContext, UseCaseContext},
+    management::InitMapping,
+};
 use migra_catalog::{
     Absent, CatalogCreateRequest, CatalogOpen, CatalogOpenRequest,
     sqlite::{SqliteView, native::SqliteCatalog},
@@ -16,6 +30,40 @@ use migra_contracts::{
 use migra_core::{OperationId, ScalarSemantics, StandardScalars};
 use migra_platform::unix::catalog::ManagedDirectory;
 use std::sync::Arc;
+
+pub use migra_catalog::profile::BuiltinCatalogProfile;
+
+pub type NativeStoreCoordinator<E> = StoreCoordinator<SqliteView, E>;
+pub type NativeInitializationJournal<E> = InitializationJournal<SqliteView, E>;
+pub type NativeManagementJournal<E> = ManagementPreparationJournal<SqliteView, E>;
+pub type NativeInitialCatalogPublication = InitialCatalogPublication<SqliteView>;
+
+pub struct NativeInitialCatalog {
+    catalog: SqliteCatalog,
+}
+impl NativeInitialCatalog {
+    pub fn register(locator: OpaqueId, root: Arc<ManagedDirectory>) -> Result<Self, CatalogError> {
+        SqliteCatalog::from_shared_roots([(locator, root)]).map(|catalog| Self { catalog })
+    }
+
+    pub async fn create<E: StoreDiagnostics>(
+        &self,
+        journal: &NativeInitializationJournal<E>,
+        authorization: &dyn AuthorizationPort,
+        registration: &InitialCatalogRegistration,
+        context: &UseCaseContext,
+        mapping: &InitMapping,
+    ) -> Result<NativeInitialCatalogPublication, InitialFilesAdmissionFailure> {
+        InitialCatalog {
+            journal,
+            catalog: &self.catalog,
+            authorization,
+            registration,
+        }
+        .create(context, mapping)
+        .await
+    }
+}
 
 pub enum NativeCatalogMode {
     ExistingReadOnly,

@@ -6,7 +6,6 @@ use migra_app::{
     },
     foundation::{CallContext, PortError, UseCaseContext},
 };
-use migra_catalog::profile::BuiltinCatalogProfile;
 use migra_contracts::{
     OpaqueId, codec, raw_core,
     storage::{CatalogLocation, CatalogProfile, CatalogViewKind},
@@ -24,7 +23,8 @@ use migra_host::{
 };
 use migra_platform::{NativeOperationId, NativePath, PlatformContext};
 use migra_store::native_catalog::{
-    NativeCatalogMode, NativeCatalogOutcome, NativeCatalogRegistration, OpenedNativeCatalog,
+    BuiltinCatalogProfile, NativeCatalogMode, NativeCatalogOutcome, NativeCatalogRegistration,
+    OpenedNativeCatalog,
 };
 use std::sync::Arc;
 

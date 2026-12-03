@@ -3,7 +3,6 @@
 use super::*;
 use migra_app::management::{ExpectedAbsent, IdentitySourcePort, ProjectInitReservation};
 use migra_authoring::initialization::BuiltinProjectTemplate;
-use migra_catalog::sqlite::SqliteView;
 use migra_contracts::{initialization_journal, semantic_json, storage::CatalogError};
 use migra_core::{Name, ProjectId, RequestId};
 use migra_store::{
@@ -16,6 +15,7 @@ use migra_store::{
             InitializationReservationService,
         },
     },
+    native_catalog::{NativeInitializationJournal, NativeStoreCoordinator},
 };
 
 pub struct LocalProjectIntent {
@@ -32,15 +32,15 @@ pub enum LocalReservationFailure {
     Reservation(InitializationReservationFailure),
 }
 pub struct ReservedLocalInitialization<E> {
-    coordinator: Arc<StoreCoordinator<SqliteView, E>>,
-    journal: InitializationJournal<SqliteView, E>,
+    coordinator: Arc<NativeStoreCoordinator<E>>,
+    journal: NativeInitializationJournal<E>,
     original: InitializationReservationOutcome,
 }
 impl<E> ReservedLocalInitialization<E> {
-    pub fn coordinator(&self) -> &Arc<StoreCoordinator<SqliteView, E>> {
+    pub fn coordinator(&self) -> &Arc<NativeStoreCoordinator<E>> {
         &self.coordinator
     }
-    pub fn journal(&self) -> &InitializationJournal<SqliteView, E> {
+    pub fn journal(&self) -> &NativeInitializationJournal<E> {
         &self.journal
     }
     pub fn original(&self) -> &InitializationReservationOutcome {
@@ -49,7 +49,7 @@ impl<E> ReservedLocalInitialization<E> {
     pub fn into_parts(
         self,
     ) -> (
-        InitializationJournal<SqliteView, E>,
+        NativeInitializationJournal<E>,
         InitializationReservationOutcome,
     ) {
         (self.journal, self.original)
@@ -65,7 +65,7 @@ where
     pub async fn history<E: StoreDiagnostics>(
         &self,
         diagnostics: Arc<E>,
-    ) -> Result<InitializationJournal<SqliteView, E>, InitializationHostFailure> {
+    ) -> Result<NativeInitializationJournal<E>, InitializationHostFailure> {
         let context = self.authorize().await?;
         let coordinator = Arc::new(StoreCoordinator::new(
             self.runtime.session().clone(),

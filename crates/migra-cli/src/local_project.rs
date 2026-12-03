@@ -26,7 +26,8 @@ use migra_store::{
     diagnostics::StoreDiagnostics,
     initialization::completion::{InitialCompletionFailure, InitialCompletionObservation},
     native_catalog::{
-        NativeCatalogMode, NativeCatalogOutcome, NativeCatalogRegistration, OpenedNativeCatalog,
+        NativeCatalogMode, NativeCatalogOutcome, NativeCatalogRegistration,
+        NativeManagementJournal, OpenedNativeCatalog,
     },
     objects::ObjectBytes,
 };
@@ -557,13 +558,7 @@ where
     pub async fn preparations<E: StoreDiagnostics>(
         &self,
         diagnostics: Arc<E>,
-    ) -> Result<
-        migra_store::management::preparation::ManagementPreparationJournal<
-            migra_catalog::sqlite::SqliteView,
-            E,
-        >,
-        LocalProjectReadFailure,
-    > {
+    ) -> Result<NativeManagementJournal<E>, LocalProjectReadFailure> {
         if !matches!(self.access, ProjectAccess::Manage(_)) {
             return Err(LocalProjectReadFailure::WrongScope);
         }
@@ -574,13 +569,7 @@ where
     pub async fn preparation_history<E: StoreDiagnostics>(
         &self,
         diagnostics: Arc<E>,
-    ) -> Result<
-        migra_store::management::preparation::ManagementPreparationJournal<
-            migra_catalog::sqlite::SqliteView,
-            E,
-        >,
-        LocalProjectReadFailure,
-    > {
+    ) -> Result<NativeManagementJournal<E>, LocalProjectReadFailure> {
         let context = self.authorize().await?;
         migra_store::management::preparation::ManagementPreparationJournal::new(
             Arc::new(migra_store::coordinator::StoreCoordinator::new(
