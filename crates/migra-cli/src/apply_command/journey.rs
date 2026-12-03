@@ -870,10 +870,13 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     if !detached.status.success() {
         fs::remove_file(&enrollment).unwrap();
         let stopped = worker.finish();
-        panic!("detached request exited {}\nworker: {}\nstdout: {}\nstderr: {}",
-            detached.status, stopped["data"]["state"],
+        panic!(
+            "detached request exited {}\nworker: {}\nstdout: {}\nstderr: {}",
+            detached.status,
+            stopped["data"]["state"],
             String::from_utf8_lossy(&detached.stdout),
-            String::from_utf8_lossy(&detached.stderr));
+            String::from_utf8_lossy(&detached.stderr)
+        );
     }
     let accepted: Value = serde_json::from_slice(&detached.stdout).unwrap();
     assert_eq!(accepted["data"]["run"]["status"], "accepted");
