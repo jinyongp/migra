@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "strategy": "source-tag",
+  "branch": "develop",
+  "tag-prefix": "v",
+  "initial-version": "0.1.0",
+  "bump": "auto",
+  "latest": "current-series"
+}

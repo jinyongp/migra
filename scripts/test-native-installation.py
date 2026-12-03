@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Focused Linux installer journey with a disposable signing policy and home."""
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
+import runpy
 import subprocess
+import sys
+import tarfile
 from tempfile import TemporaryDirectory
+import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -18,6 +23,85 @@ def check(binary, home, arguments, status=0):
     assert result.stderr == b"", (arguments, result.stderr)
     assert len(result.stdout.splitlines()) == 1, result.stdout
     return json.loads(result.stdout)
+
+
+def packaging(home, bundle, installer_version, executable, profiles):
+    files = home / "release"
+    license_file = home / "fixture-license.txt"
+    license_file.write_text("Disposable packaging fixture\n", encoding="utf-8")
+    archive = home / "archive.tar"
+    inventory = home / "inventory.json"
+    package = [sys.executable, REPO / "scripts/release-assets.py"]
+    target = "x86_64-unknown-linux-gnu"
+    subprocess.run([
+        *package, "archive", "--target", target, "--executable", executable,
+        "--schema", profiles, "--license", license_file, "--output", archive, "--inventory", inventory,
+    ], check=True)
+    with tarfile.open(archive, mode="r:") as payload:
+        members = payload.getmembers()
+        assert [(member.name, member.mode, member.mtime) for member in members] == [
+            ("LICENSE", 0o600, 0), ("migra", 0o700, 0), ("schema.json", 0o600, 0),
+        ]
+        assert all(member.isfile() for member in members)
+    manifest_ref = json.loads(inventory.read_bytes())["archive"]
+    assert int(manifest_ref["byte_length"]) == archive.stat().st_size
+
+    projected = home / "Cargo.toml"
+    projected.write_bytes((REPO / "Cargo.toml").read_bytes())
+    runpy.run_path(REPO / "scripts/release-build.py")["workspace_version"](projected, "0.42.0-rc.1")
+    workspace = tomllib.loads(projected.read_text(encoding="utf-8"))
+    assert workspace["workspace"]["package"]["version"] == "0.42.0-rc.1"
+
+    signed = json.loads((bundle / "bundle.json").read_bytes())["release_manifest"]
+    manifest_input = home / "release-input.json"
+    manifest_input.write_text(json.dumps(signed), encoding="utf-8")
+    native_assets = home / "manifest-assets"
+    native_assets.mkdir()
+    for index, role in enumerate(("archive", "installer", "sbom")):
+        filename = signed["platforms"][0][role]["filename"]
+        (native_assets / filename).write_bytes((bundle / f"asset-{index}").read_bytes())
+    canonical = home / "release.json"
+    subprocess.run([
+        *package, "manifest", "--version", installer_version, "--commit", "a" * 40,
+        "--inputs", manifest_input, "--assets", native_assets, "--output", canonical,
+    ], check=True)
+    reference = json.loads((bundle / "bundle.json").read_bytes())["release_evidence"]["manifest_ref"]
+    actual = sha256(b"migra/release/1/jcs-rfc8785-v1\0" + canonical.read_bytes()).hexdigest()
+    assert reference["digest"] == f"sha256:{actual}"
+    aliases = home / "release-set.json"
+    promotion = [*package, "site-policy", "--retain", "1.2.3", "--retain", "2.0.0-rc.0", "--output", aliases]
+    subprocess.run([*promotion, "--alias", "1.2.3"], check=True)
+    assert json.loads(aliases.read_bytes())["aliases"]["tag"] == "v1.2.3"
+    assert subprocess.run([*promotion, "--alias", "2.0.0-rc.0"], capture_output=True).returncode == 2
+
+    trust = home / ".migra/release-trust"
+    policy = trust / installer_version / "policy.json"
+    verification = [*package, "verify", "--version", installer_version, "--bundle", bundle / "bundle.json", "--trust", trust]
+    denied = subprocess.run([*verification, "--approved-policy", "0" * 64], capture_output=True)
+    assert denied.returncode == 2 and b"independently approved bytes" in denied.stderr
+    subprocess.run([*verification, "--approved-policy", sha256(policy.read_bytes()).hexdigest()], check=True)
+
+    subprocess.run([
+        *package, "bootstrap", "--version", installer_version, "--commit", "a" * 40,
+        "--repository", "example/migra", "--bundle", bundle / "bundle.json", "--out", files,
+        "--trust-policy", policy,
+    ], check=True)
+    assert json.loads((files / "distribution.json").read_bytes())["targets"] == [target]
+    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=files, check=True, capture_output=True)
+    shell = files / "install.sh"
+    subprocess.run(["sh", "-n", shell], check=True)
+    run = ["sh", shell, "--assets-dir", files]
+    assert subprocess.run([*run, "--version", "9.9.9"], capture_output=True).returncode == 2
+    installed = subprocess.run([*run, "--activate"], env={**os.environ, "HOME": str(home)}, capture_output=True)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    assert b"Installed" in installed.stdout and b"Selected" in installed.stdout
+    assert installed.stderr == b""
+    checksum = files / signed["platforms"][0]["installer"]["filename"]
+    payload = checksum.read_bytes()
+    checksum.write_bytes(bytes([payload[0] ^ 1]) + payload[1:])
+    rejected = subprocess.run(run, env={**os.environ, "HOME": str(home)}, capture_output=True)
+    assert rejected.returncode == 2 and b"digest check" in rejected.stderr and not rejected.stdout
+    print("Deterministic USTAR, exact release binding, approved installer and offline POSIX bootstrap checks passed.")
 
 
 def main():
@@ -39,6 +123,7 @@ def main():
         subprocess.run([
             "uv", "run", "--script", REPO / "scripts/fixtures/sign-cli-release.py", executable, profiles,
             "--version", version, "--installer", installer, "--bundle-dir", bundle, "--state-dir", state,
+            "--repository", "https://github.com/example/migra",
         ], check=True)
 
         install = ["install", "--bundle", bundle / "bundle.json"]
@@ -82,6 +167,9 @@ def main():
         assert stale["data"]["activation_status"] == "rejected" and entry.readlink() == binary, stale
         current = check(installer, home, ["list"])["data"]["selection"]
         assert current["revision"] == selected["selection_revision"]
+
+        if "--packaging" in sys.argv[1:]:
+            packaging(home, bundle, version, executable, profiles)
 
         binary.write_bytes(b"changed")
         integrity = check(installer, home, ["install", "--version", version], 3)

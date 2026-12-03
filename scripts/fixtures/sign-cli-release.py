@@ -74,6 +74,7 @@ arguments = argparse.ArgumentParser(description="Issue disposable release eviden
 arguments.add_argument("executable", type=Path)
 arguments.add_argument("profiles", type=Path)
 arguments.add_argument("--version", default="1.2.3")
+arguments.add_argument("--repository", default="https://repo.example.invalid/migra")
 arguments.add_argument("--installer", type=Path)
 arguments.add_argument("--bundle-dir", type=Path)
 arguments.add_argument("--state-dir", type=Path)
@@ -85,7 +86,7 @@ version = args.version
 ca, leaf, ct, log = (signer() for _ in range(4))
 root_name = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Migra test'), x509.NameAttribute(NameOID.COMMON_NAME, 'Offline release fixture')])
 root = cert_base(root_name, root_name, ca, 1).add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True).add_extension(key_usage(True), critical=True).sign(ca, hashes.SHA256())
-repository = 'https://repo.example.invalid/migra'
+repository = args.repository
 workflow = '.github/workflows/release.toml-fixture.yml'
 git_ref = f'refs/tags/v{version}'
 workflow_uri = f'{repository}/{workflow}@{git_ref}'

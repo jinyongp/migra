@@ -1,0 +1,73 @@
+param(
+    [string] $Version,
+    [switch] $Activate,
+    [string] $InstallRoot,
+    [string] $BinDir,
+    [string] $IfRevision,
+    [string] $AssetsDir
+)
+
+$ErrorActionPreference = 'Stop'
+$fixedVersion = '@VERSION@'
+$repository = '@REPOSITORY@'
+if ($Version -and $Version -cne $fixedVersion) { throw "This script is for migra $fixedVersion." }
+$chooseDefault = $Activate -or $PSBoundParameters.Count -eq 0
+if ($IfRevision -and -not $chooseDefault) { throw '-IfRevision requires -Activate.' }
+
+$architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+$arch = switch ($architecture) {
+    'X64' { 'x86_64' }
+    'Arm64' { 'aarch64' }
+    default { throw 'This release has no installer for this architecture.' }
+}
+$target = if ($IsLinux) { "$arch-unknown-linux-gnu" }
+    elseif ($IsMacOS) { "$arch-apple-darwin" }
+    else { "$arch-pc-windows-msvc" }
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ('migra-' + [Guid]::NewGuid().ToString('N'))
+$null = [IO.Directory]::CreateDirectory($work)
+try {
+    if ($IsLinux -or $IsMacOS) { & chmod 700 $work; if ($LASTEXITCODE) { throw 'Could not restrict staging permissions.' } }
+    function Get-Asset([string] $Upload, [string] $Name, [string] $Expected, [long] $Limit) {
+        $file = Join-Path $work $Name
+        if ($AssetsDir) {
+            $source = Join-Path $AssetsDir $Upload
+            if ((Get-Item -LiteralPath $source).Length -ne $Limit) { throw 'An exact local asset has the wrong length.' }
+            Copy-Item -LiteralPath $source -Destination $file
+        } else {
+            [Console]::Error.WriteLine("Fetching migra $fixedVersion for $target")
+            $uri = "https://github.com/$repository/releases/download/v$fixedVersion/$Upload"
+            $curl = if ($IsLinux -or $IsMacOS) { 'curl' } else { 'curl.exe' }
+            & $curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize $Limit --output $file $uri
+            if ($LASTEXITCODE) { throw 'A release asset could not be downloaded.' }
+        }
+        if ((Get-Item -LiteralPath $file).Length -ne $Limit -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -cne $Expected) {
+            throw 'A release asset failed its length or digest check.'
+        }
+    }
+
+    switch -CaseSensitive ($target) {
+@PS_CASES@
+        default { throw "This release does not provide $target." }
+    }
+
+    $binary = if ($target.EndsWith('-msvc')) {
+        $executable = Join-Path $work 'migra-install.exe'
+        Copy-Item -LiteralPath (Join-Path $work $installer) -Destination $executable
+        $executable
+    } else { Join-Path $work $installer }
+    if ($IsLinux -or $IsMacOS) { & chmod 700 $binary; if ($LASTEXITCODE) { throw 'Could not make the installer executable.' } }
+    $arguments = @('install', '--bundle', (Join-Path $work 'bundle.json'), '--no-input', '--api-version', '1')
+    if ($chooseDefault) { $arguments += '--activate' }
+    if ($IfRevision) { $arguments += @('--if-revision', $IfRevision) }
+    if ($InstallRoot) { $arguments += @('--install-root', $InstallRoot) }
+    if ($BinDir) { $arguments += @('--bin-dir', $BinDir) }
+    & $binary @arguments
+    $code = $LASTEXITCODE
+} finally {
+    Remove-Item -LiteralPath $work -Force -Recurse
+}
+if ($PSCommandPath) { exit $code }
+$global:LASTEXITCODE = $code
+if ($code -ne 0) { throw "migra-install returned exit code $code." }

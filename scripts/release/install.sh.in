@@ -1,0 +1,81 @@
+#!/bin/sh
+set -eu
+
+version='@VERSION@'
+repository='@REPOSITORY@'
+activate=false
+[ "$#" -ne 0 ] || activate=true
+install_root= bin_dir= revision= assets_dir=
+
+fail() { printf '%s\n' "migra bootstrap  $*" >&2; exit 2; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --activate) activate=true; shift ;;
+    --version|--install-root|--bin-dir|--if-revision|--assets-dir)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || fail "An option is missing its value."
+      case "$1" in
+        --version) [ "$2" = "$version" ] || fail "This script is for migra $version." ;;
+        --install-root) install_root=$2 ;;
+        --bin-dir) bin_dir=$2 ;;
+        --if-revision) revision=$2 ;;
+        --assets-dir) assets_dir=$2 ;;
+      esac
+      shift 2 ;;
+    *) fail "Unknown option." ;;
+  esac
+done
+[ "$activate" = true ] || [ -z "$revision" ] || fail "--if-revision requires --activate."
+
+case "$(uname -m)" in
+  x86_64|amd64) arch=x86_64 ;;
+  aarch64|arm64) arch=aarch64 ;;
+  *) fail "This release has no installer for this architecture." ;;
+esac
+case "$(uname -s)" in
+  Linux) target=$arch-unknown-linux-gnu ;;
+  Darwin) target=$arch-apple-darwin ;;
+  *) fail "This release has no POSIX installer for this OS." ;;
+esac
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/migra.XXXXXXXX") || fail "Could not create a private staging directory."
+trap 'rm -rf -- "$work"' 0
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+fetch() {
+  upload=$1 local_name=$2 expected=$3 limit=$4
+  file=$work/$local_name
+  if [ -n "$assets_dir" ]; then
+    [ -f "$assets_dir/$upload" ] || fail "An exact local release asset is missing."
+    local_bytes=$(wc -c < "$assets_dir/$upload" | tr -d '[:space:]')
+    [ "$local_bytes" = "$limit" ] || fail "A local release asset has the wrong length."
+    cp -- "$assets_dir/$upload" "$file"
+  else
+    printf '%s\n' "Fetching migra $version for $target" >&2
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --max-time 180 --max-filesize "$limit" --output "$file" \
+      "https://github.com/$repository/releases/download/v$version/$upload"
+  fi
+  bytes=$(wc -c < "$file" | tr -d '[:space:]')
+  [ "$bytes" = "$limit" ] || fail "A release asset has the wrong length."
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(sha256sum < "$file")
+  else
+    digest=$(shasum -a 256 < "$file")
+  fi
+  [ "${digest%% *}" = "$expected" ] || fail "A release asset failed its digest check."
+}
+
+case "$target" in
+@SH_CASES@
+  *) fail "This release does not provide $target." ;;
+esac
+
+chmod 700 "$work/$installer"
+set -- install --bundle "$work/bundle.json" --no-input --api-version 1
+[ "$activate" = false ] || set -- "$@" --activate
+[ -z "$revision" ] || set -- "$@" --if-revision "$revision"
+[ -z "$install_root" ] || set -- "$@" --install-root "$install_root"
+[ -z "$bin_dir" ] || set -- "$@" --bin-dir "$bin_dir"
+"$work/$installer" "$@"

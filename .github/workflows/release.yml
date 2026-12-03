@@ -1,0 +1,130 @@
+name: Verify and publish a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      signed-run-id:
+        description: Workflow run containing the signed native package
+        required: true
+        type: string
+      signed-artifact-id:
+        description: Immutable artifact containing bundle and release-trust directories
+        required: true
+        type: string
+      approved-policy-sha256:
+        description: Independently approved SHA-256 of the release trust policy
+        required: true
+        type: string
+      prerelease-id:
+        description: Optional prerelease identifier
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migra-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+      source: ${{ steps.plan.outputs.source }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        uses: releaseway/actions/prepare@b6f17f2ffe2c8fd92bdf6be4729e1e56d151bef3 # v0.8.0
+        with:
+          mode: plan
+          release-config: .github/releaseway.json
+          prerelease-id: ${{ inputs.prerelease-id }}
+          plan-path: ${{ runner.temp }}/release-plan.json
+      - id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: migra-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.plan.outputs.plan-path }}
+          if-no-files-found: error
+
+  verify:
+    needs: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.signed-run-id }}
+          artifact-ids: ${{ inputs.signed-artifact-id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/migra-signed
+      - name: Verify the native package and freeze its publishing bytes
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_SOURCE: ${{ needs.plan.outputs.source }}
+          APPROVED_POLICY: ${{ inputs.approved-policy-sha256 }}
+        run: |
+          assets="$RUNNER_TEMP/migra-signed"
+          python3 scripts/release-assets.py bootstrap --version "$RELEASE_VERSION" --commit "$RELEASE_SOURCE" \
+            --repository "$GITHUB_REPOSITORY" --bundle "$assets/bundle/bundle.json" \
+            --trust-policy "$assets/release-trust/$RELEASE_VERSION/policy.json" --out "$RUNNER_TEMP/migra-release"
+          python3 scripts/release-assets.py verify --version "$RELEASE_VERSION" --bundle "$assets/bundle/bundle.json" \
+            --trust "$assets/release-trust" --approved-policy "$APPROVED_POLICY" --check-product
+          (cd "$RUNNER_TEMP/migra-release" && sha256sum --check --strict SHA256SUMS)
+      - id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: migra-verified-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/migra-release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact-id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/migra-plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/migra-products
+      - name: Recheck the complete versioned publishing set
+        working-directory: ${{ runner.temp }}/migra-products
+        run: sha256sum --check --strict SHA256SUMS
+      - id: resume
+        uses: releaseway/actions/prepare@b6f17f2ffe2c8fd92bdf6be4729e1e56d151bef3 # v0.8.0
+        with:
+          mode: resume
+          release-config: .github/releaseway.json
+          plan-path: ${{ runner.temp }}/migra-plan/release-plan.json
+      - uses: releaseway/actions@b6f17f2ffe2c8fd92bdf6be4729e1e56d151bef3 # v0.8.0
+        with:
+          tag: ${{ steps.resume.outputs.tag }}
+          commit: ${{ steps.resume.outputs.commit }}
+          latest: ${{ steps.resume.outputs.latest }}
+          prerelease: ${{ steps.resume.outputs.prerelease }}
+          assets: ${{ runner.temp }}/migra-products/*
