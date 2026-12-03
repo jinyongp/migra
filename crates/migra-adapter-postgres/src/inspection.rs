@@ -139,6 +139,7 @@ pub struct PostgresInspector<'a> {
 pub struct PostgresInspection {
     pub observation: Inspection,
     pub authority_revision: Option<i64>,
+    pub relation_columns: Option<serde_json::Value>,
 }
 
 impl<'a> PostgresInspector<'a> {
@@ -300,6 +301,7 @@ impl<'a> PostgresInspector<'a> {
         &self,
         request: InspectRequest<'_>,
         credential: &mut Option<CredentialLease<'_>>,
+        capture_relation_columns: bool,
     ) -> Result<PostgresInspection, PortError> {
         use InspectionFailure as F;
         let registered = &self.registration;
@@ -376,6 +378,7 @@ impl<'a> PostgresInspector<'a> {
                 .await?;
                 return Ok(PostgresInspection {
                     authority_revision: None,
+                    relation_columns: None,
                     observation: Inspection {
                         target: request.target,
                         actual_identity: IdentityObservation::NotChecked {
@@ -414,6 +417,7 @@ impl<'a> PostgresInspector<'a> {
                 .scope
                 .as_ref()
                 .map_or(&[], |scope| scope.absent_relations.as_slice()),
+            capture_relation_columns,
             self.records,
             deadline,
         )
@@ -427,18 +431,21 @@ impl<'a> PostgresInspector<'a> {
         )
         .await?;
         let stamp = self.stamp(&call)?;
-        let (actual_identity, identity, scope, authority_revision) = match observation {
-            Ok(observed) => {
-                if !observed.required_relations_absent {
-                    return Err((self.issue)(F::ScopeUnavailable, &call));
-                }
-                let actual = ObservedTargetIdentity::Database {
-                    physical_target_id: observed.physical,
-                    target_incarnation: observed.incarnation,
-                    authority_presence: observed.authority,
-                };
-                let identity =
-                    match compare_identity(request.target.expected_identity.as_ref(), &actual) {
+        let (actual_identity, identity, scope, authority_revision, relation_columns) =
+            match observation {
+                Ok(observed) => {
+                    if !observed.required_relations_absent {
+                        return Err((self.issue)(F::ScopeUnavailable, &call));
+                    }
+                    let actual = ObservedTargetIdentity::Database {
+                        physical_target_id: observed.physical,
+                        target_incarnation: observed.incarnation,
+                        authority_presence: observed.authority,
+                    };
+                    let identity = match compare_identity(
+                        request.target.expected_identity.as_ref(),
+                        &actual,
+                    ) {
                         Match::NotChecked => not_checked(),
                         Match::Match => CheckResult::Satisfied {
                             stamp: stamp.clone(),
@@ -452,53 +459,63 @@ impl<'a> PostgresInspector<'a> {
                             diagnostics: (self.issue)(F::IdentityUnavailable, &call).diagnostics,
                         },
                     };
-                let scope = match observed.scope_matches {
-                    Some(true) => CheckResult::Satisfied {
-                        stamp: stamp.clone(),
-                    },
-                    Some(false) => CheckResult::Unsatisfied {
-                        stamp: stamp.clone(),
-                        diagnostics: (self.issue)(F::ScopeUnavailable, &call).diagnostics,
-                    },
-                    None => not_checked(),
-                };
-                (
-                    IdentityObservation::Observed {
-                        value: Box::new(actual),
-                        stamp: stamp.clone(),
-                    },
-                    identity,
-                    scope,
-                    observed.authority_revision,
-                )
-            }
-            Err(error)
-                if error.code == DriverFailureCode::ServerRejected
-                    && error.sqlstate.as_deref() == Some("42501") =>
-            {
-                let diagnostics = (self.issue)(F::Driver(error), &call).diagnostics;
-                let identity = if request.target.expected_identity.is_some() {
-                    CheckResult::Unknown {
-                        stamp: stamp.clone(),
-                        diagnostics: diagnostics.clone(),
-                    }
-                } else {
-                    not_checked()
-                };
-                (
-                    IdentityObservation::Unknown {
-                        stamp: stamp.clone(),
-                        diagnostics,
-                    },
-                    identity,
-                    not_checked(),
-                    None,
-                )
-            }
-            Err(error) => return Err((self.issue)(F::Driver(error), &call)),
-        };
+                    let scope = match observed.scope_matches {
+                        Some(true) => CheckResult::Satisfied {
+                            stamp: stamp.clone(),
+                        },
+                        Some(false) => CheckResult::Unsatisfied {
+                            stamp: stamp.clone(),
+                            diagnostics: (self.issue)(F::ScopeUnavailable, &call).diagnostics,
+                        },
+                        None => not_checked(),
+                    };
+                    let relation_columns = if matches!(identity, CheckResult::Satisfied { .. })
+                        && matches!(scope, CheckResult::Satisfied { .. })
+                    {
+                        observed.relation_columns
+                    } else {
+                        None
+                    };
+                    (
+                        IdentityObservation::Observed {
+                            value: Box::new(actual),
+                            stamp: stamp.clone(),
+                        },
+                        identity,
+                        scope,
+                        observed.authority_revision,
+                        relation_columns,
+                    )
+                }
+                Err(error)
+                    if error.code == DriverFailureCode::ServerRejected
+                        && error.sqlstate.as_deref() == Some("42501") =>
+                {
+                    let diagnostics = (self.issue)(F::Driver(error), &call).diagnostics;
+                    let identity = if request.target.expected_identity.is_some() {
+                        CheckResult::Unknown {
+                            stamp: stamp.clone(),
+                            diagnostics: diagnostics.clone(),
+                        }
+                    } else {
+                        not_checked()
+                    };
+                    (
+                        IdentityObservation::Unknown {
+                            stamp: stamp.clone(),
+                            diagnostics,
+                        },
+                        identity,
+                        not_checked(),
+                        None,
+                        None,
+                    )
+                }
+                Err(error) => return Err((self.issue)(F::Driver(error), &call)),
+            };
         Ok(PostgresInspection {
             authority_revision,
+            relation_columns,
             observation: Inspection {
                 target: request.target,
                 actual_identity,
@@ -518,7 +535,15 @@ impl<'a> PostgresInspector<'a> {
 impl PostgresInspector<'_> {
     pub fn inspect_with_authority<'a>(
         &'a self,
+        request: InspectRequest<'a>,
+    ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
+        self.inspect_database(request, false)
+    }
+
+    pub fn inspect_database<'a>(
+        &'a self,
         mut request: InspectRequest<'a>,
+        capture_relation_columns: bool,
     ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
         Box::pin(async move {
             let ctx = request.ctx;
@@ -533,7 +558,9 @@ impl PostgresInspector<'_> {
                 ));
             }
             let mut lease = request.credential.take();
-            let observed = self.observe(request, &mut lease).await;
+            let observed = self
+                .observe(request, &mut lease, capture_relation_columns)
+                .await;
             let Some(lease) = lease else {
                 return observed;
             };

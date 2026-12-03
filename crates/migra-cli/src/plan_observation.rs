@@ -36,6 +36,7 @@ pub(crate) struct TargetObservation {
     pub authority_revision: Option<i64>,
     pub policy: w::ArtifactRef,
     pub credential_observation: serde_json::Value,
+    pub relation_columns: Option<serde_json::Value>,
 }
 
 struct CredentialRead {
@@ -454,6 +455,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     scope: &w::ArtifactRef,
     profile: &w::domain::FixedRuntimeProfileRef,
     operation: Option<&crate::plan_lowering::TableOperation>,
+    capture_relation_columns: bool,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<TargetObservation, PortError> {
@@ -500,18 +502,21 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
         .map_err(|error| issue(error, &call))?;
     let inspection = inspector
-        .inspect_with_authority(InspectRequest {
-            ctx: &call,
-            auth: &auth,
-            actor: &actor,
-            target,
-            requested_facts: vec![],
-            include_scope: true,
-            credential: Some(CredentialLease {
-                auth: &secret_auth,
-                lease,
-            }),
-        })
+        .inspect_database(
+            InspectRequest {
+                ctx: &call,
+                auth: &auth,
+                actor: &actor,
+                target,
+                requested_facts: vec![],
+                include_scope: true,
+                credential: Some(CredentialLease {
+                    auth: &secret_auth,
+                    lease,
+                }),
+            },
+            capture_relation_columns,
+        )
         .await?;
     let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.credential-evidence");
     let credential_observation = read
@@ -525,6 +530,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         authority_revision: inspection.authority_revision,
         policy: w::semantic_json::artifact_ref(&actor.policy).map_err(|_| corrupt())?,
         credential_observation,
+        relation_columns: inspection.relation_columns,
     })
 }
 

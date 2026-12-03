@@ -481,15 +481,17 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(policy["condition_status"], "satisfied");
     assert_eq!(policy["data"]["decisions"][0]["result"], "allow");
     assert_eq!(policy["effect_status"], "none");
-    let inspection = cli.invoke(&[
-        "inspect",
-        "--target",
-        target_id,
-        "--scope",
-        "fixture-scope",
-        "--graph",
-        "fixture-graph",
-    ]);
+    let inspect_request = source.join("inspect-input.json");
+    fs::write(
+        &inspect_request,
+        serde_json::to_vec(&json!({
+            "api_version": 1, "command": ["inspect"],
+            "body": {"selection": selection, "coverage": ["relations_and_columns"]},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let inspection = cli.invoke(&["inspect", "--input", inspect_request.to_str().unwrap()]);
     assert_eq!(inspection["effect_status"], "none");
     assert!(inspection["data"]["observation_ref"]["digest"].is_string());
     let capabilities = cli.invoke(&[
@@ -535,6 +537,25 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(verified["data"]["gate"]["checks"][0]["status"], "satisfied");
     let applied = cli.invoke(&["apply", "--plan", plan_id, "--request-id", "journey-apply"]);
     let run_id = applied["data"]["run"]["id"].as_str().expect("original run");
+    let diff_request = source.join("diff-input.json");
+    fs::write(&diff_request, serde_json::to_vec(&json!({
+        "api_version": 1, "command": ["diff"],
+        "body": {
+            "left": {"type": "observation", "ref": inspection["data"]["observation_ref"]},
+            "right": {"type": "live", "selection": selection, "coverage": ["relations_and_columns"]},
+        },
+    })).unwrap()).unwrap();
+    let diff = cli.invoke(&["diff", "--input", diff_request.to_str().unwrap()]);
+    assert!(
+        diff["data"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| {
+                change["path"] == "/relations_and_columns/public/cli_journey_table"
+                    && change["change"] == "added"
+            })
+    );
     let shown = cli.invoke(&["run", "show", run_id]);
     assert_eq!(shown["data"]["run"]["status"], "succeeded");
     let requested = cli.invoke(&["request", "show", "journey-apply"]);

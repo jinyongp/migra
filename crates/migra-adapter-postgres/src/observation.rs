@@ -7,6 +7,7 @@ use crate::{
 use migra_app::execution::{
     AuthorityPresence, IncarnationId, PhysicalTargetId, ScalarSemantics, StandardScalars,
 };
+use serde_json::{Map, Value};
 use std::time::Instant;
 use tokio_postgres::types::Type;
 
@@ -31,6 +32,35 @@ const RELATION_ABSENT: &str = "
         JOIN pg_catalog.pg_type AS ty ON ty.typnamespace = ns.oid
         WHERE ns.nspname::pg_catalog.text = $1 AND ty.typname::pg_catalog.text = $2
     )";
+const RELATION_COLUMNS: &str = "
+    SELECT ns.nspname::pg_catalog.text, rel.relname::pg_catalog.text,
+           pg_catalog.jsonb_build_object(
+               'kind', rel.relkind::pg_catalog.text,
+               'persistence', rel.relpersistence::pg_catalog.text,
+               'partition', rel.relispartition,
+               'row_security', rel.relrowsecurity,
+               'force_row_security', rel.relforcerowsecurity
+           )::pg_catalog.text,
+           col.attname::pg_catalog.text,
+           CASE WHEN col.attnum IS NOT NULL THEN pg_catalog.jsonb_build_object(
+               'position', col.attnum,
+               'type_schema', tns.nspname,
+               'type', ty.typname,
+               'type_modifier', col.atttypmod,
+               'not_null', col.attnotnull,
+               'has_default', col.atthasdef,
+               'identity', col.attidentity::pg_catalog.text,
+               'generated', col.attgenerated::pg_catalog.text
+           )::pg_catalog.text END
+    FROM pg_catalog.pg_namespace AS ns
+    JOIN pg_catalog.pg_class AS rel ON rel.relnamespace = ns.oid
+    LEFT JOIN pg_catalog.pg_attribute AS col
+        ON col.attrelid = rel.oid AND col.attnum > 0 AND NOT col.attisdropped
+    LEFT JOIN pg_catalog.pg_type AS ty ON col.atttypid = ty.oid
+    LEFT JOIN pg_catalog.pg_namespace AS tns ON ty.typnamespace = tns.oid
+    WHERE ns.nspname::pg_catalog.text = ANY($1::pg_catalog.text[])
+      AND rel.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+    LIMIT 513";
 const LIMITS: QueryLimits = QueryLimits {
     rows: 1,
     cell_bytes: 256,
@@ -44,6 +74,7 @@ pub(crate) struct ObservedDatabase {
     pub authority_revision: Option<i64>,
     pub scope_matches: Option<bool>,
     pub required_relations_absent: bool,
+    pub relation_columns: Option<Value>,
 }
 
 fn invalid() -> DriverFailure {
@@ -163,6 +194,71 @@ pub(crate) async fn relations_absent(
     Ok(true)
 }
 
+async fn relation_columns(
+    transaction: &mut PgTransaction<'_>,
+    schemas: &[String],
+    deadline: Instant,
+) -> Result<Value, DriverFailure> {
+    let statement = transaction
+        .prepare(RELATION_COLUMNS, &[Type::TEXT_ARRAY], deadline)
+        .await?;
+    let reply = transaction
+        .query(
+            &statement,
+            &[&schemas],
+            QueryLimits {
+                rows: 512,
+                cell_bytes: 1024,
+                total_bytes: 524_288,
+            },
+            deadline,
+        )
+        .await?;
+    let mut inventory: Map<String, Value> = schemas
+        .iter()
+        .map(|schema| (schema.clone(), Value::Object(Map::new())))
+        .collect();
+    for row in reply.into_rows() {
+        let [
+            QueryValue::Text(schema),
+            QueryValue::Text(relation),
+            QueryValue::Text(definition),
+            column,
+            column_definition,
+        ] = row.as_slice()
+        else {
+            return Err(invalid());
+        };
+        let relationships = inventory
+            .get_mut(schema)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(invalid)?;
+        let properties = relationships.entry(relation.clone()).or_insert(Value::Null);
+        if properties.is_null() {
+            let mut shape: Map<String, Value> =
+                serde_json::from_str(definition).map_err(|_| invalid())?;
+            shape.insert("columns".into(), Value::Object(Map::new()));
+            *properties = Value::Object(shape);
+        }
+        match (column, column_definition) {
+            (QueryValue::Null, QueryValue::Null) => {}
+            (QueryValue::Text(name), QueryValue::Text(definition)) => {
+                let columns = properties["columns"].as_object_mut().ok_or_else(invalid)?;
+                let definition = serde_json::from_str::<Map<String, Value>>(definition)
+                    .map_err(|_| invalid())?;
+                if columns
+                    .insert(name.clone(), Value::Object(definition))
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(Value::Object(inventory))
+}
+
 pub(crate) fn authority_scope_matches(
     record: &migra_app::execution::BootstrapRecord,
     expected: &migra_app::execution::BootstrapContext,
@@ -184,6 +280,7 @@ pub(crate) async fn read(
         &migra_app::execution::ArtifactRef,
     )>,
     absent_relations: &[(String, String)],
+    capture_relation_columns: bool,
     codec: &PostgresRecordCodec,
     deadline: Instant,
 ) -> Result<ObservedDatabase, DriverFailure> {
@@ -206,6 +303,12 @@ pub(crate) async fn read(
     };
     let required_relations_absent =
         relations_absent(&mut transaction, absent_relations, deadline).await?;
+    let relation_columns = match (scope.filter(|_| capture_relation_columns), scope_matches) {
+        (Some(schemas), Some(true)) => {
+            Some(relation_columns(&mut transaction, schemas, deadline).await?)
+        }
+        _ => None,
+    };
     let observed = observe_metadata(&mut transaction, deadline).await;
     let (authority, incarnation, authority_revision) = match observed {
         Ok(AuthorityMetadataObservation::AbsentNamespace) => {
@@ -242,6 +345,7 @@ pub(crate) async fn read(
         authority_revision,
         scope_matches,
         required_relations_absent,
+        relation_columns,
     })
 }
 

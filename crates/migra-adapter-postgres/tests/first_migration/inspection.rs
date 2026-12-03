@@ -337,7 +337,7 @@ fn observe_explicit_targets_without_creating_authority() {
 
         let mut again = target.clone();
         again.expected_identity = Some(*physical.clone());
-        let second = observer.inspect(request(again, false)).await.unwrap();
+        let second = observer.inspect(request(again.clone(), false)).await.unwrap();
         assert!(matches!(second.identity, CheckResult::Satisfied { .. }));
         assert!(matches!(second.scope, CheckResult::NotChecked { .. }));
 
@@ -346,7 +346,9 @@ fn observe_explicit_targets_without_creating_authority() {
             physical_target_id: id("other-database"), target_incarnation: None,
             authority_presence: AuthorityPresence::Absent,
         });
-        let mismatch = observer.inspect(request(wrong.clone(), false)).await.unwrap();
+        let mismatch = observer.inspect_database(request(wrong.clone(), true), true).await.unwrap();
+        assert!(mismatch.relation_columns.is_none());
+        let mismatch = mismatch.observation;
         assert_eq!(mismatch.target, wrong);
         assert!(matches!(mismatch.identity, CheckResult::Unsatisfied { .. }));
         assert!(matches!(mismatch.actual_identity, IdentityObservation::Observed { value, .. } if value == physical));
@@ -369,6 +371,20 @@ fn observe_explicit_targets_without_creating_authority() {
         assert!(relation_reader.inspect(request(target.clone(), true)).await.is_ok());
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut session = fixture.connect(deadline).await;
+        for sql in [
+            "CREATE TABLE public.fixture_inventory (unit bigint NOT NULL, title text DEFAULT 'private')",
+            "CREATE SCHEMA unmanaged",
+            "CREATE TABLE unmanaged.do_not_observe (secret bigint)",
+        ] {
+            let statement = session.prepare(sql, &[], deadline).await.unwrap();
+            session.execute(&statement, &[], deadline).await.unwrap();
+        }
+        let captured = observer.inspect_database(request(again, true), true).await.unwrap();
+        let inventory = captured.relation_columns.unwrap();
+        assert_eq!(inventory["public"]["fixture_inventory"]["columns"]["unit"]["type"], "int8");
+        assert_eq!(inventory["public"]["fixture_inventory"]["columns"]["title"]["has_default"], true);
+        assert!(!inventory.to_string().contains("private"));
+        assert!(inventory.get("unmanaged").is_none());
         let create = session.prepare("CREATE TYPE public.first_plan_relation AS ENUM ('fixture')", &[], deadline).await.unwrap();
         session.execute(&create, &[], deadline).await.unwrap();
         assert!(matches!(
@@ -381,7 +397,7 @@ fn observe_explicit_targets_without_creating_authority() {
         unavailable.endpoint.connect_timeout = Duration::from_millis(300);
         let unavailable = PostgresInspector::new(unavailable, &authority, &codec, &clock, &issue).unwrap();
         assert!(matches!(unavailable.inspect(request(target, false)).await, Err(error) if error.code == ErrorCode::Unavailable));
-        assert_eq!(closed.load(Ordering::Relaxed), 8);
+        assert_eq!(closed.load(Ordering::Relaxed), 9);
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let query = session.prepare("SELECT pg_catalog.to_regnamespace('_migra') IS NULL", &[], deadline).await.unwrap();

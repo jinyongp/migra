@@ -31,6 +31,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
 
 const OBSERVATION: &str = "migra.target_observation";
+const RELATION_COLUMNS: &str = "relations_and_columns";
 
 pub(crate) async fn verify<E, S, P>(
     registry: &BuiltinRegistry<E>,
@@ -225,6 +226,7 @@ async fn observe_postgres<E, S, P>(
     stores: &LocalManagementStore,
     context: &UseCaseContext,
     selection: &SelectionInput,
+    capture_relation_columns: bool,
     publications: &Publications,
 ) -> Result<
     (
@@ -299,6 +301,7 @@ where
         scope.artifact(),
         &profile,
         None,
+        capture_relation_columns,
         call,
         publications,
     )
@@ -361,6 +364,7 @@ where
             stores,
             context,
             &input.selection,
+            false,
             publications,
         )
         .await?;
@@ -495,6 +499,7 @@ where
         stores,
         context,
         &input.selection,
+        input.coverage.iter().any(|layer| layer == RELATION_COLUMNS),
         publications,
     )
     .await?;
@@ -528,8 +533,19 @@ where
             input
                 .coverage
                 .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .filter(|label| !statuses.iter().any(|(covered, _)| label == covered))
-                .map(|label| (label.as_str(), ConditionStatus::Unknown)),
+                .map(|label| {
+                    (
+                        label.as_str(),
+                        if label == RELATION_COLUMNS && observation.relation_columns.is_some() {
+                            ConditionStatus::Satisfied
+                        } else {
+                            ConditionStatus::Unknown
+                        },
+                    )
+                }),
         )
         .collect::<Vec<_>>();
     let state = {
@@ -554,6 +570,9 @@ where
             "scope".into(),
             serde_json::to_value(&registration.declaration.selector).map_err(|_| invalid())?,
         );
+        if let Some(relations) = observation.relation_columns {
+            state.insert(RELATION_COLUMNS.into(), relations);
+        }
         state.insert("facts".into(), Value::Object(observation.inspection.facts.iter().map(|fact| {
             let digest = w::semantic_json::digest(&fact.value.digest, "migra/blob/1/raw").map_err(|_| invalid())?;
             Ok((fact.name.as_str().into(), serde_json::json!({"digest":digest,"byte_length":fact.value.byte_length.to_string()})))
@@ -748,11 +767,18 @@ where
         }
         observations.extend([left.reference.clone(), right.reference.clone()]);
         observations.dedup();
-        let complete = [&left, &right].iter().all(|state| {
-            state.document["checks"].as_array().is_some_and(|checks| {
-                !checks.is_empty() && checks.iter().all(|check| check[1] == "satisfied")
-            })
-        });
+        let coverage = |state: &State| {
+            let checks: Vec<(String, ConditionStatus)> =
+                serde_json::from_value(state.document["checks"].clone()).ok()?;
+            let mut covered = BTreeSet::new();
+            for (name, status) in checks {
+                if status != ConditionStatus::Satisfied || !covered.insert(name) {
+                    return None;
+                }
+            }
+            (!covered.is_empty()).then_some(covered)
+        };
+        let complete = coverage(&left).is_some_and(|before| coverage(&right) == Some(before));
         (&left.document["state"], &right.document["state"], complete)
     } else {
         (&left.document, &right.document, true)
