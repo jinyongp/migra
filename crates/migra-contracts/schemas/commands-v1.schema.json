@@ -394,6 +394,15 @@
           "$ref": "#/$defs/ExecutionRuntimeClosure"
         },
         {
+          "$ref": "#/$defs/PostgresPlanObservation"
+        },
+        {
+          "$ref": "#/$defs/RetainedRun"
+        },
+        {
+          "$ref": "#/$defs/PlanRunReceipt"
+        },
+        {
           "$ref": "#/$defs/PlanSetIndex"
         },
         {
@@ -14356,6 +14365,81 @@
         }
       ]
     },
+    "PlanRunReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "authority_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UInt64Decimal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "effect_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/PlanRunReceiptKind"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "plan": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "runtime": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "request_id",
+        "meaning_digest",
+        "plan",
+        "runtime",
+        "run_id",
+        "attempt_id"
+      ],
+      "type": "object"
+    },
+    "PlanRunReceiptKind": {
+      "enum": [
+        "migra.plan_run_receipt"
+      ],
+      "type": "string"
+    },
     "PlanSelection": {
       "oneOf": [
         {
@@ -14766,6 +14850,80 @@
       "format": "uint32",
       "minimum": 1,
       "type": "integer"
+    },
+    "PostgresPlanObservation": {
+      "additionalProperties": false,
+      "properties": {
+        "absent_relation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PostgresRelation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "authority_revision": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/PostgresPlanObservationKind"
+        },
+        "management_scope": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "policy_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetBinding"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "target",
+        "management_scope",
+        "authority_revision",
+        "policy_digest",
+        "observed_at"
+      ],
+      "type": "object"
+    },
+    "PostgresPlanObservationKind": {
+      "enum": [
+        "migra.postgres_plan_observation"
+      ],
+      "type": "string"
+    },
+    "PostgresRelation": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "name"
+      ],
+      "type": "object"
     },
     "Precondition": {
       "additionalProperties": false,
@@ -17096,6 +17254,159 @@
             "kind",
             "root",
             "closure_digest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RetainedRun": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "effect_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/RetainedRunKind"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "plan": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "plan_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "runtime": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "state": {
+          "$ref": "#/$defs/RetainedRunState"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "project_id",
+        "request_id",
+        "meaning_digest",
+        "plan_id",
+        "plan",
+        "runtime",
+        "run_id",
+        "attempt_id",
+        "accepted_at",
+        "updated_at",
+        "state"
+      ],
+      "type": "object"
+    },
+    "RetainedRunKind": {
+      "enum": [
+        "migra.retained_run"
+      ],
+      "type": "string"
+    },
+    "RetainedRunState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "dispatching",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "committed",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "receipt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/PortErrorDto"
+            },
+            "kind": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "diagnostics": {
+              "items": {
+                "$ref": "#/$defs/CommandDiagnostic"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "diagnostics"
           ],
           "type": "object"
         }

@@ -179,6 +179,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("migra.plan", "BoundPlanManifest", "artifact", &artifacts),
         ("migra.plan_record", "PlanRecord", "artifact", &artifacts),
         (
+            "migra.postgres_plan_observation",
+            "PostgresPlanObservation",
+            "artifact",
+            &artifacts,
+        ),
+        ("migra.retained_run", "RetainedRun", "artifact", &artifacts),
+        (
+            "migra.plan_run_receipt",
+            "PlanRunReceipt",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.execution",
             "ExecutionManifest",
             "artifact",

@@ -225,6 +225,71 @@ pub enum ExecutionRuntimeClosureKind {
     #[serde(rename = "migra.runtime_closure")]
     Closure,
 }
+record!(PostgresPlanObservation {
+    kind: PostgresPlanObservationKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    target: TargetBinding,
+    management_scope: ArtifactRef,
+    authority_revision: UInt64Decimal,
+    policy_digest: Digest,
+    observed_at: Timestamp
+} optional { absent_relation: PostgresRelation });
+record!(PostgresRelation {
+    schema: String,
+    name: String
+});
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PostgresPlanObservationKind {
+    #[serde(rename = "migra.postgres_plan_observation")]
+    Observation,
+}
+record!(RetainedRun {
+    kind: RetainedRunKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    project_id: OpaqueId,
+    request_id: OpaqueId,
+    meaning_digest: Digest,
+    plan_id: OpaqueId,
+    plan: ArtifactRef,
+    runtime: ArtifactRef,
+    run_id: OpaqueId,
+    attempt_id: OpaqueId,
+    accepted_at: Timestamp,
+    updated_at: Timestamp,
+    state: RetainedRunState
+} optional { effect_id: OpaqueId });
+union!(RetainedRunState {
+    Dispatching {},
+    Committed { receipt: ArtifactRef },
+    Rejected { error: Box<ErrorDto> },
+    Unknown { diagnostics: Vec<CommandDiagnostic> },
+});
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum RetainedRunKind {
+    #[serde(rename = "migra.retained_run")]
+    Run,
+}
+record!(PlanRunReceipt {
+    kind: PlanRunReceiptKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    request_id: OpaqueId,
+    meaning_digest: Digest,
+    plan: ArtifactRef,
+    runtime: ArtifactRef,
+    run_id: OpaqueId,
+    attempt_id: OpaqueId
+} optional { effect_id: OpaqueId, authority_revision: UInt64Decimal });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PlanRunReceiptKind {
+    #[serde(rename = "migra.plan_run_receipt")]
+    Receipt,
+}
 record!(Inspection { target: InspectionTarget, actual_identity: IdentityObservation, identity: CheckResult, profile_eligibility: CheckResult, scope: CheckResult, facts: Vec<Fact>, coverage: Coverage, stamp: ObservationStamp });
 union!(AuthorityLookup {
     Request { request_id: OpaqueId, meaning_digest: Digest }, Reservation { request_id: OpaqueId, meaning_digest: Digest },

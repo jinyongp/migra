@@ -153,6 +153,9 @@ artifacts! {
     PlanRecord,"migra.plan_record",crate::cli::PlanRecord;
     ExecutionManifest,"migra.execution",crate::execution::ExecutionManifest;
     ExecutionRuntimeClosure,"migra.runtime_closure",crate::execution::ExecutionRuntimeClosure;
+    PostgresPlanObservation,"migra.postgres_plan_observation",crate::execution::PostgresPlanObservation;
+    RetainedRun,"migra.retained_run",crate::execution::RetainedRun;
+    PlanRunReceipt,"migra.plan_run_receipt",crate::execution::PlanRunReceipt;
     PlanSet,"migra.plan_set",crate::domain::PlanSetIndex;
     Lock,"migra.lock",LockDocument;
     Adapter,"migra.adapter",crate::execution::AdapterDescriptor;

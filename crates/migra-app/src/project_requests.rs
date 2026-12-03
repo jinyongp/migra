@@ -99,6 +99,28 @@ fn raw_phase(value: w::Phase) -> c::Phase {
         w::Phase::Reporting => c::Phase::Reporting,
     }
 }
+pub fn retain_port_error(
+    value: &crate::foundation::PortError,
+    diagnostics: d::Diagnostics,
+) -> d::PortErrorDto {
+    d::PortErrorDto {
+        code: code(value.code),
+        diagnostics,
+        retry: retry(value.retry),
+        phase: phase(value.phase),
+    }
+}
+pub fn restore_port_error(
+    value: &d::PortErrorDto,
+    diagnostics: c::Diagnostics,
+) -> crate::foundation::PortError {
+    crate::foundation::PortError {
+        code: raw_code(value.code),
+        diagnostics,
+        retry: raw_retry(value.retry),
+        phase: raw_phase(value.phase),
+    }
+}
 fn completed_matches(value: &a::ProjectRequestRecord) -> bool {
     let a::ProjectRequestState::Completed { result, .. } = &value.state else {
         return true;

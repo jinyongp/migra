@@ -3321,6 +3321,36 @@
       "source": "artifact"
     },
     {
+      "definition": "PostgresPlanObservation",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:c634f5192dd12c0dc0b546a20aba2e7e4b19c40238742e8e9446166a864c0309",
+        "id": "migra.postgres_plan_observation",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "RetainedRun",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:7172624a6ce48ee1eae7c01dba4ba07f9d3ae3f05a58aece5de9e0edec165d93",
+        "id": "migra.retained_run",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "PlanRunReceipt",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:1e353571be0ab16cec3c9f1a83c0df530f280528ba982b53f5e09acddc1e3b8b",
+        "id": "migra.plan_run_receipt",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "ExecutionManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
