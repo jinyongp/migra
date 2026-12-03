@@ -51,6 +51,7 @@ pub(crate) struct ReadyPlan<'a> {
     pub recipe: d::RecipeIr,
     pub operation: Option<crate::plan_lowering::TableCreation>,
     pub reverse: Option<crate::reverse_plan::ReadyReverse>,
+    pub adoption: Option<crate::squash_adoption::Adoption>,
     pub lock: &'a w::storage::ProjectRecord,
     pub worktree_lock: ProjectRecordKey,
     pub runtime: &'a w::storage::RuntimeRequirement,
@@ -157,7 +158,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             corrupt
         ),
     )?;
-    let has_changes = plan.operation.is_some() || plan.reverse.is_some();
+    let has_changes = plan.operation.is_some() || plan.reverse.is_some() || plan.adoption.is_some();
     let units = plan
         .operation
         .map(|operation| {
@@ -233,17 +234,23 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }],
         },
     };
-    let intent = plan
-        .reverse
-        .as_ref()
-        .map(|reverse| reverse.intent.clone())
-        .unwrap_or_else(|| d::PlanIntent::Forward {
+    let intent = if let Some(adoption) = &plan.adoption {
+        d::PlanIntent::Adopt {
+            squash: d::ArtifactSelector::Exact {
+                artifact: adoption.package.clone(),
+            },
+        }
+    } else if let Some(reverse) = &plan.reverse {
+        reverse.intent.clone()
+    } else {
+        d::PlanIntent::Forward {
             goal: d::GoalSelection::Artifact {
                 selector: d::ArtifactSelector::Exact {
                     artifact: plan.candidate.clone(),
                 },
             },
-        });
+        }
+    };
     let binding = d::PlanBinding {
         resource: target.resource_name,
         identity: target.identity,
@@ -252,10 +259,13 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         selector,
         profile: target.profile,
     };
-    let retained = vec![
+    let mut retained = vec![
         scope_schema.artifact().clone(),
         credential.artifact().clone(),
     ];
+    if let Some(adoption) = &plan.adoption {
+        retained.push(adoption.package.clone());
+    }
     let manifest = freeze(
         "migra.plan",
         wire!(
@@ -472,6 +482,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         ));
     }
     conditions.extend(plan.alias);
+    conditions.extend(plan.adoption.map(|adoption| adoption.fence));
     if let Some(reverse) = plan.reverse {
         conditions.push(exact(
             ProjectRecordKey::ArtifactNamedRef {

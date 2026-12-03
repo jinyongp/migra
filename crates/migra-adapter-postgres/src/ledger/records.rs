@@ -10,7 +10,7 @@ use migra_app::execution::{ArtifactRef, BootstrapContext, EffectId, RunId};
 
 #[path = "reverse_table.rs"]
 mod reverse_table;
-pub use reverse_table::CreatedTableWitness;
+pub use reverse_table::{CreatedTableWitness, OriginalTable};
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
@@ -117,6 +117,7 @@ pub struct PreparedLedgerMutation<'a> {
     original: LedgerMutation,
     execution_failure: Option<DriverFailure>,
     empty_table_reverse: Option<(CreatedTableWitness, bool)>,
+    metadata_only: bool,
 }
 pub enum LedgerWriteOutcome {
     Committed(LedgerRecordReceipt),
@@ -423,7 +424,8 @@ impl DatabaseGuard {
         original: LedgerMutation,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
-        self.prepare_mutation(original, None, None, deadline).await
+        self.prepare_mutation(original, None, None, false, deadline)
+            .await
     }
 
     pub async fn prepare_scoped_mutation(
@@ -444,8 +446,49 @@ impl DatabaseGuard {
                 DriverStage::BeforeRequest,
             ));
         }
-        self.prepare_mutation(original, Some(expected), None, deadline)
+        self.prepare_mutation(original, Some(expected), None, false, deadline)
             .await
+    }
+
+    /// Metadata adoption compares catalog state after acquiring a relation lock.
+    pub async fn prepare_scoped_metadata_mutation(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        tables: &[OriginalTable<'_>],
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if tables.is_empty()
+            || tables.len() > 128
+            || !expected.absent_relations.is_empty()
+            || tables
+                .iter()
+                .any(|table| !expected.schemas.iter().any(|scope| scope == table.schema))
+            || !matches!(original.key, LedgerRecordKey::Effect { .. })
+        {
+            return Err(invalid());
+        }
+        let prepared = self
+            .prepare_mutation(original, Some(expected), None, true, deadline)
+            .await?;
+        match prepared {
+            LedgerPreparation::Ready(mut pending) => {
+                if reverse_table::verify_original_tables(
+                    &mut pending.transaction.transaction,
+                    tables,
+                    true,
+                    deadline,
+                )
+                .await?
+                {
+                    pending.metadata_only = true;
+                    Ok(LedgerPreparation::Ready(pending))
+                } else {
+                    rollback_conflict(pending.transaction, deadline).await
+                }
+            }
+            prior => Ok(prior),
+        }
     }
 
     pub async fn prepare_scoped_empty_table_reverse(
@@ -466,8 +509,14 @@ impl DatabaseGuard {
                 DriverStage::BeforeRequest,
             ));
         }
-        self.prepare_mutation(original, Some(expected), Some(witness.clone()), deadline)
-            .await
+        self.prepare_mutation(
+            original,
+            Some(expected),
+            Some(witness.clone()),
+            true,
+            deadline,
+        )
+        .await
     }
 
     async fn prepare_mutation(
@@ -475,14 +524,14 @@ impl DatabaseGuard {
         original: LedgerMutation,
         expected: Option<ScopedLedgerTarget<'_>>,
         reverse: Option<CreatedTableWitness>,
+        current_catalog: bool,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         original.validate()?;
         let original_pid = self.facts().backend_pid;
         let mut transaction_mode = mode(false);
-        if reverse.is_some() {
-            // The emptiness check must see writes committed before acquiring
-            // the table lock, even if the ledger was read earlier.
+        if current_catalog {
+            // Check table state after the corresponding lock has been acquired.
             transaction_mode.isolation = TransactionIsolation::ReadCommitted;
         }
         let mut transaction = self.transaction(transaction_mode, deadline).await?;
@@ -558,6 +607,7 @@ impl DatabaseGuard {
             original,
             execution_failure: None,
             empty_table_reverse: reverse.map(|witness| (witness, false)),
+            metadata_only: false,
         }))
     }
 }
@@ -589,7 +639,7 @@ impl PreparedLedgerMutation<'_> {
         if let Some(failure) = &self.execution_failure {
             return Err(failure.clone());
         }
-        if self.empty_table_reverse.is_some() {
+        if self.empty_table_reverse.is_some() || self.metadata_only {
             let error = failure(
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,

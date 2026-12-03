@@ -441,6 +441,7 @@ async fn scenario(cli: Option<&Path>) {
     macro_rules! prepared {
         ($selection:expr, $meaning:expr) => {
             ReadyPlan {
+                adoption: None,
                 request_id: &request,
                 meaning: meaning($meaning),
                 requested: &fields,

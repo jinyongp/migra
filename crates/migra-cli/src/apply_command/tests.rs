@@ -544,6 +544,53 @@ async fn foreground() {
     document["dispatch_graphs"] = serde_json::json!(["fixture-graph"]);
     fs::write(&policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
 
+    let adoption = |bytes: &[u8]| {
+        DispatchStatement::Adopt(vec![crate::squash_adoption::Table {
+            run: id(&run.run_id.0),
+            effect: id(&effect_id.0),
+            receipt: bytes.to_vec(),
+            schema: "public".into(),
+            table: "foreground_planned_table".into(),
+        }])
+    };
+    let mut metadata_run = run.clone();
+    metadata_run.request_id = OpaqueId("fixture-adopt-apply".into());
+    metadata_run.run_id = run_store::run_id(&metadata_run.request_id);
+    metadata_run.attempt_id = OpaqueId("fixture-adopt-attempt".into());
+    let metadata_effect = OpaqueId("fixture-adopt-effect".into());
+    metadata_run.effect_id = Some(metadata_effect.clone());
+    let metadata_receipt = must(
+        freeze_receipt(&registry, &metadata_run, Some(3), &publications),
+        &publications,
+    );
+    let adopt = |statement| async {
+        let (mut admitted, lease) = must(prepare(true).await, &publications);
+        admitted
+            .registration
+            .scope
+            .as_mut()
+            .unwrap()
+            .absent_relations
+            .clear();
+        dispatch(
+            (admitted, lease),
+            binding.clone(),
+            statement,
+            &metadata_run,
+            &metadata_receipt,
+            2,
+            id(&metadata_run.request_id.0),
+            metadata_effect.clone(),
+            &publications,
+        )
+        .await
+    };
+    assert!(
+        matches!(adopt(adoption(b"a substituted receipt")).await, Err(error) if error.code == ErrorCode::Conflict)
+    );
+    must(adopt(adoption(receipt.bytes())).await, &publications);
+    must(adopt(adoption(receipt.bytes())).await, &publications);
+
     let mut reverse = run.clone();
     reverse.request_id = OpaqueId("fixture-reverse-apply".into());
     reverse.run_id = run_store::run_id(&reverse.request_id);
@@ -551,7 +598,7 @@ async fn foreground() {
     let reverse_effect = OpaqueId("fixture-reverse-effect".into());
     reverse.effect_id = Some(reverse_effect.clone());
     let reverse_receipt = must(
-        freeze_receipt(&registry, &reverse, Some(3), &publications),
+        freeze_receipt(&registry, &reverse, Some(4), &publications),
         &publications,
     );
     let reverse_table = || DispatchStatement::Reverse {
@@ -574,7 +621,7 @@ async fn foreground() {
             reverse_table(),
             &reverse,
             &reverse_receipt,
-            2,
+            3,
             id(&reverse.request_id.0),
             reverse_effect.clone(),
             &publications,

@@ -72,10 +72,12 @@ where
                     matches!(&unit.template, x::UnitTemplate::Fixed { effect_id, .. } if effect_id == effect)
                 }
                 [] => {
-                    matches!(
+                    (matches!(
                         core.intent,
                         d::PlanIntent::Down { .. } | d::PlanIntent::Revert { .. }
-                    ) && effect == &crate::reverse_plan::effect(&run.plan_id)
+                    ) && effect == &crate::reverse_plan::effect(&run.plan_id))
+                        || (matches!(core.intent, d::PlanIntent::Adopt { .. })
+                            && effect == &crate::squash_adoption::effect(&run.plan_id))
                 }
                 _ => false,
             } =>

@@ -270,7 +270,10 @@ where
         core.intent,
         d::PlanIntent::Down { .. } | d::PlanIntent::Revert { .. }
     );
-    if !summary.ready || !(reversing || matches!(core.intent, d::PlanIntent::Forward { .. })) {
+    let adopting = matches!(core.intent, d::PlanIntent::Adopt { .. });
+    if !summary.ready
+        || !(reversing || adopting || matches!(core.intent, d::PlanIntent::Forward { .. }))
+    {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
     }
     let BoundSelectionView::Database { selection } = summary.selection else {
@@ -399,7 +402,35 @@ where
         publications,
     )
     .await?;
-    let effect = if let Some(guard) = &observed.reverse_table {
+    let mut adoption_fence = None;
+    let effect = if let d::PlanIntent::Adopt {
+        squash: d::ArtifactSelector::Exact { artifact },
+    } = &core.intent
+    {
+        if operation.is_none() || !execution.units.is_empty() || observed.absent_relation.is_some()
+        {
+            return Err(invalid(publications));
+        }
+        let adoption = crate::squash_adoption::execution(
+            registry,
+            stores,
+            artifact,
+            &observed.target,
+            &observed.management_scope,
+            &observed.authority_revision,
+            &core.candidate,
+            call,
+            publications,
+        )
+        .await?;
+        adoption_fence = Some(adoption.fence);
+        Some((
+            crate::squash_adoption::effect(plan_id),
+            DispatchInput::Adopt(adoption.tables),
+        ))
+    } else if adopting {
+        return Err(invalid(publications));
+    } else if let Some(guard) = &observed.reverse_table {
         let Some(operation) = operation else {
             return Err(invalid(publications));
         };
@@ -518,6 +549,7 @@ where
                 original_effect: w::raw_core::identity(&guard.original_effect)
                     .map_err(|_| invalid(publications))?,
             },
+            DispatchInput::Adopt(tables) => DispatchStatement::Adopt(tables),
         };
         let target =
             w::raw_core::identity(&current.selected.target).map_err(|_| invalid(publications))?;
@@ -562,6 +594,7 @@ where
             current.target.revision,
         ),
     ];
+    fences.extend(adoption_fence);
     if let Some((id, revision)) = current.selected.binding {
         fences.push(crate::plan_publication::exact(
             ProjectRecordKey::Binding { id },
@@ -927,6 +960,7 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
 
 enum DispatchInput {
     Forward(w::ArtifactRef),
+    Adopt(Vec<crate::squash_adoption::Table>),
     Reverse {
         guard: x::PostgresReverseTable,
         witness: migra_adapter_postgres::ledger::CreatedTableWitness,
@@ -935,6 +969,7 @@ enum DispatchInput {
 
 enum DispatchStatement {
     Forward(migra_adapter_postgres::sql::GeneratedStatement),
+    Adopt(Vec<crate::squash_adoption::Table>),
     Reverse {
         witness: migra_adapter_postgres::ledger::CreatedTableWitness,
         original_run: c::RunId,
@@ -981,6 +1016,15 @@ async fn dispatch(
                     .prepare_scoped_mutation(mutation, scope, deadline)
                     .await
             }
+            DispatchStatement::Adopt(tables) => {
+                let evidence = tables
+                    .iter()
+                    .map(crate::squash_adoption::Table::evidence)
+                    .collect::<Vec<_>>();
+                guarded
+                    .prepare_scoped_metadata_mutation(mutation, scope, &evidence, deadline)
+                    .await
+            }
             DispatchStatement::Reverse { witness, .. } => {
                 guarded
                     .prepare_scoped_empty_table_reverse(mutation, scope, witness, deadline)
@@ -1025,6 +1069,7 @@ async fn dispatch(
                 }
                 let reversing = matches!(statement, DispatchStatement::Reverse { .. });
                 match statement {
+                    DispatchStatement::Adopt(_) => {}
                     DispatchStatement::Forward(statement) => {
                         let _ = transaction.execute_schema(&statement, deadline).await;
                     }

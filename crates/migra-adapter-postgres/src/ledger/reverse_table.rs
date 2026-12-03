@@ -29,6 +29,87 @@ pub struct CreatedTableWitness {
     pub fingerprint: migra_contracts::Digest,
 }
 
+pub struct OriginalTable<'a> {
+    pub run: &'a RunId,
+    pub effect: &'a EffectId,
+    pub receipt: &'a [u8],
+    pub schema: &'a str,
+    pub table: &'a str,
+}
+
+pub(super) async fn verify_original_tables(
+    transaction: &mut PgTransaction<'_>,
+    tables: &[OriginalTable<'_>],
+    lock_tables: bool,
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    let read = transaction
+        .prepare(
+            OBSERVE_RECORD,
+            &[Type::TEXT, Type::TEXT, Type::TEXT],
+            deadline,
+        )
+        .await?;
+    let mut ordered = tables.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|table| (table.schema, table.table));
+    if ordered
+        .windows(2)
+        .any(|pair| (pair[0].schema, pair[0].table) == (pair[1].schema, pair[1].table))
+    {
+        return Ok(false);
+    }
+    for table in ordered {
+        let key = witness_key(table.effect)?;
+        let observed = transaction
+            .query(
+                &read,
+                &[&"effect", &table.run.as_str(), &key],
+                READ_LIMITS,
+                deadline,
+            )
+            .await?;
+        let Some((_, record)) = current_record(observed.into_rows())? else {
+            return Ok(false);
+        };
+        let witness: CreatedTableWitness =
+            serde_json::from_slice(&record).map_err(|_| malformed())?;
+        let original = transaction
+            .query(
+                &read,
+                &[&"effect", &table.run.as_str(), &table.effect.as_str()],
+                READ_LIMITS,
+                deadline,
+            )
+            .await?;
+        if witness.schema != table.schema
+            || witness.table != table.table
+            || !current_record(original.into_rows())?
+                .is_some_and(|(_, receipt)| receipt == table.receipt)
+        {
+            return Ok(false);
+        }
+        if lock_tables {
+            let name = name(&witness)?;
+            let lock = transaction
+                .prepare(
+                    &format!("LOCK TABLE ONLY {name} IN SHARE UPDATE EXCLUSIVE MODE"),
+                    &[],
+                    deadline,
+                )
+                .await?;
+            transaction.execute(&lock, &[], deadline).await?;
+        }
+        if fingerprint(transaction, table.schema, table.table, deadline)
+            .await?
+            .as_ref()
+            != Some(&witness)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn malformed() -> DriverFailure {
     failure(
         DriverFailureCode::InvalidConfiguration,
@@ -110,6 +191,16 @@ async fn fingerprint(
 }
 
 impl PgSession {
+    pub async fn inspect_original_tables(
+        &mut self,
+        original: &[OriginalTable<'_>],
+        deadline: Instant,
+    ) -> Result<bool, DriverFailure> {
+        let mut transaction = self.transaction(mode(true), deadline).await?;
+        let result = verify_original_tables(&mut transaction, original, false, deadline).await?;
+        transaction.commit(deadline).await.map_err(end_error)?;
+        Ok(result)
+    }
     pub async fn inspect_original_empty_table(
         &mut self,
         expected: &CreatedTableWitness,
@@ -161,7 +252,7 @@ impl PgSession {
 }
 
 impl PreparedLedgerMutation<'_> {
-    pub async fn remember_created_table(
+    pub(super) async fn remember_created_table(
         &mut self,
         schema: &str,
         table: &str,

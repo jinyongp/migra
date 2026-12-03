@@ -679,6 +679,65 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         historical_squash["data"]["originals"],
         squash["data"]["originals"]
     );
+
+    let payload = std::str::from_utf8(PAYLOAD)
+        .unwrap()
+        .replace("cli_journey_table", "cli_adopted_table");
+    fs::write(source.join("payload.json"), payload).unwrap();
+    let revised = cli.invoke(&["change", "show", draft_id]);
+    let revision = revised["data"]["revision"].as_str().unwrap();
+    let candidate = cli.invoke(&["change", "build", draft_id, "--if-revision", revision]);
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-adoption-original-plan",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate["data"]["candidate"]}},
+            "selection":{"type":"scalar","selection":selection},"check":false},
+    })).unwrap()).unwrap();
+    let original = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    let original = original["data"]["plan"]["id"].as_str().unwrap();
+    let original_receipt = cli.invoke(&[
+        "apply",
+        "--plan",
+        original,
+        "--request-id",
+        "journey-adoption-original",
+    ]);
+    let package = cli.invoke(&["squash", "create", "--from", original, "--to", original]);
+    let package_id = package["data"]["id"].as_str().unwrap();
+    let package_rev = package["data"]["catalog_revision"].as_str().unwrap();
+    cli.invoke(&[
+        "squash",
+        "publish",
+        package_id,
+        "--if-revision",
+        package_rev,
+    ]);
+    let plan = cli.invoke(&[
+        "plan",
+        "create",
+        "--intent",
+        "adopt",
+        "--squash",
+        package_id,
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(plan["data"]["plan"]["intent"], "adopt");
+    let adoption = plan["data"]["plan"]["id"].as_str().unwrap();
+    let apply_adoption = ["apply", "--plan", adoption, "--request-id", "journey-adopt"];
+    let adopted = cli.invoke(&apply_adoption);
+    assert_eq!(adopted["data"]["run"]["status"], "succeeded");
+    assert_ne!(
+        adopted["data"]["receipt_ref"],
+        original_receipt["data"]["receipt_ref"]
+    );
+    assert_eq!(
+        cli.invoke(&apply_adoption)["data"]["receipt_ref"],
+        adopted["data"]["receipt_ref"]
+    );
 }
 
 struct WorkerProcess(std::process::Child);

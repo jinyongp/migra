@@ -272,8 +272,8 @@ where
         publications,
     )
     .await?;
-    let (to, original) = match &input.intent {
-        PlanIntentInput::Forward { to } => (to.clone(), None),
+    let (to, original, adoption) = match &input.intent {
+        PlanIntentInput::Forward { to } => (to.clone(), None, None),
         intent @ (PlanIntentInput::Down { .. } | PlanIntentInput::Revert { .. }) => {
             let original = crate::reverse_plan::original(
                 registry,
@@ -289,6 +289,18 @@ where
                     artifact: original.candidate.clone(),
                 }),
                 Some(original),
+                None,
+            )
+        }
+        PlanIntentInput::Adopt { squash } => {
+            let adoption =
+                crate::squash_adoption::read(registry, stores, squash, call, publications).await?;
+            (
+                Some(ArtifactInput::Exact {
+                    artifact: adoption.candidate.clone(),
+                }),
+                None,
+                Some(adoption),
             )
         }
         PlanIntentInput::Recover { from_run } => {
@@ -496,7 +508,9 @@ where
         &admitted,
         scope.artifact(),
         profile,
-        operation.as_ref().filter(|_| original.is_none()),
+        operation
+            .as_ref()
+            .filter(|_| original.is_none() && adoption.is_none()),
         call,
         publications,
     )
@@ -528,7 +542,7 @@ where
             crate::reverse_plan::observe(
                 registry,
                 stores,
-                target_policy,
+                target_policy.clone(),
                 host.shared_policy_source(),
                 &admitted,
                 scope.artifact(),
@@ -546,6 +560,21 @@ where
     } else {
         None
     };
+    if let Some(adoption) = &adoption {
+        crate::squash_adoption::observe(
+            stores,
+            adoption,
+            target_policy.clone(),
+            host.shared_policy_source(),
+            &admitted,
+            scope.artifact(),
+            profile,
+            &observed,
+            call,
+            publications,
+        )
+        .await?;
+    }
     if let Some(history) = frozen_history {
         let identity_matches = match (&observed.inspection.actual_identity, history) {
             (c::IdentityObservation::Observed { value, .. }, Some(history)) => matches!(
@@ -576,8 +605,9 @@ where
             selected: &admitted,
             candidate: candidate_ref,
             recipe: *recipe,
-            operation: operation.filter(|_| reverse.is_none()),
+            operation: operation.filter(|_| reverse.is_none() && adoption.is_none()),
             reverse,
+            adoption,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
             runtime: runtime.requirement(),
@@ -683,6 +713,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 ..
             } | PlanIntent::Down { .. }
                 | PlanIntent::Revert { .. }
+                | PlanIntent::Adopt { .. }
         ) || !execution.units.is_empty()
             && !matches!(manifest.intent, PlanIntent::Recover { .. }),
         selection: record.selection,

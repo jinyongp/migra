@@ -28,9 +28,9 @@ fn invalid(publications: &Publications) -> PortError {
     publications.error(ErrorCode::IntegrityFailed, "squash.retained-package")
 }
 
-struct Stored {
-    catalog: ProjectRecord,
-    record: SquashPackageRecord,
+pub(crate) struct Stored {
+    pub(crate) catalog: ProjectRecord,
+    pub(crate) record: SquashPackageRecord,
     manifest: d::SquashManifest,
     schema: w::SchemaRef,
 }
@@ -448,16 +448,7 @@ where
 {
     let call = &context.call;
     let saved = require(registry, stores, &input.squash_id, call, publications).await?;
-    validate(registry, stores, &saved, call, publications).await?;
-    let range = squash_history::restore(
-        registry,
-        stores,
-        &saved.record.originals,
-        &saved.record.source_catalog_revision,
-        call,
-        publications,
-    )
-    .await?;
+    let range = validate(registry, stores, &saved, call, publications).await?;
     let observed = crate::state_query::inspect(
         registry,
         host,
@@ -607,13 +598,13 @@ where
     })
 }
 
-async fn validate<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn validate<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     saved: &Stored,
     call: &CallContext,
     publications: &Publications,
-) -> Result<(), PortError> {
+) -> Result<squash_history::Range, PortError> {
     let range = squash_history::restore(
         registry,
         stores,
@@ -646,14 +637,14 @@ async fn validate<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(invalid(publications));
     }
-    Ok(())
+    Ok(range)
 }
 
 fn key(id: &OpaqueId) -> ProjectRecordKey {
     ProjectRecordKey::Squash { id: id.clone() }
 }
 
-async fn require<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn require<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     id: &OpaqueId,
