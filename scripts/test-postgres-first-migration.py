@@ -1,0 +1,117 @@
+"""Provision an isolated TLS PostgreSQL fixture and run the adapter journey."""
+
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import time
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, timeout=30, **kwargs)
+
+
+def capture(args):
+    return run(args, text=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+def make_tls(directory):
+    def openssl(*args):
+        run(
+            ["openssl", *args],
+            cwd=directory,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    openssl(
+        "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "2",
+        "-subj", "/CN=Migra test CA", "-keyout", "ca.key", "-out", "ca.pem",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+    )
+    openssl(
+        "req", "-new", "-newkey", "rsa:2048", "-noenc",
+        "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr",
+        "-addext", "subjectAltName=DNS:localhost",
+    )
+    openssl(
+        "x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-days", "2", "-copy_extensions", "copy",
+        "-out", "server.pem",
+    )
+    openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
+    (directory / "ca.key").unlink()
+
+
+def wait_for_postgres(container):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        result = subprocess.run(
+            ["docker", "exec", container, "pg_isready", "-h", "127.0.0.1",
+             "-U", "migra_fixture", "-d", "migra_fixture"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+        )
+        if result.returncode == 0:
+            return
+        time.sleep(0.2)
+    raise RuntimeError("Isolated PostgreSQL server did not become ready")
+
+
+def main():
+    command = [
+        "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
+        "--features", "native-crypto", "--test", "first_migration",
+    ]
+    subprocess.run([*command, "--no-run"], timeout=480, check=True)
+    image = capture(
+        ["docker", "image", "inspect", "postgres:18-alpine", "--format", "{{.Id}}"]
+    )
+    with tempfile.TemporaryDirectory(prefix="migra-first-postgres-") as tmp:
+        directory = Path(tmp).resolve()
+        make_tls(directory)
+        password = directory / "password"
+        password.touch(mode=0o600)
+        password.write_text(secrets.token_hex(32), encoding="ascii")
+        container = "migra-test-" + secrets.token_hex(12)
+        try:
+            capture([
+                "docker", "run", "--detach", "--rm", "--pull", "never",
+                "--name", container, "--publish", "127.0.0.1::5432",
+                "--mount", f"type=bind,source={directory},target=/fixture,readonly",
+                "--env", "POSTGRES_USER=migra_fixture",
+                "--env", "POSTGRES_DB=migra_fixture",
+                "--env", "POSTGRES_PASSWORD_FILE=/fixture/password",
+                "--env", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256",
+                "--entrypoint", "sh", image, "-ec",
+                "install -o postgres -g postgres -m 600 /fixture/server.key /tmp/server.key;"
+                "install -o postgres -g postgres -m 644 /fixture/server.pem /tmp/server.pem;"
+                "exec docker-entrypoint.sh postgres -c ssl=on"
+                " -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key",
+            ])
+            wait_for_postgres(container)
+            bindings = json.loads(capture([
+                "docker", "inspect", "--format",
+                '{{json (index .NetworkSettings.Ports "5432/tcp")}}', container,
+            ]))
+            if len(bindings) != 1 or bindings[0]["HostIp"] != "127.0.0.1":
+                raise RuntimeError("Fixture must have one loopback-only binding")
+            env = os.environ | {
+                "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:" + bindings[0]["HostPort"],
+                "MIGRA_PG_FIXTURE_FILES": str(directory),
+            }
+            subprocess.run([*command, "--", "--ignored"], env=env, timeout=60, check=True)
+        finally:
+            live = subprocess.run(
+                ["docker", "container", "inspect", container],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+            )
+            if live.returncode == 0:
+                run(["docker", "stop", "--time", "5", container], stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()
