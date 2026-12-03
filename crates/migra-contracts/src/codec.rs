@@ -25,7 +25,7 @@ pub struct JsonBoundaryError {
 pub struct CodecFailure {
     pub code: CodecErrorCode,
     pub field: Option<String>,
-    pub schema: Option<crate::SchemaRef>,
+    pub schema: Option<Box<crate::SchemaRef>>,
     pub line: usize,
     pub column: usize,
 }

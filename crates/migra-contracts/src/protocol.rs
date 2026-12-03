@@ -401,7 +401,7 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
             return Err(self.registry.rejection_detail(CodecFailure {
                 code,
                 field,
-                schema: Some(reference.clone()),
+                schema: Some(Box::new(reference.clone())),
                 line: 0,
                 column: 0,
             }));

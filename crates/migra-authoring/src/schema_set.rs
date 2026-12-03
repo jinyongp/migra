@@ -180,7 +180,7 @@ impl PreparedSchemas {
     ) -> Result<(), SchemaFailure> {
         self.validate_selected(expected, instance, regex_limit)
             .map_err(|mut failure| {
-                failure.expected_type = Some(expected.clone());
+                failure.expected_type = Some(Box::new(expected.clone()));
                 failure
             })
     }

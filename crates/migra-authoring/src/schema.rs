@@ -29,12 +29,12 @@ pub const VOCABULARIES: [&str; 8] = [
 #[derive(Clone, Debug)]
 pub struct SchemaFailure {
     pub kind: Failure,
-    pub reference: Option<c::ArtifactRef>,
+    pub reference: Option<Box<c::ArtifactRef>>,
     /// Schema-defined instance location; no source excerpts or arbitrary values.
     pub pointer: Option<String>,
-    pub observed_digest: Option<c::Digest>,
+    pub observed_digest: Option<Box<c::Digest>>,
     pub observed_length: Option<u64>,
-    pub expected_type: Option<c::TypeRef>,
+    pub expected_type: Option<Box<c::TypeRef>>,
 }
 pub(crate) fn fail(kind: Failure) -> SchemaFailure {
     SchemaFailure {
@@ -105,9 +105,9 @@ pub(crate) fn exact(
     if reference.byte_length != bytes.len() as u64 || reference.digest != observed {
         return Err(SchemaFailure {
             kind: Failure::GeneratedBlobMismatch,
-            reference: Some(reference.clone()),
+            reference: Some(Box::new(reference.clone())),
             pointer: None,
-            observed_digest: Some(observed),
+            observed_digest: Some(Box::new(observed)),
             observed_length: Some(bytes.len() as u64),
             expected_type: None,
         });

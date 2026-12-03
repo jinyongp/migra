@@ -50,7 +50,7 @@ fn bound(value: &c::PublicValue, budget: &c::ResourceBudget) -> Result<(), Schem
 }
 impl<D: Fn(SchemaFailure) -> c::DomainViolation> TypedValues<D> {
     fn error_for(&self, expected: &c::TypeRef, mut failure: SchemaFailure) -> c::DomainViolation {
-        failure.expected_type = Some(expected.clone());
+        failure.expected_type = Some(Box::new(expected.clone()));
         (self.errors)(failure)
     }
     pub fn new(

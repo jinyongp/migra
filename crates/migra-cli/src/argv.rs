@@ -25,7 +25,7 @@ fn failure(spec: &CommandSpec, code: CodecErrorCode, field: Option<&str>) -> Arg
         cause: CodecFailure {
             code,
             field: field.map(String::from),
-            schema: Some(spec.input.clone()),
+            schema: Some(Box::new(spec.input.clone())),
             line: 0,
             column: 0,
         },
@@ -40,10 +40,7 @@ fn default(value: &DefaultValue) -> Value {
     }
 }
 fn present(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        _ => true,
-    }
+    !matches!(value, None | Some(Value::Null) | Some(Value::Bool(false)))
 }
 fn write(root: &mut Value, path: &str, value: Value) -> Result<(), ()> {
     let mut parts = path
