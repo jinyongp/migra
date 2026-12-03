@@ -15,7 +15,12 @@ use migra_contracts::{
 };
 use migra_core::{ScalarSemantics, StandardScalars};
 use migra_store::{admission::ContextualArtifactAdmission, catalog::CatalogChanges};
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {
@@ -42,18 +47,32 @@ fn native_plan_publication_restores_original_and_fences_stale_target() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(scenario());
+        .block_on(scenario(None));
 }
 
-async fn scenario() {
+#[test]
+#[ignore = "devtools run test:run-history provides the real CLI binary"]
+fn fresh_process_restores_original_run_and_request() {
+    let executable =
+        PathBuf::from(std::env::var_os("MIGRA_HISTORY_FIXTURE_CLI").expect("built CLI fixture"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(scenario(Some(&executable)));
+}
+
+async fn scenario(cli: Option<&Path>) {
     let unique = migra_platform::unix::monotonic_ns();
     let fixture = Fixture(
         std::env::temp_dir().join(format!("migra-plan-record-{}-{unique}", std::process::id())),
     );
     let source = fixture.0.join("checkout");
-    let state = fixture.0.join("state");
+    let home = fixture.0.join("home");
+    let state = home.join(".migra");
     fs::create_dir(&fixture.0).unwrap();
     fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
     let registry = BuiltinRegistry::load(codec_error).unwrap();
     let invocation = OpaqueId("plan-publication-fixture".into());
     let call = initialization_command::call(&invocation).unwrap();
@@ -470,6 +489,11 @@ async fn scenario() {
         &registry,
         &stores,
         &first,
+        cli.map(|executable| FixtureCli {
+            executable,
+            source: &source,
+            home: &home,
+        }),
         call,
         &publications,
         &mut progress,
@@ -477,10 +501,38 @@ async fn scenario() {
     .await;
 }
 
+struct FixtureCli<'a> {
+    executable: &'a Path,
+    source: &'a Path,
+    home: &'a Path,
+}
+impl FixtureCli<'_> {
+    fn invoke(&self, args: &[&str]) -> serde_json::Value {
+        let output = Command::new(self.executable)
+            .args(args)
+            .args(["--output", "json"])
+            .current_dir(self.source)
+            .env("HOME", self.home)
+            .output()
+            .unwrap();
+        let result: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+                panic!(
+                    "stdout: {}\nstderr: {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+        assert_eq!(output.status.code(), Some(0), "{result}");
+        result
+    }
+}
+
 async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     data: &PlanCreateData,
+    cli: Option<FixtureCli<'_>>,
     call: &CallContext,
     publications: &Publications,
     progress: &mut Progress,
@@ -510,7 +562,15 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         project_id: OpaqueId(stores.project_id().as_str().into()),
         run_id: run_store::run_id(&request_id),
         request_id,
-        meaning_digest: sha256(b"original run meaning"),
+        meaning_digest: w::codec::canonical_json(
+            MEANING,
+            &serde_json::json!({
+                "command":"apply", "project_id":stores.project_id().as_str(),
+                "body":{"plan":{"type":"stored","plan_id":plan.id},"detach":false},
+            }),
+        )
+        .unwrap()
+        .digest,
         plan_id: plan.id.clone(),
         plan: plan.r#ref.clone(),
         runtime: execution.runtime_closure,
@@ -542,6 +602,15 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     assert!(
         matches!(before.run, Nullable::Value(run) if run.effect_status == w::EffectStatus::Unknown)
     );
+    if let Some(cli) = &cli {
+        let shown = cli.invoke(&["run", "show", &run.run_id.0]);
+        assert_eq!(shown["data"]["run"]["status"], "unknown");
+        assert_eq!(shown["data"]["run"]["effect_status"], "unknown");
+        assert!(shown["data"]["receipt_ref"].is_null());
+        let request = cli.invoke(&["request", "show", &run.request_id.0]);
+        assert_eq!(request["data"]["disposition"], "unknown");
+        assert_eq!(request["data"]["run_id"], run.run_id.0);
+    }
     let receipt = must(
         objects::freeze(
             registry,
@@ -618,6 +687,26 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     assert!(
         matches!(replay.run, Nullable::Value(run) if run.status == w::cli::RunStatus::Succeeded && run.effect_status == w::EffectStatus::Complete)
     );
+    if let Some(cli) = cli {
+        fs::write(cli.source.join("migra.toml"), b"# later source edit\n").unwrap();
+        let shown = cli.invoke(&["run", "show", &run.run_id.0]);
+        assert_eq!(shown["data"]["run"]["status"], "succeeded");
+        let exact = serde_json::to_value(receipt.artifact()).unwrap();
+        assert_eq!(shown["data"]["receipt_ref"], exact);
+        let request = cli.invoke(&["request", "show", &run.request_id.0]);
+        assert_eq!(request["data"]["disposition"], "committed");
+        assert_eq!(request["data"]["run_id"], run.run_id.0);
+        assert_eq!(request["data"]["receipt_ref"], exact);
+        let replay = cli.invoke(&[
+            "apply",
+            "--plan",
+            &plan.id.0,
+            "--request-id",
+            &run.request_id.0,
+        ]);
+        assert_eq!(replay["data"]["receipt_ref"], exact);
+        assert_eq!(replay["data"]["replayed"], true);
+    }
 }
 
 fn admit_fixture_runtime(
