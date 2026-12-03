@@ -409,10 +409,11 @@ impl<B: FixedDataValidator> DomainSemantics for StandardDomainSemantics<B> {
                     if declaration.phase != InputPhase::Build
                         || declaration.r#type != supplied.r#type
                         || !matches!(supplied.value, ValueExpr::Literal { .. } | ValueExpr::Null)
+                        || declaration.default.as_ref() != Some(&supplied.value)
                     {
                         return Err(fail(
                             DomainViolationCode::PhaseMismatch,
-                            "Build inputs must fill declared build slots with fixed literal values.",
+                            "Build inputs must be fixed in their declared recipe slots.",
                         ));
                     }
                     self.fixed_value(supplied)?;

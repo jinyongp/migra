@@ -627,8 +627,39 @@ fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
     )
     .unwrap();
     let entry = StandardScalars.virtual_path("change.toml".into()).unwrap();
-    let build = |comment: &str| {
-        let bytes = format!("kind='migra.change'\ndsl_version=1\nchange_id='initial'\nresources=[]\ninputs=[]\nsteps=[]\nobligations=[]\n{comment}").into_bytes();
+    let schema = lock
+        .schemas
+        .roots
+        .iter()
+        .find(|schema| schema.id.as_str() == "migra.change")
+        .unwrap();
+    let lowering = crate::lowering::FixedInputs {
+        schemas: [(schema.id.as_str().into(), schema.clone())].into(),
+        ..Default::default()
+    };
+    let parameter_type = c::TypeRef {
+        schema: schema.clone(),
+        pointer: StandardScalars
+            .pointer("/$defs/ChangeDocument/properties/description".into())
+            .unwrap(),
+    };
+    let build = |comment: &str, parameter: Option<&str>| {
+        let mut bytes = format!(
+            "kind='migra.change'\ndsl_version=1\nchange_id='initial'\nresources=[]\nsteps=[]\nobligations=[]\n{comment}\n"
+        );
+        let build_inputs = if let Some(parameter) = parameter {
+            bytes.push_str("[[inputs]]\nname='label'\nphase='build'\nrequired=true\ntype={schema='migra.change',pointer='/$defs/ChangeDocument/properties/description'}\n");
+            vec![c::CompileInput {
+                name: schema::name("label"),
+                r#type: parameter_type.clone(),
+                value: c::ValueExpr::Literal {
+                    value: c::PublicValue::String(parameter.into()),
+                },
+            }]
+        } else {
+            bytes.push_str("inputs=[]\n");
+            vec![]
+        };
         static_compile::compile(
             &frontend,
             frontend.reader().clone(),
@@ -637,15 +668,15 @@ fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
                 files: vec![FrozenFile {
                     path: entry.clone(),
                     role: c::SourceRole::Document,
-                    bytes,
+                    bytes: bytes.into_bytes(),
                 }],
                 source_revision: StandardScalars.revision("capture:original".into()).unwrap(),
                 lock: lock.clone(),
                 graph_id: StandardScalars.identity("migration-graph".into()).unwrap(),
-                build_inputs: vec![],
+                build_inputs,
             },
             template.fixed_bytes(),
-            &crate::lowering::FixedInputs::default(),
+            &lowering,
             CallContext {
                 correlation_id: StandardScalars.identity("static-build".into()).unwrap(),
                 deadline: None,
@@ -657,7 +688,7 @@ fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
         )
         .unwrap()
     };
-    let first = build("");
+    let first = build("", None);
     assert_eq!(first.bundle.manifest.lock, lock.artifact);
     assert_eq!(first.bundle.manifest.schemas, lock.schemas.roots);
     for required in [
@@ -674,10 +705,19 @@ fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
                 .any(|object| &object.reference == required)
         );
     }
-    assert_eq!(first.bundle.candidate, build("").bundle.candidate);
+    assert_eq!(first.bundle.candidate, build("", None).bundle.candidate);
     assert_ne!(
         first.bundle.candidate,
-        build("# changed raw source\n").bundle.candidate
+        build("# changed raw source\n", None).bundle.candidate
+    );
+    let fixed = build("", Some("alpha"));
+    let changed = build("", Some("beta"));
+    assert_ne!(fixed.bundle.candidate, changed.bundle.candidate);
+    assert_eq!(
+        fixed.bundle.ir.inputs[0].default,
+        Some(c::ValueExpr::Literal {
+            value: c::PublicValue::String("alpha".into()),
+        })
     );
 }
 

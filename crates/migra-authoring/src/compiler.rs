@@ -577,7 +577,7 @@ where
             .copied()
             .unwrap_or(0)
             .min(65_536) as usize;
-        let recipe = self
+        let mut recipe = self
             .lowering
             .lower_change(
                 &document,
@@ -594,6 +594,15 @@ where
                     domain: error.domain,
                 })
             })?;
+        for input in &snapshot.build_inputs {
+            if let Some(declaration) = recipe.inputs.iter_mut().find(|declaration| {
+                declaration.name == input.name
+                    && declaration.phase == c::InputPhase::Build
+                    && declaration.r#type == input.r#type
+            }) {
+                declaration.default = Some(input.value.clone());
+            }
+        }
         let (reference, _) = self
             .backend
             .project(c::FixedProjection::Recipe(&recipe))
