@@ -1012,6 +1012,46 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         ]);
         assert_eq!(replay["data"]["receipt_ref"], exact);
         assert_eq!(replay["data"]["replayed"], true);
+        let targets = cli.source.join("fixture-targets.toml");
+        let original = r#"kind = "migra.targets"
+dsl_version = 1
+[[targets]]
+id = "second-by-name"
+target = "missing-two"
+scope = "scope-two"
+graph = "graph-two"
+[[targets]]
+id = "first-by-name"
+target = "missing-one"
+scope = "scope-one"
+graph = "graph-one"
+"#;
+        fs::write(&targets, original).unwrap();
+        let arguments = [
+            "plan",
+            "create",
+            "--intent",
+            "forward",
+            "--targets-file",
+            "fixture-targets.toml",
+            "--request-id",
+            "fixture-ordered-set",
+        ];
+        let group = cli.invoke_status(&arguments, 8);
+        let children = group["data"]["children"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing plan children: {group}"));
+        assert_eq!(children[0]["input_id"], "second-by-name");
+        assert_eq!(children[1]["input_id"], "first-by-name");
+        assert_eq!(children[0]["exit_code"], 8);
+        assert_eq!(children[1]["exit_code"], 8);
+        assert_eq!(group["data"]["directly_applicable"], false);
+        let set_id = group["data"]["set_ref"]["digest"].as_str().unwrap();
+        let retained = cli.invoke(&["plan", "show", set_id]);
+        assert_eq!(retained["data"]["set"], group["data"]["children"]);
+        assert_eq!(cli.invoke_status(&arguments, 8)["data"], group["data"]);
+        fs::write(&targets, original.replace("graph-one", "other-graph")).unwrap();
+        assert!(cli.invoke_status(&arguments, 4)["data"].is_null());
     }
 }
 

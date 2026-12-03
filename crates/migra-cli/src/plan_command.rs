@@ -51,6 +51,36 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    create_with_history(
+        registry,
+        stores,
+        context,
+        host,
+        input,
+        None,
+        request_id,
+        publications,
+        progress,
+    )
+    .await
+}
+
+pub(crate) async fn create_with_history<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    host: &LocalProjectOwner<S, P>,
+    input: &PlanCreateInput,
+    frozen_history: Option<Option<&w::HistoryKey>>,
+    request_id: &mut Option<OpaqueId>,
+    publications: &mut Publications,
+    progress: &mut Progress,
+) -> Result<PlanCreateData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
     let call = &context.call;
     let roots = host.roots();
     if request_id.is_none() {
@@ -69,6 +99,27 @@ where
         w::raw_core::identity(request_id.as_ref().expect("allocated request identity"))
             .map_err(|_| publications.error(ErrorCode::InvalidInput, "plan.request-id"))?;
     crate::environment_mutation::link(publications, &id, None, None);
+    let writer = crate::plan_set::writer_address(stores, id.as_str(), publications)?;
+    let _guard = roots
+        .state()
+        .acquire_resource_writer(&writer.0[7..], &crate::local_initialization::native(call))
+        .map_err(|error| {
+            publications.error(
+                crate::local_errors::native(&error.code),
+                "plan.request-writer",
+            )
+        })?;
+    if crate::plan_set::reserves(
+        registry,
+        stores,
+        call,
+        &OpaqueId(id.as_str().into()),
+        publications,
+    )
+    .await?
+    {
+        return Err(publications.error(ErrorCode::Conflict, "plan.request-identity"));
+    }
     let meaning = w::codec::canonical_json(
         plan_publication::MEANING,
         &serde_json::json!({
@@ -333,6 +384,25 @@ where
             _ => return Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
         }
     }
+    if let Some(history) = frozen_history {
+        let identity_matches = match (&observed.inspection.actual_identity, history) {
+            (c::IdentityObservation::Observed { value, .. }, Some(history)) => matches!(
+                value.as_ref(),
+                c::ObservedTargetIdentity::Database {
+                    physical_target_id, target_incarnation: Some(incarnation),
+                    authority_presence: c::AuthorityPresence::Present,
+                } if physical_target_id.as_str() == history.physical_target_id.0
+                    && incarnation.as_str() == history.target_incarnation.0
+                    && stores.project_id().as_str() == history.project_id.0
+                    && admitted.selected.scope == history.scope_id
+                    && admitted.selected.graph == history.graph_id
+            ),
+            _ => false,
+        };
+        if !identity_matches {
+            return Err(publications.error(ErrorCode::Conflict, "plan.set-history-changed"));
+        }
+    }
     publications.error_phase = w::Phase::Materialization;
     plan_publication::publish(
         registry,
@@ -382,6 +452,12 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "plan.retained-record");
     w::raw_core::identity::<migra_core::PlanId>(id)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "plan.id"))?;
+    if expected_record.is_none()
+        && id.0.starts_with("sha256:")
+        && let Some(set) = crate::plan_set::show(registry, stores, call, id, publications).await?
+    {
+        return Ok(set);
+    }
     let index = stores
         .projects
         .read(ProjectRecordRead {

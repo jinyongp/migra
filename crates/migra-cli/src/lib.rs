@@ -56,6 +56,8 @@ mod plan_publication;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod plan_selection;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod plan_set;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod policy_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod report_command;

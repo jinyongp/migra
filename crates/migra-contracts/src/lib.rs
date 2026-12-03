@@ -29,6 +29,7 @@ pub mod installer;
 pub mod management_result;
 pub mod output;
 pub mod output_policy;
+pub mod plan_collection;
 pub mod project_creation;
 pub mod protocol;
 pub mod raw_core;

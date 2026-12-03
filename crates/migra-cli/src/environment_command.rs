@@ -561,6 +561,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .map(|value| CommandData::PolicyCheck(Box::new(value)));
         }
         if let CommandInput::PlanCreate(request) = &mut invocation.request {
+            if matches!(request.body.selection, PlanSelectionInput::Targets { .. }) {
+                return crate::plan_set::create(
+                    registry,
+                    &stores,
+                    &context,
+                    &host,
+                    &request.body,
+                    &mut request.request_id,
+                    &mut publications,
+                    &mut progress,
+                )
+                .await
+                .map(|plan| CommandData::PlanCreate(Box::new(plan)));
+            }
             return crate::plan_command::create(
                 registry,
                 &stores,
@@ -795,6 +809,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .iter()
                     .flat_map(|check| check.diagnostics.iter().cloned())
                     .collect(),
+                CommandData::PlanCreate(view) => match view.as_ref() {
+                    PlanCreateData::Set { children, .. } => {
+                        crate::plan_set::diagnostics(children, &publications)
+                    }
+                    PlanCreateData::Single { .. } => vec![],
+                },
                 CommandData::Apply(_) | CommandData::RunResume(_)
                     if progress.effect == Some(EffectStatus::Unknown) =>
                 {
@@ -884,6 +904,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     }
     if let CommandInput::PlanCreate(request) = &invocation.request {
         facts.required_condition = request.body.check;
+        if let Some(CommandData::PlanCreate(view)) = &data
+            && let PlanCreateData::Set { children, .. } = view.as_ref()
+        {
+            crate::plan_set::assess(children, &mut facts);
+        }
         if let Some(CommandData::PlanCreate(view)) = &data
             && let PlanCreateData::Single { plan } = view.as_ref()
         {
@@ -1016,7 +1041,19 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 }
                 lines
             }
-            PlanCreateData::Set { .. } => vec![],
+            PlanCreateData::Set {
+                set_ref, children, ..
+            } => vec![
+                format!(
+                    "{} of {} target plans available",
+                    children
+                        .iter()
+                        .filter(|child| matches!(child.child, Nullable::Value(_)))
+                        .count(),
+                    children.len()
+                ),
+                set_ref.digest.0.clone(),
+            ],
         },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
         Some(CommandData::PolicyCheck(view) | CommandData::PolicyShow(view)) => view
@@ -1224,6 +1261,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 w::text::TextStatus::Failed
             } else if facts.condition == ConditionStatus::Unknown {
                 w::text::TextStatus::Unknown
+            } else if matches!(&data, Some(CommandData::PlanCreate(value)) if matches!(value.as_ref(), PlanCreateData::Set { children, .. } if crate::plan_set::aggregate(children) != 0))
+            {
+                w::text::TextStatus::Incomplete
             } else if data.is_some() {
                 w::text::TextStatus::Ok
             } else if progress.effect == Some(EffectStatus::Unknown) {
@@ -1258,6 +1298,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::LockUpdate(_) => "Worktree lock saved",
                     CommandData::DocumentFormat(_) => "Document formatted",
                     CommandData::DocumentUpgrade(_) => "Document proposal saved",
+                    CommandData::PlanCreate(value)
+                        if matches!(value.as_ref(), PlanCreateData::Set { .. }) =>
+                    {
+                        "Plan set"
+                    }
                     CommandData::PlanCreate(_) => "Plan created",
                     CommandData::PlanShow(_) => "Plan",
                     CommandData::PolicyShow(_) => "Policy",
