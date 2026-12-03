@@ -335,6 +335,7 @@ where
         d::PlanIntent::Down { .. } | d::PlanIntent::Revert { .. }
     );
     let adopting = matches!(core.intent, d::PlanIntent::Adopt { .. });
+    let scoping = matches!(core.intent, d::PlanIntent::Scope { .. });
     let baselining = matches!(
         core.intent,
         d::PlanIntent::Baseline {
@@ -346,6 +347,7 @@ where
         || !(reversing
             || adopting
             || baselining
+            || scoping
             || matches!(core.intent, d::PlanIntent::Forward { .. }))
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
@@ -378,7 +380,7 @@ where
         return Err(invalid(publications));
     }
     if reversing != observed.reverse_table.is_some()
-        || (adopting || reversing || baselining) && observed.absent_column.is_some()
+        || (adopting || reversing || baselining || scoping) && observed.absent_column.is_some()
     {
         return Err(invalid(publications));
     }
@@ -430,15 +432,28 @@ where
             enrolled.presence(roots, publications)?;
         }
     }
-    let current = plan_selection::read(
-        registry,
-        stores,
-        context,
-        host.authorization(),
-        &selection.requested,
-        publications,
-    )
-    .await?;
+    let current = if scoping {
+        crate::scope_plan::registered(
+            registry,
+            stores,
+            context,
+            host,
+            &selection.requested,
+            &selection.scope_id,
+            publications,
+        )
+        .await?
+    } else {
+        plan_selection::read(
+            registry,
+            stores,
+            context,
+            host.authorization(),
+            &selection.requested,
+            publications,
+        )
+        .await?
+    };
     let current_extent = objects::freeze(
         registry,
         "migra.data",
@@ -457,7 +472,7 @@ where
             }
             _ => true,
         }
-        || selection.graph_id != Nullable::Value(current.selected.graph.clone())
+        || (!scoping && selection.graph_id != Nullable::Value(current.selected.graph.clone()))
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.binding-revision"));
     }
@@ -479,7 +494,60 @@ where
     )
     .await?;
     let mut adoption_fence = None;
-    let effect = if let d::PlanIntent::Baseline {
+    let effect = if let d::PlanIntent::Scope { to_scope_revision } = &core.intent {
+        if operation.is_some() || !execution.units.is_empty() || observed.absent_relation.is_some()
+        {
+            return Err(invalid(publications));
+        }
+        let (previous, next) =
+            crate::scope_plan::fixed(registry, stores, &core.candidate, call, publications).await?;
+        let w::BindingIdentity::DatabaseScope {
+            physical_target_id,
+            incarnation,
+            project_id,
+            scope_id,
+            scope_revision,
+            graphs,
+        } = &observed.target.identity
+        else {
+            return Err(invalid(publications));
+        };
+        if to_scope_revision != &next.revision
+            || next.revision != current.scope.revision
+            || next.extent != observed.management_scope
+            || &next.project_id != project_id
+            || &next.scope_id != scope_id
+            || previous
+                .as_ref()
+                .map_or("scope-unadmitted", |prior| prior.revision.0.as_str())
+                != scope_revision.0
+            || graphs
+                .iter()
+                .map(|graph| &graph.graph_id)
+                .ne(next.graphs.iter())
+        {
+            return Err(invalid(publications));
+        }
+        let authority = AuthorityIdentity {
+            physical_target_id: w::raw_core::identity(physical_target_id)
+                .map_err(|_| invalid(publications))?,
+            target_incarnation: w::raw_core::identity(incarnation)
+                .map_err(|_| invalid(publications))?,
+        };
+        crate::scope_plan::check_pending(
+            registry,
+            stores,
+            &authority,
+            Some(&run_id),
+            call,
+            publications,
+        )
+        .await?;
+        Some((
+            OpaqueId(format!("effect:scope:{}", &plan_id.0[5..])),
+            DispatchInput::Scope { previous, next },
+        ))
+    } else if let d::PlanIntent::Baseline {
         state,
         management_scope,
         initialize_authority: false,
@@ -734,6 +802,7 @@ where
             },
             DispatchInput::Adopt(tables) => DispatchStatement::Adopt(tables),
             DispatchInput::Baseline(columns) => DispatchStatement::Baseline(columns),
+            DispatchInput::Scope { previous, next } => DispatchStatement::Scope { previous, next },
         };
         let target =
             w::raw_core::identity(&current.selected.target).map_err(|_| invalid(publications))?;
@@ -748,7 +817,7 @@ where
         )
         .map_err(|code| publications.error(code, "apply.connection-policy"))?;
         let binding = target_binding(&observed.target, publications)?;
-        let prepared = plan_observation::prepare(
+        let (mut prepared, lease) = plan_observation::prepare(
             Arc::new(policy),
             host.shared_policy_source(),
             stores.project_id(),
@@ -765,7 +834,13 @@ where
             publications,
         )
         .await?;
-        Some((statement, prepared, binding, id))
+        if scoping
+            && let Some(scope) = prepared.registration.scope.as_mut()
+            && let Some(context) = scope.authority_context.as_mut()
+        {
+            context.graph_id = None;
+        }
+        Some((statement, (prepared, lease), binding, id))
     } else {
         None
     };
@@ -1153,6 +1228,10 @@ enum DispatchInput {
     },
     Adopt(Vec<crate::squash_adoption::Table>),
     Baseline(serde_json::Value),
+    Scope {
+        previous: Option<migra_adapter_postgres::ledger::ScopeAdmission>,
+        next: migra_adapter_postgres::ledger::ScopeAdmission,
+    },
     Reverse {
         guard: x::PostgresReverseTable,
         witness: migra_adapter_postgres::ledger::ReverseWitness,
@@ -1167,6 +1246,10 @@ enum DispatchStatement {
     },
     Adopt(Vec<crate::squash_adoption::Table>),
     Baseline(serde_json::Value),
+    Scope {
+        previous: Option<migra_adapter_postgres::ledger::ScopeAdmission>,
+        next: migra_adapter_postgres::ledger::ScopeAdmission,
+    },
     Reverse {
         witness: migra_adapter_postgres::ledger::ReverseWitness,
         original_run: c::RunId,
@@ -1232,6 +1315,11 @@ async fn dispatch(
                     .prepare_scoped_baseline(mutation, scope, columns, deadline)
                     .await
             }
+            DispatchStatement::Scope { previous, next } => {
+                guarded
+                    .prepare_scope_transition(mutation, scope, previous.as_ref(), next, deadline)
+                    .await
+            }
             DispatchStatement::Reverse { witness, .. } => {
                 guarded
                     .prepare_scoped_reverse(mutation, scope, witness, deadline)
@@ -1285,7 +1373,9 @@ async fn dispatch(
                 }
                 let reversing = matches!(statement, DispatchStatement::Reverse { .. });
                 match statement {
-                    DispatchStatement::Adopt(_) | DispatchStatement::Baseline(_) => {}
+                    DispatchStatement::Adopt(_)
+                    | DispatchStatement::Baseline(_)
+                    | DispatchStatement::Scope { .. } => {}
                     DispatchStatement::Forward(statement)
                     | DispatchStatement::NullableColumn { statement, .. } => {
                         let _ = transaction.execute_schema(&statement, deadline).await;
@@ -1416,8 +1506,16 @@ fn original_mutation(
     publications: &Publications,
 ) -> Result<LedgerMutation, PortError> {
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.original-effect");
-    let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
-        return Err(invalid());
+    let (physical_target_id, incarnation) = match &binding.identity {
+        BindingIdentity::DatabaseGraph { history, .. } => {
+            (&history.physical_target_id, &history.target_incarnation)
+        }
+        BindingIdentity::DatabaseScope {
+            physical_target_id,
+            incarnation,
+            ..
+        } => (physical_target_id, incarnation),
+        _ => return Err(invalid()),
     };
     let meaning = w::codec::canonical_json(EFFECT_MEANING, &serde_json::json!({
         "plan": run.plan, "request_id": run.request_id, "run_id": run.run_id, "effect_id": effect_id,
@@ -1427,8 +1525,8 @@ fn original_mutation(
         meaning_digest: w::raw_core::digest(&meaning.digest, EFFECT_MEANING)
             .map_err(|_| invalid())?,
         authority: AuthorityIdentity {
-            physical_target_id: history.physical_target_id.clone(),
-            target_incarnation: history.target_incarnation.clone(),
+            physical_target_id: physical_target_id.clone(),
+            target_incarnation: incarnation.clone(),
         },
         expected_authority_revision: revision,
         expected_record_revision: None,

@@ -53,7 +53,8 @@ pub(crate) struct ReadyPlan<'a> {
     pub absent_column: Option<FrozenProtocolArtifact>,
     pub reverse: Option<crate::reverse_plan::ReadyReverse>,
     pub adoption: Option<crate::squash_adoption::Adoption>,
-    pub baseline: Option<d::PlanIntent>,
+    pub metadata_intent: Option<d::PlanIntent>,
+    pub scope_identity: Option<(w::Revision, Vec<w::GraphRevision>)>,
     pub lock: &'a w::storage::ProjectRecord,
     pub worktree_lock: ProjectRecordKey,
     pub runtime: &'a w::storage::RuntimeRequirement,
@@ -125,16 +126,27 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             |operation| operation.resource().clone(),
         ),
         profile: plan.profile.clone(),
-        identity: w::BindingIdentity::DatabaseGraph {
-            history: w::HistoryKey {
+        identity: if let Some((scope_revision, graphs)) = &plan.scope_identity {
+            w::BindingIdentity::DatabaseScope {
                 physical_target_id: physical.clone(),
-                target_incarnation: incarnation.clone(),
+                incarnation: incarnation.clone(),
                 project_id: project_id.clone(),
                 scope_id: selected.scope.clone(),
-                graph_id: selected.graph.clone(),
-            },
-            scope_revision: plan.selected.scope.revision.clone(),
-            graph_revision: graph_revision.clone(),
+                scope_revision: scope_revision.clone(),
+                graphs: graphs.clone(),
+            }
+        } else {
+            w::BindingIdentity::DatabaseGraph {
+                history: w::HistoryKey {
+                    physical_target_id: physical.clone(),
+                    target_incarnation: incarnation.clone(),
+                    project_id: project_id.clone(),
+                    scope_id: selected.scope.clone(),
+                    graph_id: selected.graph.clone(),
+                },
+                scope_revision: plan.selected.scope.revision.clone(),
+                graph_revision: graph_revision.clone(),
+            }
         },
     };
     let policy = freeze(
@@ -168,7 +180,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
     let has_changes = plan.operation.is_some()
         || plan.reverse.is_some()
         || plan.adoption.is_some()
-        || plan.baseline.is_some();
+        || plan.metadata_intent.is_some();
     let units = plan
         .operation
         .map(|operation| {
@@ -244,8 +256,8 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }],
         },
     };
-    let intent = if let Some(baseline) = plan.baseline {
-        baseline
+    let intent = if let Some(intent) = plan.metadata_intent {
+        intent
     } else if let Some(adoption) = &plan.adoption {
         d::PlanIntent::Adopt {
             squash: d::ArtifactSelector::Exact {
@@ -349,9 +361,17 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             scope_revision: plan.selected.scope.revision.clone(),
             scope_digest: plan.selected.scope.digest.clone(),
             resolved_extent: Nullable::Value(plan.scope.artifact().clone()),
-            graph_id: Nullable::Value(selected.graph.clone()),
-            graph_revision: Nullable::Value(graph_revision),
-            graph_digest: Nullable::Value(plan.candidate.digest.clone()),
+            graph_id: nullable(
+                plan.scope_identity
+                    .is_none()
+                    .then(|| selected.graph.clone()),
+            ),
+            graph_revision: nullable(plan.scope_identity.is_none().then_some(graph_revision)),
+            graph_digest: nullable(
+                plan.scope_identity
+                    .is_none()
+                    .then(|| plan.candidate.digest.clone()),
+            ),
             goal_ref: Nullable::Value(plan.candidate.clone()),
             goal_digest: Nullable::Value(plan.candidate.digest.clone()),
         }),
@@ -362,7 +382,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             PlanRecord {
                 kind: PlanRecordKind::Record,
                 format_revision: 1,
-                project_id,
+                project_id: project_id.clone(),
                 request_id: request_id.clone(),
                 id: plan_id.clone(),
                 manifest: manifest.artifact().clone(),
@@ -391,14 +411,23 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                 meaning_digest: plan.meaning.clone(),
                 workflow: d::ProjectRequestWorkflow::Plan {
                     intent: Box::new(intent.clone()),
-                    selection: Box::new(d::PlanSelection::Single {
-                        target: d::ScalarTargetSelection {
+                    selection: Box::new(if plan.scope_identity.is_some() {
+                        d::PlanSelection::ScopeTransition {
                             registered_target_id: selected.target.clone(),
+                            project_id,
                             scope_id: selected.scope.clone(),
-                            graph_id: selected.graph.clone(),
                             environment: plan.requested.env.clone().map(d::Name),
-                            binding_id: selected.binding.as_ref().map(|(id, _)| id.clone()),
-                        },
+                        }
+                    } else {
+                        d::PlanSelection::Single {
+                            target: d::ScalarTargetSelection {
+                                registered_target_id: selected.target.clone(),
+                                scope_id: selected.scope.clone(),
+                                graph_id: selected.graph.clone(),
+                                environment: plan.requested.env.clone().map(d::Name),
+                                binding_id: selected.binding.as_ref().map(|(id, _)| id.clone()),
+                            },
+                        }
                     }),
                 },
                 state: d::ProjectRequestState::Completed {

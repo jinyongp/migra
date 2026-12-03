@@ -39,6 +39,12 @@ pub(crate) struct TargetObservation {
     pub relation_columns: Option<serde_json::Value>,
 }
 
+pub(crate) enum ObservationExtent {
+    RegisteredScope,
+    RelationColumns,
+    Authority,
+}
+
 struct CredentialRead {
     observation: Mutex<Option<serde_json::Value>>,
     publications: Publications,
@@ -455,7 +461,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     scope: &w::ArtifactRef,
     profile: &w::domain::FixedRuntimeProfileRef,
     operation: Option<&crate::plan_lowering::TableOperation>,
-    capture_relation_columns: bool,
+    extent: ObservationExtent,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<TargetObservation, PortError> {
@@ -470,7 +476,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
             actor,
             auth,
             secret_auth,
-            registration,
+            mut registration,
             codec,
             call,
             target,
@@ -491,6 +497,11 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         publications,
     )
     .await?;
+    if matches!(extent, ObservationExtent::Authority)
+        && let Some(scope) = &mut registration.scope
+    {
+        scope.authority_context = None;
+    }
     let time = |_: &CallContext| {
         migra_host::clock::observe()
             .map(|stamp| stamp.utc)
@@ -515,7 +526,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
                     lease,
                 }),
             },
-            capture_relation_columns,
+            matches!(extent, ObservationExtent::RelationColumns),
         )
         .await?;
     let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.credential-evidence");

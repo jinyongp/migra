@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:03a11530b8f29c729e56e750f8f3cb7cd29047dacda0f78eef69aaa7619ad0b0",
+        "digest": "sha256:115cd6db4125665681ca4d2ecd68ba489e6aebf0a9263c1aa7a4f5eed06be836",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -213,7 +213,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:60f296d784d75ffb060663d2f38c980a30c408b215fb5a98dd0a98febceca00f",
+        "digest": "sha256:45a041b5bba2ba82865c3d6cb4398e88e45241ab3345ddca9a11ad82257d6fc6",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -754,7 +754,7 @@
     {
       "id": "inspect",
       "request": {
-        "digest": "sha256:95b12025b0ff760abe0bec7af1f95c8b52fbb6412e6fc3f642bc8a2bf44536c2",
+        "digest": "sha256:c2d6a31a18b37d7229af79250d55244218c82a2e5d75bb6a568259f95d7ad576",
         "id": "migra.request.inspect",
         "revision": 1
       },
@@ -1453,7 +1453,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:03a11530b8f29c729e56e750f8f3cb7cd29047dacda0f78eef69aaa7619ad0b0",
+        "digest": "sha256:115cd6db4125665681ca4d2ecd68ba489e6aebf0a9263c1aa7a4f5eed06be836",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1493,7 +1493,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:60f296d784d75ffb060663d2f38c980a30c408b215fb5a98dd0a98febceca00f",
+        "digest": "sha256:45a041b5bba2ba82865c3d6cb4398e88e45241ab3345ddca9a11ad82257d6fc6",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2323,7 +2323,7 @@
       "definition": "Request_Inspect",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:95b12025b0ff760abe0bec7af1f95c8b52fbb6412e6fc3f642bc8a2bf44536c2",
+        "digest": "sha256:c2d6a31a18b37d7229af79250d55244218c82a2e5d75bb6a568259f95d7ad576",
         "id": "migra.request.inspect",
         "revision": 1
       },

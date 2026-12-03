@@ -301,7 +301,11 @@ where
         scope.artifact(),
         &profile,
         None,
-        capture_relation_columns,
+        if capture_relation_columns {
+            plan_observation::ObservationExtent::RelationColumns
+        } else {
+            plan_observation::ObservationExtent::RegisteredScope
+        },
         call,
         publications,
     )

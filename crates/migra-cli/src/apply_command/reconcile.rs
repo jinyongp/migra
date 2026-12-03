@@ -78,6 +78,15 @@ where
                     ) && effect == &crate::reverse_plan::effect(&run.plan_id))
                         || (matches!(core.intent, d::PlanIntent::Adopt { .. })
                             && effect == &crate::squash_adoption::effect(&run.plan_id))
+                        || (matches!(core.intent, d::PlanIntent::Scope { .. })
+                            && effect.0 == format!("effect:scope:{}", &run.plan_id.0[5..]))
+                        || (matches!(
+                            core.intent,
+                            d::PlanIntent::Baseline {
+                                initialize_authority: false,
+                                ..
+                            }
+                        ) && effect.0 == format!("effect:baseline:{}", &run.plan_id.0[5..]))
                 }
                 _ => false,
             } =>
@@ -85,9 +94,7 @@ where
             let BoundSelectionView::Database { selection } = summary.selection else {
                 return Err(invalid());
             };
-            let Nullable::Value(graph) = selection.graph_id else {
-                return Err(invalid());
-            };
+            let scoping = matches!(core.intent, d::PlanIntent::Scope { .. });
             let ArtifactDocument::PostgresPlanObservation(observed) =
                 objects::document(stores, registry, &core.policy, call, publications).await?
             else {
@@ -98,20 +105,37 @@ where
             }
             // Recover the original physical selection by ID. A renamed or removed
             // environment cannot redirect observation to a different database.
-            let current = plan_selection::read(
-                registry,
-                stores,
-                context,
-                host.authorization(),
-                &SelectionInput {
-                    target: Some(selection.target_ref),
-                    scope: Some(selection.scope_id),
-                    graph: Some(graph),
-                    ..Default::default()
+            let requested = SelectionInput {
+                target: Some(selection.target_ref),
+                scope: Some(selection.scope_id.clone()),
+                graph: match selection.graph_id {
+                    Nullable::Value(graph) => Some(graph),
+                    Nullable::Null => None,
                 },
-                publications,
-            )
-            .await?;
+                ..Default::default()
+            };
+            let current = if scoping {
+                crate::scope_plan::registered(
+                    registry,
+                    stores,
+                    context,
+                    host,
+                    &requested,
+                    &selection.scope_id,
+                    publications,
+                )
+                .await?
+            } else {
+                plan_selection::read(
+                    registry,
+                    stores,
+                    context,
+                    host.authorization(),
+                    &requested,
+                    publications,
+                )
+                .await?
+            };
             let extent = objects::freeze(
                 registry,
                 "migra.data",
@@ -135,7 +159,7 @@ where
                 call,
             )
             .map_err(|code| publications.error(code, "run.connection-policy"))?;
-            let prepared = plan_observation::prepare(
+            let (mut prepared, lease) = plan_observation::prepare(
                 Arc::new(policy),
                 host.shared_policy_source(),
                 stores.project_id(),
@@ -148,6 +172,12 @@ where
                 publications,
             )
             .await?;
+            if scoping
+                && let Some(scope) = prepared.registration.scope.as_mut()
+                && let Some(context) = scope.authority_context.as_mut()
+            {
+                context.graph_id = None;
+            }
             let revision = observed
                 .authority_revision
                 .0
@@ -165,7 +195,7 @@ where
                 effect,
                 publications,
             )?;
-            if !observe(prepared, &mutation, publications).await? {
+            if !observe((prepared, lease), &mutation, publications).await? {
                 let latest = run_store::read(registry, stores, run_id, call, publications)
                     .await?
                     .ok_or_else(invalid)?;

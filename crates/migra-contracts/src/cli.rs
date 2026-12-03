@@ -443,7 +443,7 @@ records! {
     LockCheckData { lock_revision: Revision, gate: GateResult, required_cli: Nullable<CliPin>, actual_cli: Nullable<VersionData>, local_installations: Vec<InstallationRecord>, locked_closure: Vec<ArtifactRef> } optional {}
     LockUpdateData { mutation: MutationResult<LockView>, diff: Vec<MeaningDiff>, preserved_closure: Vec<ArtifactRef>, pending_pins: Vec<PinSummary> } optional {}
     LockView { r#ref: ArtifactRef, revision: Revision, project_config_schema: SchemaRef, normalizer: ProfileRef, defaults: ProfileRef, cli: Nullable<CliPin>, dependencies: Vec<ArtifactRef> } optional {}
-    InspectInput { selection: SelectionInput, coverage: Vec<String> } optional {}
+    InspectInput { selection: SelectionInput, #[serde(default)] coverage: Vec<String> } optional {}
     StatusInput { filter: FilterInput } optional {}
     DiffInput { left: StateRef, right: StateRef } optional {}
     InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional {}

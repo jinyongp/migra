@@ -387,9 +387,6 @@ impl<S, E> ConnectionAuthorization<S, E> {
     }
 
     fn permits_dispatch(&self, binding: &TargetBinding) -> bool {
-        let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
-            return false;
-        };
         let Some(ObservedTargetIdentity::Database {
             physical_target_id,
             target_incarnation: Some(incarnation),
@@ -399,17 +396,41 @@ impl<S, E> ConnectionAuthorization<S, E> {
             return false;
         };
         let policy = self.policy.document();
+        let permits_graph = |id: &str| policy.dispatch_graphs.iter().any(|graph| graph.0 == id);
+        let (bound_physical, bound_incarnation, project, scope) = match &binding.identity {
+            BindingIdentity::DatabaseGraph { history, .. }
+                if permits_graph(history.graph_id.as_str()) =>
+            {
+                (
+                    &history.physical_target_id,
+                    &history.target_incarnation,
+                    &history.project_id,
+                    &history.scope_id,
+                )
+            }
+            BindingIdentity::DatabaseScope {
+                physical_target_id,
+                incarnation,
+                project_id,
+                scope_id,
+                graphs,
+                ..
+            } if !graphs.is_empty()
+                && graphs
+                    .iter()
+                    .all(|graph| permits_graph(graph.graph_id.as_str())) =>
+            {
+                (physical_target_id, incarnation, project_id, scope_id)
+            }
+            _ => return false,
+        };
         binding.binding == self.target.binding
             && binding.binding_revision == self.target.binding_revision
             && binding.profile == self.target.profile
-            && history.project_id.as_str() == policy.project_id.0
-            && history.scope_id.as_str() == policy.scope_id.0
-            && &history.physical_target_id == physical_target_id
-            && &history.target_incarnation == incarnation
-            && policy
-                .dispatch_graphs
-                .iter()
-                .any(|graph| graph.0 == history.graph_id.as_str())
+            && project.as_str() == policy.project_id.0
+            && scope.as_str() == policy.scope_id.0
+            && bound_physical == physical_target_id
+            && bound_incarnation == incarnation
     }
 }
 

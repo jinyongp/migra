@@ -11566,6 +11566,7 @@
       "additionalProperties": false,
       "properties": {
         "coverage": {
+          "default": [],
           "items": {
             "type": "string"
           },
@@ -11576,8 +11577,7 @@
         }
       },
       "required": [
-        "selection",
-        "coverage"
+        "selection"
       ],
       "type": "object"
     },

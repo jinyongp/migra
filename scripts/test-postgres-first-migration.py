@@ -69,6 +69,7 @@ def main():
     cases.add_argument("--bootstrap", action="store_true")
     cases.add_argument("--apply-cli", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
+    cases.add_argument("--scope-cli", action="store_true")
     cases.add_argument("--adapter-cli", action="store_true")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     options = parser.parse_args()
@@ -81,10 +82,12 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    if options.apply_cli or options.cli_journey or options.adapter_cli:
+    if options.apply_cli or options.cli_journey or options.adapter_cli or options.scope_cli:
         test = (
             "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
             if options.cli_journey
+            else "apply_command::tests::journey::signed_cli_registers_a_disjoint_scope"
+            if options.scope_cli
             else "apply_command::tests::journey::signed_fixture_admits_locked_builtin_adapter_bundle"
             if options.adapter_cli
             else "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
@@ -94,7 +97,7 @@ def main():
             "--features", "bundled-sqlite", "--lib",
         ]
     cli = None
-    if options.cli_journey or options.adapter_cli:
+    if options.cli_journey or options.adapter_cli or options.scope_cli:
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
              "--bin", "migra", "--message-format=json"],

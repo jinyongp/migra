@@ -281,6 +281,21 @@ where
     if input.values.is_some() {
         return Err(publications.error(ErrorCode::Unsupported, "plan.values"));
     }
+    if matches!(input.intent, PlanIntentInput::Scope { .. }) {
+        return crate::scope_plan::create(
+            registry,
+            stores,
+            context,
+            host,
+            selection,
+            &input.intent,
+            &id,
+            meaning,
+            publications,
+            progress,
+        )
+        .await;
+    }
     let admitted = plan_selection::read(
         registry,
         stores,
@@ -553,7 +568,7 @@ where
         operation
             .as_ref()
             .filter(|_| original.is_none() && adoption.is_none()),
-        false,
+        crate::plan_observation::ObservationExtent::RegisteredScope,
         call,
         publications,
     )
@@ -694,7 +709,8 @@ where
             operation: operation.filter(|_| reverse.is_none() && adoption.is_none()),
             reverse,
             adoption,
-            baseline: None,
+            metadata_intent: None,
+            scope_identity: None,
             absent_column,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
@@ -801,6 +817,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 | PlanIntent::Revert { .. }
                 | PlanIntent::Adopt { .. }
                 | PlanIntent::Prune { .. }
+                | PlanIntent::Scope { .. }
         ) || !execution.units.is_empty()
             && crate::recovery_plan::original_run(&manifest.intent).is_none(),
         selection: record.selection,

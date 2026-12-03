@@ -138,6 +138,7 @@ pub(crate) async fn status<E: Fn(CodecFailure) -> CodecError>(
         for row in list.items {
             let (run, selection, history, evidence) =
                 run_and_plan(registry, stores, row, call, publications).await?;
+            let Some(history) = history else { continue };
             if !matches_filter(&selection, filter) {
                 continue;
             }
@@ -248,7 +249,7 @@ async fn run_and_plan<E: Fn(CodecFailure) -> CodecError>(
     (
         RunSummary,
         Box<SelectionResolved>,
-        w::HistoryKey,
+        Option<w::HistoryKey>,
         w::ArtifactRef,
     ),
     PortError,
@@ -269,13 +270,23 @@ async fn run_and_plan<E: Fn(CodecFailure) -> CodecError>(
     let [binding] = core.bindings.as_slice() else {
         return Err(invalid(publications));
     };
-    let w::BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
-        return Err(publications.error(ErrorCode::Unsupported, "history.run-binding"));
+    let history = match &binding.identity {
+        w::BindingIdentity::DatabaseGraph { history, .. }
+            if selection.project_id == history.project_id =>
+        {
+            Some(history.clone())
+        }
+        w::BindingIdentity::DatabaseScope { project_id, .. }
+            if &selection.project_id == project_id =>
+        {
+            None
+        }
+        _ => return Err(publications.error(ErrorCode::Unsupported, "history.run-binding")),
     };
-    if original.run.plan != core.plan || selection.project_id != history.project_id {
+    if original.run.plan != core.plan {
         return Err(invalid(publications));
     }
-    Ok((run, selection, history.clone(), original.row.payload))
+    Ok((run, selection, history, original.row.payload))
 }
 
 fn matches_filter(selection: &SelectionResolved, filter: &FilterInput) -> bool {

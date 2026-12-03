@@ -28,12 +28,12 @@ use migra_store::management::LocalManagementStore;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-struct Admission {
-    lock: lock_command::RegisteredLock,
-    policy: Arc<RegisteredConnectionPolicy>,
-    profile: d::FixedRuntimeProfileRef,
-    runtime: migra_release::RuntimeReleaseIdentity,
-    scope: FrozenProtocolArtifact,
+pub(crate) struct Admission {
+    pub lock: lock_command::RegisteredLock,
+    pub policy: Arc<RegisteredConnectionPolicy>,
+    pub profile: d::FixedRuntimeProfileRef,
+    pub runtime: migra_release::RuntimeReleaseIdentity,
+    pub scope: FrozenProtocolArtifact,
 }
 
 pub(crate) async fn apply<E, S, P>(
@@ -493,7 +493,7 @@ where
     }
 }
 
-async fn admit<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
@@ -650,7 +650,11 @@ where
         management_scope,
         &admitted.profile,
         None,
-        !initialize,
+        if initialize {
+            plan_observation::ObservationExtent::RegisteredScope
+        } else {
+            plan_observation::ObservationExtent::RelationColumns
+        },
         call,
         publications,
     )
@@ -766,7 +770,8 @@ where
                 absent_column: None,
                 reverse: None,
                 adoption: None,
-                baseline: Some(intent),
+                metadata_intent: Some(intent),
+                scope_identity: None,
                 lock: &admitted.lock.record,
                 worktree_lock: lock_command::worktree_key(roots),
                 runtime: admitted.runtime.requirement(),
