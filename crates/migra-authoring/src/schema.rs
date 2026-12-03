@@ -152,13 +152,14 @@ pub struct BuiltinSchemaValidator<D> {
     manifest: Vec<u8>,
     errors: D,
 }
+const BACKEND_VERSION: &str = "0.64.1";
 impl<D> BuiltinSchemaValidator<D> {
     pub fn new(errors: D) -> Self {
         // This manifest names the implementation compiled into this release.
         // Host release verification binds the containing executable separately.
         let document = codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &serde_json::json!({
             "implementation":"migra/builtin-jsonschema", "package_version":env!("CARGO_PKG_VERSION"),
-            "backend":"jsonschema", "backend_version":"0.60.2", "dialect":DIALECT,
+            "backend":"jsonschema", "backend_version":BACKEND_VERSION, "dialect":DIALECT,
             "profile":"offline-fixed-bytes-v1", "vocabularies":VOCABULARIES
         })).expect("fixed descriptor");
         let component = c::PinnedComponent {
@@ -648,7 +649,7 @@ mod tests {
             crate::toml::parse(include_bytes!("../../../Cargo.toml"), Default::default()).unwrap();
         assert_eq!(
             manifest.value["workspace"]["dependencies"]["jsonschema"]["version"],
-            "=0.60.2"
+            format!("={BACKEND_VERSION}")
         );
     }
     #[test]
