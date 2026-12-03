@@ -782,6 +782,39 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         cli.invoke(&apply_adoption)["data"]["receipt_ref"],
         adopted["data"]["receipt_ref"]
     );
+
+    fs::write(
+        source.join("payload.json"),
+        serde_json::to_vec(&json!({
+            "kind": "add_nullable_column", "name": "label", "scalar": "text",
+            "table": { "schema": "public", "name": "cli_adopted_table" },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let revised = cli.invoke(&["change", "show", draft_id]);
+    let candidate = cli.invoke(&[
+        "change",
+        "build",
+        draft_id,
+        "--if-revision",
+        revised["data"]["revision"].as_str().unwrap(),
+    ]);
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-column-plan",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate["data"]["candidate"]}},
+            "selection":{"type":"scalar","selection":selection},"check":false},
+    })).unwrap()).unwrap();
+    let planned = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    let plan_id = planned["data"]["plan"]["id"].as_str().unwrap();
+    let added = cli.invoke(&[
+        "apply",
+        "--plan",
+        plan_id,
+        "--request-id",
+        "journey-column-apply",
+    ]);
+    assert_eq!(added["data"]["run"]["status"], "succeeded");
 }
 
 struct WorkerProcess(std::process::Child);

@@ -29,6 +29,67 @@ pub struct CreatedTableWitness {
     pub fingerprint: migra_contracts::Digest,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AbsentColumnWitness {
+    pub relation: CreatedTableWitness,
+    pub column: String,
+}
+
+const COLUMN_PRESENT: &str = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = $1::pg_catalog.int8::pg_catalog.oid AND attnum > 0 AND NOT attisdropped AND attname = $2)";
+
+async fn column_absent(
+    transaction: &mut PgTransaction<'_>,
+    oid: u32,
+    column: &str,
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    let read = transaction
+        .prepare(COLUMN_PRESENT, &[Type::INT8, Type::TEXT], deadline)
+        .await?;
+    let reply = transaction
+        .query(
+            &read,
+            &[&i64::from(oid), &column],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 16,
+                total_bytes: 128,
+            },
+            deadline,
+        )
+        .await?;
+    match reply.rows() {
+        [row] if matches!(row.as_slice(), [QueryValue::Boolean(present)] if !present) => Ok(true),
+        [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)]) => Ok(false),
+        _ => Err(malformed()),
+    }
+}
+
+pub(super) async fn lock_absent_column(
+    transaction: &mut PgTransaction<'_>,
+    expected: &AbsentColumnWitness,
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    let relation = &expected.relation;
+    let name = name(relation)?;
+    let lock = transaction
+        .prepare(
+            &format!("LOCK TABLE ONLY {name} IN ACCESS EXCLUSIVE MODE"),
+            &[],
+            deadline,
+        )
+        .await?;
+    transaction.execute(&lock, &[], deadline).await?;
+    Ok(
+        fingerprint(transaction, &relation.schema, &relation.table, deadline)
+            .await?
+            .as_ref()
+            == Some(relation)
+            && column_absent(transaction, relation.oid, &expected.column, deadline).await?,
+    )
+}
+
 pub struct OriginalTable<'a> {
     pub run: &'a RunId,
     pub effect: &'a EffectId,
@@ -191,6 +252,55 @@ async fn fingerprint(
 }
 
 impl PgSession {
+    pub async fn inspect_absent_column(
+        &mut self,
+        expected: ScopedLedgerTarget<'_>,
+        authority: &AuthorityIdentity,
+        revision: i64,
+        schema: &str,
+        table: &str,
+        column: &str,
+        deadline: Instant,
+    ) -> Result<Option<AbsentColumnWitness>, DriverFailure> {
+        if !expected.schemas.iter().any(|scope| scope == schema)
+            || !expected.absent_relations.is_empty()
+        {
+            return Err(inadmissible());
+        }
+        let pid = self.facts().backend_pid;
+        let mut transaction = self.transaction(mode(true), deadline).await?;
+        let AuthorityMetadataObservation::Found(metadata) =
+            observe_metadata(&mut transaction, deadline).await?
+        else {
+            return Ok(None);
+        };
+        if metadata.revision != revision
+            || !scoped_authority_matches(
+                &mut transaction,
+                pid,
+                &metadata,
+                authority,
+                &expected,
+                deadline,
+            )
+            .await?
+        {
+            return Ok(None);
+        }
+        let witness = match fingerprint(&mut transaction, schema, table, deadline).await? {
+            Some(relation)
+                if column_absent(&mut transaction, relation.oid, column, deadline).await? =>
+            {
+                Some(AbsentColumnWitness {
+                    relation,
+                    column: column.into(),
+                })
+            }
+            _ => None,
+        };
+        transaction.commit(deadline).await.map_err(end_error)?;
+        Ok(witness)
+    }
     pub async fn inspect_original_tables(
         &mut self,
         original: &[OriginalTable<'_>],

@@ -10,7 +10,7 @@ use migra_app::execution::{ArtifactRef, BootstrapContext, EffectId, RunId};
 
 #[path = "reverse_table.rs"]
 mod reverse_table;
-pub use reverse_table::{CreatedTableWitness, OriginalTable};
+pub use reverse_table::{AbsentColumnWitness, CreatedTableWitness, OriginalTable};
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
@@ -118,6 +118,7 @@ pub struct PreparedLedgerMutation<'a> {
     execution_failure: Option<DriverFailure>,
     empty_table_reverse: Option<(CreatedTableWitness, bool)>,
     metadata_only: bool,
+    column_guard: Option<(AbsentColumnWitness, bool)>,
 }
 pub enum LedgerWriteOutcome {
     Committed(LedgerRecordReceipt),
@@ -519,6 +520,41 @@ impl DatabaseGuard {
         .await
     }
 
+    pub async fn prepare_scoped_nullable_column(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        witness: &AbsentColumnWitness,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if !expected.schemas.contains(&witness.relation.schema)
+            || !expected.absent_relations.is_empty()
+            || !matches!(original.key, LedgerRecordKey::Effect { .. })
+        {
+            return Err(invalid());
+        }
+        match self
+            .prepare_mutation(original, Some(expected), None, true, deadline)
+            .await?
+        {
+            LedgerPreparation::Ready(mut pending) => {
+                if reverse_table::lock_absent_column(
+                    &mut pending.transaction.transaction,
+                    witness,
+                    deadline,
+                )
+                .await?
+                {
+                    pending.column_guard = Some((witness.clone(), false));
+                    Ok(LedgerPreparation::Ready(pending))
+                } else {
+                    rollback_conflict(pending.transaction, deadline).await
+                }
+            }
+            prior => Ok(prior),
+        }
+    }
+
     async fn prepare_mutation(
         &mut self,
         original: LedgerMutation,
@@ -608,6 +644,7 @@ impl DatabaseGuard {
             execution_failure: None,
             empty_table_reverse: reverse.map(|witness| (witness, false)),
             metadata_only: false,
+            column_guard: None,
         }))
     }
 }
@@ -639,7 +676,11 @@ impl PreparedLedgerMutation<'_> {
         if let Some(failure) = &self.execution_failure {
             return Err(failure.clone());
         }
-        if self.empty_table_reverse.is_some() || self.metadata_only {
+        if self.empty_table_reverse.is_some() || self.metadata_only
+            || self.column_guard.as_ref().is_some_and(|(proof, executed)| *executed ||
+                !matches!(statement.command(), crate::sql::SchemaCommand::AddNullableColumn(change)
+                    if change.table.schema.as_str() == proof.relation.schema && change.table.name.as_str() == proof.relation.table
+                        && change.column.name.as_str() == proof.column)) {
             let error = failure(
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,
@@ -650,6 +691,8 @@ impl PreparedLedgerMutation<'_> {
         let result = self.transaction.execute_schema(statement, deadline).await;
         if let Err(failure) = &result {
             self.execution_failure = Some(failure.clone());
+        } else if let Some((_, executed)) = &mut self.column_guard {
+            *executed = true;
         }
         if result.is_ok()
             && matches!(self.original.key, LedgerRecordKey::Effect { .. })
@@ -782,10 +825,14 @@ impl PreparedLedgerMutation<'_> {
     pub async fn commit(mut self, deadline: Instant) -> LedgerWriteOutcome {
         let failure = match self.execution_failure.take() {
             Some(error) => Some(error),
-            None if matches!(self.empty_table_reverse, Some((_, false))) => Some(failure(
-                DriverFailureCode::InvalidConfiguration,
-                DriverStage::BeforeRequest,
-            )),
+            None if matches!(self.empty_table_reverse, Some((_, false)))
+                || matches!(self.column_guard, Some((_, false))) =>
+            {
+                Some(failure(
+                    DriverFailureCode::InvalidConfiguration,
+                    DriverStage::BeforeRequest,
+                ))
+            }
             None => self.write(deadline).await.err(),
         };
         if let Some(failure) = failure {

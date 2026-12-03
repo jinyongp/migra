@@ -680,4 +680,99 @@ async fn foreground() {
     assert!(
         matches!(absent.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)]))
     );
+
+    for sql in [
+        "CREATE TABLE public.column_fixture (id INTEGER NOT NULL)",
+        "INSERT INTO public.column_fixture (id) VALUES (41)",
+    ] {
+        let statement = session.prepare(sql, &[], deadline).await.unwrap();
+        session.execute(&statement, &[], deadline).await.unwrap();
+    }
+    let (mut observer, _) = must(prepare(false).await, &publications);
+    observer
+        .registration
+        .scope
+        .as_mut()
+        .unwrap()
+        .absent_relations
+        .clear();
+    let witness = session
+        .inspect_absent_column(
+            scoped_target(&observer).unwrap(),
+            &authority,
+            4,
+            "public",
+            "column_fixture",
+            "label",
+            deadline,
+        )
+        .await
+        .unwrap()
+        .expect("exact column precondition");
+    let mut column = run.clone();
+    column.request_id = OpaqueId("fixture-add-column".into());
+    column.run_id = run_store::run_id(&column.request_id);
+    column.attempt_id = OpaqueId("fixture-column-attempt".into());
+    let column_effect = OpaqueId("fixture-column-effect".into());
+    column.effect_id = Some(column_effect.clone());
+    let column_receipt = must(
+        freeze_receipt(&registry, &column, Some(5), &publications),
+        &publications,
+    );
+    let apply_column = |witness| async {
+        let (mut admitted, lease) = must(prepare(true).await, &publications);
+        admitted
+            .registration
+            .scope
+            .as_mut()
+            .unwrap()
+            .absent_relations
+            .clear();
+        let statement = PayloadCodec.decode(PayloadClass::Transactional,
+            br#"{"kind":"add_nullable_column","name":"label","scalar":"text","table":{"name":"column_fixture","schema":"public"}}"#,
+            objects::limits(), SqlBuildLimits { statement_bytes: 65_536, columns: 1600 }).unwrap();
+        dispatch(
+            (admitted, lease),
+            binding.clone(),
+            DispatchStatement::NullableColumn { statement, witness },
+            &column,
+            &column_receipt,
+            4,
+            id(&column.request_id.0),
+            column_effect.clone(),
+            &publications,
+        )
+        .await
+    };
+    let mut changed_witness = witness.clone();
+    changed_witness.relation.oid += 1;
+    assert!(
+        matches!(apply_column(changed_witness).await, Err(error) if error.code == ErrorCode::Conflict)
+    );
+    must(apply_column(witness.clone()).await, &publications);
+    must(apply_column(witness).await, &publications);
+    let observed = session
+        .prepare(
+            "SELECT id::bigint, label IS NULL FROM public.column_fixture",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    let result = session
+        .query(
+            &observed,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 32,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(41), QueryValue::Boolean(true)]))
+    );
 }

@@ -1,4 +1,4 @@
-//! First PostgreSQL execution profile: one typed transaction-bound table creation.
+//! Lower one typed transaction-bound PostgreSQL operation from exact payload bytes.
 use crate::{build_artifacts as objects, initialization_command::Publications};
 use migra_adapter_postgres::{
     payload::{PayloadClass, PayloadCodec, TransactionalPayload},
@@ -16,9 +16,10 @@ use migra_contracts::{
 use migra_core::ErrorCode;
 use migra_store::management::LocalManagementStore;
 
-pub(crate) struct TableCreation {
+pub(crate) struct TableOperation {
     pub schema: String,
     pub name: String,
+    pub column: Option<String>,
     step: d::StepPath,
     operation: d::Operation,
     digest: Digest,
@@ -34,7 +35,7 @@ pub(crate) async fn lower<E: Fn(CodecFailure) -> CodecError>(
     scope: &SourceSelector,
     call: &CallContext,
     publications: &Publications,
-) -> Result<Option<TableCreation>, PortError> {
+) -> Result<Option<TableOperation>, PortError> {
     let unsupported = || publications.error(ErrorCode::Unsupported, "plan.execution-lowering");
     if !recipe.inputs.is_empty() || !recipe.secrets.is_empty() || !recipe.obligations.is_empty() {
         return Err(unsupported());
@@ -132,10 +133,10 @@ pub(crate) async fn lower<E: Fn(CodecFailure) -> CodecError>(
             },
         )
         .map_err(|_| malformed())?;
-    let TransactionalPayload::CreateTable { table, .. } =
-        serde_json::from_slice(&bytes).map_err(|_| malformed())?
-    else {
-        return Err(unsupported());
+    let (table, column) = match serde_json::from_slice(&bytes).map_err(|_| malformed())? {
+        TransactionalPayload::CreateTable { table, .. } => (table, None),
+        TransactionalPayload::AddNullableColumn { table, name, .. } => (table, Some(name.0)),
+        _ => return Err(unsupported()),
     };
     let SourceSelector::PostgresqlSchemas(selector) = scope else {
         return Err(unsupported());
@@ -147,16 +148,17 @@ pub(crate) async fn lower<E: Fn(CodecFailure) -> CodecError>(
     let digest = w::codec::canonical_json(migra_core::OPERATION_DIGEST_DOMAIN, &value)
         .map_err(|_| malformed())?
         .digest;
-    Ok(Some(TableCreation {
+    Ok(Some(TableOperation {
         schema: table.schema.0,
         name: table.name.0,
+        column,
         step: d::StepPath(vec![step.header.id.clone()]),
         operation: operation.clone(),
         digest,
     }))
 }
 
-impl TableCreation {
+impl TableOperation {
     pub fn resource(&self) -> &d::Name {
         &self.operation.resource
     }

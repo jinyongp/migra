@@ -3443,7 +3443,7 @@
       "definition": "PostgresPlanObservation",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:29a75c67df92c7b03ae1611893a880a1a6744f3847b9802842c7f4c6bba49d6b",
+        "digest": "sha256:081fe6cdb39a9001a5b71a517cab51f0fdfad11086809a0ddb5e59634adb1ca3",
         "id": "migra.postgres_plan_observation",
         "revision": 1
       },

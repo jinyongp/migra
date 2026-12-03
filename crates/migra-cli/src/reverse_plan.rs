@@ -262,7 +262,7 @@ pub(crate) async fn observe<E, S>(
     scope: &ArtifactRef,
     profile: &d::FixedRuntimeProfileRef,
     source: Original,
-    operation: &crate::plan_lowering::TableCreation,
+    operation: &crate::plan_lowering::TableOperation,
     observed: &plan_observation::TargetObservation,
     call: &CallContext,
     publications: &Publications,
@@ -271,6 +271,9 @@ where
     E: Fn(CodecFailure) -> CodecError,
     S: AuthorizationSource + 'static,
 {
+    if operation.column.is_some() {
+        return Err(publications.error(ErrorCode::Unsupported, "reverse.original-operation"));
+    }
     let bad = || conflict(publications);
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
@@ -360,12 +363,15 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     guard: &x::PostgresReverseTable,
     target: &x::TargetBinding,
-    operation: &crate::plan_lowering::TableCreation,
+    operation: &crate::plan_lowering::TableOperation,
     authority_revision: &w::UInt64Decimal,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<CreatedTableWitness, PortError> {
     let bad = || conflict(publications);
+    if operation.column.is_some() {
+        return Err(bad());
+    }
     let source = run_store::read(registry, stores, &guard.original_run, call, publications)
         .await?
         .ok_or_else(bad)?;

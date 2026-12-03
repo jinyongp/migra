@@ -234,7 +234,7 @@ record!(PostgresPlanObservation {
     authority_revision: UInt64Decimal,
     policy_digest: Digest,
     observed_at: Timestamp
-} optional { absent_relation: PostgresRelation, reverse_table: PostgresReverseTable });
+} optional { absent_relation: PostgresRelation, reverse_table: PostgresReverseTable, absent_column: ArtifactRef });
 record!(PostgresReverseTable {
     original_run: OpaqueId,
     original_effect: OpaqueId,

@@ -9,8 +9,8 @@ use migra_adapter_postgres::{
     driver::{DriverFailure, PgSession},
     guard::{DatabaseGuard, GuardAcquisition},
     ledger::{
-        AuthorityIdentity, BootstrapFailure, LedgerMutation, LedgerPreparation, LedgerRecordKey,
-        LedgerWriteOutcome, ScopedLedgerTarget,
+        AbsentColumnWitness, AuthorityIdentity, BootstrapFailure, LedgerMutation,
+        LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome, ScopedLedgerTarget,
     },
     payload::{PayloadClass, PayloadCodec},
     sql::SqlBuildLimits,
@@ -367,7 +367,9 @@ where
     if observed.target != execution.admission_target {
         return Err(invalid(publications));
     }
-    if reversing != observed.reverse_table.is_some() {
+    if reversing != observed.reverse_table.is_some()
+        || (adopting || reversing) && observed.absent_column.is_some()
+    {
         return Err(invalid(publications));
     }
     let profile = &execution.admission_target.profile;
@@ -521,19 +523,49 @@ where
         ))
     } else {
         match (operation, execution.units.as_slice()) {
-            (None, []) if observed.absent_relation.is_none() => None,
+            (None, [])
+                if observed.absent_relation.is_none() && observed.absent_column.is_none() =>
+            {
+                None
+            }
             (Some(table), [unit]) => {
-                let Some(relation) = &observed.absent_relation else {
-                    return Err(invalid(publications));
+                let column = match (
+                    &table.column,
+                    &observed.absent_relation,
+                    &observed.absent_column,
+                ) {
+                    (None, Some(relation), None)
+                        if table.schema == relation.schema && table.name == relation.name =>
+                    {
+                        None
+                    }
+                    (Some(name), None, Some(reference)) => {
+                        let ArtifactDocument::Data(value) =
+                            objects::document(stores, registry, reference, call, publications)
+                                .await?
+                        else {
+                            return Err(invalid(publications));
+                        };
+                        let observed: AbsentColumnWitness = serde_json::from_value(
+                            serde_json::to_value(value).map_err(|_| invalid(publications))?,
+                        )
+                        .map_err(|_| invalid(publications))?;
+                        if &observed.column != name
+                            || observed.relation.schema != table.schema
+                            || observed.relation.table != table.name
+                        {
+                            return Err(invalid(publications));
+                        }
+                        Some(observed)
+                    }
+                    _ => return Err(invalid(publications)),
                 };
-                if table.schema != relation.schema
-                    || table.name != relation.name
-                    || &table.bind(
-                        observed.target.clone(),
-                        core.policy.clone(),
-                        plan_id,
-                        publications,
-                    )? != unit
+                if &table.bind(
+                    observed.target.clone(),
+                    core.policy.clone(),
+                    plan_id,
+                    publications,
+                )? != unit
                 {
                     return Err(invalid(publications));
                 }
@@ -546,7 +578,10 @@ where
                 };
                 Some((
                     effect_id.clone(),
-                    DispatchInput::Forward(operation.operation.payload.template.clone()),
+                    DispatchInput::Forward {
+                        template: operation.operation.payload.template.clone(),
+                        column,
+                    },
                 ))
             }
             _ => return Err(invalid(publications)),
@@ -590,21 +625,24 @@ where
         && !queue
     {
         let statement = match input {
-            DispatchInput::Forward(template) => {
+            DispatchInput::Forward { template, column } => {
                 let bytes = objects::read(stores, &template, call, publications).await?;
-                DispatchStatement::Forward(
-                    PayloadCodec
-                        .decode(
-                            PayloadClass::Transactional,
-                            &bytes,
-                            objects::limits(),
-                            SqlBuildLimits {
-                                statement_bytes: 65_536,
-                                columns: 1600,
-                            },
-                        )
-                        .map_err(|_| invalid(publications))?,
-                )
+                let statement = PayloadCodec
+                    .decode(
+                        PayloadClass::Transactional,
+                        &bytes,
+                        objects::limits(),
+                        SqlBuildLimits {
+                            statement_bytes: 65_536,
+                            columns: 1600,
+                        },
+                    )
+                    .map_err(|_| invalid(publications))?;
+                if let Some(witness) = column {
+                    DispatchStatement::NullableColumn { statement, witness }
+                } else {
+                    DispatchStatement::Forward(statement)
+                }
             }
             DispatchInput::Reverse { guard, witness } => DispatchStatement::Reverse {
                 witness,
@@ -1027,7 +1065,10 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
 }
 
 enum DispatchInput {
-    Forward(w::ArtifactRef),
+    Forward {
+        template: w::ArtifactRef,
+        column: Option<AbsentColumnWitness>,
+    },
     Adopt(Vec<crate::squash_adoption::Table>),
     Reverse {
         guard: x::PostgresReverseTable,
@@ -1037,6 +1078,10 @@ enum DispatchInput {
 
 enum DispatchStatement {
     Forward(migra_adapter_postgres::sql::GeneratedStatement),
+    NullableColumn {
+        statement: migra_adapter_postgres::sql::GeneratedStatement,
+        witness: AbsentColumnWitness,
+    },
     Adopt(Vec<crate::squash_adoption::Table>),
     Reverse {
         witness: migra_adapter_postgres::ledger::CreatedTableWitness,
@@ -1084,6 +1129,11 @@ async fn dispatch(
                     .prepare_scoped_mutation(mutation, scope, deadline)
                     .await
             }
+            DispatchStatement::NullableColumn { witness, .. } => {
+                guarded
+                    .prepare_scoped_nullable_column(mutation, scope, witness, deadline)
+                    .await
+            }
             DispatchStatement::Adopt(tables) => {
                 let evidence = tables
                     .iter()
@@ -1099,7 +1149,16 @@ async fn dispatch(
                     .await
             }
         }
-        .map_err(|failure| error(failure, &prepared.call))?;
+        .map_err(|failure| {
+            if matches!(
+                failure.sqlstate.as_deref(),
+                Some("42P01" | "42703" | "40001" | "40P01")
+            ) {
+                publications.error(ErrorCode::Conflict, "apply.guard-precondition")
+            } else {
+                error(failure, &prepared.call)
+            }
+        })?;
         match admission {
             LedgerPreparation::Conflict => {
                 return Err(publications.error(ErrorCode::Conflict, "apply.guard-precondition"));
@@ -1138,7 +1197,8 @@ async fn dispatch(
                 let reversing = matches!(statement, DispatchStatement::Reverse { .. });
                 match statement {
                     DispatchStatement::Adopt(_) => {}
-                    DispatchStatement::Forward(statement) => {
+                    DispatchStatement::Forward(statement)
+                    | DispatchStatement::NullableColumn { statement, .. } => {
                         let _ = transaction.execute_schema(&statement, deadline).await;
                     }
                     DispatchStatement::Reverse {
@@ -1247,7 +1307,9 @@ pub(crate) async fn connect(
     Ok((session, deadline))
 }
 
-fn scoped_target(prepared: &plan_observation::PreparedPostgres) -> Option<ScopedLedgerTarget<'_>> {
+pub(crate) fn scoped_target(
+    prepared: &plan_observation::PreparedPostgres,
+) -> Option<ScopedLedgerTarget<'_>> {
     let registration = &prepared.registration;
     let scope = registration.scope.as_ref()?;
     Some(ScopedLedgerTarget {

@@ -453,12 +453,13 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     registration: &RegisteredSelection,
     scope: &w::ArtifactRef,
     profile: &w::domain::FixedRuntimeProfileRef,
-    operation: Option<&crate::plan_lowering::TableCreation>,
+    operation: Option<&crate::plan_lowering::TableOperation>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<TargetObservation, PortError> {
     let absent = operation
         .iter()
+        .filter(|operation| operation.column.is_none())
         .map(|operation| (operation.schema.clone(), operation.name.clone()))
         .collect();
     let (
@@ -525,6 +526,75 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         policy: w::semantic_json::artifact_ref(&actor.policy).map_err(|_| corrupt())?,
         credential_observation,
     })
+}
+
+pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    project: &ProjectId,
+    registration: &RegisteredSelection,
+    scope: &w::ArtifactRef,
+    profile: &w::domain::FixedRuntimeProfileRef,
+    operation: &crate::plan_lowering::TableOperation,
+    observed: &TargetObservation,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<migra_adapter_postgres::ledger::AbsentColumnWitness, PortError> {
+    use migra_adapter_postgres::ledger::AuthorityIdentity;
+    let conflict = || publications.error(ErrorCode::Conflict, "plan.column-precondition");
+    let IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity else {
+        return Err(conflict());
+    };
+    let ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: Some(incarnation),
+        authority_presence: AuthorityPresence::Present,
+    } = value.as_ref()
+    else {
+        return Err(conflict());
+    };
+    let authority = AuthorityIdentity {
+        physical_target_id: physical_target_id.clone(),
+        target_incarnation: incarnation.clone(),
+    };
+    let column = operation.column.as_ref().ok_or_else(conflict)?;
+    let revision = observed.authority_revision.ok_or_else(conflict)?;
+    let (admitted, lease) = prepare(
+        policy,
+        identity,
+        project,
+        registration,
+        scope,
+        profile,
+        vec![],
+        Access::Observe,
+        call,
+        publications,
+    )
+    .await?;
+    let failure = |cause, _: &CallContext| {
+        publications.error(
+            migra_adapter_postgres::inspection::InspectionFailure::Driver(cause).code(),
+            "plan.column-observation",
+        )
+    };
+    let target = crate::apply_command::scoped_target(&admitted).ok_or_else(conflict)?;
+    let (mut session, deadline) = crate::apply_command::connect(&admitted, lease, &failure).await?;
+    let witness = session
+        .inspect_absent_column(
+            target,
+            &authority,
+            revision,
+            &operation.schema,
+            &operation.name,
+            column,
+            deadline,
+        )
+        .await
+        .map_err(|error| failure(error, call))?
+        .ok_or_else(conflict)?;
+    admitted.revalidate_observation(publications).await?;
+    Ok(witness)
 }
 
 async fn permit(

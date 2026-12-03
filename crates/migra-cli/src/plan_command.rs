@@ -575,6 +575,35 @@ where
         )
         .await?;
     }
+    let absent_column = if let Some(operation) = operation
+        .as_ref()
+        .filter(|operation| operation.column.is_some() && reverse.is_none() && adoption.is_none())
+    {
+        let witness = crate::plan_observation::observe_absent_column(
+            target_policy,
+            host.shared_policy_source(),
+            stores.project_id(),
+            &admitted,
+            scope.artifact(),
+            profile,
+            operation,
+            &observed,
+            call,
+            publications,
+        )
+        .await?;
+        let value = serde_json::to_value(witness).map_err(|_| {
+            publications.error(ErrorCode::IntegrityFailed, "plan.column-observation")
+        })?;
+        Some(build_artifacts::freeze(
+            registry,
+            "migra.data",
+            value,
+            publications,
+        )?)
+    } else {
+        None
+    };
     if let Some(history) = frozen_history {
         let identity_matches = match (&observed.inspection.actual_identity, history) {
             (c::IdentityObservation::Observed { value, .. }, Some(history)) => matches!(
@@ -608,6 +637,7 @@ where
             operation: operation.filter(|_| reverse.is_none() && adoption.is_none()),
             reverse,
             adoption,
+            absent_column,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
             runtime: runtime.requirement(),

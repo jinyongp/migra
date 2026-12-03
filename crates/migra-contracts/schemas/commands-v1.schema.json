@@ -15345,6 +15345,19 @@
     "PostgresPlanObservation": {
       "additionalProperties": false,
       "properties": {
+        "absent_column": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "absent_relation": {
           "anyOf": [
             {

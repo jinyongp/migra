@@ -49,7 +49,8 @@ pub(crate) struct ReadyPlan<'a> {
     pub selected: &'a RegisteredSelection,
     pub candidate: w::ArtifactRef,
     pub recipe: d::RecipeIr,
-    pub operation: Option<crate::plan_lowering::TableCreation>,
+    pub operation: Option<crate::plan_lowering::TableOperation>,
+    pub absent_column: Option<FrozenProtocolArtifact>,
     pub reverse: Option<crate::reverse_plan::ReadyReverse>,
     pub adoption: Option<crate::squash_adoption::Adoption>,
     pub lock: &'a w::storage::ProjectRecord,
@@ -149,11 +150,16 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                 absent_relation: plan
                     .operation
                     .as_ref()
+                    .filter(|operation| operation.column.is_none())
                     .map(|operation| x::PostgresRelation {
                         schema: operation.schema.clone(),
                         name: operation.name.clone(),
                     }),
                 reverse_table: plan.reverse.as_ref().map(|reverse| reverse.guard.clone()),
+                absent_column: plan
+                    .absent_column
+                    .as_ref()
+                    .map(|column| column.artifact().clone()),
             },
             corrupt
         ),
@@ -426,6 +432,18 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             registry,
             &operation,
             &reverse.witness,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+    }
+    if let Some(column) = &plan.absent_column {
+        objects::publish(
+            stores,
+            registry,
+            &operation,
+            column,
             call,
             publications,
             progress,
