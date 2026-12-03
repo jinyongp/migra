@@ -1,0 +1,59 @@
+# Migra
+
+Migra is a migration CLI for teams and agents that need to review an exact change, apply it to a selected target, and recover the original result after a retry. Each environment can name its own resources, database targets, and managed schemas. Worktree contexts can select different environments in the same project.
+
+## Try the development build
+
+The checkout builds the `0.0.0` development version. The native project and PostgreSQL paths currently run on Linux, including WSL. The first example needs no database or credentials.
+
+From the repository checkout, build the pinned Rust workspace packages and make the resulting CLI available for the examples.
+
+```sh
+cargo build --locked -p migra-cli --features bundled-sqlite --bin migra
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"
+migra version
+```
+
+## Create a project and a draft
+
+Use an empty project directory. `init` creates `migra.toml` and `migra.lock.json`. Keep project configuration in the versionless TOML file. The lock records exact tool and interpretation selections.
+
+```sh
+mkdir migration-demo
+cd migration-demo
+migra init --project-id migration-demo
+migra document check --source-file migra.toml
+migra change new --name 'Add order labels' --request-id create-labels-draft
+```
+
+`Document checked` confirms that the shipped TOML reader accepts the file. `Draft created` shows the ID of the new draft and its source path. Edit that TOML file, then use the draft ID from the output to read the updated revision.
+
+```sh
+migra change show "$draft_id" --output json
+migra request show create-labels-draft --output json
+```
+
+For automation, capture `data.resource.id` from `change new --output json`. Preserve request IDs across retries of the same operation. `request show` reads the stored result and its disposition.
+
+## Select environments and run fixed plans
+
+Environment names are project choices. Create separate environments when their target selections or migration histories differ.
+
+```sh
+migra env create regional-preview
+migra env create tenant-eu
+migra env list
+```
+
+For a live PostgreSQL migration, use an explicitly registered PostgreSQL 17 or 18 database and schema scope, a verified release and profile in `migra.lock.json`, and an owner-managed TLS connection and authorization. First authority initialization requires an explicit baseline plan and owner grant. With a built candidate registered under `orders-labels`, the following commands review and apply a fixed plan in one selected scope.
+
+```sh
+migra inspect --target "$target_id" --scope "$scope_id" --graph "$graph_id"
+migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --to orders-labels --request-id plan-orders-labels
+migra plan show "$plan_id"
+migra apply --plan "$plan_id" --request-id apply-orders-labels
+migra request show apply-orders-labels --output json
+```
+
+Set `plan_id` from the created plan. `apply` uses that fixed plan and reports the run ID and outcome. If delivery is ambiguous, use `request show` or `run reconcile` with the original run ID before deciding how to proceed. Use `migra --help` to see the command hierarchy.
