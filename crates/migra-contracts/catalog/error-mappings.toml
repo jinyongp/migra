@@ -19,6 +19,183 @@ invariants = ["validate_catalog_parameters_context_and_evidence", "preserve_orig
 # Effect/outcome/exit precedence remains in assessment-rules.toml.
 
 [[families]]
+id = "release_archive"
+source = "crates/migra-release/src/archive.rs"
+item = "ArchiveError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidHeader = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+UnexpectedMember = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+MissingMember = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+DigestMismatch = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+Budget = { candidates = ["migra.release.archive_invalid","migra.storage.budget_exceeded"], required_facts = ["validation_evidence","required_obligations"] }
+Source = { candidates = ["migra.release.archive_invalid","migra.dependency.unavailable"], required_facts = ["validation_evidence","dependency_identity"] }
+Stage = { candidates = ["migra.release.archive_invalid","migra.dependency.unavailable"], required_facts = ["validation_evidence","dependency_identity"] }
+
+[[families]]
+id = "release_cached_policy"
+source = "crates/migra-release/src/cached_policy.rs"
+item = "CachedReleaseError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Missing = { candidates = ["migra.release.version_missing","migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+Denied = { candidates = ["migra.release.trust_denied"], required_facts = ["authority_decision"] }
+InvalidPolicy = { candidates = ["migra.release.trust_denied","migra.release.signature_invalid"], required_facts = ["authority_decision","trust_evidence"] }
+Budget = { candidates = ["migra.storage.budget_exceeded","migra.dependency.unavailable"], required_facts = ["required_obligations","dependency_identity"] }
+Changed = { candidates = ["migra.platform.object_identity_changed","migra.release.signature_invalid","migra.storage.transition_conflict"], required_facts = ["expected_and_observed_revision","trust_evidence"] }
+Unavailable = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+Signing = { candidates = ["migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+Revocation = { candidates = ["migra.release.revocation_unknown","migra.dependency.unavailable","migra.release.signature_invalid"], required_facts = ["trust_evidence","dependency_identity"] }
+Bundle = { candidates = ["migra.release.signature_invalid","migra.release.version_missing","migra.release.trust_denied","migra.platform.object_identity_changed","migra.storage.budget_exceeded","migra.input.unsupported_contract","migra.dependency.unavailable"], required_facts = ["trust_evidence","dependency_identity","authority_decision","expected_and_observed_revision","required_obligations","subject_kind"] }
+
+[[families]]
+id = "release_native_installation"
+source = "crates/migra-release/src/native_installation.rs"
+item = "InstallCatalogError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Native = { candidates = ["migra.release.activation_conflict","migra.dependency.unavailable"], required_facts = ["expected_and_observed_revision","dependency_identity"] }
+Catalog = { candidates = ["migra.release.activation_conflict","migra.dependency.unavailable"], required_facts = ["expected_and_observed_revision","dependency_identity"] }
+Materialization = { candidates = ["migra.release.archive_invalid","migra.release.install_publish_unknown","migra.dependency.unavailable"], required_facts = ["validation_evidence","publication_boundary","dependency_identity"] }
+Conflict = { candidates = ["migra.release.activation_conflict"], required_facts = ["expected_and_observed_revision"] }
+Unavailable = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+Integrity = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+Unknown = { candidates = ["migra.release.install_publish_unknown"], required_facts = ["publication_boundary"] }
+
+[[families]]
+id = "release_native_materialization"
+source = "crates/migra-release/src/native_materialization.rs"
+item = "NativeMaterializationError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Native = { candidates = ["migra.dependency.unavailable","migra.release.activation_conflict"], required_facts = ["dependency_identity","expected_and_observed_revision"] }
+Archive = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+Integrity = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+Budget = { candidates = ["migra.dependency.unavailable","migra.storage.budget_exceeded"], required_facts = ["dependency_identity","required_obligations"] }
+Unknown = { candidates = ["migra.release.install_publish_unknown"], required_facts = ["publication_boundary"] }
+
+[[families]]
+id = "release_release_admission"
+source = "crates/migra-release/src/release_admission.rs"
+item = "OfflineReleaseError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Selection = { candidates = ["migra.release.manifest_invalid","migra.input.unsupported_contract"], required_facts = ["validation_evidence","subject_kind"] }
+Authenticity = { candidates = ["migra.release.signature_invalid","migra.release.provenance_mismatch"], required_facts = ["trust_evidence"] }
+TrustChanged = { candidates = ["migra.storage.transition_conflict","migra.release.signature_invalid"], required_facts = ["expected_and_observed_revision","trust_evidence"] }
+RevocationUnavailable = { candidates = ["migra.release.revocation_unknown","migra.dependency.unavailable"], required_facts = ["trust_evidence","dependency_identity"] }
+RevocationIntegrity = { candidates = ["migra.release.revocation_unknown","migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+Revoked = { candidates = ["migra.release.trust_denied"], required_facts = ["authority_decision"] }
+IncompatiblePlatform = { candidates = ["migra.input.unsupported_contract"], required_facts = ["subject_kind"] }
+IncompatibleInstaller = { candidates = ["migra.input.unsupported_contract","migra.conflict.cli_pin_mismatch"], required_facts = ["subject_kind","expected_and_observed_revision"] }
+NativeConformanceUnavailable = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+
+[[families]]
+id = "release_release_assets"
+source = "crates/migra-release/src/release_assets.rs"
+item = "ReleaseAssetError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Budget = { candidates = ["migra.storage.budget_exceeded","migra.dependency.unavailable"], required_facts = ["required_obligations","dependency_identity"] }
+Duplicate = { candidates = ["migra.release.manifest_invalid","migra.release.signature_invalid"], required_facts = ["validation_evidence","trust_evidence"] }
+Integrity = { candidates = ["migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+Unavailable = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+
+[[families]]
+id = "release_release_authenticity"
+source = "crates/migra-release/src/release_authenticity.rs"
+item = "ReleaseAuthenticityError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Asset = { candidates = ["migra.release.signature_invalid","migra.dependency.unavailable"], required_facts = ["trust_evidence","dependency_identity"] }
+Signature = { candidates = ["migra.release.signature_invalid","migra.release.trust_denied"], required_facts = ["trust_evidence","authority_decision"] }
+Provenance = { candidates = ["migra.release.provenance_mismatch","migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+BuildExpectation = { candidates = ["migra.release.provenance_mismatch","migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+
+[[families]]
+id = "release_release_selection"
+source = "crates/migra-release/src/release_selection.rs"
+item = "ReleaseSelectionError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidManifest = { candidates = ["migra.release.manifest_invalid"], required_facts = ["validation_evidence"] }
+ManifestIdentity = { candidates = ["migra.release.manifest_invalid"], required_facts = ["validation_evidence"] }
+UnsupportedTarget = { candidates = ["migra.input.unsupported_contract"], required_facts = ["subject_kind"] }
+UnsupportedInstallerApi = { candidates = ["migra.input.unsupported_contract"], required_facts = ["subject_kind"] }
+InvalidPlatformAssets = { candidates = ["migra.release.manifest_invalid"], required_facts = ["validation_evidence"] }
+EvidenceIdentity = { candidates = ["migra.release.manifest_invalid","migra.release.signature_invalid"], required_facts = ["validation_evidence","trust_evidence"] }
+
+[[families]]
+id = "release_runtime"
+source = "crates/migra-release/src/runtime.rs"
+item = "RuntimePinError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+UnsupportedTarget = { candidates = ["migra.input.unsupported_contract"], required_facts = ["subject_kind"] }
+IncompatibleCliApi = { candidates = ["migra.input.unsupported_contract","migra.conflict.cli_pin_mismatch"], required_facts = ["subject_kind","expected_and_observed_revision"] }
+ExecutableMismatch = { candidates = ["migra.conflict.cli_pin_mismatch"], required_facts = ["expected_and_observed_revision"] }
+MissingPin = { candidates = ["migra.conflict.cli_pin_mismatch"], required_facts = ["expected_and_observed_revision"] }
+PinMismatch = { candidates = ["migra.conflict.cli_pin_mismatch"], required_facts = ["expected_and_observed_revision"] }
+InvalidRelease = { candidates = ["migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+RevisionConflict = { candidates = ["migra.storage.transition_conflict"], required_facts = ["expected_and_observed_revision"] }
+
+[[families]]
+id = "release_signed_release"
+source = "crates/migra-release/src/signed_release.rs"
+item = "SignedReleaseError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+UnsupportedVerifier = { candidates = ["migra.input.unsupported_contract"], required_facts = ["subject_kind"] }
+InvalidTrustPolicy = { candidates = ["migra.release.trust_denied","migra.release.signature_invalid"], required_facts = ["authority_decision","trust_evidence"] }
+RootIntegrity = { candidates = ["migra.release.trust_denied","migra.release.signature_invalid"], required_facts = ["authority_decision","trust_evidence"] }
+MetadataLimit = { candidates = ["migra.storage.budget_exceeded","migra.release.signature_invalid"], required_facts = ["required_obligations","trust_evidence"] }
+SignatureInvalid = { candidates = ["migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+ProvenanceMismatch = { candidates = ["migra.release.provenance_mismatch","migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+SourceMismatch = { candidates = ["migra.release.provenance_mismatch","migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+UnsupportedWorkflowPolicy = { candidates = ["migra.release.trust_denied","migra.release.signature_invalid"], required_facts = ["authority_decision","trust_evidence"] }
+EvidenceAfterRevocationSnapshot = { candidates = ["migra.release.revocation_unknown","migra.release.signature_invalid"], required_facts = ["trust_evidence"] }
+
+[[families]]
+id = "release_unix_bundle"
+source = "crates/migra-release/src/unix_bundle.rs"
+item = "OfflineBundleError"
+required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+InvalidDescriptor = { candidates = ["migra.release.manifest_invalid","migra.release.signature_invalid"], required_facts = ["validation_evidence","trust_evidence"] }
+InvalidAssetInventory = { candidates = ["migra.release.manifest_invalid","migra.release.signature_invalid"], required_facts = ["validation_evidence","trust_evidence"] }
+MissingFile = { candidates = ["migra.release.version_missing","migra.dependency.unavailable","migra.release.signature_invalid"], required_facts = ["dependency_identity","trust_evidence"] }
+ChangedFile = { candidates = ["migra.platform.object_identity_changed","migra.release.signature_invalid","migra.storage.transition_conflict"], required_facts = ["expected_and_observed_revision","trust_evidence"] }
+PermissionDenied = { candidates = ["migra.release.trust_denied","migra.dependency.unavailable","migra.release.signature_invalid"], required_facts = ["authority_decision","dependency_identity","trust_evidence"] }
+UnavailableFile = { candidates = ["migra.dependency.unavailable","migra.release.signature_invalid"], required_facts = ["dependency_identity","trust_evidence"] }
+Budget = { candidates = ["migra.storage.budget_exceeded","migra.dependency.unavailable","migra.release.signature_invalid"], required_facts = ["required_obligations","dependency_identity","trust_evidence"] }
+IncompatibleInstaller = { candidates = ["migra.input.unsupported_contract","migra.conflict.cli_pin_mismatch","migra.release.signature_invalid"], required_facts = ["subject_kind","expected_and_observed_revision","trust_evidence"] }
+UnsupportedTarget = { candidates = ["migra.input.unsupported_contract","migra.release.signature_invalid"], required_facts = ["subject_kind","trust_evidence"] }
+UnsupportedVerifier = { candidates = ["migra.input.unsupported_contract","migra.release.signature_invalid"], required_facts = ["subject_kind","trust_evidence"] }
+Admission = { candidates = ["migra.release.signature_invalid","migra.release.revocation_unknown","migra.release.trust_denied","migra.dependency.unavailable"], required_facts = ["trust_evidence","authority_decision","dependency_identity"] }
+
+[[families]]
 id = "core_port"
 source = "crates/migra-core/src/foundation.rs"
 item = "ErrorCode"

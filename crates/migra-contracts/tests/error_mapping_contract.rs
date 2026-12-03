@@ -282,8 +282,13 @@ fn validate(catalog: &ErrorMappingCatalog, enums: &Enums, structs: &Structs) -> 
         .iter()
         .map(|family| (family.source.clone(), family.item.clone()))
         .collect();
-    if keys.len() != catalog.families.len() || keys != enums.keys().cloned().collect() {
-        return Err("error family inventory differs from actual source".into());
+    let discovered: BTreeSet<_> = enums.keys().cloned().collect();
+    if keys.len() != catalog.families.len() || keys != discovered {
+        return Err(format!(
+            "error family inventory differs from actual source. missing {:?}, stale {:?}",
+            discovered.difference(&keys).collect::<Vec<_>>(),
+            keys.difference(&discovered).collect::<Vec<_>>()
+        ));
     }
     if !unique(
         &catalog
@@ -433,10 +438,24 @@ fn all_actual_error_enums_and_every_variant_have_closed_mapping_policies() {
     validate(&registry(), &enums, &structs).unwrap();
     assert_eq!(
         enums.len(),
-        17,
+        28,
         "current independently reviewed layer families"
     );
-    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 194);
+    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 272);
+}
+
+fn mapped_core_variants(
+    catalog: &mut ErrorMappingCatalog,
+) -> &mut BTreeMap<String, NativeVariantMapping> {
+    let family = catalog
+        .families
+        .iter_mut()
+        .find(|family| family.id == "core_port")
+        .expect("core port error family");
+    let NativeVariantPolicy::Mapped { variants } = &mut family.policy else {
+        panic!("core port errors own their mapping");
+    };
+    variants
 }
 
 #[test]
@@ -465,9 +484,11 @@ fn newly_added_enum_variant_missing_mapping_and_broken_mirror_fail() {
     changed.families.pop();
     assert!(validate(&changed, &enums, &structs).is_err());
     let mut changed = original.clone();
-    if let NativeVariantPolicy::Mapped { variants } = &mut changed.families[0].policy {
-        variants.remove("InvalidInput");
-    }
+    assert!(
+        mapped_core_variants(&mut changed)
+            .remove("InvalidInput")
+            .is_some()
+    );
     assert!(validate(&changed, &enums, &structs).is_err());
     let mut changed = original.clone();
     changed.families[0].policy = NativeVariantPolicy::Mirror {
@@ -509,13 +530,11 @@ fn registry_mutants_cannot_drop_facts_invariants_or_register_unknown_diagnostics
     changed.unrecognized_reason.0 = "migra.input.invalid".into();
     mutants.push(changed);
     let mut changed = original;
-    if let NativeVariantPolicy::Mapped { variants } = &mut changed.families[0].policy {
-        variants
-            .get_mut("InvalidInput")
-            .unwrap()
-            .candidates
-            .push(DiagnosticCode("migra.fake.reason".into()));
-    }
+    mapped_core_variants(&mut changed)
+        .get_mut("InvalidInput")
+        .unwrap()
+        .candidates
+        .push(DiagnosticCode("migra.fake.reason".into()));
     mutants.push(changed);
     for (index, mutant) in mutants.iter().enumerate() {
         assert!(

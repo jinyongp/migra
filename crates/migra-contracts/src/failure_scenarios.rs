@@ -16,6 +16,23 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FailureObservation {
+    SourceInputClaimBusy,
+    SourceInputChangedDuringCapture,
+    SourceInputDeadlineReached,
+    SourceInputPermissionDenied,
+    SourceInputAbsent,
+    SourceInputPathRejected,
+    SourceInputReadFailed,
+    SourceInputKindUnsupported,
+    InexactSourceIntegerObserved,
+    FormattingDifferenceObserved,
+    StorageBudgetBoundReached,
+    StorageMutationUnconfirmed,
+    StorageProtectionUnavailable,
+    StorageRecordDisagrees,
+    StorageInputRejected,
+    StorageRevisionChanged,
+    OriginalCancellationConfirmed,
     InputContractRejected,
     CommandPathAbsent,
     ArgumentDomainRejected,

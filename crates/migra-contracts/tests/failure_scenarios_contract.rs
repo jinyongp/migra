@@ -224,6 +224,7 @@ fn validate_cause_facts(
         | O::OriginalAuthorityUnestablished
         | O::PublicationAcknowledgementAbsent
         | O::DurablePublicationUnconfirmed
+        | O::StorageMutationUnconfirmed
         | O::ChildCreationUnconfirmed
         | O::InstallationPublicationUnconfirmed
         | O::SquashOriginalEffectUnresolved
@@ -254,6 +255,12 @@ fn validate_cause_facts(
         }
         O::OriginalRunDurablyPaused if facts.completion != CompletionFact::NotReached => {
             return Err("paused run is not a wait-deadline observation".into());
+        }
+        O::OriginalCancellationConfirmed
+            if facts.completion != CompletionFact::NotReached
+                || facts.effect == EffectStatus::Unknown =>
+        {
+            return Err("confirmed cancellation needs a terminal wait observation".into());
         }
         O::CompletionWaitBoundReached
             if facts.contract != CompletionContract::Wait
