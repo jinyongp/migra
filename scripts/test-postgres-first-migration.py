@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -60,6 +61,13 @@ def wait_for_postgres(container):
             return
         time.sleep(0.2)
     raise RuntimeError("Isolated PostgreSQL server did not become ready")
+
+
+def copy_signed_cli(cli, directory):
+    native = directory / "fixture-migra"
+    shutil.copyfile(cli, native)
+    native.chmod(0o700)
+    return str(native)
 
 
 def main():
@@ -130,7 +138,7 @@ def main():
                 "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:1",
                 "MIGRA_PG_FIXTURE_FILES": str(Path(tmp).resolve()),
                 "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
-                "MIGRA_JOURNEY_CLI": cli,
+                "MIGRA_JOURNEY_CLI": copy_signed_cli(cli, Path(tmp)),
             }
             subprocess.run([*command, test, "--", "--ignored", "--exact"],
                            env=env, timeout=60, check=True)
@@ -179,7 +187,7 @@ def main():
                 "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
             }
             if cli is not None:
-                env["MIGRA_JOURNEY_CLI"] = cli
+                env["MIGRA_JOURNEY_CLI"] = copy_signed_cli(cli, directory)
             subprocess.run(
                 [*command, test, "--", "--ignored", "--exact"],
                 env=env, timeout=360 if options.cli_journey else 120 if options.squash_cli or options.scenario_cli else 60,

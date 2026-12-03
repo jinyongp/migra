@@ -5,6 +5,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -107,10 +108,13 @@ def packaging(home, bundle, installer_version, executable, profiles):
 def main():
     subprocess.run(["cargo", "build", "--locked", "-p", "migra-installer", "--features", "bundled-sqlite"], check=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
-    installer = target / "debug/migra-install"
-    version = subprocess.check_output([installer, "--version"], text=True).strip().split()[-1]
+    built_installer = target / "debug/migra-install"
     with TemporaryDirectory(prefix="migra-install-fixture-") as directory:
         home = Path(directory)
+        installer = home / "migra-install"
+        shutil.copyfile(built_installer, installer)
+        installer.chmod(0o700)
+        version = subprocess.check_output([installer, "--version"], text=True).strip().split()[-1]
         state = home / ".migra"
         bundle = home / "offline bundle"
         parsed = check(installer, home, ["install", "--version", "latest"], 2)
