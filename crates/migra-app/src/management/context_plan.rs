@@ -136,7 +136,7 @@ impl EnvironmentChangePlan {
                 expected: index_expected.clone(),
             },
         ];
-        let (state, index_state, resource, unchanged) = match change {
+        let (state, resource, unchanged) = match change {
             ContextChange::Set { selection, .. }
                 if original.command == ManagementResultCommand::ContextSet =>
             {
@@ -166,7 +166,6 @@ impl EnvironmentChangePlan {
                     ContextState::Set {
                         selection: selection.clone(),
                     },
-                    UniqueIndexState::Bound {},
                     ManagementResourceSnapshot::Context {
                         id: context_id.clone(),
                         worktree_id: worktree_id.clone(),
@@ -193,7 +192,6 @@ impl EnvironmentChangePlan {
                 };
                 (
                     ContextState::Cleared { removal },
-                    UniqueIndexState::Bound {},
                     ManagementResourceSnapshot::Removed {
                         id: context_id.clone(),
                     },
@@ -219,24 +217,25 @@ impl EnvironmentChangePlan {
                     .context(&key.native(), &value, limits.clone())
                     .map_err(F::Codec)?,
             );
-            documents.push(
-                records
-                    .worktree_context(
-                        &ContextForWorktreeIndexRecord {
-                            kind: WorktreeContextKind::WorktreeContext,
-                            format_version: 1,
-                            worktree_id,
-                            context_id,
-                            state: index_state,
-                        },
-                        limits.clone(),
-                    )
-                    .map_err(F::Codec)?,
-            );
-            for (document, (key, expected)) in documents
-                .iter()
-                .zip([(key.clone(), row_expected), (index_key, index_expected)])
-            {
+            let mut changed = vec![(key.clone(), row_expected)];
+            if observed.index.is_none() {
+                documents.push(
+                    records
+                        .worktree_context(
+                            &ContextForWorktreeIndexRecord {
+                                kind: WorktreeContextKind::WorktreeContext,
+                                format_version: 1,
+                                worktree_id,
+                                context_id,
+                                state: UniqueIndexState::Bound {},
+                            },
+                            limits.clone(),
+                        )
+                        .map_err(F::Codec)?,
+                );
+                changed.push((index_key, index_expected));
+            }
+            for (document, (key, expected)) in documents.iter().zip(changed) {
                 writes.push(ManagementWrittenRecord {
                     key,
                     expected,

@@ -14,6 +14,30 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+fn same_reference_inventory(
+    expected: &[crate::storage::ResourceSubject],
+    observed: &[crate::storage::ResourceSubject],
+) -> bool {
+    if expected == observed {
+        return true;
+    }
+    if expected.len() != observed.len() {
+        return false;
+    }
+    // Artifact traversal and native catalog ordering are independent.
+    let identities = |references: &[crate::storage::ResourceSubject]| {
+        references
+            .iter()
+            .map(|reference| {
+                crate::storage_codec::resource_identity(reference).map(|identity| identity.bytes)
+            })
+            .collect::<Result<BTreeSet<_>, _>>()
+    };
+    matches!((identities(expected), identities(observed)),
+        (Ok(expected_keys), Ok(observed_keys))
+            if expected_keys.len() == expected.len() && expected_keys == observed_keys)
+}
+
 /// Canonical completion payload to publish before the atomic business batch.
 /// Publication and current retention are the caller's responsibility.
 pub struct FrozenManagementCompletion {
@@ -540,7 +564,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             if declared.key.native() != observed.key
                 || declared.schema != observed.schema
                 || declared.payload != observed.payload
-                || declared.references != observed.references
+                || !same_reference_inventory(&declared.references, &observed.references)
             {
                 return Err(fail());
             }
@@ -558,7 +582,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             })
             || row.payload != request_ref
             || row.schema != request_schema
-            || row.references != references
+            || !same_reference_inventory(&references, &row.references)
         {
             return Err(fail());
         }
