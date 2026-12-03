@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Explicit host authorization, identity, process and materialization providers"
 
 [features]
-release-cache = ["dep:migra-release", "dep:serde"]
+release-cache = ["dep:migra-release"]
 
 [dependencies]
 migra-app = { path = "../migra-app" }
@@ -15,7 +15,7 @@ migra-core = { path = "../migra-core" }
 migra-platform = { path = "../migra-platform" }
 migra-contracts = { path = "../migra-contracts" }
 migra-release = { path = "../migra-release", optional = true }
-serde = { workspace = true, optional = true }
+serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true
 

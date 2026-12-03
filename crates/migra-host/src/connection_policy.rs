@@ -32,6 +32,8 @@ pub struct ConnectionPolicy {
     pub secret_provider: w::ArtifactRef,
     pub minimum_server_version: u32,
     pub valid_until: w::domain::Timestamp,
+    #[serde(default)]
+    pub dispatch_graphs: Vec<w::OpaqueId>,
 }
 
 pub struct RegisteredConnectionPolicy {
@@ -76,6 +78,15 @@ impl RegisteredConnectionPolicy {
             || document.secret_ref.is_empty()
             || document.credential_provider_id.is_empty()
             || ![17, 18].contains(&(document.minimum_server_version / 10000))
+            || document.dispatch_graphs.len() > 128
+            || document
+                .dispatch_graphs
+                .iter()
+                .enumerate()
+                .any(|(index, graph)| {
+                    w::raw_core::identity::<identity::Graph>(graph).is_err()
+                        || document.dispatch_graphs[..index].contains(graph)
+                })
         {
             return Err(ErrorCode::Denied);
         }
@@ -277,6 +288,13 @@ impl<S, E> ConnectionAuthorization<S, E> {
             AuthorizationScope::Connection { target } if target == &self.target => {
                 vec![AuthorizationAction::Observe]
             }
+            AuthorizationScope::Target { binding } if self.permits_dispatch(binding) => {
+                vec![
+                    AuthorizationAction::Observe,
+                    AuthorizationAction::Admit,
+                    AuthorizationAction::Dispatch,
+                ]
+            }
             AuthorizationScope::Secret {
                 provider,
                 purpose:
@@ -292,8 +310,7 @@ impl<S, E> ConnectionAuthorization<S, E> {
                 && issuer == &identity.issuer
                 && principal == &identity.principal
                 && audience == &identity.audience
-                && matches!(target.as_ref(), CredentialTarget::Unresolved { target } if target == &self.target)
-                && matches!(allowed_actions.as_slice(), [action] if action.as_str() == "observe") =>
+                && self.permits_credential(target, allowed_actions) =>
             {
                 vec![
                     AuthorizationAction::ResolveSecret,
@@ -302,6 +319,44 @@ impl<S, E> ConnectionAuthorization<S, E> {
             }
             _ => vec![],
         }
+    }
+
+    fn permits_credential(&self, target: &CredentialTarget, actions: &[Name]) -> bool {
+        match (target, actions) {
+            (CredentialTarget::Unresolved { target }, [action]) => {
+                target == &self.target && action.as_str() == "observe"
+            }
+            (CredentialTarget::Resolved { target }, [action]) => {
+                action.as_str() == "dispatch" && self.permits_dispatch(target)
+            }
+            _ => false,
+        }
+    }
+
+    fn permits_dispatch(&self, binding: &TargetBinding) -> bool {
+        let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
+            return false;
+        };
+        let Some(ObservedTargetIdentity::Database {
+            physical_target_id,
+            target_incarnation: Some(incarnation),
+            authority_presence: AuthorityPresence::Present,
+        }) = &self.target.expected_identity
+        else {
+            return false;
+        };
+        let policy = self.policy.document();
+        binding.binding == self.target.binding
+            && binding.binding_revision == self.target.binding_revision
+            && binding.profile == self.target.profile
+            && history.project_id.as_str() == policy.project_id.0
+            && history.scope_id.as_str() == policy.scope_id.0
+            && &history.physical_target_id == physical_target_id
+            && &history.target_incarnation == incarnation
+            && policy
+                .dispatch_graphs
+                .iter()
+                .any(|graph| graph.0 == history.graph_id.as_str())
     }
 }
 
@@ -509,7 +564,11 @@ mod tests {
                 profile_id: id("profile"),
                 runtime_manifest: artifact("runtime"),
             },
-            expected_identity: None,
+            expected_identity: Some(ObservedTargetIdentity::Database {
+                physical_target_id: id("physical"),
+                target_incarnation: Some(id("incarnation")),
+                authority_presence: AuthorityPresence::Present,
+            }),
             requested_scope: Some(artifact("scope")),
         };
         let project = id("project");
@@ -534,7 +593,8 @@ mod tests {
             "trust_ref":"ca", "secret_ref":"password", "credential_provider_id":"local",
             "secret_provider":w::semantic_json::artifact_ref(&artifact("provider")).unwrap(),
             "minimum_server_version":180000,
-            "valid_until":"2099-01-01T00:00:00Z"
+            "valid_until":"2099-01-01T00:00:00Z",
+            "dispatch_graphs":["dispatch-allowed"],
         });
         fs::OpenOptions::new()
             .create_new(true)
@@ -605,6 +665,58 @@ mod tests {
         };
         assert!(matches!(
             authorize(scope.clone(), AuthorizationAction::Dispatch),
+            AuthorizationDecision::Denied { .. }
+        ));
+        let history = HistoryKey {
+            physical_target_id: id("physical"),
+            target_incarnation: id("incarnation"),
+            project_id: id("project"),
+            scope_id: id("fixture-scope"),
+            graph_id: id("dispatch-allowed"),
+        };
+        let identity = |history| BindingIdentity::DatabaseGraph {
+            history,
+            scope_revision: StandardScalars.revision("scope-1".into()).unwrap(),
+            graph_revision: StandardScalars.revision("graph-1".into()).unwrap(),
+        };
+        let mut binding = TargetBinding {
+            binding: target.binding.clone(),
+            binding_revision: target.binding_revision.clone(),
+            profile: target.profile.clone(),
+            resource_name: StandardScalars.name("database".into()).unwrap(),
+            identity: identity(history.clone()),
+        };
+        assert!(matches!(
+            authorize(
+                AuthorizationScope::Target {
+                    binding: binding.clone()
+                },
+                AuthorizationAction::Dispatch
+            ),
+            AuthorizationDecision::Allowed { .. }
+        ));
+        binding.identity = identity(HistoryKey {
+            scope_id: id("other-scope"),
+            ..history.clone()
+        });
+        assert!(matches!(
+            authorize(
+                AuthorizationScope::Target {
+                    binding: binding.clone()
+                },
+                AuthorizationAction::Dispatch
+            ),
+            AuthorizationDecision::Denied { .. }
+        ));
+        binding.identity = identity(HistoryKey {
+            graph_id: id("observation-only"),
+            ..history
+        });
+        assert!(matches!(
+            authorize(
+                AuthorizationScope::Target { binding },
+                AuthorizationAction::Dispatch
+            ),
             AuthorizationDecision::Denied { .. }
         ));
         let mut stale = target;

@@ -4,7 +4,7 @@ pub mod authorization;
 #[cfg(all(target_os = "linux", feature = "release-cache"))]
 pub mod cached_release;
 pub mod clock;
-#[cfg(all(target_os = "linux", feature = "release-cache"))]
+#[cfg(target_os = "linux")]
 pub mod connection_policy;
 #[cfg(target_os = "linux")]
 pub mod credential_files;
