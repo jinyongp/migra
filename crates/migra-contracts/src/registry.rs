@@ -26,6 +26,15 @@ struct SchemaSource {
     definition: String,
     source: SchemaIndex,
 }
+impl SchemaSource {
+    fn canonical(&self, schema: &Value) -> Result<CanonicalDocument, JsonBoundaryError> {
+        let document = canonical_json(&self.domain, schema)?;
+        if document.digest != self.reference.digest {
+            return Err(native(CodecErrorCode::NoncanonicalValue));
+        }
+        Ok(document)
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
@@ -232,13 +241,15 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
         &self.metadata.source
     }
 
-    pub fn schema_value(&self, reference: &SchemaRef) -> Result<Value, JsonBoundaryError> {
-        let source = self
-            .metadata
+    fn schema_source(&self, reference: &SchemaRef) -> Result<&SchemaSource, JsonBoundaryError> {
+        self.metadata
             .schemas
             .iter()
             .find(|s| s.reference == *reference)
-            .ok_or_else(|| native(CodecErrorCode::UnresolvedSchema))?;
+            .ok_or_else(|| native(CodecErrorCode::UnresolvedSchema))
+    }
+
+    fn schema_slice(&self, source: &SchemaSource) -> Result<Value, JsonBoundaryError> {
         let (slot, bytes) = match source.source {
             SchemaIndex::Cli => (0, include_str!("../schemas/cli-v1.schema.json")),
             SchemaIndex::Artifact => (1, include_str!("../schemas/commands-v1.schema.json")),
@@ -251,10 +262,13 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        let schema = schema_slice(root, &source.definition)?;
-        if canonical_json(&source.domain, &schema)?.digest != reference.digest {
-            return Err(native(CodecErrorCode::NoncanonicalValue));
-        }
+        schema_slice(root, &source.definition)
+    }
+
+    pub fn schema_value(&self, reference: &SchemaRef) -> Result<Value, JsonBoundaryError> {
+        let source = self.schema_source(reference)?;
+        let schema = self.schema_slice(source)?;
+        source.canonical(&schema)?;
         Ok(schema)
     }
 
@@ -262,16 +276,17 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
         &self,
         reference: &SchemaRef,
     ) -> Result<SchemaDocument, JsonBoundaryError> {
-        let schema = self.schema_value(reference)?;
-        let source = self
-            .metadata
-            .schemas
-            .iter()
-            .find(|s| s.reference == *reference)
-            .unwrap();
-        let bytes = canonical_json(&source.domain, &schema)?.bytes;
+        self.document_from_source(self.schema_source(reference)?)
+    }
+
+    fn document_from_source(
+        &self,
+        source: &SchemaSource,
+    ) -> Result<SchemaDocument, JsonBoundaryError> {
+        let schema = self.schema_slice(source)?;
+        let bytes = source.canonical(&schema)?.bytes;
         Ok(SchemaDocument {
-            schema: reference.clone(),
+            schema: source.reference.clone(),
             dialect: SchemaDialect::Draft202012,
             bytes: crate::domain::Base64Bytes(base64(&bytes)),
             dependencies: vec![],
@@ -316,7 +331,7 @@ impl<E: Fn(CodecFailure) -> CodecError> CommandRegistry for BuiltinRegistry<E> {
             .schemas
             .iter()
             .map(|s| {
-                self.schema_document(&s.reference)
+                self.document_from_source(s)
                     .map_err(|e| (self.errors)(e.into()))
             })
             .collect()

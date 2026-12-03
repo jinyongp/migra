@@ -276,11 +276,11 @@ pub fn offline_validator(schema: &Value) -> Result<jsonschema::Validator, JsonBo
 /// Materialize only reachable definitions from a supplied builtin schema index.
 /// The exact resulting bytes are bound by the generated registry reference.
 pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryError> {
-    fn references(value: &Value, found: &mut Vec<String>) {
+    fn references<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
         match value {
             Value::Object(fields) => {
                 if let Some(reference) = fields.get("$ref").and_then(Value::as_str) {
-                    found.push(reference.into());
+                    found.push(reference);
                 }
                 for value in fields.values() {
                     references(value, found);
@@ -295,14 +295,15 @@ pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryErr
         }
     }
     let mut definitions = Map::new();
-    let mut pending = vec![format!("#/$defs/{root}")];
+    let entry = format!("#/$defs/{root}");
+    let mut pending = vec![entry.as_str()];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(reference) = pending.pop() {
         let name = reference
             .strip_prefix("#/$defs/")
             .and_then(|v| v.split('/').next())
             .ok_or_else(|| error(CodecErrorCode::UnresolvedSchema))?;
-        if !seen.insert(name.to_owned()) {
+        if !seen.insert(name) {
             continue;
         }
         let definition = source["$defs"]
@@ -311,9 +312,14 @@ pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryErr
         references(definition, &mut pending);
         definitions.insert(name.into(), definition.clone());
     }
-    Ok(
-        serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":format!("#/$defs/{root}"),"$defs":definitions}),
-    )
+    Ok(Value::Object(Map::from_iter([
+        (
+            "$schema".into(),
+            Value::String("https://json-schema.org/draft/2020-12/schema".into()),
+        ),
+        ("$ref".into(), Value::String(entry)),
+        ("$defs".into(), Value::Object(definitions)),
+    ])))
 }
 
 #[cfg(test)]
