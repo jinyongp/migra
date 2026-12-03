@@ -320,6 +320,25 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         &files, &state, address, major, &target, &profile, &cli, &selection,
     )
     .await;
+    let diagnosed = cli.invoke(&[
+        "doctor",
+        "--live",
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(diagnosed["effect_status"], "none");
+    assert_eq!(diagnosed["data"]["repairs_performed"], false);
+    assert!(
+        diagnosed["data"]["gate"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["code"] == "target.authority" && entry["status"] == "satisfied")
+    );
     let runner = "journey-runner";
     let endpoint = w::codec::canonical_json(
         "migra/local-runner-control/1/jcs-rfc8785-v1",

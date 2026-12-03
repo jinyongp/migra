@@ -655,6 +655,16 @@ async fn exercise_artifact_archive<E: Fn(CodecFailure) -> CodecError>(
         home: &cold_home,
     };
     target.invoke(&["init", "--project-id", "fixture-archive-receiver"]);
+    let diagnosis = target.invoke_status(&["doctor"], 5);
+    assert_eq!(diagnosis["effect_status"], "none");
+    assert_eq!(diagnosis["data"]["repairs_performed"], false);
+    assert!(
+        diagnosis["data"]["gate"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["code"] == "cli.pin" && entry["status"] == "unsatisfied")
+    );
     assert_eq!(
         target.invoke(&["adapter", "list"])["data"]["items"],
         serde_json::json!([])

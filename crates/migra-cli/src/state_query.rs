@@ -12,8 +12,8 @@ use migra_contracts::{
     self as w, ArtifactRef, ConditionStatus, Nullable, OpaqueId,
     cli::{
         ArtifactInput, BoundSelectionView, CheckResult, DiffData, DiffInput, GateResult,
-        InspectData, InspectInput, MeaningChange, MeaningDiff, SelectionResolved, StateRef,
-        UncheckedLayer, VerifyData, VerifyInput,
+        InspectData, InspectInput, MeaningChange, MeaningDiff, SelectionInput, SelectionResolved,
+        StateRef, UncheckedLayer, VerifyData, VerifyInput,
     },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
@@ -218,14 +218,22 @@ pub(crate) fn condition(checks: impl IntoIterator<Item = ConditionStatus>) -> Co
     result
 }
 
-pub(crate) async fn inspect<E, S, P>(
+async fn observe_postgres<E, S, P>(
     registry: &BuiltinRegistry<E>,
     host: &LocalProjectOwner<S, P>,
     stores: &LocalManagementStore,
     context: &UseCaseContext,
-    input: &InspectInput,
+    selection: &SelectionInput,
     publications: &Publications,
-) -> Result<InspectData, PortError>
+) -> Result<
+    (
+        plan_selection::RegisteredSelection,
+        w::protocol::FrozenProtocolArtifact,
+        w::domain::FixedRuntimeProfileRef,
+        plan_observation::TargetObservation,
+    ),
+    PortError,
+>
 where
     E: Fn(CodecFailure) -> CodecError,
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
@@ -238,7 +246,7 @@ where
         stores,
         context,
         host.authorization(),
-        &input.selection,
+        selection,
         publications,
     )
     .await?;
@@ -276,6 +284,143 @@ where
         publications,
     )
     .await?;
+    Ok((registration, scope, profile, observation))
+}
+
+fn observation_checks(
+    observed: &plan_observation::TargetObservation,
+) -> [(&'static str, ConditionStatus); 3] {
+    [
+        ("identity", &observed.inspection.identity),
+        ("profile", &observed.inspection.profile_eligibility),
+        ("scope", &observed.inspection.scope),
+    ]
+    .map(|(name, check)| {
+        (
+            name,
+            match check {
+                c::CheckResult::Satisfied { .. } => ConditionStatus::Satisfied,
+                c::CheckResult::Unsatisfied { .. } => ConditionStatus::Unsatisfied,
+                c::CheckResult::Unknown { .. } | c::CheckResult::NotChecked { .. } => {
+                    ConditionStatus::Unknown
+                }
+            },
+        )
+    })
+}
+
+pub(crate) async fn doctor<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    host: &LocalProjectOwner<S, P>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    input: &w::cli::DoctorInput,
+    publications: &Publications,
+) -> Result<w::cli::DoctorData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    if !input.live && input.selection != SelectionInput::default() {
+        return Err(publications.error(ErrorCode::InvalidInput, "doctor.live-selection"));
+    }
+    let local = lock_command::check(
+        registry,
+        host.roots(),
+        stores,
+        &context.call,
+        &w::cli::LockSelector::All,
+        publications,
+    )
+    .await?;
+    let mut gate = local.gate;
+    if input.live {
+        let (registration, _, _, observation) = observe_postgres(
+            registry,
+            host,
+            stores,
+            context,
+            &input.selection,
+            publications,
+        )
+        .await?;
+        let authority = match &observation.inspection.actual_identity {
+            c::IdentityObservation::Observed { value, .. } => match value.as_ref() {
+                c::ObservedTargetIdentity::Database {
+                    authority_presence: c::AuthorityPresence::Present,
+                    ..
+                } => ConditionStatus::Satisfied,
+                c::ObservedTargetIdentity::Database {
+                    authority_presence: c::AuthorityPresence::Absent,
+                    ..
+                } => ConditionStatus::Unsatisfied,
+                _ => ConditionStatus::Unknown,
+            },
+            _ => ConditionStatus::Unknown,
+        };
+        for (layer, status) in observation_checks(&observation)
+            .into_iter()
+            .chain([("authority", authority)])
+        {
+            let code = format!("target.{layer}");
+            let check = CheckResult {
+                code: code.clone(),
+                status,
+                subject_ref: registration.selected.target.0.clone(),
+                evidence_refs: vec![],
+                diagnostics: vec![],
+            };
+            if matches!(
+                status,
+                ConditionStatus::Unknown | ConditionStatus::NotChecked
+            ) {
+                gate.unchecked_layers.push(UncheckedLayer {
+                    layer: code,
+                    reason: "The authorized reader could not establish this target fact.".into(),
+                });
+            } else {
+                gate.checked_layers.push(code);
+            }
+            gate.checks.push(check);
+        }
+    } else {
+        gate.unchecked_layers.push(UncheckedLayer {
+            layer: "target.live".into(),
+            reason: "Live diagnostics require an explicit target selection.".into(),
+        });
+    }
+    Ok(w::cli::DoctorData {
+        gate,
+        observations: local.locked_closure,
+        repairs_performed: w::cli::AlwaysFalse(false),
+    })
+}
+
+pub(crate) async fn inspect<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    host: &LocalProjectOwner<S, P>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    input: &InspectInput,
+    publications: &Publications,
+) -> Result<InspectData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "inspect.scope");
+    let (registration, scope, profile, observation) = observe_postgres(
+        registry,
+        host,
+        stores,
+        context,
+        &input.selection,
+        publications,
+    )
+    .await?;
     let observation_time = observation.inspection.stamp.observed_at.as_str();
     let (physical_target_id, target_incarnation, authority_presence) =
         match &observation.inspection.actual_identity {
@@ -299,21 +444,7 @@ where
             },
             _ => (None, None, "unknown"),
         };
-    let check_status = |check: &c::CheckResult| match check {
-        c::CheckResult::Satisfied { .. } => ConditionStatus::Satisfied,
-        c::CheckResult::Unsatisfied { .. } => ConditionStatus::Unsatisfied,
-        c::CheckResult::Unknown { .. } | c::CheckResult::NotChecked { .. } => {
-            ConditionStatus::Unknown
-        }
-    };
-    let statuses = [
-        ("identity", check_status(&observation.inspection.identity)),
-        (
-            "profile",
-            check_status(&observation.inspection.profile_eligibility),
-        ),
-        ("scope", check_status(&observation.inspection.scope)),
-    ];
+    let statuses = observation_checks(&observation);
     let covered = statuses
         .into_iter()
         .chain(

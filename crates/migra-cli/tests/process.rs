@@ -87,6 +87,54 @@ fn plan_show_refuses_missing_plan_in_initialized_project() {
 
 #[cfg(feature = "native-local")]
 #[test]
+fn test_suite_queries_report_only_declared_cases() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let suite = include_str!("../../migra-authoring/fixtures/labels.migra-test.toml");
+    fs::write(source.join("suite.toml"), suite).unwrap();
+    let run = |args: &[&str]| run_with_home(&source, args, Some(&home));
+    assert!(run(&["init"]).status.success());
+    let query = |args: &[&str], code| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let list = query(
+        &["test", "list", "--suite", "suite.toml", "--output", "json"],
+        0,
+    );
+    assert_eq!(list["effect_status"], "none");
+    assert_eq!(list["data"]["cases"].as_array().unwrap().len(), 2);
+    let show = query(
+        &[
+            "test",
+            "show",
+            "--suite",
+            "suite.toml",
+            "--case-id",
+            "exact-expected-conflict",
+            "--output",
+            "json",
+        ],
+        0,
+    );
+    assert_eq!(show["data"]["suite_ref"], list["data"]["suite_ref"]);
+    assert_eq!(show["data"]["case"], list["data"]["cases"][1]);
+    assert_eq!(
+        show["data"]["case"]["assertions"][0],
+        "Migration exits 4 with migra.conflict.stale_revision"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("suite.toml")).unwrap(),
+        suite
+    );
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn plan_create_refuses_an_unregistered_target_before_any_effect() {
     let fixture = Project::new();
     let source = fixture.0.join("checkout");

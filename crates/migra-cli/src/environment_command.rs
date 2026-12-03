@@ -152,7 +152,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::WorktreeLink(_)
             | CommandInput::WorktreeUnlink(_) => (0, None, None),
             CommandInput::ChangeShow(_) => (0, None, None),
-            CommandInput::LockCheck(_) => (0, None, None),
+            CommandInput::LockCheck(_) | CommandInput::Doctor(_) => (0, None, None),
+            CommandInput::TestList(_) | CommandInput::TestShow(_) => (0, None, None),
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) | CommandInput::PlanExport(_) => (0, None, None),
             CommandInput::PlanList(_) | CommandInput::RunList(_) | CommandInput::Status(_) => {
@@ -1107,6 +1108,40 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .await
             .map(|view| CommandData::PlanShow(Box::new(view)));
         }
+        let suite_query = match &invocation.request {
+            CommandInput::TestList(request) => Some((&request.body.suite, None)),
+            CommandInput::TestShow(request) => {
+                Some((&request.body.suite, Some(&request.body.case_id)))
+            }
+            _ => None,
+        };
+        if let Some((path, case)) = suite_query {
+            let bytes = inputs
+                .file(Path::new(&path.0), 1_048_576)
+                .map_err(|error| {
+                    publications.error(crate::local_errors::native(&error.code), "test.suite-file")
+                })?;
+            let suite = crate::scenario_command::read(registry, &bytes, &publications)?;
+            return if let Some(case) = case {
+                suite
+                    .show(case, &publications)
+                    .map(|data| CommandData::TestShow(Box::new(data)))
+            } else {
+                Ok(CommandData::TestList(Box::new(suite.list())))
+            };
+        }
+        if let CommandInput::Doctor(request) = &invocation.request {
+            return crate::state_query::doctor(
+                registry,
+                &host,
+                &stores,
+                &context,
+                &request.body,
+                &publications,
+            )
+            .await
+            .map(|view| CommandData::Doctor(Box::new(view)));
+        }
         if let CommandInput::LockCheck(request) = &invocation.request {
             return crate::lock_command::check(
                 registry,
@@ -1311,6 +1346,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .iter()
                     .flat_map(|check| check.diagnostics.iter().cloned())
                     .collect(),
+                CommandData::Doctor(view) => view
+                    .gate
+                    .checks
+                    .iter()
+                    .flat_map(|check| check.diagnostics.iter().cloned())
+                    .collect(),
                 CommandData::PolicyShow(view) | CommandData::PolicyCheck(view) => view
                     .gate
                     .checks
@@ -1482,12 +1523,20 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     }
     if matches!(
         invocation.request,
-        CommandInput::PolicyCheck(_) | CommandInput::Verify(_) | CommandInput::SourceCheck(_)
+        CommandInput::PolicyCheck(_)
+            | CommandInput::Verify(_)
+            | CommandInput::SourceCheck(_)
+            | CommandInput::Doctor(_)
+            | CommandInput::AdapterCheck(_)
+            | CommandInput::SquashExplain(_)
     ) {
         facts.contract = CompletionContract::Gate;
         facts.required_condition = true;
         let condition = match &data {
             Some(CommandData::PolicyCheck(view)) => Some(crate::policy_command::condition(view)),
+            Some(CommandData::Doctor(view)) => Some(crate::state_query::condition(
+                view.gate.checks.iter().map(|check| check.status),
+            )),
             Some(CommandData::Verify(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
             )),
@@ -1645,6 +1694,25 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ],
         },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
+        Some(CommandData::TestList(view)) => {
+            view.cases.iter().map(|case| case.id.clone()).collect()
+        }
+        Some(CommandData::TestShow(view)) => std::iter::once(view.case.id.clone())
+            .chain(view.case.assertions.clone())
+            .collect(),
+        Some(CommandData::Doctor(view)) => view
+            .gate
+            .checks
+            .iter()
+            .map(|check| {
+                let label = match check.status {
+                    ConditionStatus::Satisfied => "ready",
+                    ConditionStatus::Unsatisfied => "needs attention",
+                    ConditionStatus::Unknown | ConditionStatus::NotChecked => "unknown",
+                };
+                format!("{}  {label}", check.code)
+            })
+            .collect(),
         Some(CommandData::PolicyCheck(view) | CommandData::PolicyShow(view)) => view
             .gate
             .checks
@@ -1942,6 +2010,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ChangeBuild(value) if value.replayed => "Original build restored",
                     CommandData::ChangeBuild(_) => "Candidate built",
                     CommandData::LockCheck(_) => "Project lock",
+                    CommandData::Doctor(_) => "Project diagnostics",
+                    CommandData::TestList(_) => "Test scenarios",
+                    CommandData::TestShow(_) => "Test scenario",
                     CommandData::LockUpdate(_) => "Worktree lock saved",
                     CommandData::DocumentFormat(_) => "Document formatted",
                     CommandData::DocumentUpgrade(_) => "Document proposal saved",

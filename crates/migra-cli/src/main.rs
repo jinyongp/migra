@@ -151,6 +151,7 @@ fn start() -> Result<u8, ()> {
                 if matches!(
                     input.request,
                     migra_contracts::cli::CommandInput::Init(_)
+                        | migra_contracts::cli::CommandInput::Doctor(_)
                         | migra_contracts::cli::CommandInput::RequestShow(_)
                         | migra_contracts::cli::CommandInput::EnvList(_)
                         | migra_contracts::cli::CommandInput::EnvShow(_)
@@ -210,6 +211,8 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::Inspect(_)
                         | migra_contracts::cli::CommandInput::Diff(_)
                         | migra_contracts::cli::CommandInput::Verify(_)
+                        | migra_contracts::cli::CommandInput::TestList(_)
+                        | migra_contracts::cli::CommandInput::TestShow(_)
                         | migra_contracts::cli::CommandInput::Apply(_)
                         | migra_contracts::cli::CommandInput::RunShow(_)
                         | migra_contracts::cli::CommandInput::RunList(_)

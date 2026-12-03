@@ -81,6 +81,8 @@ pub mod request_command;
 mod reverse_plan;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod run_store;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod scenario_command;
 pub mod session;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod source_command;
