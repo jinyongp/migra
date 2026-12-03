@@ -30,6 +30,9 @@ struct Fixture {
 #[path = "first_migration/inspection.rs"]
 mod inspection;
 
+#[path = "first_migration/bootstrap_rewrite.rs"]
+mod bootstrap_rewrite;
+
 impl Fixture {
     fn from_runner() -> Self {
         let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")

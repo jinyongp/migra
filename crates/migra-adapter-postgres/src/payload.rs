@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 mod codec;
 mod lower;
 pub use codec::{PayloadCause, PayloadClass, PayloadCodec};
+mod bootstrap_rewrite;
+pub use bootstrap_rewrite::CREATE_ADD_RULE;
 #[cfg(test)]
 mod tests;
 
