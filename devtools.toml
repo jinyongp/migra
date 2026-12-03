@@ -92,6 +92,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--inspection"]
 [commands."test:postgres-bootstrap"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--bootstrap"]
 
+[commands."test:postgres-apply"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--apply-cli"]
+
 [commands."test:postgres-records"]
 exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "record_codec::tests", "--locked"]
 

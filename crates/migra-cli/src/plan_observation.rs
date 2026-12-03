@@ -163,7 +163,12 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         server_name: host.0.clone(),
         database: database.0.clone(),
         user: user.0.clone(),
-        application_name: "migra-plan".into(),
+        application_name: if execution.is_some() {
+            "migra-apply"
+        } else {
+            "migra-plan"
+        }
+        .into(),
         connect_timeout: Duration::from_secs(10),
     };
     let server = ServerRequirement {

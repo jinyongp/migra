@@ -1,0 +1,468 @@
+use super::*;
+use crate::{
+    initialization_command,
+    plan_selection::{DatabaseSelection, RegisteredSelection},
+};
+use migra_adapter_postgres::{
+    crypto::builtin_provider,
+    driver::{
+        DriverLimits, Endpoint, Password, PgSession, QueryLimits, QueryValue, ServerRequirement,
+        TlsTrust,
+    },
+    ledger::{
+        AuthorityBootstrapOutcome, BootstrapDestination, BootstrapMode, LedgerRecordObservation,
+    },
+    record_codec::PostgresRecordCodec,
+};
+use migra_app::management::target_read::TargetObservation as TargetRow;
+use migra_contracts::{
+    cli::{FormatRevisionOne, ScopeSnapshot, TargetRecord, TargetRecordKind, TargetState},
+    diagnostic_archive::DiagnosticArchive,
+    diagnostics::DiagnosticCatalog,
+    storage as s,
+};
+use migra_host::local_authorization::{LocalAuthorizationRegistration, LocalAuthorizationSource};
+use migra_platform::{
+    NativeOperationId, PlatformContext, RootMode, RootOpen,
+    unix::{Directory, catalog::ManagedDirectory},
+};
+use std::{
+    fs,
+    io::Write,
+    net::{Ipv4Addr, SocketAddrV4},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+fn id<T>(value: &str) -> Id<T> {
+    StandardScalars.identity(value.into()).unwrap()
+}
+fn name(value: &str) -> Name {
+    StandardScalars.name(value.into()).unwrap()
+}
+fn revision(value: &str) -> Revision {
+    StandardScalars.revision(value.into()).unwrap()
+}
+fn artifact(value: serde_json::Value) -> (w::ArtifactRef, ArtifactRef) {
+    let fixed = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value).unwrap();
+    let wire = w::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: fixed.digest,
+        byte_length: w::UInt64Decimal(fixed.bytes.len().to_string()),
+    };
+    let core = w::raw_core::artifact(&wire).unwrap();
+    (wire, core)
+}
+fn private_dir(path: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+fn private_file(path: &Path, bytes: &[u8]) {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+fn must<T>(result: Result<T, PortError>, publications: &Publications) -> T {
+    result.unwrap_or_else(|error| panic!("{:?} {:?}", error.code, publications.wire(&error)))
+}
+
+#[test]
+#[ignore = "devtools run test:postgres-apply provisions one disposable TLS database"]
+fn foreground_dispatch_replays_original_guarded_table_receipt() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(foreground());
+}
+
+async fn foreground() {
+    let files = PathBuf::from(std::env::var_os("MIGRA_PG_FIXTURE_FILES").unwrap());
+    let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
+        .unwrap()
+        .parse::<SocketAddrV4>()
+        .unwrap();
+    assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
+    let major = std::env::var("MIGRA_PG_FIXTURE_MAJOR")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    assert!([17, 18].contains(&major));
+    let ca = fs::read(files.join("ca.der")).unwrap();
+    let password = files.join("password");
+    let endpoint = Endpoint {
+        address: (*address.ip()).into(),
+        port: address.port(),
+        server_name: "localhost".into(),
+        database: "migra_fixture".into(),
+        user: "migra_fixture".into(),
+        application_name: "migra isolated apply bootstrap".into(),
+        connect_timeout: Duration::from_secs(5),
+    };
+    let server = ServerRequirement {
+        major,
+        minimum_version_num: u32::from(major) * 10_000,
+    };
+    let limits = DriverLimits {
+        statement_bytes: 65_536,
+        parameters: 16,
+        columns: 16,
+        response_frame_bytes: 1_048_576,
+        response_bytes: 4_194_304,
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let connect = || {
+        PgSession::connect(
+            endpoint.clone(),
+            Password::new(fs::read(&password).unwrap()).unwrap(),
+            TlsTrust::new(vec![ca.clone()], builtin_provider()).unwrap(),
+            server,
+            limits,
+            deadline,
+        )
+    };
+    let mut session = connect().await.expect("private fixture connection");
+    let query = session.prepare(
+        "SELECT system_identifier, d.oid::pg_catalog.int8 FROM pg_catalog.pg_control_system(), pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()",
+        &[], deadline,
+    ).await.unwrap();
+    let query_limits = QueryLimits {
+        rows: 1,
+        cell_bytes: 32,
+        total_bytes: 512,
+    };
+    let reply = session
+        .query(&query, &[], query_limits, deadline)
+        .await
+        .unwrap();
+    let [row] = reply.rows() else {
+        panic!("database identity")
+    };
+    let [QueryValue::Int64(cluster), QueryValue::Int64(oid)] = row.as_slice() else {
+        panic!("physical identity fields")
+    };
+    let mut physical_bytes = cluster.to_be_bytes().to_vec();
+    physical_bytes.extend_from_slice(&u32::try_from(*oid).unwrap().to_be_bytes());
+    let digest =
+        w::codec::domain_digest("migra/postgresql-database-identity/1", &physical_bytes).unwrap();
+    let physical = id(&format!("postgresql:{}", &digest.0[7..]));
+    let incarnation = id("fixture-apply-incarnation");
+    let context = BootstrapContext {
+        project_id: id("fixture-project"),
+        scope_id: id("fixture-scope"),
+        graph_id: Some(id("fixture-graph")),
+    };
+    let (wire_scope, scope) =
+        artifact(serde_json::json!({"type":"postgresql.schemas","version":1,"names":["public"]}));
+    let (wire_binding, binding) = artifact(serde_json::json!("retained fixture target"));
+    let (wire_profile_descriptor, profile_descriptor) =
+        artifact(serde_json::json!("fixture descriptor"));
+    let (wire_runtime, runtime) = artifact(serde_json::json!("fixture runtime"));
+    let profile = RuntimeProfileRef {
+        adapter_id: id("migra.postgres"),
+        descriptor: profile_descriptor,
+        profile_id: id("fixture-profile"),
+        runtime_manifest: runtime,
+    };
+    let mut target = InspectionTarget {
+        registered_target_id: id("fixture-target"),
+        binding,
+        binding_revision: revision("binding:1"),
+        profile: profile.clone(),
+        requested_scope: Some(scope.clone()),
+        expected_identity: Some(ObservedTargetIdentity::Database {
+            physical_target_id: physical.clone(),
+            target_incarnation: None,
+            authority_presence: AuthorityPresence::Absent,
+        }),
+    };
+    let codec = PostgresRecordCodec::new(
+        name(EFFECT_MEANING),
+        name("migra/admission_reservation/1/jcs-rfc8785-v1"),
+        name("migra/execution_unit/1/jcs-rfc8785-v1"),
+        objects::limits(),
+    )
+    .unwrap();
+    let bootstrap_digest = w::codec::domain_digest(EFFECT_MEANING, b"isolated bootstrap").unwrap();
+    let (_, c_artifact) = artifact(serde_json::json!("fixed fixture bootstrap receipt"));
+    let bootstrap = codec
+        .freeze_bootstrap(&BootstrapRecord {
+            binding: BootstrapBinding {
+                target: target.clone(),
+                observed_physical_target_id: physical.clone(),
+                intended_incarnation: incarnation.clone(),
+                context: context.clone(),
+                candidate: c_artifact.clone(),
+                plan: c_artifact.clone(),
+                request_id: id("fixture-bootstrap"),
+                meaning_digest: w::raw_core::digest(&bootstrap_digest, EFFECT_MEANING).unwrap(),
+            },
+            physical_target_id: physical.clone(),
+            target_incarnation: incarnation.clone(),
+            run_id: id("fixture-bootstrap-run"),
+            creation_receipt: c_artifact,
+            authority_revision: revision("1"),
+            created_at: StandardScalars
+                .timestamp("2026-12-04T00:01:00Z".into())
+                .unwrap(),
+        })
+        .unwrap();
+    let GuardAcquisition::Acquired(mut guard) =
+        DatabaseGuard::acquire(connect().await.unwrap(), deadline)
+            .await
+            .unwrap()
+    else {
+        panic!("bootstrap guard must be available");
+    };
+    assert!(matches!(
+        guard
+            .bootstrap_authority_metadata(
+                BootstrapDestination {
+                    endpoint: &endpoint,
+                    required_schemas: &["public".into()],
+                    mode: BootstrapMode::Create
+                },
+                bootstrap,
+                async { Ok(()) },
+                deadline,
+            )
+            .await,
+        AuthorityBootstrapOutcome::Created(_)
+    ));
+    guard.release(deadline).await.unwrap();
+    target.expected_identity = Some(ObservedTargetIdentity::Database {
+        physical_target_id: physical.clone(),
+        target_incarnation: Some(incarnation.clone()),
+        authority_presence: AuthorityPresence::Present,
+    });
+
+    let root = files.join("apply-host");
+    private_dir(&root);
+    let invocation = OpaqueId("foreground-apply-fixture".into());
+    let call = initialization_command::call(&invocation).unwrap();
+    let native = || PlatformContext {
+        operation_id: NativeOperationId(b"foreground fixture host".to_vec()),
+        deadline_monotonic_ns: None,
+        max_read_bytes: 65_536,
+        max_write_bytes: 0,
+        max_entries: 32,
+        max_processes: 0,
+    };
+    let directory = Directory::open(RootOpen {
+        path: initialization_command::native(&root),
+        mode: RootMode::ExistingReadOnly,
+        ctx: native(),
+    })
+    .unwrap_or_else(|_| panic!("fixture root"));
+    let root_handle = Arc::new(
+        ManagedDirectory::admit(directory, &native())
+            .unwrap_or_else(|_| panic!("fixture host owner")),
+    );
+    let key = w::codec::canonical_json(
+        "migra/connection-policy-path/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "project":"fixture-project","target":"fixture-target","scope":"fixture-scope"
+        }),
+    )
+    .unwrap()
+    .digest;
+    let policies = root.join("connection-policies");
+    let policy = policies.join(&key.0[7..]);
+    let credentials = policy.join("credentials");
+    for directory in [&policies, &policy, &credentials] {
+        private_dir(directory);
+    }
+    let provider = artifact(serde_json::json!("fixture credentials")).0;
+    let policy_path = policy.join("policy.json");
+    let mut document = serde_json::json!({
+        "project_id":"fixture-project","scope_id":"fixture-scope",
+        "target":w::semantic_json::inspection_target(&target).unwrap(), "address":"127.0.0.1",
+        "certificate_authority":{"digest":w::codec::sha256(&ca),"byte_length":ca.len().to_string()},
+        "trust_ref":"fixture","secret_ref":"fixture","credential_provider_id":"local",
+        "secret_provider":provider, "minimum_server_version":u32::from(major)*10_000,
+        "valid_until":"2099-01-01T00:00:00Z","dispatch_graphs":["fixture-graph"]
+    });
+    private_file(&policy_path, &serde_json::to_vec(&document).unwrap());
+    private_file(&policy.join("ca.der"), &ca);
+    private_file(&credentials.join("password"), &fs::read(password).unwrap());
+
+    let scope_revision = w::Revision("scope:1".into());
+    let snapshot = ScopeSnapshot {
+        id: OpaqueId("fixture-scope".into()),
+        revision: scope_revision.clone(),
+        digest: wire_scope.digest.clone(),
+    };
+    let target_id = OpaqueId("fixture-target".into());
+    let selected = RegisteredSelection {
+        selected: DatabaseSelection { target: target_id.clone(), scope: snapshot.id.clone(), graph: OpaqueId("fixture-graph".into()), environment: None, binding: None, resource: "database".into(), goal: None },
+        target: TargetRow {
+            record: TargetRecord {
+                kind: TargetRecordKind::TargetRecord, format_revision: FormatRevisionOne(1), id: target_id.clone(),
+                state: TargetState::Active { name: "Explicit target".into(), adapter_id: "postgresql".into(),
+                    connection_ref: "fixture".into(), connection_snapshot: wire_binding.clone(), connection_revision: w::Revision("connection:1".into()),
+                    scope_snapshots: vec![snapshot.clone()], identity_observation: None },
+            }, revision: w::Revision("binding:1".into()), payload: wire_binding.clone(),
+            name_index: s::TargetNameIndexRecord {
+                kind: s::TargetNameKind::TargetName, format_version: 1, name: "Explicit target".into(), target_id,
+                state: s::UniqueIndexState::Bound {},
+            },
+            name_index_revision: w::Revision("name:1".into()),
+        },
+        scope: snapshot,
+        connection: serde_json::from_value(serde_json::json!({
+            "id":"fixture","adapter":"postgresql",
+            "endpoint":{"kind":"tcp_database","host":"localhost","port":address.port(),"database":"migra_fixture","user":"migra_fixture","tls":{"kind":"verify_full","trust_ref":"fixture"}},
+            "credential":{"kind":"provider","provider":"local","reference":"fixture"}
+        })).unwrap(),
+        declaration: serde_json::from_value(serde_json::json!({
+            "id":"fixture-scope","adapter":"postgresql","selector":{"type":"postgresql.schemas","version":1,"names":["public"]}
+        })).unwrap(),
+    };
+    let binding = TargetBinding {
+        binding: target.binding.clone(),
+        binding_revision: target.binding_revision.clone(),
+        profile: profile.clone(),
+        resource_name: name("database"),
+        identity: BindingIdentity::DatabaseGraph {
+            history: HistoryKey {
+                physical_target_id: physical.clone(),
+                target_incarnation: incarnation.clone(),
+                project_id: context.project_id.clone(),
+                scope_id: context.scope_id.clone(),
+                graph_id: context.graph_id.clone().unwrap(),
+            },
+            scope_revision: revision(&scope_revision.0),
+            graph_revision: revision("graph:1"),
+        },
+    };
+    let catalog = Arc::new(DiagnosticCatalog::builtin().unwrap());
+    let mut facts = catalog.input_facts(invocation, w::Program::Migra, vec!["apply".into()]);
+    facts.origin = w::DiagnosticOrigin::Builtin {
+        component: "migra-cli.apply-fixture".into(),
+    };
+    let publications = Publications::new(
+        catalog,
+        Arc::new(DiagnosticArchive::new(4096, 8 * 1024 * 1024)),
+        facts,
+    )
+    .unwrap();
+    let source_errors = publications.clone();
+    let policy_source = Arc::new(
+        LocalAuthorizationSource::new(
+            LocalAuthorizationRegistration {
+                scope: AuthorizationScope::Project {
+                    project_id: context.project_id.clone(),
+                },
+                root: Arc::clone(&root_handle),
+                management: vec![],
+                max_observations: 8,
+                max_path_segments: 32,
+            },
+            call.clone(),
+            move |_, _: &CallContext| source_errors.error(ErrorCode::Denied, "fixture.owner"),
+        )
+        .unwrap_or_else(|_| panic!("authenticate fixture")),
+    );
+    let runtime_profile = w::domain::FixedRuntimeProfileRef {
+        adapter_id: OpaqueId("migra.postgres".into()),
+        descriptor: wire_profile_descriptor,
+        profile_id: OpaqueId("fixture-profile".into()),
+        runtime_manifest: wire_runtime.clone(),
+    };
+    let registry = BuiltinRegistry::load(|failure: CodecFailure| CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let now = clock(&publications).unwrap();
+    let request_id = OpaqueId("foreground-original".into());
+    let effect_id = OpaqueId("foreground-original-effect".into());
+    let run = x::RetainedRun {
+        kind: x::RetainedRunKind::Run,
+        format_revision: 1,
+        project_id: OpaqueId("fixture-project".into()),
+        run_id: run_store::run_id(&request_id),
+        request_id,
+        meaning_digest: w::codec::sha256(b"fixed apply request"),
+        plan_id: OpaqueId("fixed-plan".into()),
+        plan: artifact(serde_json::json!("fixed plan")).0,
+        runtime: wire_runtime,
+        effect_id: Some(effect_id.clone()),
+        attempt_id: OpaqueId("foreground-attempt".into()),
+        accepted_at: now.clone(),
+        updated_at: now,
+        state: x::RetainedRunState::Dispatching {},
+    };
+    let receipt = freeze_receipt(&registry, &run, Some(2), &publications)
+        .unwrap_or_else(|_| panic!("freeze original receipt"));
+    let prepare = || async {
+        let policy = RegisteredConnectionPolicy::load(
+            root_handle.clone(),
+            &context.project_id,
+            &target.registered_target_id,
+            &context.scope_id,
+            &call,
+        )
+        .unwrap_or_else(|_| panic!("owner-only fixture policy"));
+        plan_observation::prepare(
+            Arc::new(policy),
+            Arc::clone(&policy_source),
+            &context.project_id,
+            &selected,
+            &wire_scope,
+            &runtime_profile,
+            vec![("public".into(), "foreground_planned_table".into())],
+            Some(&binding),
+            &call,
+            &publications,
+        )
+        .await
+    };
+    for _ in 0..2 {
+        let admitted = must(prepare().await, &publications);
+        let statement = PayloadCodec.decode(PayloadClass::Transactional,
+            br#"{"kind":"create_table","table":{"schema":"public","name":"foreground_planned_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#,
+            objects::limits(), SqlBuildLimits { statement_bytes: 65_536, columns: 16 }).unwrap();
+        must(
+            dispatch(
+                admitted,
+                binding.clone(),
+                statement,
+                &run,
+                &receipt,
+                1,
+                id(&run.request_id.0),
+                effect_id.clone(),
+                &publications,
+            )
+            .await,
+            &publications,
+        );
+    }
+    let state = session
+        .read_ledger_record(
+            &AuthorityIdentity {
+                physical_target_id: physical,
+                target_incarnation: incarnation,
+            },
+            &LedgerRecordKey::Effect {
+                run_id: id(&run.run_id.0),
+                effect_id: id(&effect_id.0),
+            },
+            deadline,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("read original ledger"));
+    assert!(matches!(state, LedgerRecordObservation::Found {
+        record_revision: 1, observed_authority_revision: 2, record,
+    } if record == receipt.bytes()));
+    document["dispatch_graphs"] = serde_json::json!([]);
+    fs::write(policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert!(matches!(prepare().await, Err(error) if error.code == ErrorCode::Denied));
+}

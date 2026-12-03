@@ -8,8 +8,8 @@ use migra_adapter_postgres::{
     credentials::{CredentialConnect, connect_with_credential},
     guard::{DatabaseGuard, GuardAcquisition},
     ledger::{
-        AuthorityIdentity, LedgerMutation, LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome,
-        ScopedLedgerTarget,
+        AuthorityIdentity, BootstrapFailure, LedgerMutation, LedgerPreparation, LedgerRecordKey,
+        LedgerWriteOutcome, ScopedLedgerTarget,
     },
     payload::{PayloadClass, PayloadCodec},
     sql::SqlBuildLimits,
@@ -37,6 +37,9 @@ use migra_store::management::LocalManagementStore;
 use std::{sync::Arc, time::Instant};
 
 const EFFECT_MEANING: &str = "migra/execution_request_meaning/1/jcs-rfc8785-v1";
+
+#[cfg(all(test, feature = "bundled-sqlite"))]
+mod tests;
 
 pub(crate) async fn execute<E, S, P>(
     registry: &BuiltinRegistry<E>,
@@ -627,19 +630,50 @@ async fn dispatch(
                     actions: vec![AuthorizationAction::Dispatch],
                 })
                 .await;
-            if !matches!(rechecked, Ok(AuthorizationDecision::Allowed { snapshot, .. }) if snapshot.actor == prepared.actor)
-            {
+            let authorization = match rechecked {
+                Ok(AuthorizationDecision::Allowed { snapshot, .. })
+                    if snapshot.actor == prepared.actor =>
+                {
+                    Ok(())
+                }
+                Ok(AuthorizationDecision::Denied {
+                    verdict: DeniedVerdict::Unknown { .. },
+                    ..
+                }) => {
+                    Err(publications
+                        .error(ErrorCode::Unavailable, "apply.current-dispatch-permission"))
+                }
+                Ok(_) => {
+                    Err(publications.error(ErrorCode::Denied, "apply.current-dispatch-permission"))
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = authorization {
                 let _ = transaction.rollback(deadline).await;
-                return Err(
-                    publications.error(ErrorCode::Denied, "apply.current-dispatch-permission")
-                );
+                return Err(error);
             }
             let _ = transaction.execute_schema(&statement, deadline).await;
             match transaction.commit(deadline).await {
                 LedgerWriteOutcome::Committed(receipt) => receipt,
-                LedgerWriteOutcome::NotCommitted { .. } => {
+                LedgerWriteOutcome::NotCommitted { failure, .. } => {
+                    use migra_adapter_postgres::driver::TransactionEndFailure as End;
+                    let failure = match failure {
+                        BootstrapFailure::Driver(failure)
+                        | BootstrapFailure::Finalization(
+                            End::NotSent { failure, .. }
+                            | End::Rejected { failure, .. }
+                            | End::Unknown { failure, .. },
+                        ) => failure,
+                    };
                     return Err(
-                        publications.error(ErrorCode::Conflict, "apply.transaction-rejected")
+                        if matches!(
+                            failure.sqlstate.as_deref(),
+                            Some("42P07" | "42710" | "40001" | "40P01")
+                        ) {
+                            publications.error(ErrorCode::Conflict, "apply.transaction-rejected")
+                        } else {
+                            error(failure, &prepared.call)
+                        },
                     );
                 }
                 LedgerWriteOutcome::Unknown { .. } => {

@@ -67,6 +67,7 @@ def main():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--inspection", action="store_true")
     cases.add_argument("--bootstrap", action="store_true")
+    cases.add_argument("--apply-cli", action="store_true")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     options = parser.parse_args()
     test = "schema_effect_and_original_result_survive_new_sessions"
@@ -78,6 +79,12 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
+    if options.apply_cli:
+        test = "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
+        command = [
+            "cargo", "test", "--locked", "-p", "migra-cli",
+            "--features", "bundled-sqlite", "--lib",
+        ]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
     image = capture(
         ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]
