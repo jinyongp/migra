@@ -364,11 +364,11 @@ mod tests {
             ),
             (
                 "migra.project_request",
-                "862cdac1f5d5c66edb7110002275eced98e082cbce846c116e402bfdab84386b",
+                "a5f2f8b94f29da20481d96091e95a586bdf73fdfbbc69591ce86e25a269c2c20",
             ),
             (
                 "migra.ir",
-                "3de7fa7113358730c568512db3fae0d5570bc5a557e7992c7ba189a46b1d0c43",
+                "9f05247fd40c2f5532ac19fcac0a65aabee7b700f64846f69029e777e92f3562",
             ),
             (
                 "migra.candidate",
