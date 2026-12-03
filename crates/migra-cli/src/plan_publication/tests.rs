@@ -655,6 +655,14 @@ async fn exercise_artifact_archive<E: Fn(CodecFailure) -> CodecError>(
     };
     target.invoke(&["init", "--project-id", "fixture-archive-receiver"]);
     assert_eq!(
+        target.invoke(&["adapter", "list"])["data"]["items"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        target.invoke(&["adapter", "check"])["data"]["checks"],
+        serde_json::json!([])
+    );
+    assert_eq!(
         target.invoke(&["artifact", "list"])["data"]["items"],
         serde_json::json!([])
     );

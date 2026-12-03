@@ -289,6 +289,13 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         &publications,
     );
     fs::write(source.join("migra.lock.json"), lock.bytes()).unwrap();
+    let adapters = cli.invoke(&["adapter", "list"]);
+    assert_eq!(adapters["data"]["items"][0]["id"], "migra.postgres");
+    assert_eq!(adapters["data"]["items"][0]["installed"], true);
+    let adapter = cli.invoke(&["adapter", "show", "migra.postgres", "--version", "1.2.3"]);
+    assert_eq!(adapter["data"]["trust"], "satisfied");
+    let checked = cli.invoke(&["adapter", "check"]);
+    assert_eq!(checked["data"]["checks"][0]["status"], "satisfied");
     let selection = SelectionInput {
         target: Some(OpaqueId(target_id.into())),
         scope: Some(OpaqueId("fixture-scope".into())),

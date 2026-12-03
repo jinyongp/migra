@@ -144,6 +144,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ),
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
             CommandInput::TargetShow(_) => (0, None, None),
+            CommandInput::AdapterList(_)
+            | CommandInput::AdapterShow(_)
+            | CommandInput::AdapterCheck(_) => (0, None, None),
             CommandInput::ContextShow(_) => (0, None, None),
             CommandInput::WorktreeList(_)
             | CommandInput::WorktreeLink(_)
@@ -486,6 +489,58 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             _ => {}
         }
         match &mut invocation.request {
+            CommandInput::AdapterList(request) => {
+                return crate::adapter_command::inspect(
+                    registry,
+                    &stores,
+                    host.roots(),
+                    None,
+                    &call,
+                    &publications,
+                )
+                .await?
+                .page(&stores, &request.body, &call, &publications)
+                .map(|data| CommandData::AdapterList(Box::new(data)));
+            }
+            CommandInput::AdapterShow(request) => {
+                return crate::adapter_command::inspect(
+                    registry,
+                    &stores,
+                    host.roots(),
+                    None,
+                    &call,
+                    &publications,
+                )
+                .await?
+                .show(&request.body, &publications)
+                .map(|data| CommandData::AdapterShow(Box::new(data)));
+            }
+            CommandInput::AdapterCheck(request) => {
+                let lock = request
+                    .body
+                    .lock_file
+                    .as_ref()
+                    .map(|file| {
+                        inputs.file(Path::new(&file.0), 1_048_576).map_err(|error| {
+                            publications.error(
+                                crate::local_errors::native(&error.code),
+                                "adapter.lock-file",
+                            )
+                        })
+                    })
+                    .transpose()?;
+                return crate::adapter_command::inspect(
+                    registry,
+                    &stores,
+                    host.roots(),
+                    lock.as_deref(),
+                    &call,
+                    &publications,
+                )
+                .await?
+                .check(&request.body, &publications)
+                .map(|data| CommandData::AdapterCheck(Box::new(data)));
+            }
             CommandInput::SquashExplain(request) => {
                 return crate::squash_command::explain(
                     registry,
@@ -1422,6 +1477,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             Some(CommandData::SquashExplain(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
             )),
+            Some(CommandData::AdapterCheck(view)) => Some(crate::state_query::condition(
+                view.checks.iter().map(|check| check.status),
+            )),
             Some(CommandData::SourceCheck(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
             )),
@@ -1850,6 +1908,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::TargetRegister(_) => "Target registered",
                     CommandData::TargetUpdate(_) => "Target updated",
                     CommandData::TargetRemove(_) => "Target removed",
+                    CommandData::AdapterList(_) => "Locked adapters",
+                    CommandData::AdapterShow(_) => "Adapter",
+                    CommandData::AdapterCheck(_) => "Adapter check",
                     CommandData::EnvBind(_) => "Environment binding saved",
                     CommandData::EnvUnbind(_) => "Environment binding removed",
                     CommandData::ContextShow(_) => "Worktree context",

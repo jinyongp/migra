@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod adapter_command;
 pub mod admission;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod apply_command;
