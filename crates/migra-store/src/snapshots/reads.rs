@@ -51,7 +51,9 @@ pub(super) async fn exact(
 mod tests {
     use super::*;
     use migra_app::{foundation::PortFuture, storage::ReadChunk};
-    use migra_core::{ErrorCode, Phase, Retry};
+    use migra_core::{
+        Diagnostic, ErrorCode, Location, Phase, Retry, ScalarSemantics, Severity, StandardScalars,
+    };
     use std::{
         future::Future,
         sync::{
@@ -61,10 +63,26 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     fn error(code: ErrorCode) -> PortError {
+        let reason = match code {
+            ErrorCode::Unavailable => "fixture.close",
+            ErrorCode::Denied => "fixture.read",
+            _ => "fixture.invalid",
+        };
         PortError {
             code,
-            diagnostics: vec![],
-            retry: Retry::Never,
+            diagnostics: vec![Diagnostic {
+                code: StandardScalars.name(reason.into()).unwrap(),
+                severity: Severity::Error,
+                message: reason.into(),
+                path: Location::None,
+                related: vec![],
+                redacted_details: Default::default(),
+            }],
+            retry: if code == ErrorCode::Unavailable {
+                Retry::ReconcileFirst
+            } else {
+                Retry::Never
+            },
             phase: Phase::Observation,
         }
     }
@@ -126,6 +144,31 @@ mod tests {
             assert_eq!(closed.load(Ordering::Relaxed), 1);
             if expected.is_none() {
                 assert_eq!(result.unwrap(), vec![42]);
+            } else {
+                let error = result.unwrap_err();
+                let codes: Vec<_> = error
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| diagnostic.code.as_str())
+                    .collect();
+                let mut expected_codes = Vec::new();
+                if read_error {
+                    expected_codes.push("fixture.read");
+                } else if malformed {
+                    expected_codes.push("fixture.invalid");
+                }
+                if close_error {
+                    expected_codes.push("fixture.close");
+                }
+                assert_eq!(codes, expected_codes);
+                assert_eq!(
+                    error.retry,
+                    if close_error {
+                        Retry::ReconcileFirst
+                    } else {
+                        Retry::Never
+                    }
+                );
             }
         }
     }

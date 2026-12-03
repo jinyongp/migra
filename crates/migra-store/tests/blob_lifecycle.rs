@@ -940,7 +940,7 @@ fn source_writes_preserve_beforeimages_replay_receipts_and_reject_stale_revision
     let writer = SourceWrites::new(
         fixture.blobs.clone(),
         fixture.project_catalog(),
-        snapshots,
+        snapshots.clone(),
         [binding()],
     )
     .unwrap();
@@ -984,6 +984,14 @@ fn source_writes_preserve_beforeimages_replay_receipts_and_reject_stale_revision
     assert_eq!(std::fs::read(path.join("a.toml")).unwrap(), b"new\n");
     assert_eq!(std::fs::read(path.join("b.toml")).unwrap(), b"unchanged\n");
     std::fs::write(path.join("a.toml"), b"subsequent user edit").unwrap();
+    drop(writer);
+    let writer = SourceWrites::new(
+        fixture.blobs.clone(),
+        fixture.reopen_project_catalog(),
+        snapshots,
+        [binding()],
+    )
+    .unwrap();
     assert!(
         matches!(ready(writer.compare_write(request("write-sources"))), MutationOutcome::Unchanged { value, .. } if value == report)
     );
@@ -1335,7 +1343,44 @@ fn frozen_sources_replay_and_read_without_the_worktree_and_reuse_with_independen
         first.publication_pin.as_ref().unwrap().id,
         second.publication_pin.as_ref().unwrap().id
     );
+    std::fs::write(source_path.join("migra.toml"), b"name = 'changed'\n").unwrap();
+    let mut mismatched = request("capture-mismatched");
+    let original_digest = codec::domain_digest(
+        SourceRole::ProjectConfig.digest_domain(),
+        b"name = 'original'\r\n",
+    )
+    .unwrap();
+    mismatched.entries[0].expected_digest = Some(original_digest);
+    assert!(matches!(
+        ready(snapshots.capture(mismatched)),
+        MutationOutcome::Rejected {
+            error: PortError {
+                code: core::ErrorCode::IntegrityFailed,
+                ..
+            }
+        }
+    ));
+    let changed = match ready(snapshots.capture(request("capture-changed"))) {
+        MutationOutcome::Committed { value, .. } => value,
+        outcome => panic!("changed source capture failed: {outcome:?}"),
+    };
+    assert_ne!(changed.manifest, first.manifest);
+    assert_ne!(
+        changed.entries[0].source_revision,
+        first.entries[0].source_revision
+    );
     std::fs::remove_dir_all(&source_path).unwrap();
+    assert!(matches!(
+        ready(snapshots.capture(request("capture-unavailable"))),
+        MutationOutcome::Rejected {
+            error: PortError {
+                code: core::ErrorCode::Unavailable,
+                ..
+            }
+        }
+    ));
+    drop(snapshots);
+    let snapshots = SourceSnapshots::new(fixture.blobs.clone(), artifacts.clone(), []).unwrap();
     assert!(
         matches!(ready(snapshots.capture(request("capture-original"))), MutationOutcome::Unchanged { value, .. } if value == first)
     );
@@ -1531,6 +1576,14 @@ struct Fixture {
 }
 impl Fixture {
     fn project_catalog(&self) -> Arc<CatalogSession<SqliteView>> {
+        self.open_project_catalog(true)
+    }
+
+    fn reopen_project_catalog(&self) -> Arc<CatalogSession<SqliteView>> {
+        self.open_project_catalog(false)
+    }
+
+    fn open_project_catalog(&self, create: bool) -> Arc<CatalogSession<SqliteView>> {
         let root = directory(&self.path.join("project-catalog"));
         let schema = wire::SchemaRef {
             id: "fixture.catalog".into(),
@@ -1556,21 +1609,32 @@ impl Fixture {
         let scope = CatalogViewKind::Project {
             project_id: wire::OpaqueId("project".into()),
         };
-        let view = match catalog.create_new(CatalogCreateRequest {
-            open: CatalogOpenRequest {
-                location: CatalogLocation {
-                    root_locator: wire::OpaqueId("project-root".into()),
-                    relative_name: "state.sqlite".into(),
-                },
-                view: scope.clone(),
-                profile,
-                ctx: catalog_context("create-project"),
+        let open = CatalogOpenRequest {
+            location: CatalogLocation {
+                root_locator: wire::OpaqueId("project-root".into()),
+                relative_name: "state.sqlite".into(),
             },
-            operation_id: operation("create-project"),
-            expected: Absent,
-        }) {
-            CatalogCommitOutcome::Committed { value, .. } => value,
-            _ => panic!("create project catalog"),
+            view: scope.clone(),
+            profile,
+            ctx: catalog_context(if create {
+                "create-project"
+            } else {
+                "reopen-project"
+            }),
+        };
+        let view = if create {
+            match catalog.create_new(CatalogCreateRequest {
+                open,
+                operation_id: operation("create-project"),
+                expected: Absent,
+            }) {
+                CatalogCommitOutcome::Committed { value, .. } => value,
+                _ => panic!("create project catalog"),
+            }
+        } else {
+            catalog
+                .open_existing_read_write(open)
+                .expect("reopen project catalog")
         };
         Arc::new(CatalogSession::new(view, scope))
     }
