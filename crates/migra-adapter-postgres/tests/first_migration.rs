@@ -24,12 +24,39 @@ use std::{
 struct Fixture {
     port: u16,
     files: PathBuf,
+    major: u16,
 }
 
 #[path = "first_migration/inspection.rs"]
 mod inspection;
 
 impl Fixture {
+    fn from_runner() -> Self {
+        let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
+            .expect("fixture address from isolated test runner")
+            .parse::<SocketAddrV4>()
+            .expect("fixture address");
+        assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
+        let files = std::env::var_os("MIGRA_PG_FIXTURE_FILES").expect("isolated fixture directory");
+        let major = std::env::var("MIGRA_PG_FIXTURE_MAJOR")
+            .expect("explicit fixture major")
+            .parse::<u16>()
+            .expect("numeric version");
+        assert!([17, 18].contains(&major));
+        Self {
+            port: address.port(),
+            files: Path::new(&files).to_owned(),
+            major,
+        }
+    }
+
+    fn server(&self) -> ServerRequirement {
+        ServerRequirement {
+            major: self.major,
+            minimum_version_num: u32::from(self.major) * 10_000,
+        }
+    }
+
     fn endpoint(&self) -> Endpoint {
         Endpoint {
             address: Ipv4Addr::LOCALHOST.into(),
@@ -53,10 +80,7 @@ impl Fixture {
             Password::new(std::fs::read(self.files.join("password")).expect("fixture password"))
                 .expect("valid fixture password"),
             trust,
-            ServerRequirement {
-                major: 18,
-                minimum_version_num: 180000,
-            },
+            self.server(),
             DriverLimits {
                 statement_bytes: 16 * 1024,
                 parameters: 32,
@@ -67,7 +91,7 @@ impl Fixture {
             deadline,
         )
         .await
-        .expect("connect to private PG18 over TLS")
+        .expect("connect to private PostgreSQL over TLS")
     }
 
     async fn expected_database(&self, deadline: Instant) -> PhysicalTargetId {
@@ -145,16 +169,7 @@ fn bootstrap_failure(failure: BootstrapFailure) -> ! {
 #[test]
 #[ignore = "devtools run test:postgres-first-migration provisions an isolated TLS database"]
 fn schema_effect_and_original_result_survive_new_sessions() {
-    let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
-        .expect("fixture address from isolated test runner")
-        .parse::<SocketAddrV4>()
-        .expect("fixture address");
-    assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
-    let files = std::env::var_os("MIGRA_PG_FIXTURE_FILES").expect("isolated fixture directory");
-    let fixture = Fixture {
-        port: address.port(),
-        files: Path::new(&files).to_owned(),
-    };
+    let fixture = Fixture::from_runner();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -273,7 +288,8 @@ async fn scenario(fixture: Fixture) {
         .expect("execute typed PostgreSQL schema change");
     let receipt = match prepared.commit(deadline).await {
         LedgerWriteOutcome::Committed(receipt) => receipt,
-        LedgerWriteOutcome::Unknown { failure, .. } => bootstrap_failure(failure),
+        LedgerWriteOutcome::NotCommitted { failure, .. }
+        | LedgerWriteOutcome::Unknown { failure, .. } => bootstrap_failure(failure),
     };
     assert_eq!(receipt.record_revision, 1);
     assert_eq!(receipt.authority_revision, 2);
@@ -326,7 +342,44 @@ async fn scenario(fixture: Fixture) {
         LedgerPreparation::Conflict
     ));
 
+    let rejected = LedgerMutation {
+        request_id: StandardScalars
+            .identity("fixture-rejected-effect".into())
+            .unwrap(),
+        expected_authority_revision: 2,
+        key: LedgerRecordKey::Effect {
+            run_id: StandardScalars.identity("fixture-run".into()).unwrap(),
+            effect_id: StandardScalars
+                .identity("fixture-rejected-effect".into())
+                .unwrap(),
+        },
+        ..request.clone()
+    };
+    let LedgerPreparation::Ready(mut pending) = replay_writer
+        .prepare_ledger_mutation(rejected.clone(), deadline)
+        .await
+        .expect("prepare failure fixture")
+    else {
+        panic!("failure fixture was not prepared");
+    };
+    assert!(pending.execute_schema(&statement, deadline).await.is_err());
+    assert!(matches!(
+        pending.commit(deadline).await,
+        LedgerWriteOutcome::NotCommitted { original, rollback_failure: None, .. }
+            if original.request_id == rejected.request_id
+    ));
+
     let mut observer = fixture.connect(deadline).await;
+    let failed_receipt = observer
+        .read_ledger_record(&rejected.authority, &rejected.key, deadline)
+        .await
+        .unwrap_or_else(|failure| bootstrap_failure(failure));
+    assert!(matches!(
+        failed_receipt,
+        LedgerRecordObservation::AbsentCurrentIndex {
+            observed_authority_revision: 2
+        }
+    ));
     let state = observer
         .read_ledger_record(&request.authority, &request.key, deadline)
         .await

@@ -25,8 +25,7 @@ use migra_contracts::{
     registry::BuiltinRegistry,
 };
 use std::{
-    net::{Ipv4Addr, SocketAddrV4, TcpListener},
-    path::PathBuf,
+    net::{Ipv4Addr, TcpListener},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -233,7 +232,7 @@ fn target() -> InspectionTarget {
         profile: RuntimeProfileRef {
             adapter_id: id("migra.postgres"),
             descriptor: artifact("descriptor"),
-            profile_id: id("pg18-test"),
+            profile_id: id("postgres-fixture-profile"),
             runtime_manifest: artifact("runtime"),
         },
         expected_identity: None,
@@ -263,10 +262,7 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
             builtin_provider(),
         )
         .unwrap(),
-        server: ServerRequirement {
-            major: 18,
-            minimum_version_num: 180000,
-        },
+        server: fixture.server(),
         limits: DriverLimits {
             statement_bytes: 16 * 1024,
             parameters: 32,
@@ -280,19 +276,6 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
             authority_context: None,
             absent_relations: vec![],
         }),
-    }
-}
-
-fn fixture() -> Fixture {
-    let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
-        .unwrap()
-        .parse::<SocketAddrV4>()
-        .unwrap();
-    assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
-    let files = PathBuf::from(std::env::var_os("MIGRA_PG_FIXTURE_FILES").unwrap());
-    Fixture {
-        port: address.port(),
-        files,
     }
 }
 
@@ -317,7 +300,7 @@ fn record_codec() -> PostgresRecordCodec {
 #[test]
 #[ignore = "devtools run test:postgres-inspection provisions an isolated TLS database"]
 fn observe_explicit_targets_without_creating_authority() {
-    let fixture = fixture();
+    let fixture = Fixture::from_runner();
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let authority = TestAuthority::new(None);
         let auth = authority.issuer.issue_authorization(true);
@@ -369,7 +352,8 @@ fn observe_explicit_targets_without_creating_authority() {
         assert!(matches!(mismatch.actual_identity, IdentityObservation::Observed { value, .. } if value == physical));
 
         let mut wrong_major = registration(&fixture, &target);
-        wrong_major.server = ServerRequirement { major: 17, minimum_version_num: 170000 };
+        let major = if fixture.major == 17 { 18 } else { 17 };
+        wrong_major.server = ServerRequirement { major, minimum_version_num: u32::from(major) * 10_000 };
         let wrong_major = PostgresInspector::new(wrong_major, &authority, &codec, &clock, &issue).unwrap();
         let result = wrong_major.inspect(request(target.clone(), false)).await.unwrap();
         assert!(matches!(result.profile_eligibility, CheckResult::Unsatisfied { .. }));
@@ -413,7 +397,7 @@ fn bootstrap_requires_the_current_explicit_binding_and_permission() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(bootstrap_scenario(fixture()));
+        .block_on(bootstrap_scenario(Fixture::from_runner()));
 }
 
 async fn bootstrap_scenario(fixture: Fixture) {

@@ -115,6 +115,11 @@ pub struct PreparedLedgerMutation<'a> {
 }
 pub enum LedgerWriteOutcome {
     Committed(LedgerRecordReceipt),
+    NotCommitted {
+        original: LedgerMutation,
+        failure: BootstrapFailure,
+        rollback_failure: Option<TransactionEndFailure>,
+    },
     Unknown {
         original: LedgerMutation,
         failure: BootstrapFailure,
@@ -589,16 +594,16 @@ impl PreparedLedgerMutation<'_> {
         Ok(())
     }
     pub async fn commit(mut self, deadline: Instant) -> LedgerWriteOutcome {
-        if let Some(error) = self.execution_failure.take() {
-            return LedgerWriteOutcome::Unknown {
+        let failure = match self.execution_failure.take() {
+            Some(error) => Some(error),
+            None => self.write(deadline).await.err(),
+        };
+        if let Some(failure) = failure {
+            let rollback_failure = self.transaction.rollback(deadline).await.err();
+            return LedgerWriteOutcome::NotCommitted {
                 original: self.original,
-                failure: BootstrapFailure::Driver(error),
-            };
-        }
-        if let Err(error) = self.write(deadline).await {
-            return LedgerWriteOutcome::Unknown {
-                original: self.original,
-                failure: BootstrapFailure::Driver(error),
+                failure: BootstrapFailure::Driver(failure),
+                rollback_failure,
             };
         }
         match self.transaction.commit(deadline).await {
@@ -608,9 +613,14 @@ impl PreparedLedgerMutation<'_> {
                 authority_revision: self.original.expected_authority_revision + 1,
                 record: self.original.record,
             }),
-            Err(error) => LedgerWriteOutcome::Unknown {
+            Err(error @ TransactionEndFailure::Unknown { .. }) => LedgerWriteOutcome::Unknown {
                 original: self.original,
                 failure: BootstrapFailure::Finalization(error),
+            },
+            Err(error) => LedgerWriteOutcome::NotCommitted {
+                original: self.original,
+                failure: BootstrapFailure::Finalization(error),
+                rollback_failure: None,
             },
         }
     }

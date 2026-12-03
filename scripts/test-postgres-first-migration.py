@@ -67,6 +67,7 @@ def main():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--inspection", action="store_true")
     cases.add_argument("--bootstrap", action="store_true")
+    parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     options = parser.parse_args()
     test = "schema_effect_and_original_result_survive_new_sessions"
     if options.inspection:
@@ -79,7 +80,7 @@ def main():
     ]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
     image = capture(
-        ["docker", "image", "inspect", "postgres:18-alpine", "--format", "{{.Id}}"]
+        ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]
     )
     with tempfile.TemporaryDirectory(prefix="migra-first-postgres-") as tmp:
         directory = Path(tmp).resolve()
@@ -113,6 +114,7 @@ def main():
             env = os.environ | {
                 "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:" + bindings[0]["HostPort"],
                 "MIGRA_PG_FIXTURE_FILES": str(directory),
+                "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
             }
             subprocess.run(
                 [*command, test, "--", "--ignored", "--exact"],
