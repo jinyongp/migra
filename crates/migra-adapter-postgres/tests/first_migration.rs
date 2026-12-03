@@ -9,7 +9,7 @@ use migra_adapter_postgres::{
     guard::{DatabaseGuard, GuardAcquisition},
     ledger::{
         AuthorityBootstrapOutcome, AuthorityIdentity, BootstrapDestination, BootstrapFailure,
-        BootstrapMetadata, LedgerMutation, LedgerPreparation, LedgerRecordKey,
+        BootstrapMetadata, BootstrapMode, LedgerMutation, LedgerPreparation, LedgerRecordKey,
         LedgerRecordObservation, LedgerWriteOutcome,
     },
     sql::{Identifier, SchemaCommand, SqlBuildLimits, generate},
@@ -192,13 +192,19 @@ async fn scenario(fixture: Fixture) {
     };
     let mut wrong_identity = bootstrap.clone();
     wrong_identity.physical_target_id = StandardScalars.identity("other-database".into()).unwrap();
-    let destination = || BootstrapDestination {
+    let destination = |mode| BootstrapDestination {
         endpoint: &endpoint,
         required_schemas: &schemas,
+        mode,
     };
     assert!(matches!(
         writer
-            .bootstrap_authority_metadata(destination(), wrong_identity, deadline)
+            .bootstrap_authority_metadata(
+                destination(BootstrapMode::Create),
+                wrong_identity,
+                async { Ok(()) },
+                deadline
+            )
             .await,
         AuthorityBootstrapOutcome::IdentityMismatch
     ));
@@ -207,16 +213,23 @@ async fn scenario(fixture: Fixture) {
             .bootstrap_authority_metadata(
                 BootstrapDestination {
                     endpoint: &endpoint,
-                    required_schemas: &["missing_scope".into()]
+                    required_schemas: &["missing_scope".into()],
+                    mode: BootstrapMode::Create,
                 },
                 bootstrap.clone(),
+                async { Ok(()) },
                 deadline
             )
             .await,
         AuthorityBootstrapOutcome::ScopeMismatch
     ));
     match writer
-        .bootstrap_authority_metadata(destination(), bootstrap.clone(), deadline)
+        .bootstrap_authority_metadata(
+            destination(BootstrapMode::Create),
+            bootstrap.clone(),
+            async { Ok(()) },
+            deadline,
+        )
         .await
     {
         AuthorityBootstrapOutcome::Created(value) => assert_eq!(value.revision, 1),
@@ -277,7 +290,12 @@ async fn scenario(fixture: Fixture) {
         panic!("original guard was released")
     };
     match replay_writer
-        .bootstrap_authority_metadata(destination(), bootstrap.clone(), deadline)
+        .bootstrap_authority_metadata(
+            destination(BootstrapMode::Recover),
+            bootstrap.clone(),
+            async { panic!("recovery cannot authorize creation") },
+            deadline,
+        )
         .await
     {
         AuthorityBootstrapOutcome::Existing(metadata) => {

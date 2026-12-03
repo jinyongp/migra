@@ -1,18 +1,24 @@
-use super::Fixture;
+use super::{Fixture, digest};
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{DriverLimits, Endpoint, QueryLimits, QueryValue, ServerRequirement, TlsTrust},
     inspection::{
-        InspectionFailure, InspectionRegistration, PostgresInspector, RegisteredScope,
-        credential_purpose,
+        BootstrapPreparation, InspectionFailure, InspectionRegistration, PostgresBootstrapper,
+        PostgresInspector, RegisteredScope, bootstrap_credential_purpose, credential_purpose,
     },
+    ledger::BootstrapMode,
     record_codec::PostgresRecordCodec,
 };
 use migra_app::{
     execution::*,
     foundation::{CallContext, PortError, PortFuture},
 };
-use migra_contracts::{self as w, commands::CodecLimits};
+use migra_contracts::{
+    self as w,
+    commands::{CodecError, CodecLimits},
+    protocol::ProtocolCodec,
+    registry::BuiltinRegistry,
+};
 use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
     path::PathBuf,
@@ -66,6 +72,27 @@ fn denied() -> PortError {
 struct TestAuthority {
     issuer: HandleIssuer,
     actor: ActorScope,
+    bootstrap: Option<BootstrapBinding>,
+    bootstrap_checks: AtomicUsize,
+    deny_at: AtomicUsize,
+}
+impl TestAuthority {
+    fn new(bootstrap: Option<BootstrapBinding>) -> Self {
+        Self {
+            issuer: HandleIssuer::create(),
+            actor: ActorScope {
+                actor: id("actor"),
+                principal: id("principal"),
+                issuer: id("issuer"),
+                audience: "fixture".into(),
+                policy: artifact("policy"),
+                policy_revision: StandardScalars.revision("policy:1".into()).unwrap(),
+            },
+            bootstrap,
+            bootstrap_checks: AtomicUsize::new(0),
+            deny_at: AtomicUsize::new(usize::MAX),
+        }
+    }
 }
 impl AuthorizationPort for TestAuthority {
     fn snapshot<'a>(
@@ -85,11 +112,21 @@ impl AuthorizationPort for TestAuthority {
         request: AuthorizationRecheck<'a>,
     ) -> PortFuture<'a, Result<AuthorizationDecision, PortError>> {
         Box::pin(async move {
-            if self.issuer.authorization_payload::<bool>(request.handle) != Some(&true)
-                || !matches!(&request.scope, AuthorizationScope::Connection { .. })
-                || request.actions != [AuthorizationAction::Observe]
-            {
+            if self.issuer.authorization_payload::<bool>(request.handle) != Some(&true) {
                 return Err(denied());
+            }
+            match (&request.scope, request.actions.as_slice()) {
+                (AuthorizationScope::Connection { .. }, [AuthorizationAction::Observe]) => {}
+                (
+                    AuthorizationScope::Bootstrap { binding },
+                    [AuthorizationAction::InitializeAuthority],
+                ) if self.bootstrap.as_ref() == Some(binding.as_ref()) => {
+                    let check = self.bootstrap_checks.fetch_add(1, Ordering::Relaxed) + 1;
+                    if check == self.deny_at.load(Ordering::Relaxed) {
+                        return Err(denied());
+                    }
+                }
+                _ => return Err(denied()),
             }
             let stamp = stamp();
             let snapshot = AuthorizationSnapshot {
@@ -234,32 +271,45 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
     }
 }
 
-#[test]
-#[ignore = "devtools run test:postgres-inspection provisions an isolated TLS database"]
-fn observe_explicit_targets_without_creating_authority() {
+fn fixture() -> Fixture {
     let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
         .unwrap()
         .parse::<SocketAddrV4>()
         .unwrap();
     assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
     let files = PathBuf::from(std::env::var_os("MIGRA_PG_FIXTURE_FILES").unwrap());
-    let fixture = Fixture {
+    Fixture {
         port: address.port(),
         files,
-    };
+    }
+}
+
+fn limits() -> CodecLimits {
+    CodecLimits {
+        max_bytes: w::UInt64Decimal("1048576".into()),
+        max_depth: 64,
+        max_items: w::UInt64Decimal("10000".into()),
+    }
+}
+
+fn record_codec() -> PostgresRecordCodec {
+    PostgresRecordCodec::new(
+        name("fixture/meaning"),
+        name("fixture/reservation"),
+        name("fixture/unit"),
+        limits(),
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "devtools run test:postgres-inspection provisions an isolated TLS database"]
+fn observe_explicit_targets_without_creating_authority() {
+    let fixture = fixture();
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let authority = TestAuthority {
-            issuer: HandleIssuer::create(),
-            actor: ActorScope {
-                actor: id("actor"), principal: id("principal"), issuer: id("issuer"), audience: "fixture".into(),
-                policy: artifact("policy"), policy_revision: StandardScalars.revision("policy:1".into()).unwrap(),
-            },
-        };
+        let authority = TestAuthority::new(None);
         let auth = authority.issuer.issue_authorization(true);
-        let codec = PostgresRecordCodec::new(
-            name("fixture/meaning"), name("fixture/reservation"), name("fixture/unit"),
-            CodecLimits { max_bytes: w::UInt64Decimal("1048576".into()), max_depth: 64, max_items: w::UInt64Decimal("10000".into()) },
-        ).unwrap();
+        let codec = record_codec();
         let call = CallContext {
             correlation_id: id("invocation"), deadline: Some(Instant::now() + Duration::from_secs(20)),
             budget: ResourceBudget { limits: Default::default() },
@@ -327,4 +377,245 @@ fn observe_explicit_targets_without_creating_authority() {
         let rows = session.query(&query, &[], QueryLimits { rows: 1, cell_bytes: 8, total_bytes: 256 }, deadline).await.unwrap();
         assert!(matches!(rows.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)])));
     });
+}
+
+#[test]
+#[ignore = "devtools run test:postgres-bootstrap provisions an isolated TLS database"]
+fn bootstrap_requires_the_current_explicit_binding_and_permission() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(bootstrap_scenario(fixture()));
+}
+
+async fn bootstrap_scenario(fixture: Fixture) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut target = target();
+    let codec = record_codec();
+    let clock = |_: &CallContext| Ok(stamp().observed_at);
+    let call = CallContext {
+        correlation_id: id("bootstrap-invocation"),
+        deadline: Some(deadline),
+        budget: ResourceBudget {
+            limits: Default::default(),
+        },
+    };
+    let read_authority = TestAuthority::new(None);
+    let read_auth = read_authority.issuer.issue_authorization(true);
+    let inspected = PostgresInspector::new(
+        registration(&fixture, &target),
+        &read_authority,
+        &codec,
+        &clock,
+        &issue,
+    )
+    .unwrap()
+    .inspect(InspectRequest {
+        ctx: &call,
+        auth: &read_auth,
+        actor: &read_authority.actor,
+        credential: Some(Box::new(FixtureLease {
+            provider: artifact("credentials"),
+            purpose: credential_purpose(&read_authority.actor, &target),
+            password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
+            closed: Arc::new(AtomicUsize::new(0)),
+        })),
+        target: target.clone(),
+        include_scope: true,
+        requested_facts: vec![],
+    })
+    .await
+    .unwrap();
+    assert!(matches!(inspected.scope, CheckResult::Satisfied { .. }));
+    let IdentityObservation::Observed {
+        value: identity, ..
+    } = inspected.actual_identity
+    else {
+        panic!("expected a live identity");
+    };
+    let ObservedTargetIdentity::Database {
+        physical_target_id: physical,
+        target_incarnation: None,
+        authority_presence: AuthorityPresence::Absent,
+    } = identity.as_ref()
+    else {
+        panic!("expected the fresh fixture database");
+    };
+    target.expected_identity = Some(*identity.clone());
+    let binding = BootstrapBinding {
+        target: target.clone(),
+        observed_physical_target_id: physical.clone(),
+        intended_incarnation: id("initial-incarnation"),
+        context: BootstrapContext {
+            project_id: id("fixture-project"),
+            scope_id: id("fixture-scope"),
+            graph_id: None,
+        },
+        candidate: artifact("candidate"),
+        plan: artifact("metadata-plan"),
+        request_id: id("original-bootstrap"),
+        meaning_digest: digest("fixture/meaning", b"fixed original bootstrap"),
+    };
+    let wire_format = w::SchemaRef {
+        id: "fixture.auth-schema".into(),
+        revision: 1,
+        digest: w::codec::sha256(b"authority format"),
+    };
+    let document = w::codec::canonical_json(
+        "migra/authority_bootstrap/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "kind": "migra.authority_bootstrap",
+            "bootstrap_version": 1,
+            "authority_namespace": "_migra",
+            "authority_format": wire_format,
+            "intended_incarnation": binding.intended_incarnation.as_str(),
+            "context": {"project_id": binding.context.project_id.as_str(), "scope_id": binding.context.scope_id.as_str()},
+            "management_scope": w::semantic_json::artifact_ref(target.requested_scope.as_ref().unwrap()).unwrap(),
+            "metadata_only": true,
+        }),
+    ).unwrap();
+    let manifest = w::raw_core::artifact(&w::ArtifactRef {
+        kind: "migra.authority_bootstrap".into(),
+        format_revision: 1,
+        digest: document.digest,
+        byte_length: w::UInt64Decimal(document.bytes.len().to_string()),
+    })
+    .unwrap();
+    let expected_absence = artifact("original retained absence");
+    let receipt = artifact("original creation receipt");
+    let effect = id("metadata-only-create");
+    let authority = TestAuthority::new(Some(binding.clone()));
+    let allowed = authority.issuer.issue_authorization(true);
+    let unprivileged = authority.issuer.issue_authorization(false);
+    let observer = PostgresInspector::new(
+        registration(&fixture, &target),
+        &authority,
+        &codec,
+        &clock,
+        &issue,
+    )
+    .unwrap();
+    let registry = BuiltinRegistry::load(|failure| CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let protocol = ProtocolCodec::new(&registry);
+    let preparation = |mode| BootstrapPreparation {
+        original: BootstrapRecord {
+            binding: binding.clone(),
+            physical_target_id: physical.clone(),
+            target_incarnation: binding.intended_incarnation.clone(),
+            run_id: id("original-bootstrap-run"),
+            creation_receipt: receipt.clone(),
+            authority_revision: StandardScalars.revision("1".into()).unwrap(),
+            created_at: stamp().observed_at,
+        },
+        manifest: manifest.clone(),
+        expected_absence_evidence: expected_absence.clone(),
+        creation_effect_id: effect.clone(),
+        authority_format: w::raw_core::schema(&wire_format).unwrap(),
+        mode,
+    };
+    let create = PostgresBootstrapper::new(
+        &observer,
+        preparation(BootstrapMode::Create),
+        &protocol,
+        &document.bytes,
+        limits(),
+    )
+    .unwrap();
+    let recover = PostgresBootstrapper::new(
+        &observer,
+        preparation(BootstrapMode::Recover),
+        &protocol,
+        &document.bytes,
+        limits(),
+    )
+    .unwrap();
+    assert!(matches!(
+        PostgresBootstrapper::new(
+            &observer,
+            preparation(BootstrapMode::Create),
+            &protocol,
+            b"{}",
+            limits()
+        ),
+        Err(InspectionFailure::BootstrapNotAdmitted)
+    ));
+    let closed = Arc::new(AtomicUsize::new(0));
+    let request = |binding: BootstrapBinding, auth| AuthorityBootstrapRequest {
+        ctx: &call,
+        auth,
+        actor: &authority.actor,
+        credential: Some(Box::new(FixtureLease {
+            provider: artifact("credentials"),
+            purpose: bootstrap_credential_purpose(&authority.actor, &binding.target),
+            password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
+            closed: closed.clone(),
+        })),
+        binding,
+        bootstrap_manifest: manifest.clone(),
+        expected_authority: ExpectedRevision::Absent,
+        expected_absence_evidence: expected_absence.clone(),
+        creation_effect_id: effect.clone(),
+    };
+    assert!(matches!(
+        create.initialize_authority(request(binding.clone(), &unprivileged)).await,
+        BootstrapReport::Rejected { error } if error.code == ErrorCode::Denied
+    ));
+    let mut stale = binding.clone();
+    stale.target.binding_revision = StandardScalars.revision("stale".into()).unwrap();
+    assert!(matches!(
+        create.initialize_authority(request(stale, &allowed)).await,
+        BootstrapReport::Rejected { error } if error.code == ErrorCode::Conflict
+    ));
+    let mut wrong_scope = binding.clone();
+    wrong_scope.target.requested_scope = Some(artifact("other scope"));
+    assert!(matches!(
+        create.initialize_authority(request(wrong_scope, &allowed)).await,
+        BootstrapReport::Rejected { error } if error.code == ErrorCode::Conflict
+    ));
+    let mut wrong_database = binding.clone();
+    wrong_database.observed_physical_target_id = id("other-database");
+    assert!(matches!(
+        create.initialize_authority(request(wrong_database, &allowed)).await,
+        BootstrapReport::Rejected { error } if error.code == ErrorCode::Conflict
+    ));
+    authority.deny_at.store(3, Ordering::Relaxed);
+    assert!(matches!(
+        create.initialize_authority(request(binding.clone(), &allowed)).await,
+        BootstrapReport::Rejected { error } if error.code == ErrorCode::Denied
+    ));
+    assert!(matches!(
+        recover.initialize_authority(request(binding.clone(), &allowed)).await,
+        BootstrapReport::Unknown { recovery, .. } if recovery.request_id == binding.request_id
+    ));
+    assert!(matches!(
+        create.initialize_authority(request(binding.clone(), &allowed)).await,
+        BootstrapReport::Confirmed { record, creation_receipt, .. }
+            if creation_receipt == receipt && record.binding == binding
+                && record.target_incarnation == binding.intended_incarnation
+    ));
+    assert!(matches!(
+        recover.initialize_authority(request(binding.clone(), &allowed)).await,
+        BootstrapReport::Existing { record, creation_receipt, replayed: true, .. }
+            if creation_receipt == receipt && record.binding == binding
+    ));
+    let mut session = fixture.connect(deadline).await;
+    let rename = session
+        .prepare(
+            "ALTER SCHEMA _migra RENAME TO displaced_fixture_authority",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    session.execute(&rename, &[], deadline).await.unwrap();
+    assert!(matches!(
+        create.initialize_authority(request(binding.clone(), &allowed)).await,
+        BootstrapReport::Unknown { recovery, .. } if recovery.request_id == binding.request_id
+    ));
+    assert_eq!(closed.load(Ordering::Relaxed), 9);
 }

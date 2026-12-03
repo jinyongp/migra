@@ -18,6 +18,9 @@ use std::{
 };
 use tokio::time::timeout_at;
 
+mod bootstrap;
+pub use bootstrap::{BootstrapPreparation, PostgresBootstrapper, bootstrap_credential_purpose};
+
 pub struct RegisteredScope {
     pub reference: ArtifactRef,
     pub schemas: Vec<String>,
@@ -40,6 +43,14 @@ pub struct InspectionRegistration {
 }
 
 pub fn credential_purpose(actor: &ActorScope, target: &InspectionTarget) -> SecretPurpose {
+    authentication_purpose(actor, target, "observe")
+}
+
+fn authentication_purpose(
+    actor: &ActorScope,
+    target: &InspectionTarget,
+    action: &str,
+) -> SecretPurpose {
     SecretPurpose::Authentication {
         issuer: actor.issuer.clone(),
         principal: actor.principal.clone(),
@@ -47,11 +58,7 @@ pub fn credential_purpose(actor: &ActorScope, target: &InspectionTarget) -> Secr
         target: Box::new(CredentialTarget::Unresolved {
             target: target.clone(),
         }),
-        allowed_actions: vec![
-            StandardScalars
-                .name("observe".into())
-                .expect("fixed action"),
-        ],
+        allowed_actions: vec![StandardScalars.name(action.into()).expect("fixed action")],
         renewable: false,
     }
 }
@@ -70,6 +77,10 @@ pub enum InspectionFailure {
     IdentityMismatch,
     IdentityUnavailable,
     ScopeUnavailable,
+    BootstrapNotAdmitted,
+    BootstrapDenied,
+    AuthorityConflict,
+    GuardBusy,
     Driver(DriverFailure),
 }
 
@@ -82,7 +93,12 @@ impl InspectionFailure {
             | Self::ScopeMismatch
             | Self::IdentityMismatch
             | Self::ScopeUnavailable => ErrorCode::Conflict,
-            Self::ObservationDenied | Self::CredentialRequired => ErrorCode::Denied,
+            Self::BootstrapNotAdmitted | Self::AuthorityConflict | Self::GuardBusy => {
+                ErrorCode::Conflict
+            }
+            Self::ObservationDenied | Self::BootstrapDenied | Self::CredentialRequired => {
+                ErrorCode::Denied
+            }
             Self::FactBudget => ErrorCode::BudgetExceeded,
             Self::Deadline | Self::IdentityUnavailable => ErrorCode::Unavailable,
             Self::Driver(failure) => match failure.code {
@@ -160,14 +176,17 @@ impl<'a> PostgresInspector<'a> {
     async fn authorize(
         &self,
         ctx: &CallContext,
-        target: &InspectionTarget,
         actor: &ActorScope,
         auth: &AuthHandle,
+        scope: AuthorizationScope,
+        action: AuthorizationAction,
     ) -> Result<(), PortError> {
-        let scope = AuthorizationScope::Connection {
-            target: target.clone(),
+        let denied = if action == AuthorizationAction::InitializeAuthority {
+            InspectionFailure::BootstrapDenied
+        } else {
+            InspectionFailure::ObservationDenied
         };
-        let actions = vec![AuthorizationAction::Observe];
+        let actions = vec![action];
         let deadline = ctx.deadline.expect("bounded by the adapter");
         match timeout_at(
             deadline.into(),
@@ -195,7 +214,7 @@ impl<'a> PostgresInspector<'a> {
                 verdict: DeniedVerdict::Deny { diagnostics },
                 ..
             } => {
-                let mut error = (self.issue)(InspectionFailure::ObservationDenied, ctx);
+                let mut error = (self.issue)(denied, ctx);
                 error.diagnostics.extend(diagnostics);
                 Err(error)
             }
@@ -207,7 +226,7 @@ impl<'a> PostgresInspector<'a> {
                 error.diagnostics.extend(diagnostics);
                 Err(error)
             }
-            _ => Err((self.issue)(InspectionFailure::ObservationDenied, ctx)),
+            _ => Err((self.issue)(denied, ctx)),
         }
     }
 
@@ -218,6 +237,48 @@ impl<'a> PostgresInspector<'a> {
         })
     }
 
+    fn admit_target(&self, target: &InspectionTarget) -> Result<(), InspectionFailure> {
+        use InspectionFailure as F;
+        let registered = &self.registration;
+        if target.profile != registered.profile {
+            return Err(F::ProfileNotAdmitted);
+        }
+        if target.registered_target_id != registered.target_id
+            || target.binding != registered.binding
+            || target.binding_revision != registered.binding_revision
+        {
+            return Err(F::BindingMismatch);
+        }
+        if target.requested_scope.as_ref()
+            != registered.scope.as_ref().map(|scope| &scope.reference)
+        {
+            return Err(F::ScopeMismatch);
+        }
+        if target
+            .expected_identity
+            .as_ref()
+            .is_some_and(|value| !matches!(value, ObservedTargetIdentity::Database { .. }))
+        {
+            return Err(F::InvalidIdentity);
+        }
+        Ok(())
+    }
+
+    fn bound_call(&self, ctx: &CallContext) -> Result<(CallContext, Instant), PortError> {
+        let deadline_error = || (self.issue)(InspectionFailure::Deadline, ctx);
+        let now = Instant::now();
+        let end = now
+            .checked_add(self.registration.endpoint.connect_timeout)
+            .ok_or_else(deadline_error)?;
+        let deadline = end.min(ctx.deadline.unwrap_or(end));
+        if deadline <= now {
+            return Err(deadline_error());
+        }
+        let mut call = ctx.clone();
+        call.deadline = Some(deadline);
+        Ok((call, deadline))
+    }
+
     async fn observe(
         &self,
         request: InspectRequest<'_>,
@@ -225,43 +286,23 @@ impl<'a> PostgresInspector<'a> {
     ) -> Result<Inspection, PortError> {
         use InspectionFailure as F;
         let registered = &self.registration;
-        let target = &request.target;
-        if target.profile != registered.profile {
-            return Err((self.issue)(F::ProfileNotAdmitted, request.ctx));
-        }
-        if target.registered_target_id != registered.target_id
-            || target.binding != registered.binding
-            || target.binding_revision != registered.binding_revision
-        {
-            return Err((self.issue)(F::BindingMismatch, request.ctx));
-        }
-        if target.requested_scope.as_ref()
-            != registered.scope.as_ref().map(|scope| &scope.reference)
-        {
-            return Err((self.issue)(F::ScopeMismatch, request.ctx));
-        }
-        if target
-            .expected_identity
-            .as_ref()
-            .is_some_and(|value| !matches!(value, ObservedTargetIdentity::Database { .. }))
-        {
-            return Err((self.issue)(F::InvalidIdentity, request.ctx));
-        }
+        self.admit_target(&request.target)
+            .map_err(|failure| (self.issue)(failure, request.ctx))?;
         if request.requested_facts.len() > 64 {
             return Err((self.issue)(F::FactBudget, request.ctx));
         }
-        let now = Instant::now();
-        let end = now
-            .checked_add(registered.endpoint.connect_timeout)
-            .ok_or_else(|| (self.issue)(F::Deadline, request.ctx))?;
-        let deadline = end.min(request.ctx.deadline.unwrap_or(end));
-        if deadline <= now {
-            return Err((self.issue)(F::Deadline, request.ctx));
-        }
-        let mut call = request.ctx.clone();
-        call.deadline = Some(deadline);
-        self.authorize(&call, target, request.actor, request.auth)
-            .await?;
+        let (call, deadline) = self.bound_call(request.ctx)?;
+        let scope = AuthorizationScope::Connection {
+            target: request.target.clone(),
+        };
+        self.authorize(
+            &call,
+            request.actor,
+            request.auth,
+            scope.clone(),
+            AuthorizationAction::Observe,
+        )
+        .await?;
         let credential = credential
             .as_mut()
             .ok_or_else(|| (self.issue)(F::CredentialRequired, &call))?;
@@ -308,8 +349,14 @@ impl<'a> PostgresInspector<'a> {
             Ok(connection) => connection,
             Err(error) if unsupported_server.load(Ordering::Relaxed) => {
                 let stamp = self.stamp(&call)?;
-                self.authorize(&call, target, request.actor, request.auth)
-                    .await?;
+                self.authorize(
+                    &call,
+                    request.actor,
+                    request.auth,
+                    scope,
+                    AuthorizationAction::Observe,
+                )
+                .await?;
                 return Ok(Inspection {
                     target: request.target,
                     actual_identity: IdentityObservation::NotChecked {
@@ -328,7 +375,7 @@ impl<'a> PostgresInspector<'a> {
             }
             Err(error) => return Err(error),
         };
-        let scope = registered
+        let inspected_schemas = registered
             .scope
             .as_ref()
             .map(|scope| scope.schemas.as_slice())
@@ -336,13 +383,19 @@ impl<'a> PostgresInspector<'a> {
         let observation = observation::read(
             &mut connection.session,
             &registered.endpoint,
-            scope,
+            inspected_schemas,
             self.records,
             deadline,
         )
         .await;
-        self.authorize(&call, target, request.actor, request.auth)
-            .await?;
+        self.authorize(
+            &call,
+            request.actor,
+            request.auth,
+            scope,
+            AuthorizationAction::Observe,
+        )
+        .await?;
         let stamp = self.stamp(&call)?;
         let (actual_identity, identity, scope) = match observation {
             Ok(observed) => {

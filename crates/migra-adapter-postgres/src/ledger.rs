@@ -10,7 +10,8 @@ use migra_app::execution::{
     Digest, DigestAlgorithm, IncarnationId, PhysicalTargetId, RequestId, ScalarSemantics,
     StandardScalars,
 };
-use std::time::Instant;
+use migra_app::foundation::PortError;
+use std::{future::Future, time::Instant};
 use tokio_postgres::types::{ToSql, Type};
 mod records;
 pub use records::*;
@@ -76,6 +77,12 @@ pub enum BootstrapFailure {
 pub struct BootstrapDestination<'a> {
     pub endpoint: &'a Endpoint,
     pub required_schemas: &'a [String],
+    pub mode: BootstrapMode,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootstrapMode {
+    Create,
+    Recover,
 }
 pub enum AuthorityBootstrapOutcome {
     Created(AuthorityMetadata),
@@ -84,6 +91,8 @@ pub enum AuthorityBootstrapOutcome {
     Conflict,
     IdentityMismatch,
     ScopeMismatch,
+    AuthorityMissing,
+    Rejected(PortError),
     /// No bootstrap metadata write was attempted. This is not a statement about
     /// unrelated or previous requests, physical target identity or other effects.
     NotSent {
@@ -307,6 +316,7 @@ impl DatabaseGuard {
         &mut self,
         destination: BootstrapDestination<'_>,
         original: BootstrapMetadata,
+        authorize_creation: impl Future<Output = Result<(), PortError>>,
         deadline: Instant,
     ) -> AuthorityBootstrapOutcome {
         if let Err(error) = original.validate() {
@@ -369,6 +379,10 @@ impl DatabaseGuard {
                 };
             }
         }
+        if destination.mode == BootstrapMode::Recover {
+            let _ = transaction.rollback(deadline).await;
+            return AuthorityBootstrapOutcome::AuthorityMissing;
+        }
         match scope_matches(
             &mut transaction.transaction,
             destination.required_schemas,
@@ -387,6 +401,10 @@ impl DatabaseGuard {
                     failure: BootstrapFailure::Driver(error),
                 };
             }
+        }
+        if let Err(error) = authorize_creation.await {
+            let _ = transaction.rollback(deadline).await;
+            return AuthorityBootstrapOutcome::Rejected(error);
         }
         let metadata = match transaction.create_metadata(&original, deadline).await {
             Ok(metadata) => metadata,

@@ -201,15 +201,17 @@ pub trait TargetInspector: Send + Sync {
         req: InspectRequest<'a>,
     ) -> PortFuture<'a, Result<Inspection, PortError>>;
 }
-pub trait TargetAdapter: TargetInspector {
-    fn read_authority<'a>(
-        &'a self,
-        req: AuthorityQuery<'a>,
-    ) -> PortFuture<'a, Result<AuthorityObservation, PortError>>;
+pub trait AuthorityBootstrapper: Send + Sync {
     fn initialize_authority<'a>(
         &'a self,
         req: AuthorityBootstrapRequest<'a>,
     ) -> PortFuture<'a, BootstrapReport>;
+}
+pub trait TargetAdapter: TargetInspector + AuthorityBootstrapper {
+    fn read_authority<'a>(
+        &'a self,
+        req: AuthorityQuery<'a>,
+    ) -> PortFuture<'a, Result<AuthorityObservation, PortError>>;
     fn open_guarded<'a>(
         &'a self,
         req: GuardRequest<'a>,

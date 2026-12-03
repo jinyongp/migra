@@ -22,6 +22,15 @@ impl TargetInspector for NonPostgresAdapter {
     }
 }
 
+impl AuthorityBootstrapper for NonPostgresAdapter {
+    fn initialize_authority<'a>(
+        &'a self,
+        _req: AuthorityBootstrapRequest<'a>,
+    ) -> PortFuture<'a, BootstrapReport> {
+        Box::pin(pending())
+    }
+}
+
 impl TargetAdapter for NonPostgresAdapter {
     fn read_authority<'a>(
         &'a self,
@@ -29,14 +38,6 @@ impl TargetAdapter for NonPostgresAdapter {
     ) -> PortFuture<'a, Result<AuthorityObservation, PortError>> {
         Box::pin(pending())
     }
-
-    fn initialize_authority<'a>(
-        &'a self,
-        _req: AuthorityBootstrapRequest<'a>,
-    ) -> PortFuture<'a, BootstrapReport> {
-        Box::pin(pending())
-    }
-
     fn open_guarded<'a>(
         &'a self,
         _req: GuardRequest<'a>,
@@ -98,6 +99,7 @@ fn non_postgres_consumers_implement_the_same_runtime_neutral_execution_ports() {
 #[test]
 fn every_execution_host_and_use_case_port_remains_dyn_compatible() {
     let _: Option<&dyn AuthorizationPort> = None;
+    let _: Option<&dyn AuthorityBootstrapper> = None;
     let _: Option<&dyn TargetAdapter> = None;
     let _: Option<Box<dyn GuardedExecution>> = None;
     let _: Option<&dyn ExecutionControl> = None;
@@ -116,6 +118,7 @@ fn shared_providers_and_control_are_send_sync_and_owned_leases_are_send() {
     fn send<T: Send + ?Sized>() {}
     fn send_sync<T: Send + Sync + ?Sized>() {}
     send_sync::<dyn AuthorizationPort>();
+    send_sync::<dyn AuthorityBootstrapper>();
     send_sync::<dyn TargetAdapter>();
     send_sync::<dyn ExecutionControl>();
     send_sync::<dyn StaticWriter>();

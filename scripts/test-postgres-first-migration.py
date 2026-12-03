@@ -64,13 +64,15 @@ def wait_for_postgres(container):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--inspection", action="store_true")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--inspection", action="store_true")
+    cases.add_argument("--bootstrap", action="store_true")
     options = parser.parse_args()
-    test = (
-        "inspection::observe_explicit_targets_without_creating_authority"
-        if options.inspection
-        else "schema_effect_and_original_result_survive_new_sessions"
-    )
+    test = "schema_effect_and_original_result_survive_new_sessions"
+    if options.inspection:
+        test = "inspection::observe_explicit_targets_without_creating_authority"
+    elif options.bootstrap:
+        test = "inspection::bootstrap_requires_the_current_explicit_binding_and_permission"
     command = [
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
