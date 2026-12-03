@@ -153,6 +153,123 @@ fn native_creation_replay_and_readonly_namespace_are_preserved() {
 }
 
 #[test]
+fn catalog_reopen_recovers_an_original_commit_after_acknowledgement_loss() {
+    struct InterruptAcknowledgement {
+        access: Option<Box<dyn super::super::AccessGuard>>,
+        observer: SqliteView,
+        operation_id: OperationId,
+    }
+    impl super::super::AccessGuard for InterruptAcknowledgement {
+        fn recheck(&self, ctx: &CatalogContext) -> Result<(), CatalogError> {
+            self.access
+                .as_ref()
+                .expect("fixture installed")
+                .recheck(ctx)?;
+            if matches!(
+                self.observer
+                    .lookup_operation(self.operation_id.clone(), context("probe-commit"))?,
+                CatalogOperationObservation::Committed { .. }
+            ) {
+                return Err(failure(
+                    CatalogErrorCode::StorageUnavailable,
+                    CatalogPhase::Recovery,
+                    "The fixture interrupted delivery of the commit acknowledgement.",
+                ));
+            }
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new();
+    let mut writer = fixture.create("create-original");
+    let original = operation("original-write");
+    let mut interruption = Box::new(InterruptAcknowledgement {
+        access: None,
+        observer: fixture
+            .catalog
+            .open_existing_read_only(fixture.request("ack-observation"))
+            .unwrap(),
+        operation_id: original.clone(),
+    });
+    // Keep the native guard's ordinary checks. The independent reader makes the
+    // fault contingent on a visible committed receipt, even if call counts change.
+    std::mem::swap(
+        &mut writer.access,
+        interruption
+            .access
+            .insert(Box::new(FixtureUnexpectedRecheck)),
+    );
+    writer.access = interruption;
+    let read = fixture
+        .catalog
+        .open_existing_read_only(fixture.request("concurrent-reader"))
+        .unwrap();
+    let key = CatalogKey::Project {
+        key: ProjectRecordKey::EnvironmentName {
+            name: "retained".into(),
+        },
+    };
+    let row = CatalogPut {
+        key: key.clone(),
+        expected: ExpectedRevision::Absent {},
+        body: CatalogBody::Content {
+            schema: fixture.profile.reader_schema.clone(),
+            payload: fixture.profile.build_provenance.clone(),
+            references: vec![],
+        },
+    };
+    let digest = codec::sha256(b"original catalog write");
+    let mut transaction = writer.begin(None, context("original-write")).unwrap();
+    transaction.put(row).unwrap();
+    assert!(matches!(
+        read.lookup_operation(original.clone(), context("before-commit"))
+            .unwrap(),
+        CatalogOperationObservation::NotRecorded { .. }
+    ));
+    let outcome = transaction.commit(original.clone(), digest.clone(), None);
+    assert!(matches!(outcome,
+        CatalogCommitOutcome::Unknown { operation_id, .. } if operation_id.0 == original.as_str()
+    ));
+    assert!(matches!(
+        writer.begin(None, context("fenced-after-unknown")),
+        Err(CatalogError {
+            code: CatalogErrorCode::StorageUnavailable,
+            ..
+        })
+    ));
+    read.close().unwrap();
+    writer.close().unwrap();
+
+    let mut reopened = fixture
+        .catalog
+        .open_existing_read_write(fixture.request("recovery"))
+        .unwrap();
+    let observation = reopened
+        .lookup_operation(original.clone(), context("recovered-original"))
+        .unwrap();
+    let CatalogOperationObservation::Committed {
+        commit,
+        payload_digest,
+    } = observation
+    else {
+        panic!("the original receipt must survive reopening");
+    };
+    assert_eq!(payload_digest, digest);
+    assert!(matches!(commit.changed.as_slice(), [record] if record.key == key));
+    let transaction = reopened.begin(None, context("replay-original")).unwrap();
+    assert!(matches!(
+        transaction.commit(original, digest, None),
+        CatalogCommitOutcome::Unchanged { value, .. } if value == commit
+    ));
+}
+
+struct FixtureUnexpectedRecheck;
+impl super::super::AccessGuard for FixtureUnexpectedRecheck {
+    fn recheck(&self, _: &CatalogContext) -> Result<(), CatalogError> {
+        panic!("the fixture must restore the real native guard")
+    }
+}
+
+#[test]
 fn closing_one_native_view_preserves_another_writers_posix_locks() {
     let fixture = Fixture::new();
     let mut writer = fixture.create("create-original");
