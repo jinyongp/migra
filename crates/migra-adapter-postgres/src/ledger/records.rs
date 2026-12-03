@@ -1,8 +1,12 @@
 //! Fixed record CAS and original-result journal. Payload semantics belong to the
 //! authenticated record codec; no opaque bytes are promoted to validated reports.
 use super::*;
-use crate::sql::GeneratedStatement;
-use migra_app::execution::{EffectId, RunId};
+use crate::{
+    observation::{authority_scope_matches, relations_absent},
+    record_codec::PostgresRecordCodec,
+    sql::GeneratedStatement,
+};
+use migra_app::execution::{ArtifactRef, BootstrapContext, EffectId, RunId};
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
@@ -54,6 +58,17 @@ pub struct LedgerMutation {
     /// None means absent, never any/current revision.
     pub expected_record_revision: Option<i64>,
     pub record: Vec<u8>,
+}
+
+/// Exact observations supplied by the admitted retained scope and plan.
+/// Guards recheck them on the transaction that would commit the effect.
+pub struct ScopedLedgerTarget<'a> {
+    pub endpoint: &'a Endpoint,
+    pub context: &'a BootstrapContext,
+    pub scope: &'a ArtifactRef,
+    pub schemas: &'a [String],
+    pub absent_relations: &'a [(String, String)],
+    pub codec: &'a PostgresRecordCodec,
 }
 impl LedgerMutation {
     fn validate(&self) -> Result<(), DriverFailure> {
@@ -299,7 +314,39 @@ impl DatabaseGuard {
         original: LedgerMutation,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        self.prepare_mutation(original, None, deadline).await
+    }
+
+    pub async fn prepare_scoped_mutation(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if expected.schemas.is_empty()
+            || expected.schemas.len() > 128
+            || expected.absent_relations.len() > 32
+            || expected.absent_relations.iter().any(|(schema, name)| {
+                !expected.schemas.contains(schema) || name.is_empty() || name.len() > 63
+            })
+        {
+            return Err(failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        self.prepare_mutation(original, Some(expected), deadline)
+            .await
+    }
+
+    async fn prepare_mutation(
+        &mut self,
+        original: LedgerMutation,
+        expected: Option<ScopedLedgerTarget<'_>>,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         original.validate()?;
+        let original_pid = self.facts().backend_pid;
         let mut transaction = self.transaction(mode(false), deadline).await?;
         let AuthorityMetadataObservation::Found(metadata) =
             transaction.observe_metadata(deadline).await?
@@ -309,7 +356,26 @@ impl DatabaseGuard {
         if metadata.bootstrap.physical_target_id != original.authority.physical_target_id
             || metadata.bootstrap.target_incarnation != original.authority.target_incarnation
         {
-            return Ok(LedgerPreparation::Conflict);
+            return rollback_conflict(transaction, deadline).await;
+        }
+        if let Some(expected) = &expected {
+            let physical = physical_identity(
+                &mut transaction.transaction,
+                expected.endpoint,
+                original_pid,
+                deadline,
+            )
+            .await?;
+            let bootstrap = expected
+                .codec
+                .restore_bootstrap(&metadata)
+                .map_err(|_| invalid())?;
+            if physical != original.authority.physical_target_id
+                || !authority_scope_matches(&bootstrap, expected.context, expected.scope)
+                || !scope_matches(&mut transaction.transaction, expected.schemas, deadline).await?
+            {
+                return rollback_conflict(transaction, deadline).await;
+            }
         }
         let statement = transaction
             .transaction
@@ -322,7 +388,7 @@ impl DatabaseGuard {
             .await?;
         if let Some(journal) = Journal::decode(reply.into_rows())? {
             if !journal.matches(&original) {
-                return Ok(LedgerPreparation::Conflict);
+                return rollback_conflict(transaction, deadline).await;
             }
             // Replays use the retained result before current revision checks.
             // A later writer cannot replace this original result with its row.
@@ -332,18 +398,21 @@ impl DatabaseGuard {
                 authority_revision: journal.result_authority,
                 record: journal.record,
             };
-            transaction
-                .commit(deadline)
-                .await
-                .map_err(|error| match error {
-                    TransactionEndFailure::NotSent { failure, .. }
-                    | TransactionEndFailure::Rejected { failure, .. }
-                    | TransactionEndFailure::Unknown { failure, .. } => failure,
-                })?;
+            transaction.commit(deadline).await.map_err(end_error)?;
             return Ok(LedgerPreparation::Original(receipt));
         }
         if metadata.revision != original.expected_authority_revision {
-            return Ok(LedgerPreparation::Conflict);
+            return rollback_conflict(transaction, deadline).await;
+        }
+        if let Some(expected) = &expected
+            && !relations_absent(
+                &mut transaction.transaction,
+                expected.absent_relations,
+                deadline,
+            )
+            .await?
+        {
+            return rollback_conflict(transaction, deadline).await;
         }
         let statement = transaction
             .transaction
@@ -361,7 +430,7 @@ impl DatabaseGuard {
             .await?;
         let current = current_record(reply.into_rows())?;
         if current.as_ref().map(|(revision, _)| *revision) != original.expected_record_revision {
-            return Ok(LedgerPreparation::Conflict);
+            return rollback_conflict(transaction, deadline).await;
         }
         Ok(LedgerPreparation::Ready(PreparedLedgerMutation {
             transaction,
@@ -369,6 +438,22 @@ impl DatabaseGuard {
             execution_failure: None,
         }))
     }
+}
+
+fn end_error(error: TransactionEndFailure) -> DriverFailure {
+    match error {
+        TransactionEndFailure::NotSent { failure, .. }
+        | TransactionEndFailure::Rejected { failure, .. }
+        | TransactionEndFailure::Unknown { failure, .. } => failure,
+    }
+}
+
+async fn rollback_conflict(
+    transaction: GuardedTransaction<'_>,
+    deadline: Instant,
+) -> Result<LedgerPreparation<'_>, DriverFailure> {
+    transaction.rollback(deadline).await.map_err(end_error)?;
+    Ok(LedgerPreparation::Conflict)
 }
 impl PreparedLedgerMutation<'_> {
     pub fn original(&self) -> &LedgerMutation {

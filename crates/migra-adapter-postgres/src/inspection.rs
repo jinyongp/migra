@@ -25,6 +25,7 @@ pub struct RegisteredScope {
     pub reference: ArtifactRef,
     pub schemas: Vec<String>,
     pub authority_context: Option<BootstrapContext>,
+    pub absent_relations: Vec<(String, String)>,
 }
 
 /// Exact admitted settings and credential route from the host's retained
@@ -132,6 +133,14 @@ pub struct PostgresInspector<'a> {
     issue: &'a DiagnosticsPublisher<'a>,
 }
 
+/// PostgreSQL's CAS revision and the inspected scope come from the same read
+/// transaction as the physical identity. No absent or ambiguous authority
+/// contributes a revision.
+pub struct PostgresInspection {
+    pub observation: Inspection,
+    pub authority_revision: Option<i64>,
+}
+
 impl<'a> PostgresInspector<'a> {
     pub fn new(
         registration: InspectionRegistration,
@@ -160,6 +169,13 @@ impl<'a> PostgresInspector<'a> {
                         || name.chars().any(char::is_control)
                         || name == "_migra"
                         || !names.insert(name)
+                })
+                || scope.absent_relations.len() > 32
+                || scope.absent_relations.iter().any(|(schema, relation)| {
+                    !scope.schemas.contains(schema)
+                        || relation.is_empty()
+                        || relation.len() > 63
+                        || relation.chars().any(char::is_control)
                 })
             {
                 return Err(InspectionFailure::InvalidRegistration);
@@ -284,7 +300,7 @@ impl<'a> PostgresInspector<'a> {
         &self,
         request: InspectRequest<'_>,
         credential: &mut Option<CredentialLease<'_>>,
-    ) -> Result<Inspection, PortError> {
+    ) -> Result<PostgresInspection, PortError> {
         use InspectionFailure as F;
         let registered = &self.registration;
         self.admit_target(&request.target)
@@ -358,20 +374,23 @@ impl<'a> PostgresInspector<'a> {
                     AuthorizationAction::Observe,
                 )
                 .await?;
-                return Ok(Inspection {
-                    target: request.target,
-                    actual_identity: IdentityObservation::NotChecked {
-                        diagnostics: vec![],
+                return Ok(PostgresInspection {
+                    authority_revision: None,
+                    observation: Inspection {
+                        target: request.target,
+                        actual_identity: IdentityObservation::NotChecked {
+                            diagnostics: vec![],
+                        },
+                        identity: not_checked(),
+                        scope: not_checked(),
+                        profile_eligibility: CheckResult::Unsatisfied {
+                            stamp: stamp.clone(),
+                            diagnostics: error.diagnostics,
+                        },
+                        facts: vec![],
+                        coverage,
+                        stamp,
                     },
-                    identity: not_checked(),
-                    scope: not_checked(),
-                    profile_eligibility: CheckResult::Unsatisfied {
-                        stamp: stamp.clone(),
-                        diagnostics: error.diagnostics,
-                    },
-                    facts: vec![],
-                    coverage,
-                    stamp,
                 });
             }
             Err(error) => return Err(error),
@@ -391,6 +410,10 @@ impl<'a> PostgresInspector<'a> {
                     .as_ref()
                     .map(|context| (context, &scope.reference))
             }),
+            registered
+                .scope
+                .as_ref()
+                .map_or(&[], |scope| scope.absent_relations.as_slice()),
             self.records,
             deadline,
         )
@@ -404,8 +427,11 @@ impl<'a> PostgresInspector<'a> {
         )
         .await?;
         let stamp = self.stamp(&call)?;
-        let (actual_identity, identity, scope) = match observation {
+        let (actual_identity, identity, scope, authority_revision) = match observation {
             Ok(observed) => {
+                if !observed.required_relations_absent {
+                    return Err((self.issue)(F::ScopeUnavailable, &call));
+                }
                 let actual = ObservedTargetIdentity::Database {
                     physical_target_id: observed.physical,
                     target_incarnation: observed.incarnation,
@@ -443,6 +469,7 @@ impl<'a> PostgresInspector<'a> {
                     },
                     identity,
                     scope,
+                    observed.authority_revision,
                 )
             }
             Err(error)
@@ -465,30 +492,34 @@ impl<'a> PostgresInspector<'a> {
                     },
                     identity,
                     not_checked(),
+                    None,
                 )
             }
             Err(error) => return Err((self.issue)(F::Driver(error), &call)),
         };
-        Ok(Inspection {
-            target: request.target,
-            actual_identity,
-            identity,
-            profile_eligibility: CheckResult::Satisfied {
-                stamp: stamp.clone(),
+        Ok(PostgresInspection {
+            authority_revision,
+            observation: Inspection {
+                target: request.target,
+                actual_identity,
+                identity,
+                profile_eligibility: CheckResult::Satisfied {
+                    stamp: stamp.clone(),
+                },
+                scope,
+                facts: vec![],
+                coverage,
+                stamp,
             },
-            scope,
-            facts: vec![],
-            coverage,
-            stamp,
         })
     }
 }
 
-impl TargetInspector for PostgresInspector<'_> {
-    fn inspect<'a>(
+impl PostgresInspector<'_> {
+    pub fn inspect_with_authority<'a>(
         &'a self,
         mut request: InspectRequest<'a>,
-    ) -> PortFuture<'a, Result<Inspection, PortError>> {
+    ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
         Box::pin(async move {
             let ctx = request.ctx;
             if tokio::runtime::Handle::try_current().is_err() {
@@ -518,6 +549,19 @@ impl TargetInspector for PostgresInspector<'_> {
                 }
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
+        })
+    }
+}
+
+impl TargetInspector for PostgresInspector<'_> {
+    fn inspect<'a>(
+        &'a self,
+        request: InspectRequest<'a>,
+    ) -> PortFuture<'a, Result<Inspection, PortError>> {
+        Box::pin(async move {
+            self.inspect_with_authority(request)
+                .await
+                .map(|result| result.observation)
         })
     }
 }

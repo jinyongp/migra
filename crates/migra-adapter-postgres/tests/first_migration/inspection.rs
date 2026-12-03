@@ -2,11 +2,16 @@ use super::{Fixture, digest};
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{DriverLimits, Endpoint, QueryLimits, QueryValue, ServerRequirement, TlsTrust},
+    guard::{DatabaseGuard, GuardAcquisition},
     inspection::{
         BootstrapPreparation, InspectionFailure, InspectionRegistration, PostgresBootstrapper,
         PostgresInspector, RegisteredScope, bootstrap_credential_purpose, credential_purpose,
     },
-    ledger::BootstrapMode,
+    ledger::{
+        AuthorityIdentity, BootstrapMode, LedgerMutation, LedgerPreparation, LedgerRecordKey,
+        LedgerWriteOutcome, ScopedLedgerTarget,
+    },
+    payload::{PayloadClass, PayloadCodec},
     record_codec::PostgresRecordCodec,
 };
 use migra_app::{
@@ -273,6 +278,7 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
             reference: target.requested_scope.clone().unwrap(),
             schemas: vec!["public".into()],
             authority_context: None,
+            absent_relations: vec![],
         }),
     }
 }
@@ -372,16 +378,28 @@ fn observe_explicit_targets_without_creating_authority() {
         wrong_profile.profile.profile_id = id("different-runtime");
         assert!(matches!(observer.inspect(request(wrong_profile, false)).await, Err(error) if error.code == ErrorCode::Unsupported));
 
+        let mut relation_scope = registration(&fixture, &target);
+        relation_scope.scope.as_mut().unwrap().absent_relations =
+            vec![("public".into(), "first_plan_relation".into())];
+        let relation_reader = PostgresInspector::new(relation_scope, &authority, &codec, &clock, &issue).unwrap();
+        assert!(relation_reader.inspect(request(target.clone(), true)).await.is_ok());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut session = fixture.connect(deadline).await;
+        let create = session.prepare("CREATE TYPE public.first_plan_relation AS ENUM ('fixture')", &[], deadline).await.unwrap();
+        session.execute(&create, &[], deadline).await.unwrap();
+        assert!(matches!(
+            relation_reader.inspect(request(target.clone(), true)).await,
+            Err(error) if error.code == ErrorCode::Conflict
+        ));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut unavailable = registration(&fixture, &target);
         unavailable.endpoint.port = listener.local_addr().unwrap().port();
         unavailable.endpoint.connect_timeout = Duration::from_millis(300);
         let unavailable = PostgresInspector::new(unavailable, &authority, &codec, &clock, &issue).unwrap();
         assert!(matches!(unavailable.inspect(request(target, false)).await, Err(error) if error.code == ErrorCode::Unavailable));
-        assert_eq!(closed.load(Ordering::Relaxed), 6);
+        assert_eq!(closed.load(Ordering::Relaxed), 8);
 
         let deadline = Instant::now() + Duration::from_secs(3);
-        let mut session = fixture.connect(deadline).await;
         let query = session.prepare("SELECT pg_catalog.to_regnamespace('_migra') IS NULL", &[], deadline).await.unwrap();
         let rows = session.query(&query, &[], QueryLimits { rows: 1, cell_bytes: 8, total_bytes: 256 }, deadline).await.unwrap();
         assert!(matches!(rows.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)])));
@@ -641,7 +659,7 @@ async fn bootstrap_scenario(fixture: Fixture) {
         let reader =
             PostgresInspector::new(profile, &read_authority, &codec, &clock, &issue).unwrap();
         let inspected = reader
-            .inspect(InspectRequest {
+            .inspect_with_authority(InspectRequest {
                 ctx: &call,
                 auth: &read_auth,
                 actor: &read_authority.actor,
@@ -664,11 +682,93 @@ async fn bootstrap_scenario(fixture: Fixture) {
             .await
             .unwrap();
         if admitted {
-            assert!(matches!(inspected.identity, CheckResult::Satisfied { .. }));
+            assert_eq!(inspected.authority_revision, Some(1));
+            assert!(matches!(
+                inspected.observation.identity,
+                CheckResult::Satisfied { .. }
+            ));
         } else {
-            assert!(matches!(inspected.identity, CheckResult::Unknown { .. }));
+            assert_eq!(inspected.authority_revision, None);
+            assert!(matches!(
+                inspected.observation.identity,
+                CheckResult::Unknown { .. }
+            ));
         }
     }
+    let endpoint = fixture.endpoint();
+    let schemas = ["public".into()];
+    let prerequisites = [("public".into(), "planned_transactional_table".into())];
+    let extent = target.requested_scope.as_ref().unwrap();
+    let destination = |context| ScopedLedgerTarget {
+        endpoint: &endpoint,
+        context,
+        scope: extent,
+        schemas: &schemas,
+        absent_relations: &prerequisites,
+        codec: &codec,
+    };
+    let change = PayloadCodec.decode(
+        PayloadClass::Transactional,
+        br#"{"kind":"create_table","table":{"schema":"public","name":"planned_transactional_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#,
+        limits(),
+        migra_adapter_postgres::sql::SqlBuildLimits { statement_bytes: 4096, columns: 16 },
+    ).expect("typed first migration statement");
+    let mutation = LedgerMutation {
+        request_id: id("apply-planned-table"),
+        meaning_digest: digest("fixture/meaning", change.sql().as_bytes()),
+        authority: AuthorityIdentity {
+            physical_target_id: physical.clone(),
+            target_incarnation: binding.intended_incarnation.clone(),
+        },
+        expected_authority_revision: 1,
+        key: LedgerRecordKey::Effect {
+            run_id: id("first-table-run"),
+            effect_id: id("first-table-effect"),
+        },
+        expected_record_revision: None,
+        record: b"fixed typed-table receipt".to_vec(),
+    };
+    let GuardAcquisition::Acquired(mut guard) =
+        DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+            .await
+            .unwrap()
+    else {
+        panic!("fixture guard was busy");
+    };
+    let mut wrong_context = binding.context.clone();
+    wrong_context.scope_id = id("other-scope");
+    assert!(matches!(
+        guard
+            .prepare_scoped_mutation(mutation.clone(), destination(&wrong_context), deadline)
+            .await
+            .unwrap(),
+        LedgerPreparation::Conflict
+    ));
+    let LedgerPreparation::Ready(mut pending) = guard
+        .prepare_scoped_mutation(mutation.clone(), destination(&binding.context), deadline)
+        .await
+        .unwrap()
+    else {
+        panic!("exact plan was not eligible");
+    };
+    pending.execute_schema(&change, deadline).await.unwrap();
+    let LedgerWriteOutcome::Committed(receipt) = pending.commit(deadline).await else {
+        panic!("fixture effect did not commit");
+    };
+    assert_eq!(receipt.authority_revision, 2);
+    guard.release(deadline).await.unwrap();
+    let GuardAcquisition::Acquired(mut replay) =
+        DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+            .await
+            .unwrap()
+    else {
+        panic!("fixture guard was busy on replay");
+    };
+    assert!(matches!(
+        replay.prepare_scoped_mutation(mutation, destination(&binding.context), deadline).await.unwrap(),
+        LedgerPreparation::Original(original) if original.record == receipt.record
+    ));
+    replay.release(deadline).await.unwrap();
     let mut session = fixture.connect(deadline).await;
     let rename = session
         .prepare(
