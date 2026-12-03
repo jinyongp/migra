@@ -219,7 +219,7 @@ fn catalog_reopen_recovers_an_original_commit_after_acknowledgement_loss() {
     };
     let digest = codec::sha256(b"original catalog write");
     let mut transaction = writer.begin(None, context("original-write")).unwrap();
-    transaction.put(row).unwrap();
+    transaction.put(row.clone()).unwrap();
     assert!(matches!(
         read.lookup_operation(original.clone(), context("before-commit"))
             .unwrap(),
@@ -255,7 +255,7 @@ fn catalog_reopen_recovers_an_original_commit_after_acknowledgement_loss() {
     };
     assert_eq!(payload_digest, digest);
     assert!(matches!(commit.changed.as_slice(), [record] if record.key == key));
-    let transaction = reopened.begin(None, context("replay-original")).unwrap();
+    let transaction = reopened.begin(None, context("original-write")).unwrap();
     assert!(matches!(
         transaction.commit(original, digest, None),
         CatalogCommitOutcome::Unchanged { value, .. } if value == commit

@@ -403,6 +403,7 @@ fn read_only_recovery_and_commit_safety_are_explicit_requirements() {
     }
     let manifest = include_str!("../Cargo.toml");
     assert!(!manifest.contains("migra-app"));
-    assert!(!manifest.contains("rusqlite"));
+    assert!(manifest.contains("default = []"));
+    assert!(manifest.contains("rusqlite = { workspace = true, optional = true }"));
     assert!(!manifest.contains("sqlx"));
 }
