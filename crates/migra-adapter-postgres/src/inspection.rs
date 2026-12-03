@@ -282,7 +282,7 @@ impl<'a> PostgresInspector<'a> {
     async fn observe(
         &self,
         request: InspectRequest<'_>,
-        credential: &mut Option<Box<dyn SecretLease>>,
+        credential: &mut Option<CredentialLease<'_>>,
     ) -> Result<Inspection, PortError> {
         use InspectionFailure as F;
         let registered = &self.registration;
@@ -309,10 +309,10 @@ impl<'a> PostgresInspector<'a> {
         let purpose = credential_purpose(request.actor, &request.target);
         let unsupported_server = AtomicBool::new(false);
         let connected = connect_with_credential(
-            credential.as_mut(),
+            credential.lease.as_mut(),
             BuiltinSecretUse {
                 ctx: &call,
-                auth: request.auth,
+                auth: credential.auth,
                 recipient: BuiltinSecretRecipient {
                     component: registered.component.clone(),
                     profile: registered.profile.clone(),
@@ -499,7 +499,7 @@ impl TargetInspector for PostgresInspector<'_> {
             let Some(lease) = lease else {
                 return observed;
             };
-            let closed = tokio::time::timeout(Duration::from_secs(1), lease.close())
+            let closed = tokio::time::timeout(Duration::from_secs(1), lease.lease.close())
                 .await
                 .map_err(|_| (self.issue)(InspectionFailure::Deadline, ctx))
                 .and_then(|outcome| outcome);

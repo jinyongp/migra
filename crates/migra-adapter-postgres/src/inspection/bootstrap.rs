@@ -119,7 +119,7 @@ impl<'a> PostgresBootstrapper<'a> {
     async fn initialize(
         &self,
         request: AuthorityBootstrapRequest<'_>,
-        lease: &mut Option<Box<dyn SecretLease>>,
+        lease: &mut Option<CredentialLease<'_>>,
     ) -> Result<BootstrapReport, PortError> {
         use InspectionFailure as F;
         let inspector = self.inspector;
@@ -155,10 +155,10 @@ impl<'a> PostgresBootstrapper<'a> {
             .as_mut()
             .ok_or_else(|| issue(F::CredentialRequired, &call))?;
         let session = connect_with_credential(
-            credential.as_mut(),
+            credential.lease.as_mut(),
             BuiltinSecretUse {
                 ctx: &call,
-                auth: request.auth,
+                auth: credential.auth,
                 recipient: BuiltinSecretRecipient {
                     component: registration.component.clone(),
                     profile: registration.profile.clone(),
@@ -181,7 +181,7 @@ impl<'a> PostgresBootstrapper<'a> {
         // Authentication has finished. Complete lease cleanup before dispatch
         // so a cleanup failure cannot overwrite a confirmed database result.
         if let Some(used) = lease.take() {
-            timeout_at(deadline.into(), used.close())
+            timeout_at(deadline.into(), used.lease.close())
                 .await
                 .map_err(|_| issue(F::Deadline, &call))??;
         }
@@ -299,7 +299,7 @@ impl AuthorityBootstrapper for PostgresBootstrapper<'_> {
                 Err(mut error) => {
                     if let Some(lease) = lease
                         && let Ok(Err(close)) =
-                            tokio::time::timeout(Duration::from_secs(1), lease.close()).await
+                            tokio::time::timeout(Duration::from_secs(1), lease.lease.close()).await
                     {
                         error.diagnostics.extend(close.diagnostics);
                     }

@@ -126,6 +126,12 @@ pub trait AuthorizationPort: Send + Sync {
     ) -> PortFuture<'a, Result<AuthorizationDecision, PortError>>;
 }
 
+/// Bound target operations and credential delivery require independent
+/// authorizations. A target permit cannot widen into a secret permit.
+pub struct CredentialLease<'a> {
+    pub auth: &'a AuthHandle,
+    pub lease: Box<dyn SecretLease>,
+}
 pub struct InspectRequest<'a> {
     pub ctx: &'a CallContext,
     pub auth: &'a AuthHandle,
@@ -133,7 +139,7 @@ pub struct InspectRequest<'a> {
     pub target: InspectionTarget,
     pub requested_facts: Vec<Name>,
     pub include_scope: bool,
-    pub credential: Option<Box<dyn SecretLease>>,
+    pub credential: Option<CredentialLease<'a>>,
 }
 pub struct AuthorityQuery<'a> {
     pub ctx: &'a CallContext,
@@ -151,7 +157,7 @@ pub struct AuthorityBootstrapRequest<'a> {
     pub expected_authority: ExpectedRevision,
     pub expected_absence_evidence: ArtifactRef,
     pub creation_effect_id: EffectId,
-    pub credential: Option<Box<dyn SecretLease>>,
+    pub credential: Option<CredentialLease<'a>>,
 }
 pub enum BootstrapReport {
     Confirmed {
@@ -181,7 +187,7 @@ pub struct GuardRequest<'a> {
     pub binding: ExecutionBinding,
     pub expected_authority: ExpectedRevision,
     pub required_capabilities: Vec<Name>,
-    pub credential: Option<Box<dyn SecretLease>>,
+    pub credential: Option<CredentialLease<'a>>,
 }
 pub struct ControlRequest<'a> {
     pub ctx: &'a CallContext,
@@ -191,7 +197,7 @@ pub struct ControlRequest<'a> {
     pub attempt: AttemptRef,
     pub expected_authority_revision: Revision,
     pub locator: Option<ArtifactRef>,
-    pub credential: Option<Box<dyn SecretLease>>,
+    pub credential: Option<CredentialLease<'a>>,
 }
 /// Read-only target capability. Planning and binding can consume this port
 /// without a provider for authority writes or guarded execution.

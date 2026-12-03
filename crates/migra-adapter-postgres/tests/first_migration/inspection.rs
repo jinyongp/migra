@@ -158,6 +158,7 @@ impl AuthorizationPort for TestAuthority {
 }
 
 struct FixtureLease {
+    issuer: Arc<HandleIssuer>,
     provider: ArtifactRef,
     purpose: SecretPurpose,
     password: Zeroizing<Vec<u8>>,
@@ -188,6 +189,10 @@ impl SecretLease for FixtureLease {
         Box::pin(async move {
             if request.purpose != self.purpose
                 || !matches!(&request.recipient.role, BuiltinSecretRole::Authentication)
+                || self
+                    .issuer
+                    .authorization_payload::<()>(request.auth)
+                    .is_none()
             {
                 return Err(denied());
             }
@@ -309,6 +314,8 @@ fn observe_explicit_targets_without_creating_authority() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let authority = TestAuthority::new(None);
         let auth = authority.issuer.issue_authorization(true);
+        let secret_issuer = Arc::new(HandleIssuer::create());
+        let secret_auth = secret_issuer.issue_authorization(());
         let codec = record_codec();
         let call = CallContext {
             correlation_id: id("invocation"), deadline: Some(Instant::now() + Duration::from_secs(20)),
@@ -318,11 +325,12 @@ fn observe_explicit_targets_without_creating_authority() {
         let closed = Arc::new(AtomicUsize::new(0));
         let request = |target: InspectionTarget, include_scope| InspectRequest {
             ctx: &call, auth: &auth, actor: &authority.actor,
-            credential: Some(Box::new(FixtureLease {
+            credential: Some(CredentialLease { auth: &secret_auth, lease: Box::new(FixtureLease {
+                issuer: Arc::clone(&secret_issuer),
                 provider: artifact("credentials"), purpose: credential_purpose(&authority.actor, &target),
                 password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
                 closed: closed.clone(),
-            })),
+            }) }),
             target, include_scope, requested_facts: vec![name("unimplemented-inventory")],
         };
         let target = target();
@@ -403,6 +411,8 @@ async fn bootstrap_scenario(fixture: Fixture) {
     };
     let read_authority = TestAuthority::new(None);
     let read_auth = read_authority.issuer.issue_authorization(true);
+    let secret_issuer = Arc::new(HandleIssuer::create());
+    let secret_auth = secret_issuer.issue_authorization(());
     let inspected = PostgresInspector::new(
         registration(&fixture, &target),
         &read_authority,
@@ -415,12 +425,16 @@ async fn bootstrap_scenario(fixture: Fixture) {
         ctx: &call,
         auth: &read_auth,
         actor: &read_authority.actor,
-        credential: Some(Box::new(FixtureLease {
-            provider: artifact("credentials"),
-            purpose: credential_purpose(&read_authority.actor, &target),
-            password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
-            closed: Arc::new(AtomicUsize::new(0)),
-        })),
+        credential: Some(CredentialLease {
+            auth: &secret_auth,
+            lease: Box::new(FixtureLease {
+                issuer: Arc::clone(&secret_issuer),
+                provider: artifact("credentials"),
+                purpose: credential_purpose(&read_authority.actor, &target),
+                password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
+                closed: Arc::new(AtomicUsize::new(0)),
+            }),
+        }),
         target: target.clone(),
         include_scope: true,
         requested_facts: vec![],
@@ -549,12 +563,16 @@ async fn bootstrap_scenario(fixture: Fixture) {
         ctx: &call,
         auth,
         actor: &authority.actor,
-        credential: Some(Box::new(FixtureLease {
-            provider: artifact("credentials"),
-            purpose: bootstrap_credential_purpose(&authority.actor, &binding.target),
-            password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
-            closed: closed.clone(),
-        })),
+        credential: Some(CredentialLease {
+            auth: &secret_auth,
+            lease: Box::new(FixtureLease {
+                issuer: Arc::clone(&secret_issuer),
+                provider: artifact("credentials"),
+                purpose: bootstrap_credential_purpose(&authority.actor, &binding.target),
+                password: Zeroizing::new(std::fs::read(fixture.files.join("password")).unwrap()),
+                closed: closed.clone(),
+            }),
+        }),
         binding,
         bootstrap_manifest: manifest.clone(),
         expected_authority: ExpectedRevision::Absent,
