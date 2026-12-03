@@ -317,7 +317,13 @@ pub fn pin(
             value.state = request.next;
             value.revision = next_revision.clone();
             value.transition_operation_id = request.operation_id;
-            value.evidence_refs.extend(request.evidence_refs);
+            // Later transitions can cite the same materialization proof. Keep
+            // the first occurrence so the persisted set still fits PinRecord.
+            for evidence in request.evidence_refs {
+                if !value.evidence_refs.contains(&evidence) {
+                    value.evidence_refs.push(evidence);
+                }
+            }
             records.set(CatalogRecord {
                 key,
                 body: CatalogBody::Pin { value },

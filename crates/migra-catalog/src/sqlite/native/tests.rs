@@ -233,7 +233,9 @@ fn original_creation_resumes_a_published_but_not_ready_database() {
         .roots
         .get(&request.location.root_locator)
         .unwrap();
-    let stage = root.stage(&native).unwrap_or_else(|_| panic!("stage"));
+    let stage = root
+        .stage("state.sqlite", &native)
+        .unwrap_or_else(|_| panic!("stage"));
     let mut connection = Connection::open_with_flags(
         stage.sqlite_path(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -302,7 +304,10 @@ fn an_active_creation_guard_never_proves_original_nonpublication() {
         .get(&request.location.root_locator)
         .unwrap();
     let stage = root
-        .stage(&native_context(&request.ctx).unwrap())
+        .stage(
+            &request.location.relative_name,
+            &native_context(&request.ctx).unwrap(),
+        )
         .unwrap_or_else(|_| panic!("held creation"));
     assert!(
         matches!(fixture.catalog.create_new(CatalogCreateRequest { open: request, operation_id: operation("active-original"), expected: Absent }),

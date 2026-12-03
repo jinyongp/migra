@@ -405,7 +405,7 @@ impl CatalogOpen for SqliteCatalog {
                 };
             }
         }
-        let stage = match root.stage(&native) {
+        let stage = match root.stage(&open.location.relative_name, &native) {
             Ok(v) => v,
             Err(error)
                 if error.may_have_mutated

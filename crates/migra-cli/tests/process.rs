@@ -68,7 +68,8 @@ fn init_process_creates_project_and_restores_original_after_user_edit() {
     assert_eq!(
         first.status.code(),
         Some(0),
-        "{}",
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
     );
     let original: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();

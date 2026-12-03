@@ -1,5 +1,5 @@
 //! Private Linux catalog admission and no-replace creation. The standard SQLite
-//! VFS still owns its SQL locks. This guard protects cooperating namespace
+//! VFS still owns its SQL locks. File guards protect cooperating namespace
 //! writers; same-UID hostile code is not an OS security boundary.
 use super::*;
 use std::{
@@ -41,7 +41,8 @@ pub struct ResourceReaderGuard {
 
 pub struct CatalogFile {
     root: Arc<Directory>,
-    _guard: File,
+    _root_guard: File,
+    _catalog_guard: Option<File>,
     key: NativeObjectKey,
     name: OsString,
     path: PathBuf,
@@ -50,7 +51,9 @@ pub struct CatalogFile {
 
 pub struct CatalogStage {
     root: Arc<Directory>,
+    root_guard: File,
     guard: File,
+    destination: OsString,
     main: File,
     name: OsString,
     path: PathBuf,
@@ -155,19 +158,14 @@ fn regular_key(
     })
 }
 
-fn guard(
-    root: &Directory,
-    create: bool,
-    exclusive: bool,
-    ctx: &PlatformContext,
-) -> Result<File, PlatformError> {
-    guard_file(
-        root,
-        OsStr::new(".migra-catalog.guard"),
-        create,
-        exclusive,
-        ctx,
-    )
+fn guard(root: &Directory, create: bool, ctx: &PlatformContext) -> Result<File, PlatformError> {
+    guard_file(root, OsStr::new(".migra-catalog.guard"), create, false, ctx)
+}
+
+fn catalog_guard_name(relative_name: &str) -> OsString {
+    let digest = Sha256::digest(relative_name.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    OsString::from(format!(".migra-catalog-{hex}.guard"))
 }
 
 fn guard_file(
@@ -663,8 +661,17 @@ impl ManagedDirectory {
             ));
         }
         root_current(&self.root, ctx)?;
-        let guard = guard(&self.root, false, false, ctx)?;
+        let root_guard = guard(&self.root, false, ctx)?;
         let key = regular_key(&self.root, &name, ctx)?;
+        // A new catalog's guard exists before its name is published. A file
+        // already observed without that guard belongs to the old layout and
+        // remains protected by the shared root guard and no-replace creation.
+        let guard_name = catalog_guard_name(relative_name);
+        let catalog_guard = match guard_file(&self.root, &guard_name, false, false, ctx) {
+            Ok(guard) => Some(guard),
+            Err(error) if error.code == PlatformErrorCode::Missing => None,
+            Err(error) => return Err(error),
+        };
         if read_only {
             // SQLite READONLY is allowed to create sidecars. Admit only an
             // existing persistent WAL/SHM set. Our writer always uses PersistWal.
@@ -695,7 +702,8 @@ impl ManagedDirectory {
         }
         let file = CatalogFile {
             root: Arc::clone(&self.root),
-            _guard: guard,
+            _root_guard: root_guard,
+            _catalog_guard: catalog_guard,
             key,
             path: self.root.path.join(&name),
             name,
@@ -705,7 +713,11 @@ impl ManagedDirectory {
         Ok(file)
     }
 
-    pub fn stage(&self, ctx: &PlatformContext) -> Result<CatalogStage, PlatformError> {
+    pub fn stage(
+        &self,
+        relative_name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogStage, PlatformError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         live(ctx, PlatformPhase::BeforeOpen)?;
         if ctx.max_entries < 4 || ctx.max_write_bytes == 0 {
@@ -716,8 +728,13 @@ impl ManagedDirectory {
                 false,
             ));
         }
+        let destination = name(relative_name, ctx)?;
         root_current(&self.root, ctx)?;
-        let guard = guard(&self.root, true, true, ctx)?;
+        // The runtime database and project databases share a directory. Only
+        // stages for the same catalog name contend with its writer/readers.
+        let root_guard = guard(&self.root, true, ctx)?;
+        let guard_name = catalog_guard_name(relative_name);
+        let guard = guard_file(&self.root, &guard_name, true, true, ctx)?;
         let hash = Sha256::digest(&ctx.operation_id.0);
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         let name = OsString::from(format!(
@@ -733,7 +750,9 @@ impl ManagedDirectory {
         .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))?;
         Ok(CatalogStage {
             root: Arc::clone(&self.root),
+            root_guard,
             guard,
+            destination,
             main: fd.into(),
             path: self.root.path.join(&name),
             name,
@@ -827,7 +846,7 @@ impl CatalogStage {
             Ok(v) => v,
             Err(e) => return reject(e),
         };
-        if ctx.operation_id.0 != self.operation_id.0 {
+        if name != self.destination || ctx.operation_id.0 != self.operation_id.0 {
             return reject(error(
                 ctx,
                 PlatformErrorCode::IdentityChanged,
@@ -924,7 +943,8 @@ impl CatalogStage {
         }
         let file = CatalogFile {
             root: self.root,
-            _guard: self.guard,
+            _root_guard: self.root_guard,
+            _catalog_guard: Some(self.guard),
             key,
             path: self.path.with_file_name(&name),
             name,

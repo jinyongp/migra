@@ -48,6 +48,68 @@ pub(crate) struct Publications {
     pub(crate) error_phase: Phase,
 }
 type StoreFacts = Box<dyn Fn(&StoreDiagnosticRequest) -> DiagnosticFactsDto + Send + Sync>;
+
+fn initialization_failure(
+    publisher: &Publications,
+    failure: &crate::local_initialization::workflow::InitializationStop,
+) -> PortError {
+    use crate::local_initialization::{
+        completion::InitialFinishFailure as Completion, project::LocalProjectFailure as Project,
+        workflow::InitializationStop as Stop,
+    };
+    use c::ErrorCode as Code;
+    use migra_store::initialization::{
+        completion::InitialCompletionFailure, result::InitialResultFailure,
+    };
+    let (code, label) = match failure {
+        Stop::Completion(Completion::Completion(
+            InitialCompletionFailure::Port(error)
+            | InitialCompletionFailure::Result(InitialResultFailure::Port(error)),
+        )) => return error.clone(),
+        Stop::Project(Project::Catalog(error)) => (
+            crate::local_errors::catalog(&error.code),
+            "local.project-catalog",
+        ),
+        Stop::Project(Project::Host(error)) | Stop::Host(error) => (
+            crate::local_errors::host(error),
+            "local.initialization-host",
+        ),
+        Stop::Project(Project::TemplateMismatch) => {
+            (Code::IntegrityFailed, "local.project-template")
+        }
+        Stop::Template(_) | Stop::Project(Project::Template(_)) => {
+            (Code::IntegrityFailed, "local.initialization-template")
+        }
+        Stop::Reservation(_) | Stop::ReservationUnconfirmed => {
+            (Code::Unavailable, "local.initialization-reservation")
+        }
+        Stop::Project(_) => (Code::Unavailable, "local.initialization-project"),
+        Stop::Assets(_) | Stop::ArtifactStore(_) | Stop::PublicationUnconfirmed => {
+            (Code::Unavailable, "local.initialization-assets")
+        }
+        Stop::Protection(_) | Stop::ProtectionUnconfirmed => {
+            (Code::Unavailable, "local.initialization-lock")
+        }
+        Stop::Sources(_) | Stop::SourcesUnconfirmed => {
+            (Code::Unavailable, "local.initialization-sources")
+        }
+        Stop::Receipt(_) | Stop::ReceiptUnconfirmed => {
+            (Code::Unavailable, "local.initialization-receipt")
+        }
+        Stop::Adoption(_) | Stop::AdoptionUnconfirmed => {
+            (Code::Unavailable, "local.initialization-adoption")
+        }
+        Stop::References(_) | Stop::ReferencesUnconfirmed => {
+            (Code::Unavailable, "local.initialization-references")
+        }
+        Stop::Completion(_) | Stop::CompletionUnconfirmed => {
+            (Code::Unavailable, "local.initialization-completion")
+        }
+        Stop::Restore(_) => (Code::IntegrityFailed, "local.initialization-restore"),
+    };
+    publisher.error(code, label)
+}
+
 pub(crate) struct InvocationStoreDiagnostics {
     publisher: PublishedStoreDiagnostics<StoreFacts>,
     failed: Arc<AtomicBool>,
@@ -663,7 +725,10 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                             value:Box::new(ContextObservedValue::Revision {value:Revision(revision.as_str().into())}) });
                     }
                 }
-                publisher.error(if conflict {c::ErrorCode::Conflict}else{c::ErrorCode::Unavailable}, "local.initialization-workflow")
+                if conflict {
+                    return publisher.error(c::ErrorCode::Conflict, "local.initialization-reservation");
+                }
+                initialization_failure(&publisher, &stopped.cause)
             })?;
         producer_completed = true;
         producer_replay = completed.progress.references.is_none();
