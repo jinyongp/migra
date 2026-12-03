@@ -50,18 +50,21 @@ impl From<pipeline::StaticResult> for RuntimeOutput {
 
 /// `invocation_id` is allocated by the invocation host before admission, never
 /// derived from an argv value, request identity, time or a target identity.
+pub struct Invocation<'a> {
+    pub arguments: &'a [OsString],
+    pub invocation_id: OpaqueId,
+    pub limits: CodecLimits,
+    pub presentation: &'a TextPresentationContext,
+}
+
 pub async fn execute<E, I, V, R, F>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
     inputs: &I,
-    arguments: &[OsString],
-    invocation_id: OpaqueId,
-    limits: CodecLimits,
-    presentation: &TextPresentationContext,
+    invocation: Invocation<'_>,
     version: V,
     runtime: R,
-    stdout: &mut impl Write,
-    stderr: &mut impl Write,
+    streams: (&mut impl Write, &mut impl Write),
 ) -> Result<Delivery, SessionFailure>
 where
     E: Fn(CodecFailure) -> CodecError,
@@ -70,9 +73,9 @@ where
     R: FnOnce(ParsedInvocation, OpaqueId) -> F,
     F: Future<Output = Result<pipeline::StaticResult, RuntimeFailure>>,
 {
-    execute_live(registry, codec, inputs, arguments, invocation_id, limits, presentation, version,
+    execute_live(registry, codec, inputs, invocation, version,
         |invocation, id, _, _| async move { runtime(invocation, id).await.map(RuntimeOutput::from) },
-        stdout, stderr,
+        streams,
     ).await
 }
 
@@ -80,14 +83,10 @@ pub async fn execute_live<E, I, V, R, F, O, S>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
     inputs: &I,
-    arguments: &[OsString],
-    invocation_id: OpaqueId,
-    limits: CodecLimits,
-    presentation: &TextPresentationContext,
+    invocation: Invocation<'_>,
     version: V,
     runtime: R,
-    stdout: &mut O,
-    stderr: &mut S,
+    streams: (&mut O, &mut S),
 ) -> Result<Delivery, SessionFailure>
 where
     E: Fn(CodecFailure) -> CodecError,
@@ -98,6 +97,13 @@ where
     O: Write,
     S: Write,
 {
+    let Invocation {
+        arguments,
+        invocation_id,
+        limits,
+        presentation,
+    } = invocation;
+    let (stdout, stderr) = streams;
     let invocation = match parse::admit(registry, codec, inputs, arguments, limits) {
         Ok(invocation) => invocation,
         Err(failure) => {
@@ -108,7 +114,7 @@ where
                     .deliver(stdout, stderr)
                     .map_err(SessionFailure::Delivery),
                 Err(reporting) => Err(SessionFailure::Reporting {
-                    original: Box::new(failure.error),
+                    original: failure.error,
                     reporting: Box::new(reporting),
                 }),
             };

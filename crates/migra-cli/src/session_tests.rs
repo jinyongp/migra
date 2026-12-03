@@ -72,14 +72,15 @@ fn real_admission_and_delivery_preserve_invocation_and_selected_format() {
             &registry,
             &codec,
             &NoInputs,
-            &args.iter().map(OsString::from).collect::<Vec<_>>(),
-            OpaqueId("inv-original".into()),
-            limits(),
-            &context(),
+            Invocation {
+                arguments: &args.iter().map(OsString::from).collect::<Vec<_>>(),
+                invocation_id: OpaqueId("inv-original".into()),
+                limits: limits(),
+                presentation: &context(),
+            },
             no_version,
             no_runtime,
-            &mut stdout,
-            &mut stderr,
+            (&mut stdout, &mut stderr),
         ));
         assert!(result.is_ok());
         let value: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
@@ -116,14 +117,15 @@ fn broken_stdout_finishes_without_provider_construction_or_second_write() {
         &registry,
         &codec,
         &NoInputs,
-        &["--help".into()],
-        OpaqueId("inv-pipe".into()),
-        limits(),
-        &context(),
+        Invocation {
+            arguments: &["--help".into()],
+            invocation_id: OpaqueId("inv-pipe".into()),
+            limits: limits(),
+            presentation: &context(),
+        },
         no_version,
         no_runtime,
-        &mut stdout,
-        &mut stderr,
+        (&mut stdout, &mut stderr),
     ));
     assert!(result.is_ok());
     assert_eq!(stdout.0, 1);
@@ -151,10 +153,12 @@ fn suspended_runtime_receives_original_input_once_and_emits_no_early_result() {
         &registry,
         &codec,
         &NoInputs,
-        &arguments,
-        OpaqueId("inv-runtime".into()),
-        limits(),
-        &presentation,
+        Invocation {
+            arguments: &arguments,
+            invocation_id: OpaqueId("inv-runtime".into()),
+            limits: limits(),
+            presentation: &presentation,
+        },
         no_version,
         |invocation, id| {
             calls.set(calls.get() + 1);
@@ -163,8 +167,7 @@ fn suspended_runtime_receives_original_input_once_and_emits_no_early_result() {
             assert_eq!(invocation.options.output, migra_contracts::OutputMode::Json);
             std::future::pending()
         },
-        &mut stdout,
-        &mut stderr,
+        (&mut stdout, &mut stderr),
     );
     {
         let mut future = pin!(future);
@@ -207,10 +210,12 @@ fn runtime_service_admission_preserves_request_identity_and_never_forges_events(
             &registry,
             &codec,
             &NoInputs,
-            &arguments.iter().map(OsString::from).collect::<Vec<_>>(),
-            OpaqueId("inv-service".into()),
-            limits(),
-            &context(),
+            Invocation {
+                arguments: &arguments.iter().map(OsString::from).collect::<Vec<_>>(),
+                invocation_id: OpaqueId("inv-service".into()),
+                limits: limits(),
+                presentation: &context(),
+            },
             no_version,
             |input, id| {
                 let key = CommandKey {
@@ -235,8 +240,7 @@ fn runtime_service_admission_preserves_request_identity_and_never_forges_events(
                     ),
                 }))
             },
-            &mut stdout,
-            &mut stderr,
+            (&mut stdout, &mut stderr),
         ));
         let delivery = result.unwrap_or_else(|_| panic!("service admission report failed"));
         assert_eq!(

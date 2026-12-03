@@ -116,14 +116,16 @@ fn start() -> Result<u8, ()> {
             &registry,
             &codec,
             &inputs,
-            &arguments,
-            invocation.clone(),
-            CodecLimits {
-                max_bytes: UInt64Decimal("1048576".into()),
-                max_depth: 64,
-                max_items: UInt64Decimal("65536".into()),
+            session::Invocation {
+                arguments: &arguments,
+                invocation_id: invocation.clone(),
+                limits: CodecLimits {
+                    max_bytes: UInt64Decimal("1048576".into()),
+                    max_depth: 64,
+                    max_items: UInt64Decimal("65536".into()),
+                },
+                presentation: &presentation,
             },
-            &presentation,
             version,
             |input, id, _stdout, _stderr| {
                 match migra_cli::documents::execute(
@@ -304,8 +306,7 @@ fn start() -> Result<u8, ()> {
                     "application.runtime",
                 )))
             },
-            &mut stdout,
-            &mut stderr,
+            (&mut stdout, &mut stderr),
         ));
         // Admission/discovery are synchronous, and this host supplies a Ready
         // callback. Async native journeys run inside that callback's own executor;

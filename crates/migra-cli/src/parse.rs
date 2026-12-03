@@ -89,7 +89,7 @@ pub struct AdmissionFailure<'a> {
     pub command: Option<&'a CommandSpec>,
     pub format: FormatSelection,
     pub boundary: crate::diagnostics::AdmissionBoundary,
-    pub error: ParseFailure,
+    pub error: Box<ParseFailure>,
 }
 fn arguments_bounded(arguments: &[OsString]) -> bool {
     arguments.len() <= 4096
@@ -279,7 +279,7 @@ pub fn parse(
     arguments: &[OsString],
     limits: CodecLimits,
 ) -> Result<ParsedInvocation, ParseFailure> {
-    admit(registry, codec, inputs, arguments, limits).map_err(|failure| failure.error)
+    admit(registry, codec, inputs, arguments, limits).map_err(|failure| *failure.error)
 }
 /// Selection and input are each admitted once. Failure carries the actual
 /// selected command, safe format decision and boundary for error rendering.
@@ -297,7 +297,7 @@ pub fn admit<'a>(
             command: None,
             format,
             boundary: Boundary::Arguments,
-            error: invalid(CodecErrorCode::ResourceLimit),
+            error: Box::new(invalid(CodecErrorCode::ResourceLimit)),
         });
     }
     if format == FormatSelection::Ambiguous {
@@ -305,14 +305,14 @@ pub fn admit<'a>(
             command: None,
             format,
             boundary: Boundary::Arguments,
-            error: invalid(CodecErrorCode::InvalidValue),
+            error: Box::new(invalid(CodecErrorCode::InvalidValue)),
         });
     }
     let selected = select(registry, arguments).map_err(|error| AdmissionFailure {
         command: None,
         format,
         boundary: Boundary::CommandSelection,
-        error,
+        error: Box::new(error),
     })?;
     let command = selected.spec;
     let mut boundary = Boundary::Arguments;
@@ -321,7 +321,7 @@ pub fn admit<'a>(
             command: Some(command),
             format,
             boundary,
-            error,
+            error: Box::new(error),
         }
     })
 }
