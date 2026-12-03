@@ -155,6 +155,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::PlanList(_) | CommandInput::RunList(_) | CommandInput::Status(_) => {
                 (0, None, None)
             }
+            CommandInput::WorkerServe(_) | CommandInput::WorkerShow(_) => (0, None, None),
             CommandInput::PlanCreate(_) => (0, None, None),
             CommandInput::PolicyShow(_) | CommandInput::PolicyCheck(_) => (0, None, None),
             CommandInput::SourceCompose(_)
@@ -303,6 +304,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         _ => false,
     };
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
+    let serving_worker = matches!(invocation.request, CommandInput::WorkerServe(_));
     let applying = matches!(
         invocation.request,
         CommandInput::Apply(_) | CommandInput::RunResume(_)
@@ -322,6 +324,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         CommandInput::Inspect(_) | CommandInput::Verify(_)
     ) || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
+        || serving_worker
         || planning
         || applying
         || reconciling
@@ -352,6 +355,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             } else if worktree_mutation {
                 Access::ManageContext
             } else if build
+                || serving_worker
                 || planning
                 || applying
                 || reconciling
@@ -393,6 +397,31 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         )
         .await?;
         match &invocation.request {
+            CommandInput::WorkerServe(request) => {
+                return crate::worker_command::serve(
+                    registry,
+                    &host,
+                    &stores,
+                    &source,
+                    &state,
+                    &request.body.runner,
+                    &context.call,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::WorkerServe(Box::new(data)));
+            }
+            CommandInput::WorkerShow(request) => {
+                return crate::worker_command::show(
+                    host.roots(),
+                    host.project_id(),
+                    &request.body,
+                    &context.call,
+                    &publications,
+                )
+                .map(|data| CommandData::WorkerShow(Box::new(data)));
+            }
             CommandInput::PlanList(request) => {
                 return crate::history_query::plans(
                     registry,
@@ -1018,6 +1047,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         diagnostics
     };
     let mut facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
+    if matches!(&invocation.request, CommandInput::Apply(request) if request.body.detach) {
+        facts.contract = CompletionContract::Acceptance;
+        facts.required_effect = false;
+        if matches!(&data, Some(CommandData::Apply(_))) {
+            facts.completion = CompletionFact::AcceptedDurably;
+        }
+    }
     if let Some(CommandData::Apply(value) | CommandData::RunResume(value)) = &data {
         if progress.effect == Some(EffectStatus::Unknown) {
             facts.completion = w::CompletionFact::Unknown;
@@ -1179,6 +1215,17 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .collect::<Vec<_>>();
     let mut consequences = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
+        Some(CommandData::WorkerServe(view) | CommandData::WorkerShow(view)) => {
+            let state = match view.state {
+                WorkerState::Declared => "Declared",
+                WorkerState::Ready => "Ready",
+                WorkerState::Serving => "Serving",
+                WorkerState::Stopped => "Stopped",
+                WorkerState::Unavailable => "Unavailable",
+                WorkerState::Unknown => "Unknown",
+            };
+            vec![format!("{}  {state}", view.runner.0)]
+        }
         Some(CommandData::PlanList(view)) => view
             .items
             .iter()
@@ -1565,6 +1612,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::PlanList(_) => "Fixed plans",
                     CommandData::RunList(_) => "Migration runs",
                     CommandData::Status(_) => "Known migration histories",
+                    CommandData::WorkerServe(_) | CommandData::WorkerShow(_) => "Worker",
                     CommandData::PolicyShow(_) => "Policy",
                     CommandData::PolicyCheck(_) => "Plan policy",
                     CommandData::WaiverRequest(_) => "Waiver requested",

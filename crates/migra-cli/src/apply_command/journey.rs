@@ -129,6 +129,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         json!({"fixture":"PostgreSQL builtin runtime"}),
     );
     let schema = freeze("migra.data", json!({"fixture":"builtin schema bundle"}));
+    let worker_profile = freeze("migra.data", crate::worker_command::profile_document());
     let (payload_schema, operation_schema, receipt_schema) = schemas(&registry, &publications);
     let descriptor = freeze(
         "migra.adapter",
@@ -150,6 +151,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         &operation_schema.1,
         &receipt_schema.1,
         &descriptor,
+        &worker_profile,
     ] {
         must(
             objects::publish(
@@ -178,7 +180,9 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             "cli_api_versions":[1],"installer_api_versions":[1],
             "schema_bundle":schema.artifact(),"reader_profiles":[{
                 "id":profile.profile_id,"revision":1,"digest":runtime.artifact().digest,
-            }],"writer_profiles":[],"control_profiles":[],
+            }],"writer_profiles":[],"control_profiles":[{
+                "id":crate::worker_command::PROFILE_ID,"revision":1,"digest":worker_profile.artifact().digest,
+            }],
         }))
         .unwrap(),
     )
@@ -306,6 +310,23 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     )
     .unwrap();
     seed_authority(&files, &state, address, major, &target, &profile).await;
+    let runner = "journey-runner";
+    let endpoint = w::codec::canonical_json(
+        "migra/local-runner-control/1/jcs-rfc8785-v1",
+        &json!({"host":owner.roots().host_id().as_str(),"runner":runner}),
+    )
+    .unwrap()
+    .digest;
+    let runners = state.join("runners");
+    let enrollment_dir = runners.join(&endpoint.0[7..]);
+    private_dir(&runners);
+    private_dir(&enrollment_dir);
+    let enrollment = enrollment_dir.join("enrollment.json");
+    private_file(&enrollment, &serde_json::to_vec(&json!({
+        "runner":runner,"project":"journey-project","worktree":owner.roots().worktree_id().as_str(),
+        "declared_profile":worker_profile.artifact(),"runtime":requirement,
+        "valid_until":"2099-01-01T00:00:00Z",
+    })).unwrap());
     drop(stores);
     drop(owner);
 
@@ -385,6 +406,116 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     );
     assert_eq!(replay["data"]["receipt_ref"], shown["data"]["receipt_ref"]);
     assert_eq!(replay["data"]["replayed"], true);
+
+    let payload = std::str::from_utf8(PAYLOAD)
+        .unwrap()
+        .replace("cli_journey_table", "cli_worker_table");
+    fs::write(source.join("payload.json"), payload).unwrap();
+    let revised = cli.invoke(&["change", "show", draft_id]);
+    let revision = revised["data"]["revision"].as_str().unwrap();
+    let candidate = cli.invoke(&[
+        "change",
+        "build",
+        draft_id,
+        "--if-revision",
+        revision,
+        "--request-id",
+        "journey-worker-build",
+    ]);
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-worker-plan",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate["data"]["candidate"]}},
+            "selection":{"type":"scalar","selection":selection},"check":false},
+    })).unwrap()).unwrap();
+    let planned = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    let plan_id = planned["data"]["plan"]["id"].as_str().unwrap();
+    let worker = WorkerProcess(
+        Command::new(&binary)
+            .args(["worker", "serve", "--runner", runner, "--output", "json"])
+            .current_dir(&source)
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let state = cli.invoke(&["worker", "show", runner, "--live"]);
+        if state["data"]["state"] == "serving" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "worker did not serve: {state}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let detach = [
+        "apply",
+        "--plan",
+        plan_id,
+        "--detach",
+        "--runner",
+        runner,
+        "--request-id",
+        "journey-detached",
+    ];
+    let accepted = cli.invoke(&detach);
+    assert_eq!(accepted["data"]["run"]["status"], "accepted");
+    assert_eq!(accepted["effect_status"], "none");
+    let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
+    let completed = cli.invoke(&["run", "wait", run_id, "--wait-timeout", "10s"]);
+    assert_eq!(completed["data"]["run"]["status"], "succeeded");
+    fs::remove_file(enrollment).unwrap();
+    let final_worker = worker.finish();
+    assert_eq!(final_worker["data"]["state"], "stopped");
+    let original = cli.invoke(&detach);
+    assert_eq!(original["data"]["run"], accepted["data"]["run"]);
+    assert_eq!(
+        original["data"]["receipt_ref"],
+        accepted["data"]["receipt_ref"]
+    );
+    assert_eq!(original["data"]["replayed"], true);
+}
+
+struct WorkerProcess(std::process::Child);
+
+impl WorkerProcess {
+    fn finish(mut self) -> Value {
+        use std::io::Read;
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "worker did not stop after enrollment withdrawal"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let mut stderr = String::new();
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        let mut stdout = String::new();
+        self.0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert!(status.success(), "{stderr}\n{stdout}");
+        serde_json::from_str(&stdout).unwrap()
+    }
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 const EDIT: &str = r#"kind = "migra.change"

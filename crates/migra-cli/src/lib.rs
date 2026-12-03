@@ -80,6 +80,8 @@ pub mod views;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod waiver_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod worker_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod worktree_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod worktree_links;

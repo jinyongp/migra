@@ -62,6 +62,36 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    execute_owned(
+        registry,
+        stores,
+        context,
+        host,
+        request,
+        request_id,
+        None,
+        publications,
+        progress,
+    )
+    .await
+}
+
+pub(crate) async fn execute_owned<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    host: &LocalProjectOwner<S, P>,
+    request: &ApplyInput,
+    request_id: &mut Option<OpaqueId>,
+    worker: Option<&crate::worker_command::Worker>,
+    publications: &mut Publications,
+    progress: &mut Progress,
+) -> Result<RunData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
     let call = &context.call;
     let invalid = |publications: &Publications| {
         publications.error(ErrorCode::IntegrityFailed, "apply.fixed-plan")
@@ -69,9 +99,10 @@ where
     let PlanRefInput::Stored { plan_id } = &request.plan else {
         return Err(publications.error(ErrorCode::Unsupported, "apply.plan-file"));
     };
-    if request.detach || request.runner.is_some() {
-        return Err(publications.error(ErrorCode::Unsupported, "apply.detached-runner"));
+    if request.detach != request.runner.is_some() || worker.is_some() && !request.detach {
+        return Err(publications.error(ErrorCode::InvalidInput, "apply.detached-runner"));
     }
+    let queue = request.detach && worker.is_none();
     if request_id.is_none() {
         let diagnostics = |fault: migra_platform::PlatformError, _: &CallContext| {
             publications.error(crate::local_errors::native(&fault.code), "apply.request-id")
@@ -102,6 +133,36 @@ where
         if original.run.meaning_digest != meaning || original.run.request_id != request_id {
             return Err(publications.error(ErrorCode::Conflict, "apply.request-meaning"));
         }
+        if queue {
+            let assignment = crate::worker_command::original_assignment(
+                registry,
+                stores,
+                &run_id,
+                call,
+                publications,
+            )
+            .await?
+            .ok_or_else(|| invalid(publications))?;
+            if assignment.request != original.run.request_id
+                || assignment.meaning != original.run.meaning_digest
+                || assignment.plan != original.run.plan
+                || assignment.runtime != original.run.runtime
+                || request.runner.as_ref() != Some(&assignment.runner)
+            {
+                return Err(invalid(publications));
+            }
+            return crate::worker_command::accepted_result(
+                registry,
+                stores,
+                original,
+                &assignment,
+                true,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+        }
         if !matches!(original.run.state, x::RetainedRunState::Reserved {}) {
             return original_result(
                 registry,
@@ -114,6 +175,9 @@ where
             )
             .await;
         }
+    }
+    if worker.is_some() && existing.is_none() {
+        return Err(publications.error(ErrorCode::NotFound, "worker.original-job"));
     }
     if existing.is_none()
         && stores
@@ -204,6 +268,23 @@ where
         || admitted.schema_bundle() != &runtime.schema_bundle
     {
         return Err(invalid(publications));
+    }
+    let enrolled = request
+        .runner
+        .as_ref()
+        .map(|id| {
+            crate::worker_command::Worker::load(roots, stores.project_id(), id, call, publications)
+        })
+        .transpose()?;
+    if let Some(enrolled) = &enrolled {
+        if enrolled.requirement() != &runtime.requirement
+            || worker.is_some_and(|worker| !worker.matches(enrolled))
+        {
+            return Err(publications.error(ErrorCode::Conflict, "worker.original-policy"));
+        }
+        if queue {
+            enrolled.presence(roots, publications)?;
+        }
     }
     let current = plan_selection::read(
         registry,
@@ -318,7 +399,9 @@ where
         effect.as_ref().map(|_| authorization_revision + 1),
         publications,
     )?;
-    let statements = if let Some((id, template)) = effect {
+    let statements = if let Some((id, template)) = effect
+        && !queue
+    {
         let bytes = objects::read(stores, &template, call, publications).await?;
         let statement = PayloadCodec
             .decode(
@@ -385,6 +468,43 @@ where
             revision,
         ));
     }
+    let assignment = enrolled.as_ref().map(|worker| worker.assignment(&run));
+    if let (Some(enrolled), Some(assignment)) = (&enrolled, &assignment) {
+        if queue {
+            crate::worker_command::reserve_assignment(
+                registry,
+                stores,
+                assignment,
+                crate::worker_command::profile(enrolled),
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+        } else {
+            let original = crate::worker_command::original_assignment(
+                registry,
+                stores,
+                &run_id,
+                call,
+                publications,
+            )
+            .await?;
+            if original.as_ref() != Some(assignment)
+                || crate::worker_command::read_acceptance(
+                    registry,
+                    stores,
+                    assignment,
+                    call,
+                    publications,
+                )
+                .await?
+                .is_none()
+            {
+                return Err(publications.error(ErrorCode::Conflict, "worker.original-assignment"));
+            }
+        }
+    }
     publications.error_phase = w::Phase::Materialization;
     let reserved = match existing {
         Some(original) if original.run == run => original,
@@ -414,6 +534,19 @@ where
                     {
                         return Err(error);
                     }
+                    if let Some(assignment) = assignment.as_ref().filter(|_| queue) {
+                        return crate::worker_command::accepted_result(
+                            registry,
+                            stores,
+                            &winner,
+                            assignment,
+                            true,
+                            call,
+                            publications,
+                            progress,
+                        )
+                        .await;
+                    }
                     return original_result(
                         registry,
                         stores,
@@ -429,6 +562,19 @@ where
             }
         }
     };
+    if let Some(assignment) = assignment.as_ref().filter(|_| queue) {
+        return crate::worker_command::accepted_result(
+            registry,
+            stores,
+            &reserved,
+            assignment,
+            false,
+            call,
+            publications,
+            progress,
+        )
+        .await;
+    }
     run.updated_at = clock(publications)?;
     run.state = x::RetainedRunState::Dispatching {};
     let original = match run_store::store(

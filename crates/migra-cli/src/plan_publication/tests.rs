@@ -673,6 +673,136 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         .await,
         publications,
     );
+    let mut detached = run.clone();
+    detached.request_id = OpaqueId("fixture-detached".into());
+    detached.run_id = run_store::run_id(&detached.request_id);
+    detached.attempt_id = OpaqueId("fixture-worker-attempt".into());
+    detached.meaning_digest = w::codec::canonical_json(MEANING, &serde_json::json!({
+        "command":"apply","project_id":stores.project_id().as_str(),
+        "body":{"plan":{"type":"stored","plan_id":plan.id},"detach":true,"runner":"fixture-worker"},
+    })).unwrap().digest;
+    let assignment = w::worker::Assignment {
+        run: detached.run_id.clone(),
+        request: detached.request_id.clone(),
+        meaning: detached.meaning_digest.clone(),
+        plan: detached.plan.clone(),
+        runtime: detached.runtime.clone(),
+        runner: OpaqueId("fixture-worker".into()),
+        policy: w::codec::sha256(b"fixture-worker-policy"),
+    };
+    let Nullable::Value(core) = shown.core else {
+        panic!("original plan core");
+    };
+    let worker_profile = core.policy;
+    must(
+        crate::worker_command::reserve_assignment(
+            registry,
+            stores,
+            &assignment,
+            &worker_profile,
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    let mut foreign = assignment.clone();
+    foreign.runner.0 = "other-runner".into();
+    let rejected = crate::worker_command::reserve_assignment(
+        registry,
+        stores,
+        &foreign,
+        &worker_profile,
+        call,
+        publications,
+        progress,
+    )
+    .await;
+    assert!(matches!(rejected, Err(error) if error.code == ErrorCode::Conflict));
+    let queued = must(
+        run_store::store(
+            registry,
+            stores,
+            &detached,
+            None,
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    assert!(
+        must(
+            crate::worker_command::read_acceptance(
+                registry,
+                stores,
+                &assignment,
+                call,
+                publications,
+            )
+            .await,
+            publications
+        )
+        .is_none()
+    );
+    let generation = w::Revision("fixture-worker-generation".into());
+    must(
+        crate::worker_command::acknowledge(
+            registry,
+            stores,
+            &queued,
+            &assignment,
+            &generation,
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    let original = must(
+        crate::worker_command::read_acceptance(registry, stores, &assignment, call, publications)
+            .await,
+        publications,
+    )
+    .expect("durable worker acknowledgement");
+    detached.state = x::RetainedRunState::Cancelled {};
+    let later = must(
+        run_store::store(
+            registry,
+            stores,
+            &detached,
+            Some(&queued),
+            vec![],
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    let replay = must(
+        crate::worker_command::accepted_result(
+            registry,
+            stores,
+            &later,
+            &assignment,
+            true,
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    assert_eq!(replay.receipt_ref, Nullable::Value(original.0));
+    assert!(matches!(
+        replay.run, Nullable::Value(view) if view.id == assignment.run && view.revision == original.1.run_revision
+            && view.status == w::cli::RunStatus::Accepted
+    ));
     let mut cancelled = run.clone();
     cancelled.request_id = OpaqueId("fixture-pre-dispatch-cancel".into());
     cancelled.run_id = run_store::run_id(&cancelled.request_id);

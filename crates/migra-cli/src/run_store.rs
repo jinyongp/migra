@@ -66,7 +66,7 @@ pub(crate) fn uncertain(state: &RetainedRunState) -> bool {
 pub(crate) fn transition(from: &RetainedRunState, to: &RetainedRunState) -> bool {
     use RetainedRunState::*;
     match from {
-        Reserved {} => matches!(to, Dispatching {} | Cancelled {}),
+        Reserved {} => matches!(to, Dispatching {} | Cancelled {} | Rejected { .. }),
         Dispatching {} => matches!(
             to,
             Committed { .. } | Rejected { .. } | Unknown { .. } | CancelRequested {}

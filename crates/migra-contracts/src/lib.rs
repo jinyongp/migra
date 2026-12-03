@@ -43,6 +43,7 @@ pub mod storage;
 pub mod storage_codec;
 pub mod text;
 pub mod waiver;
+pub mod worker;
 pub mod worktree_links;
 
 pub use assessment::*;
