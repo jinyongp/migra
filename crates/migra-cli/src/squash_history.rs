@@ -86,7 +86,9 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(incomplete(publications));
     };
-    if !matches!(&last_execution.admission_target.identity, w::BindingIdentity::DatabaseGraph {
+    if !matches!(first.intent, d::PlanIntent::Forward { .. })
+        || !matches!(last.intent, d::PlanIntent::Forward { .. })
+        || !matches!(&last_execution.admission_target.identity, w::BindingIdentity::DatabaseGraph {
         history: later_history, scope_revision: later_scope, ..
     } if later_history == history && later_scope == scope_revision)
         || first_execution.admission_target.profile != last_execution.admission_target.profile
@@ -156,9 +158,7 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
             {
                 continue;
             }
-            if execution.runtime_closure != record.runtime
-                || execution.admission_target.profile != first_execution.admission_target.profile
-            {
+            if execution.runtime_closure != record.runtime {
                 return Err(publications.error(ErrorCode::Conflict, "squash.runtime-boundary"));
             }
             let original = Original {
@@ -188,7 +188,16 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
     let originals = by_revision
         .into_iter()
         .filter_map(|(revision, original)| (from..=to).contains(&revision).then_some(original))
-        .collect();
+        .collect::<Vec<_>>();
+    if originals.iter().any(|original| {
+        !matches!(original.manifest.intent, d::PlanIntent::Forward { .. })
+            || original.execution.admission_target.profile
+                != first_execution.admission_target.profile
+            || original.manifest.bindings.len() != 1
+            || original.manifest.bindings[0].selector.value != first.bindings[0].selector.value
+    }) {
+        return Err(publications.error(ErrorCode::Conflict, "squash.range-boundary"));
+    }
     Ok(Range {
         source_revision: source_revision.ok_or_else(|| incomplete(publications))?,
         history: history.clone(),
@@ -208,9 +217,7 @@ pub(crate) async fn fixed_plan<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(incomplete(publications));
     };
-    if manifest.project_id.0 != stores.project_id().as_str()
-        || !matches!(manifest.intent, d::PlanIntent::Forward { .. })
-    {
+    if manifest.project_id.0 != stores.project_id().as_str() {
         return Err(incomplete(publications));
     }
     let ArtifactDocument::ExecutionManifest(execution) =
@@ -268,7 +275,8 @@ pub(crate) async fn restore<E: Fn(CodecFailure) -> CodecError>(
         else {
             return Err(incomplete(publications));
         };
-        if receipt.plan != original.plan
+        if !matches!(manifest.intent, d::PlanIntent::Forward { .. })
+            || receipt.plan != original.plan
             || receipt.authority_bootstrap.is_some()
             || execution.runtime_closure != receipt.runtime
             || !run_store::matches_receipt(&persisted.run, &receipt)

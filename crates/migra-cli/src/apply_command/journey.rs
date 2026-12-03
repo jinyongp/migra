@@ -665,6 +665,20 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert!(
         matches!(tables.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true), QueryValue::Boolean(true)]))
     );
+    let historical_squash = cli.invoke(&[
+        "squash",
+        "create",
+        "--from",
+        first_plan.as_str(),
+        "--to",
+        plan_id,
+        "--request-id",
+        "journey-squash-after-rollback",
+    ]);
+    assert_eq!(
+        historical_squash["data"]["originals"],
+        squash["data"]["originals"]
+    );
 }
 
 struct WorkerProcess(std::process::Child);
