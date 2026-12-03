@@ -64,7 +64,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::TargetRegister(_)
             | CommandInput::ContextClear(_)
             | CommandInput::ChangeNew(_)
-            | CommandInput::ChangeRemove(_) => (0, None, None),
+            | CommandInput::ChangeRemove(_)
+            | CommandInput::ChangeBuild(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
         if invocation.options.config.is_some() {
@@ -103,9 +104,15 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             ));
         }
     };
-    if let CommandInput::ChangeNew(request) = &mut invocation.request
-        && let Some(file) = &mut request.body.source_file
-    {
+    let path = match &mut invocation.request {
+        CommandInput::ChangeNew(request) => request.body.source_file.as_mut(),
+        CommandInput::ChangeBuild(request) => match request.body.params.as_mut() {
+            Some(ValuesInput::File { values_file }) => Some(values_file),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(file) = path {
         let relative = inputs
             .path(Path::new(&file.0))
             .ok()
@@ -160,7 +167,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
     };
     publications.error_phase = Phase::Observation;
-    let mutation = crate::environment_mutation::is_mutation(&invocation.request);
+    let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
+    let mutation = build || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
         use crate::local_project_session::{Access, Session};
@@ -173,7 +181,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             native(&state),
             call.clone(),
             &publications,
-            if mutation {
+            if build {
+                Access::PublishArtifact
+            } else if mutation {
                 if matches!(invocation.request, CommandInput::TargetRegister(_)) {
                     Access::ManageTarget
                 } else if matches!(
@@ -194,6 +204,20 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::ChangeBuild(request) = &mut invocation.request {
+            publications.error_phase = Phase::Materialization;
+            return crate::build_command::run(
+                registry,
+                &host,
+                &context,
+                &stores,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await;
+        }
         if mutation {
             publications.error_phase = Phase::Materialization;
             return crate::environment_mutation::run(
@@ -363,6 +387,13 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::ChangeBuild(value)) => {
+            let mut lines = vec![format!("Graph {}", value.graph_id.0)];
+            if let Nullable::Value(candidate) = &value.candidate {
+                lines.push(format!("Candidate {}", candidate.digest.0));
+            }
+            lines
+        }
         Some(CommandData::ChangeNew(value)) => match &value.resource {
             Nullable::Value(view) => {
                 let mut lines = draft_lines(view);
@@ -532,6 +563,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ChangeNew(_) => "Draft created",
                     CommandData::ChangeShow(_) => "Draft",
                     CommandData::ChangeRemove(_) => "Draft removed",
+                    CommandData::ChangeBuild(value) if value.replayed => "Original build restored",
+                    CommandData::ChangeBuild(_) => "Candidate built",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {

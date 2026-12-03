@@ -34,7 +34,7 @@ use migra_store::management::{LocalManagementStore, preparation::*};
 
 const MEANING: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
 pub(crate) use crate::environment_outcome::Progress;
-fn link(
+pub(crate) fn link(
     publications: &mut Publications,
     request: &c::RequestId,
     operation: Option<&c::OperationId>,

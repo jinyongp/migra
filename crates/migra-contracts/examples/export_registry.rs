@@ -176,6 +176,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("migra.adapter", "AdapterDescriptor", "artifact", &artifacts),
         ("migra.squash", "SquashManifest", "artifact", &artifacts),
         ("migra.draft", "DraftRecord", "artifact", &artifacts),
+        (
+            "migra.build_input",
+            "BuildInputSnapshot",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.static_build_result",
+            "StaticBuildResult",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.release", "ReleaseManifest", "artifact", &artifacts),
         (
             "migra.install_bundle",

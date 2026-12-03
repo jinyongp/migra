@@ -62,7 +62,7 @@ pub struct LocalProjectOwner<S, P> {
 /// Existing read frontend name; `open` always selects physical read-only owners.
 pub type LocalProjectReader<S, P> = LocalProjectOwner<S, P>;
 #[derive(Clone, Copy)]
-enum ProjectAccess {
+pub(crate) enum ProjectAccess {
     Read,
     Manage(ManagementAction),
 }
@@ -199,7 +199,7 @@ where
         )
         .await
     }
-    async fn open_access<E, D>(
+    pub(crate) async fn open_access<E, D>(
         source_path: NativePath,
         state_path: NativePath,
         call: CallContext,

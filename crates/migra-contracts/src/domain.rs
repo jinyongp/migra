@@ -1825,6 +1825,46 @@ record!(
         pub receipt: ArtifactRef,
     }
 );
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum BuildInputSnapshotKind {
+    #[serde(rename = "migra.build_input")]
+    BuildInput,
+}
+record!(
+    pub struct BuildInputSnapshot {
+        pub kind: BuildInputSnapshotKind,
+        #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+        pub format_version: u8,
+        pub project_id: OpaqueId,
+        pub worktree_id: OpaqueId,
+        pub request_id: OpaqueId,
+        pub meaning_digest: Digest,
+        pub draft_id: OpaqueId,
+        pub draft_revision: Revision,
+        pub draft_record_revision: Revision,
+        pub graph_id: OpaqueId,
+        pub source: ArtifactRef,
+    }
+);
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum StaticBuildResultKind {
+    #[serde(rename = "migra.static_build_result")]
+    StaticBuildResult,
+}
+record!(
+    pub struct StaticBuildResult {
+        pub kind: StaticBuildResultKind,
+        #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+        pub format_version: u8,
+        pub input: ArtifactRef,
+        pub compilation: ArtifactRef,
+        pub candidate: ArtifactRef,
+        pub compile_attempt_id: OpaqueId,
+    }
+);
 states!(
     pub enum SourceAfterSnapshot {
         Unchanged,

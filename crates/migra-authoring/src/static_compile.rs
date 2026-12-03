@@ -31,7 +31,7 @@ pub struct FrozenFile {
 pub struct StaticCandidate {
     pub bundle: Box<c::CandidateBundle>,
     pub objects: Vec<SchemaValidationBytes>,
-    pub compilation_digest: c::Digest,
+    pub compilation: c::ArtifactRef,
 }
 
 pub fn compile(
@@ -118,12 +118,11 @@ pub fn compile(
         build_inputs: change.build_inputs,
         snapshot_digest: policy.lock_schema.digest.clone(),
     };
-    snapshot.snapshot_digest = backend
+    let compilation = backend
         .project(c::FixedProjection::Compilation(&snapshot))
         .map_err(&domain_error)?
-        .0
-        .digest;
-    let compilation_digest = snapshot.snapshot_digest.clone();
+        .0;
+    snapshot.snapshot_digest = compilation.digest.clone();
     let compiler = ChangeCompiler::new(frontend, &backend, lowering, &policy, failure);
     match compiler.compile(CompileRequest {
         context,
@@ -133,7 +132,7 @@ pub fn compile(
         CompileOutcome::Compiled { bundle, .. } => Ok(StaticCandidate {
             bundle,
             objects: backend.fixed_bytes(),
-            compilation_digest,
+            compilation,
         }),
         CompileOutcome::Rejected { error } => Err(error),
         CompileOutcome::WriterRequired { .. } => {

@@ -3351,6 +3351,26 @@
       "source": "artifact"
     },
     {
+      "definition": "BuildInputSnapshot",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:1c2aec362102b3df94b6f06b97f8fd939770869d7aa1e22d43b5dfaef57b2903",
+        "id": "migra.build_input",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "StaticBuildResult",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:3d3102e480438a3f453a287631cf8b73f8c37720799ac86154cbe9ac5cb29677",
+        "id": "migra.static_build_result",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "ReleaseManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

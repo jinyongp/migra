@@ -4,6 +4,12 @@
 
 pub mod admission;
 pub mod argv;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod build_artifacts;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod build_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod build_source;
 mod clap_backend;
 pub mod completion;
 pub mod diagnostics;

@@ -854,6 +854,135 @@ payload = { file = "payload.json", bindings = {} }
 
 #[cfg(feature = "native-local")]
 #[test]
+fn static_build_replays_the_published_candidate_after_source_changes() {
+    let fixture = Project::new();
+    let home = fixture.0.join("home");
+    let source = fixture.0.join("checkout");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&source).unwrap();
+    let invoke = |args: &[&str], expected| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        let output = run_with_home(&source, &args, Some(&home));
+        let value: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+                panic!(
+                    "output: {}\nstderr: {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+        let codes = value["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                (
+                    item["code"].as_str(),
+                    item["message"].as_str(),
+                    &item["facts"]["context_slots"]["operation"],
+                    &item["facts"]["context_slots"]["subject"],
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(output.status.code(), Some(expected), "{args:?}: {codes:?}");
+        value
+    };
+    let initialized = invoke(&["init"], 0);
+    let project = initialized["data"]["project_id"].as_str().unwrap();
+    fs::write(
+        source.join("migra.toml"),
+        format!(
+            r#"kind = "migra.project"
+project_id = "{project}"
+store_ref = "local"
+sources = [{{ id = "authored", file = "change.toml" }}]
+graphs = [{{ id = "migration-graph", source_refs = ["authored"] }}]
+scopes = []
+environments = []
+"#
+        ),
+    )
+    .unwrap();
+    let authored = "kind = \"migra.change\"\ndsl_version = 1\nchange_id = \"first\"\nresources = []\ninputs = []\nsteps = []\nobligations = []\n";
+    let input = source.join("change.toml");
+    fs::write(&input, authored).unwrap();
+    let draft = invoke(
+        &[
+            "change",
+            "new",
+            "--name",
+            "First",
+            "--source-file",
+            "change.toml",
+        ],
+        0,
+    );
+    let id = draft["data"]["resource"]["id"].as_str().unwrap();
+    let old = draft["data"]["resource"]["revision"].as_str().unwrap();
+    let args = [
+        "change",
+        "build",
+        id,
+        "--if-revision",
+        old,
+        "--request-id",
+        "build-first",
+    ];
+    let built = invoke(&args, 0);
+    assert_eq!(built["data"]["candidate"]["kind"], "migra.candidate");
+    assert_eq!(built["data"]["graph_id"], "migration-graph");
+    assert_eq!(built["data"]["writer_execution"], "not_required");
+    assert_eq!(built["data"]["replayed"], false);
+    let original = &built["data"]["candidate"];
+    let unchanged = invoke(
+        &[
+            "change",
+            "build",
+            id,
+            "--if-revision",
+            old,
+            "--request-id",
+            "build-second",
+        ],
+        0,
+    );
+    assert_eq!(unchanged["data"]["candidate"], *original);
+    let observed = invoke(&["request", "show", "build-first"], 0);
+    assert_eq!(observed["data"]["disposition"], "committed");
+    assert_eq!(
+        observed["data"]["receipt_ref"],
+        built["data"]["receipt_ref"]
+    );
+    fs::write(&input, format!("{authored}# updated\n")).unwrap();
+    invoke(
+        &[
+            "change",
+            "build",
+            id,
+            "--if-revision",
+            old,
+            "--request-id",
+            "stale-build",
+        ],
+        4,
+    );
+    let restored = invoke(&args, 0);
+    assert_eq!(restored["data"]["candidate"], *original);
+    assert_eq!(
+        restored["data"]["source_snapshot"],
+        built["data"]["source_snapshot"]
+    );
+    assert_eq!(
+        restored["data"]["receipt_ref"],
+        built["data"]["receipt_ref"]
+    );
+    assert_eq!(restored["data"]["replayed"], true);
+    assert_eq!(restored["effect_status"], "none");
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn worktree_context_changes_retain_clear_revision_and_original_request_results() {
     let fixture = Project::new();
     let home = fixture.0.join("home");

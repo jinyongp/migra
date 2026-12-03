@@ -304,7 +304,7 @@ fn committed<T>(
     }
 }
 
-async fn read_entry(
+pub(crate) async fn read_entry(
     stores: &LocalManagementStore,
     entry: &SourceEntry,
     call: &CallContext,
@@ -352,6 +352,84 @@ async fn read_entry(
         }
         (Err(error), _) | (_, Err(error)) => Err(error),
     }
+}
+
+pub(crate) async fn freeze_for_build(
+    stores: &LocalManagementStore,
+    roots: &RegisteredLocalRoots,
+    call: &CallContext,
+    operation: &c::OperationId,
+    source_path: &VirtualPath,
+    values_path: Option<&str>,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<(CapturedSourceSnapshot, w::Digest), PortError> {
+    let invalid = || publications.error(c::ErrorCode::InvalidInput, "build.source-path");
+    let entry = path(&source_path.0).ok_or_else(invalid)?;
+    let first = capture(
+        stores,
+        roots,
+        call,
+        child(operation, "build-entry"),
+        vec![request(entry.clone(), SourceRole::Change, None)],
+        publications,
+        progress,
+    )
+    .await?;
+    let [original] = first.entries.as_slice() else {
+        return Err(publications.error(c::ErrorCode::IntegrityFailed, "build.original-entry"));
+    };
+    if original.path != entry || original.role != SourceRole::Change {
+        return Err(publications.error(c::ErrorCode::IntegrityFailed, "build.original-entry"));
+    }
+    let bytes = read_entry(stores, original, call, publications).await?;
+    let assets = asset_paths(&entry, &bytes, publications)?;
+    let entry_digest = w::codec::domain_digest(SourceRole::Change.digest_domain(), &bytes)
+        .expect("fixed change digest domain");
+    let config = SourcePath {
+        segments: vec!["migra.toml".into()],
+    };
+    let lock = SourcePath {
+        segments: vec!["migra.lock.json".into()],
+    };
+    let mut requests = vec![
+        request(entry, SourceRole::Change, Some(entry_digest)),
+        request(config, SourceRole::ProjectConfig, None),
+        request(lock, SourceRole::Lock, None),
+    ];
+    requests.extend(
+        assets
+            .into_iter()
+            .map(|asset| request(asset, SourceRole::NativeAsset, None)),
+    );
+    if let Some(values_path) = values_path {
+        requests.push(request(
+            path(values_path).ok_or_else(invalid)?,
+            SourceRole::Values,
+            None,
+        ));
+    }
+    let snapshot = capture(
+        stores,
+        roots,
+        call,
+        child(operation, "build-input"),
+        requests,
+        publications,
+        progress,
+    )
+    .await?;
+    if snapshot.source_root.0 != roots.source_id().as_str() {
+        return Err(publications.error(c::ErrorCode::IntegrityFailed, "build.source-root"));
+    }
+    let mut draft_entries = snapshot
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.role, SourceRole::Change | SourceRole::NativeAsset))
+        .cloned()
+        .collect::<Vec<_>>();
+    let digest = fingerprint(&mut draft_entries, publications)?;
+    Ok((snapshot, digest))
 }
 
 async fn scaffold(

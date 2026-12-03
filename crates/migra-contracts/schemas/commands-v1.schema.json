@@ -409,6 +409,12 @@
           "$ref": "#/$defs/DraftRecord"
         },
         {
+          "$ref": "#/$defs/BuildInputSnapshot"
+        },
+        {
+          "$ref": "#/$defs/StaticBuildResult"
+        },
+        {
           "$ref": "#/$defs/TargetRecord"
         },
         {
@@ -1740,6 +1746,67 @@
         "if_revision"
       ],
       "type": "object"
+    },
+    "BuildInputSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "draft_record_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "draft_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "format_version": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "graph_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/BuildInputSnapshotKind"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "source": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "worktree_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "project_id",
+        "worktree_id",
+        "request_id",
+        "meaning_digest",
+        "draft_id",
+        "draft_revision",
+        "draft_record_revision",
+        "graph_id",
+        "source"
+      ],
+      "type": "object"
+    },
+    "BuildInputSnapshotKind": {
+      "enum": [
+        "migra.build_input"
+      ],
+      "type": "string"
     },
     "BuildReceipt": {
       "additionalProperties": false,
@@ -18051,6 +18118,47 @@
           "type": "object"
         }
       ]
+    },
+    "StaticBuildResult": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "compilation": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "compile_attempt_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "format_version": {
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "input": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "kind": {
+          "$ref": "#/$defs/StaticBuildResultKind"
+        }
+      },
+      "required": [
+        "kind",
+        "format_version",
+        "input",
+        "compilation",
+        "candidate",
+        "compile_attempt_id"
+      ],
+      "type": "object"
+    },
+    "StaticBuildResultKind": {
+      "enum": [
+        "migra.static_build_result"
+      ],
+      "type": "string"
     },
     "StatusInput": {
       "additionalProperties": false,

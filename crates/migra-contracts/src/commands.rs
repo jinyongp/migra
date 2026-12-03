@@ -464,6 +464,8 @@ pub enum ArtifactDocument {
     ExportBundle(Box<crate::cli::ExportBundle>),
     EnvironmentRecord(Box<crate::cli::EnvironmentRecord>),
     DraftRecord(Box<crate::domain::DraftRecord>),
+    BuildInput(Box<crate::domain::BuildInputSnapshot>),
+    StaticBuildResult(Box<crate::domain::StaticBuildResult>),
     TargetRecord(Box<crate::cli::TargetRecord>),
     BindingRecord(Box<crate::cli::BindingRecord>),
     ContextRecord(Box<crate::cli::ContextRecord>),

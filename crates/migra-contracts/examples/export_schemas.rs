@@ -137,6 +137,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 s::StorageEvidence,
                 d::CompileAttemptRecord,
                 d::DraftRecord,
+                d::BuildInputSnapshot,
+                d::StaticBuildResult,
                 d::PlanSetIndex,
                 d::PlanOutcome,
                 d::BuildOutcome,
