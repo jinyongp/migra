@@ -361,6 +361,7 @@ where
             adoption: None,
             metadata_intent: Some(intent),
             scope_identity: Some((predecessor, graphs)),
+            restore_relation: None,
             lock: &admitted.lock.record,
             worktree_lock: crate::lock_command::worktree_key(host.roots()),
             runtime: admitted.runtime.requirement(),

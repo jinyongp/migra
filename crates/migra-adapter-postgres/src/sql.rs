@@ -119,7 +119,7 @@ pub enum ScalarType {
     TimestampTz,
 }
 impl ScalarType {
-    fn sql(self) -> &'static str {
+    pub(crate) fn sql(self) -> &'static str {
         match self {
             Self::Boolean => "pg_catalog.bool",
             Self::Int16 => "pg_catalog.int2",

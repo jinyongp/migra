@@ -80,6 +80,8 @@ where
                             && effect == &crate::squash_adoption::effect(&run.plan_id))
                         || (matches!(core.intent, d::PlanIntent::Scope { .. })
                             && effect.0 == format!("effect:scope:{}", &run.plan_id.0[5..]))
+                        || (matches!(core.intent, d::PlanIntent::Restore { .. })
+                            && effect.0 == format!("effect:restore:{}", &run.plan_id.0[5..]))
                         || (matches!(
                             core.intent,
                             d::PlanIntent::Baseline {

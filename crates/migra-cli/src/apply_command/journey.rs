@@ -559,6 +559,52 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .iter()
             .any(|run| run["plan_id"] == scope_id)
     );
+    let backup = freeze(
+        "migra.data",
+        json!({
+            "kind":"migra.postgres_table_backup","version":1,"project_id":"journey-project",
+            "table":{"schema":"warehouse","name":"restored_fixture"},
+            "columns":[{"name":"id","scalar":"int64","nullable":false}],
+            "rows":[[{"type":"value","value":"41"}]]
+        }),
+    );
+    let restore_policy = freeze(
+        "migra.data",
+        json!({"kind":"migra.restore_absent_table","version":1}),
+    );
+    for item in [&backup, &restore_policy] {
+        must(
+            objects::publish(
+                &stores,
+                &registry,
+                &id("fixture-restore-inputs"),
+                item,
+                &call,
+                &publications,
+                &mut progress,
+            )
+            .await,
+            &publications,
+        );
+    }
+    let restore_selection = SelectionInput {
+        graph: Some(OpaqueId("fixture-graph".into())),
+        ..warehouse_selection
+    };
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-restore-backup",
+        "body":{"intent":{"type":"restore","backup":backup.artifact(),"new_writes_policy":restore_policy.artifact()},
+            "selection":{"type":"scalar","selection":restore_selection}},
+    })).unwrap()).unwrap();
+    let restore = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    let restore_id = restore["data"]["plan"]["id"].as_str().unwrap();
+    assert_eq!(restore["data"]["plan"]["intent"], "restore");
+    let recorded = cli.invoke(&["apply", "--plan", restore_id]);
+    assert_eq!(recorded["data"]["run"]["status"], "succeeded");
+    assert_eq!(
+        cli.invoke(&["apply", "--plan", restore_id])["data"]["receipt_ref"],
+        recorded["data"]["receipt_ref"]
+    );
     if mode == Journey::Scope {
         return;
     }

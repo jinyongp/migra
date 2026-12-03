@@ -86,6 +86,8 @@ mod report_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod request_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod restore_plan;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod reverse_plan;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod run_store;

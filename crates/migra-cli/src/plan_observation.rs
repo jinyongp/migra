@@ -43,6 +43,7 @@ pub(crate) enum ObservationExtent {
     RegisteredScope,
     RelationColumns,
     Authority,
+    AbsentRelation { schema: String, table: String },
 }
 
 struct CredentialRead {
@@ -465,11 +466,14 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<TargetObservation, PortError> {
-    let absent = operation
+    let mut absent: Vec<_> = operation
         .iter()
         .filter(|operation| operation.column.is_none())
         .map(|operation| (operation.schema.clone(), operation.name.clone()))
         .collect();
+    if let ObservationExtent::AbsentRelation { schema, table } = &extent {
+        absent.push((schema.clone(), table.clone()));
+    }
     let (
         PreparedPostgres {
             authority,

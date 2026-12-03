@@ -445,6 +445,7 @@ async fn scenario(cli: Option<&Path>) {
                 adoption: None,
                 metadata_intent: None,
                 scope_identity: None,
+                restore_relation: None,
                 absent_column: None,
                 request_id: &request,
                 meaning: meaning($meaning),

@@ -123,6 +123,7 @@ pub struct PreparedLedgerMutation<'a> {
     schema_reverse: Option<(ReverseWitness, bool)>,
     metadata_only: bool,
     column_guard: Option<(AbsentColumnWitness, bool)>,
+    table_restore: Option<(migra_contracts::Digest, bool)>,
 }
 pub enum LedgerWriteOutcome {
     Committed(LedgerRecordReceipt),
@@ -683,6 +684,36 @@ impl DatabaseGuard {
         }
     }
 
+    pub async fn prepare_scoped_restore(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        restore: &crate::restore::TableRestore,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        let table = restore.table();
+        if !matches!(original.key, LedgerRecordKey::Effect { .. })
+            || !expected
+                .schemas
+                .iter()
+                .any(|name| name == table.schema.as_str())
+            || !matches!(expected.absent_relations, [(schema, name)]
+                if schema == table.schema.as_str() && name == table.name.as_str())
+        {
+            return Err(invalid());
+        }
+        match self
+            .prepare_mutation(original, Some(expected), None, false, false, deadline)
+            .await?
+        {
+            LedgerPreparation::Ready(mut pending) => {
+                pending.table_restore = Some((restore.fingerprint()?, false));
+                Ok(LedgerPreparation::Ready(pending))
+            }
+            prior => Ok(prior),
+        }
+    }
+
     async fn prepare_mutation(
         &mut self,
         original: LedgerMutation,
@@ -775,6 +806,7 @@ impl DatabaseGuard {
             schema_reverse: reverse.map(|witness| (witness, false)),
             metadata_only: false,
             column_guard: None,
+            table_restore: None,
         }))
     }
 }
@@ -806,7 +838,7 @@ impl PreparedLedgerMutation<'_> {
         if let Some(failure) = &self.execution_failure {
             return Err(failure.clone());
         }
-        if self.schema_reverse.is_some() || self.metadata_only
+        if self.schema_reverse.is_some() || self.metadata_only || self.table_restore.is_some()
             || self.column_guard.as_ref().is_some_and(|(proof, executed)| *executed ||
                 !matches!(statement.command(), crate::sql::SchemaCommand::AddNullableColumn(change)
                     if change.table.schema.as_str() == proof.relation.schema && change.table.name.as_str() == proof.relation.table
@@ -847,6 +879,32 @@ impl PreparedLedgerMutation<'_> {
                 }
                 _ => {}
             }
+        }
+        result
+    }
+
+    pub async fn restore_table(
+        &mut self,
+        restore: &crate::restore::TableRestore,
+        deadline: Instant,
+    ) -> Result<(), DriverFailure> {
+        if let Some(error) = &self.execution_failure {
+            return Err(error.clone());
+        }
+        let fingerprint = restore.fingerprint();
+        if !matches!((&self.table_restore, fingerprint), (Some((expected, false)), Ok(actual)) if expected == &actual)
+        {
+            let error = invalid();
+            self.execution_failure = Some(error.clone());
+            return Err(error);
+        }
+        let result = restore
+            .install(&mut self.transaction.transaction, deadline)
+            .await;
+        if let Err(error) = &result {
+            self.execution_failure = Some(error.clone());
+        } else if let Some((_, installed)) = &mut self.table_restore {
+            *installed = true;
         }
         result
     }
@@ -969,7 +1027,8 @@ impl PreparedLedgerMutation<'_> {
         let failure = match self.execution_failure.take() {
             Some(error) => Some(error),
             None if matches!(self.schema_reverse, Some((_, false)))
-                || matches!(self.column_guard, Some((_, false))) =>
+                || matches!(self.column_guard, Some((_, false)))
+                || matches!(self.table_restore, Some((_, false))) =>
             {
                 Some(failure(
                     DriverFailureCode::InvalidConfiguration,

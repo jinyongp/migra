@@ -772,6 +772,7 @@ where
                 adoption: None,
                 metadata_intent: Some(intent),
                 scope_identity: None,
+                restore_relation: None,
                 lock: &admitted.lock.record,
                 worktree_lock: lock_command::worktree_key(roots),
                 runtime: admitted.runtime.requirement(),

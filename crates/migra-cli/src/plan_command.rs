@@ -396,6 +396,26 @@ where
             )
             .await;
         }
+        PlanIntentInput::Restore {
+            backup,
+            new_writes_policy,
+        } => {
+            return crate::restore_plan::create(
+                registry,
+                stores,
+                context,
+                host,
+                selection,
+                &admitted,
+                &id,
+                meaning,
+                backup,
+                new_writes_policy,
+                publications,
+                progress,
+            )
+            .await;
+        }
         _ => return Err(publications.error(ErrorCode::Unsupported, "plan.intent")),
     };
     let (candidate_ref, alias) = match &to {
@@ -711,6 +731,7 @@ where
             adoption,
             metadata_intent: None,
             scope_identity: None,
+            restore_relation: None,
             absent_column,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
@@ -818,6 +839,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 | PlanIntent::Adopt { .. }
                 | PlanIntent::Prune { .. }
                 | PlanIntent::Scope { .. }
+                | PlanIntent::Restore { .. }
         ) || !execution.units.is_empty()
             && crate::recovery_plan::original_run(&manifest.intent).is_none(),
         selection: record.selection,

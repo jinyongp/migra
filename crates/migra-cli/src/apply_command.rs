@@ -336,6 +336,7 @@ where
     );
     let adopting = matches!(core.intent, d::PlanIntent::Adopt { .. });
     let scoping = matches!(core.intent, d::PlanIntent::Scope { .. });
+    let restoring = matches!(core.intent, d::PlanIntent::Restore { .. });
     let baselining = matches!(
         core.intent,
         d::PlanIntent::Baseline {
@@ -348,6 +349,7 @@ where
             || adopting
             || baselining
             || scoping
+            || restoring
             || matches!(core.intent, d::PlanIntent::Forward { .. }))
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
@@ -380,7 +382,8 @@ where
         return Err(invalid(publications));
     }
     if reversing != observed.reverse_table.is_some()
-        || (adopting || reversing || baselining || scoping) && observed.absent_column.is_some()
+        || (adopting || reversing || baselining || scoping || restoring)
+            && observed.absent_column.is_some()
     {
         return Err(invalid(publications));
     }
@@ -494,7 +497,40 @@ where
     )
     .await?;
     let mut adoption_fence = None;
-    let effect = if let d::PlanIntent::Scope { to_scope_revision } = &core.intent {
+    let effect = if let d::PlanIntent::Restore {
+        source,
+        concurrent_write_policy,
+    } = &core.intent
+    {
+        if operation.is_some()
+            || !execution.units.is_empty()
+            || source != &core.candidate
+            || !descriptor.roles.contains(&x::Role::Execute)
+            || !matches!(&execution.recipe.context, d::CandidateContext::Metadata { intent, project_id, .. }
+                if intent.as_ref() == &core.intent && project_id.0 == stores.project_id().as_str())
+        {
+            return Err(invalid(publications));
+        }
+        let restore = crate::restore_plan::admit(
+            registry,
+            stores,
+            source,
+            concurrent_write_policy,
+            &current.declaration.selector,
+            call,
+            publications,
+        )
+        .await?;
+        if !matches!(&observed.absent_relation, Some(relation)
+            if relation.schema == restore.table().schema.as_str() && relation.name == restore.table().name.as_str())
+        {
+            return Err(invalid(publications));
+        }
+        Some((
+            OpaqueId(format!("effect:restore:{}", &plan_id.0[5..])),
+            DispatchInput::Restore(restore),
+        ))
+    } else if let d::PlanIntent::Scope { to_scope_revision } = &core.intent {
         if operation.is_some() || !execution.units.is_empty() || observed.absent_relation.is_some()
         {
             return Err(invalid(publications));
@@ -802,6 +838,7 @@ where
             },
             DispatchInput::Adopt(tables) => DispatchStatement::Adopt(tables),
             DispatchInput::Baseline(columns) => DispatchStatement::Baseline(columns),
+            DispatchInput::Restore(restore) => DispatchStatement::Restore(restore),
             DispatchInput::Scope { previous, next } => DispatchStatement::Scope { previous, next },
         };
         let target =
@@ -1228,6 +1265,7 @@ enum DispatchInput {
     },
     Adopt(Vec<crate::squash_adoption::Table>),
     Baseline(serde_json::Value),
+    Restore(migra_adapter_postgres::restore::TableRestore),
     Scope {
         previous: Option<migra_adapter_postgres::ledger::ScopeAdmission>,
         next: migra_adapter_postgres::ledger::ScopeAdmission,
@@ -1246,6 +1284,7 @@ enum DispatchStatement {
     },
     Adopt(Vec<crate::squash_adoption::Table>),
     Baseline(serde_json::Value),
+    Restore(migra_adapter_postgres::restore::TableRestore),
     Scope {
         previous: Option<migra_adapter_postgres::ledger::ScopeAdmission>,
         next: migra_adapter_postgres::ledger::ScopeAdmission,
@@ -1320,6 +1359,11 @@ async fn dispatch(
                     .prepare_scope_transition(mutation, scope, previous.as_ref(), next, deadline)
                     .await
             }
+            DispatchStatement::Restore(restore) => {
+                guarded
+                    .prepare_scoped_restore(mutation, scope, restore, deadline)
+                    .await
+            }
             DispatchStatement::Reverse { witness, .. } => {
                 guarded
                     .prepare_scoped_reverse(mutation, scope, witness, deadline)
@@ -1376,6 +1420,9 @@ async fn dispatch(
                     DispatchStatement::Adopt(_)
                     | DispatchStatement::Baseline(_)
                     | DispatchStatement::Scope { .. } => {}
+                    DispatchStatement::Restore(restore) => {
+                        let _ = transaction.restore_table(&restore, deadline).await;
+                    }
                     DispatchStatement::Forward(statement)
                     | DispatchStatement::NullableColumn { statement, .. } => {
                         let _ = transaction.execute_schema(&statement, deadline).await;

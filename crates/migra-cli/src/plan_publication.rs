@@ -55,6 +55,7 @@ pub(crate) struct ReadyPlan<'a> {
     pub adoption: Option<crate::squash_adoption::Adoption>,
     pub metadata_intent: Option<d::PlanIntent>,
     pub scope_identity: Option<(w::Revision, Vec<w::GraphRevision>)>,
+    pub restore_relation: Option<x::PostgresRelation>,
     pub lock: &'a w::storage::ProjectRecord,
     pub worktree_lock: ProjectRecordKey,
     pub runtime: &'a w::storage::RuntimeRequirement,
@@ -167,7 +168,8 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                     .map(|operation| x::PostgresRelation {
                         schema: operation.schema.clone(),
                         name: operation.name.clone(),
-                    }),
+                    })
+                    .or(plan.restore_relation),
                 reverse_table: plan.reverse.as_ref().map(|reverse| reverse.guard.clone()),
                 absent_column: plan
                     .absent_column

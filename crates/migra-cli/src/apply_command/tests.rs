@@ -1090,4 +1090,103 @@ async fn foreground() {
         .unwrap()
         .unwrap();
     assert_eq!(active.previous.as_ref(), Some(&desired));
+    guarded.release(deadline).await.unwrap();
+    let existing = observer
+        .prepare(
+            "CREATE TABLE public.restore_existing (id bigint NOT NULL)",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    observer.execute(&existing, &[], deadline).await.unwrap();
+    let existing = observer
+        .prepare(
+            "INSERT INTO public.restore_existing VALUES (41)",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    observer.execute(&existing, &[], deadline).await.unwrap();
+    let data = "quoted 'text' with newline\nΩ";
+    let restore = async |table_name: &str| {
+        let table = migra_adapter_postgres::restore::TableRestore::admit(serde_json::from_value(serde_json::json!({
+            "table":{"schema":"public","name":table_name}, "columns":[
+                {"name":"id","scalar":"int64","nullable":false},{"name":"value","scalar":"text","nullable":true}
+            ],
+            "rows":[[{"type":"value","value":"-9223372036854775808"},{"type":"value","value":data}]]
+        })).unwrap()).unwrap();
+        let (mut admitted, lease) = must(prepare(true).await, &publications);
+        admitted
+            .registration
+            .scope
+            .as_mut()
+            .unwrap()
+            .absent_relations = vec![("public".into(), table_name.to_owned())];
+        let mut run = run.clone();
+        run.request_id = OpaqueId(format!("fixture-restore:{table_name}"));
+        run.run_id = run_store::run_id(&run.request_id);
+        let effect = OpaqueId(format!("fixture-restore-effect:{table_name}"));
+        run.effect_id = Some(effect.clone());
+        let receipt = must(
+            freeze_receipt(&registry, &run, Some(9), &publications),
+            &publications,
+        );
+        dispatch(
+            (admitted, lease),
+            binding.clone(),
+            DispatchStatement::Restore(table),
+            &run,
+            &receipt,
+            8,
+            id(&run.request_id.0),
+            effect,
+            &publications,
+        )
+        .await
+    };
+    assert!(
+        matches!(restore("restore_existing").await, Err(error) if error.code == ErrorCode::Conflict)
+    );
+    let kept = observer
+        .prepare("SELECT id FROM public.restore_existing", &[], deadline)
+        .await
+        .unwrap();
+    let reply = observer
+        .query(
+            &kept,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 256,
+                total_bytes: 1024,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(41)])));
+    must(restore("restored_rows").await, &publications);
+    must(restore("restored_rows").await, &publications);
+    let proof = observer
+        .prepare("SELECT id, value FROM public.restored_rows", &[], deadline)
+        .await
+        .unwrap();
+    let reply = observer
+        .query(
+            &proof,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 256,
+                total_bytes: 1024,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(i64::MIN), QueryValue::Text(value)] if value == data))
+    );
 }
