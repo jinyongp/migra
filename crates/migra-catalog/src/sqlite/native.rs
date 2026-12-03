@@ -277,10 +277,10 @@ impl SqliteCatalog {
                             key,
                             revision: Revision(format!("{}:journal", generation.0)),
                             body: CatalogBody::Operation {
-                                value: CatalogOperationObservation::Committed {
+                                value: Box::new(CatalogOperationObservation::Committed {
                                     commit,
                                     payload_digest: meaning.clone(),
-                                },
+                                }),
                             },
                         },
                         &request.view,

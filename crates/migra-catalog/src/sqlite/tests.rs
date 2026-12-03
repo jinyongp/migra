@@ -264,7 +264,7 @@ fn original_replay_discards_provisional_writes_and_rejects_different_meaning() {
         })
         .unwrap();
     assert!(
-        matches!(&journal.records[0].body, CatalogBody::Operation { value: CatalogOperationObservation::Committed { commit, .. } } if *commit == original)
+        matches!(&journal.records[0].body, CatalogBody::Operation { value } if matches!(value.as_ref(), CatalogOperationObservation::Committed { commit, .. } if *commit == original))
     );
 }
 

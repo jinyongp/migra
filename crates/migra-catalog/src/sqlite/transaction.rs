@@ -350,16 +350,23 @@ impl CatalogTransaction for SqliteTransaction<'_> {
         };
         match rows::get(&self.tx, &key, self.view, &self.budget) {
             Ok(Some(CatalogRecord {
-                body:
-                    CatalogBody::Operation {
-                        value:
-                            CatalogOperationObservation::Committed {
-                                commit,
-                                payload_digest: original,
-                            },
-                    },
+                body: CatalogBody::Operation { value },
                 ..
             })) => {
+                let CatalogOperationObservation::Committed {
+                    commit,
+                    payload_digest: original,
+                } = *value
+                else {
+                    return self.reject(
+                        failure(
+                            CatalogErrorCode::Corrupt,
+                            CatalogPhase::Recovery,
+                            "The catalog journal has an incompatible operation state.",
+                        ),
+                        operation,
+                    );
+                };
                 if original != payload_digest {
                     return self.reject(
                         failure(
@@ -444,10 +451,10 @@ impl CatalogTransaction for SqliteTransaction<'_> {
             key,
             revision: Revision(format!("{}:journal", next.0)),
             body: CatalogBody::Operation {
-                value: CatalogOperationObservation::Committed {
+                value: Box::new(CatalogOperationObservation::Committed {
                     commit: commit.clone(),
                     payload_digest,
-                },
+                }),
             },
         };
         if let Err(error) = rows::set(&self.tx, &record, self.view, &self.budget)

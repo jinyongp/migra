@@ -642,7 +642,7 @@ impl CatalogView for SqliteView {
             Some(CatalogRecord {
                 body: CatalogBody::Operation { value },
                 ..
-            }) => Ok(value),
+            }) => Ok(*value),
             _ => Err(failure(
                 CatalogErrorCode::Corrupt,
                 CatalogPhase::Recovery,

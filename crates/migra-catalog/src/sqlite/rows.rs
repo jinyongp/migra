@@ -136,16 +136,12 @@ fn validate(record: &CatalogRecord, view: &CatalogViewKind) -> Result<(), Catalo
         (CatalogKey::Tombstone { id }, CatalogBody::Tombstone { value }) => {
             value.id == *id && value.revision == record.revision
         }
-        (
-            CatalogKey::Operation { .. },
-            CatalogBody::Operation {
-                value: CatalogOperationObservation::Committed { commit, .. },
-            },
-        ) => {
-            record.revision.0 == format!("{}:journal", commit.generation.0)
-                && commit.changed.iter().all(|row| {
-                    !matches!(row.key, CatalogKey::Operation { .. }) && validate(row, view).is_ok()
-                })
+        (CatalogKey::Operation { .. }, CatalogBody::Operation { value }) => {
+            matches!(value.as_ref(), CatalogOperationObservation::Committed { commit, .. }
+            if record.revision.0 == format!("{}:journal", commit.generation.0)
+            && commit.changed.iter().all(|row| {
+                !matches!(row.key, CatalogKey::Operation { .. }) && validate(row, view).is_ok()
+            }))
         }
         (
             CatalogKey::Project { .. }

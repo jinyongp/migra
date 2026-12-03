@@ -261,8 +261,9 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
         ) else {
             return;
         };
-        if !matches!(&receipt.body, CatalogBody::Operation { value: CatalogOperationObservation::Committed { commit, .. } }
-            if matches!(&commit.store_result, Some(StoreOperationResult::SourceCaptured { snapshot: stored }) if stored.manifest == snapshot.manifest))
+        if !matches!(&receipt.body, CatalogBody::Operation { value }
+            if matches!(value.as_ref(), CatalogOperationObservation::Committed { commit, .. }
+                if matches!(&commit.store_result, Some(StoreOperationResult::SourceCaptured { snapshot: stored }) if stored.manifest == snapshot.manifest)))
         {
             return;
         }
