@@ -12,6 +12,8 @@ use migra_contracts::{
 };
 use std::{io::Read, path::Path, sync::Arc};
 
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+pub(crate) mod mutation;
 #[cfg(test)]
 mod tests;
 
@@ -152,7 +154,7 @@ fn capture<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
     invocation: &OpaqueId,
-) -> Result<(Vec<u8>, Revision), ParseFailure> {
+) -> Result<(Vec<u8>, Revision, [u8; 32]), ParseFailure> {
     use migra_platform::{
         self as p,
         unix::{Directory, source::SourceDirectory},
@@ -260,6 +262,7 @@ fn capture<R: Read + Send>(
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
         )),
+        after.object_identity,
     ))
 }
 
@@ -273,6 +276,11 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     catalog: Arc<w::diagnostics::DiagnosticCatalog>,
     presentation: &w::text::TextPresentationContext,
 ) -> Result<Option<pipeline::StaticResult>, DocumentFailure> {
+    #[cfg(feature = "native-local")]
+    if matches!(&invocation.request, CommandInput::DocumentFormat(request) if matches!(request.body.mode, DocumentFormatMode::Write { .. }))
+    {
+        return Ok(None);
+    }
     let source_file = match &invocation.request {
         CommandInput::DocumentCheck(request) => &request.body.source_file,
         CommandInput::DocumentFormat(request) => &request.body.source_file,
@@ -298,6 +306,7 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
+    #[cfg(not(feature = "native-local"))]
     if matches!(&invocation.request,CommandInput::DocumentFormat(request) if matches!(request.body.mode,DocumentFormatMode::Write { .. }))
     {
         return Err(ParseFailure {
@@ -310,7 +319,7 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    let (bytes, revision) = capture(inputs, &source_file.0, &invocation_id)?;
+    let (bytes, revision, _) = capture(inputs, &source_file.0, &invocation_id)?;
     match &invocation.request {
         CommandInput::DocumentCheck(_) => {
             let data = check(registry, &bytes, revision)?;

@@ -473,6 +473,7 @@ pub enum ArtifactDocument {
     DraftRecord(Box<crate::domain::DraftRecord>),
     BuildInput(Box<crate::domain::BuildInputSnapshot>),
     RuntimePinIntent(Box<crate::release::RuntimePinIntent>),
+    DocumentEditIntent(Box<crate::storage::DocumentEditIntent>),
     StaticBuildResult(Box<crate::domain::StaticBuildResult>),
     TargetRecord(Box<crate::cli::TargetRecord>),
     BindingRecord(Box<crate::cli::BindingRecord>),

@@ -43,6 +43,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
 ) -> Result<pipeline::StaticResult, RuntimeFailure> {
     let prepare = || -> Result<_, CodecFailure> {
         let (size, cursor, name) = match &invocation.request {
+            request if crate::documents::mutation::handles(request) => (0, None, None),
             CommandInput::EnvList(request) | CommandInput::TargetList(request) => (
                 request.body.limit.as_ref().map_or(100, |limit| limit.0),
                 request
@@ -184,6 +185,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     publications.error_phase = Phase::Observation;
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
+    let document_edit = crate::documents::mutation::handles(&invocation.request);
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
     let applying = matches!(
         invocation.request,
@@ -197,6 +199,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         || planning
         || applying
         || reconciling
+        || document_edit
         || lock_update
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
@@ -215,6 +218,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 Access::UpdateLock
             } else if build || planning || applying || reconciling {
                 Access::PublishArtifact
+            } else if document_edit {
+                Access::EditSource
             } else if mutation {
                 if matches!(
                     invocation.request,
@@ -246,6 +251,21 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if document_edit {
+            return crate::documents::mutation::execute(
+                registry,
+                &stores,
+                &host,
+                &source,
+                inputs,
+                &invocation_id,
+                &mut invocation.request,
+                &context.call,
+                &mut publications,
+                &mut progress,
+            )
+            .await;
+        }
         if let CommandInput::Apply(request) = &mut invocation.request {
             return crate::apply_command::execute(
                 registry,
@@ -638,6 +658,13 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     {
         assess_wait(&mut facts, run.status);
     }
+    if matches!(
+        &data,
+        Some(CommandData::DocumentFormat(_) | CommandData::DocumentUpgrade(_))
+    ) {
+        facts.required_effect = false;
+        facts.condition = ConditionStatus::Satisfied;
+    }
     if let Some(CommandData::RunCancel(value)) = &data {
         if matches!(&invocation.request, CommandInput::RunCancel(req) if req.body.wait) {
             if value.confirmed_terminal {
@@ -755,6 +782,17 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             PlanCreateData::Set { .. } => vec![],
         },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
+        Some(CommandData::DocumentFormat(view)) => vec![if progress.replayed {
+            "Original formatting result restored.".into()
+        } else if view.changed {
+            "Formatting saved.".into()
+        } else {
+            "Document is already formatted.".into()
+        }],
+        Some(CommandData::DocumentUpgrade(view)) => match &view.output {
+            Nullable::Value(file) => vec![file.path.0.clone()],
+            Nullable::Null => vec![],
+        },
         Some(CommandData::LockUpdate(view)) => {
             let mut lines = Vec::new();
             if view.mutation.replayed {
@@ -961,6 +999,8 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ChangeBuild(_) => "Candidate built",
                     CommandData::LockCheck(_) => "Project lock",
                     CommandData::LockUpdate(_) => "Worktree lock saved",
+                    CommandData::DocumentFormat(_) => "Document formatted",
+                    CommandData::DocumentUpgrade(_) => "Document proposal saved",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {

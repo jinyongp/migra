@@ -392,6 +392,33 @@ record!(ManagementPreparedDocument {
     #[cfg_attr(feature = "schema", schemars(length(max = 1048576)))]
     bytes: Vec<u8>
 });
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DocumentEditIntentKind {
+    #[serde(rename = "migra.document_edit_intent")]
+    Edit,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DocumentEditIntent {
+    pub kind: DocumentEditIntentKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    pub format_revision: u32,
+    pub project: OpaqueId,
+    pub worktree: OpaqueId,
+    pub meaning: Digest,
+    pub destination: SourcePath,
+    pub expected: ExpectedRevision,
+    pub bytes: String,
+    pub original_revision: Revision,
+    pub semantic_digest: Digest,
+    pub profile: crate::release::ProfileRef,
+    pub authored_kind: String,
+    pub changed: bool,
+}
 record!(ManagementPreparation {
     result: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(length(max = 1048576)))]

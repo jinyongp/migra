@@ -182,6 +182,8 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::RunWait(_)
                         | migra_contracts::cli::CommandInput::RunCancel(_)
                         | migra_contracts::cli::CommandInput::RunEvents(_)
+                        | migra_contracts::cli::CommandInput::DocumentFormat(_)
+                        | migra_contracts::cli::CommandInput::DocumentUpgrade(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()

@@ -1591,3 +1591,103 @@ fn document_format_returns_source_and_check_is_a_read_only_exit_five_gate() {
     assert_eq!(result["effect_status"], "none");
     assert_eq!(fs::read(&path).unwrap(), source);
 }
+
+#[cfg(feature = "native-local")]
+#[test]
+fn document_writes_preserve_meaning_and_replay_the_original_edit() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let invoke = |args: &[&str], code| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        let result = run_with_home(&source, &args, Some(&home));
+        let parsed: serde_json::Value = serde_json::from_slice(&result.stdout)
+            .unwrap_or_else(|_| panic!("{args:?}: {result:?}"));
+        assert_eq!(result.status.code(), Some(code), "{args:?}: {parsed}");
+        parsed
+    };
+    invoke(&["init", "--request-id", "fixture-document-init"], 0);
+    let path = source.join("migra.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    let unformatted = format!(
+        "# preserve the project comment\n{}",
+        original.replacen("kind = ", "kind=", 1)
+    );
+    fs::write(&path, &unformatted).unwrap();
+    let before = invoke(&["document", "check", "--source-file", "migra.toml"], 0);
+    let revision = before["data"]["source_revision"].as_str().unwrap();
+    invoke(
+        &[
+            "document",
+            "format",
+            "--source-file",
+            "migra.toml",
+            "--write",
+            "--if-revision",
+            revision,
+            "--request-id",
+            "fixture-document-init",
+        ],
+        4,
+    );
+    let arguments = [
+        "document",
+        "format",
+        "--source-file",
+        "migra.toml",
+        "--write",
+        "--if-revision",
+        revision,
+        "--request-id",
+        "fixture-format-original",
+    ];
+    let format = invoke(&arguments, 0);
+    assert_eq!(format["data"]["changed"], true);
+    assert_eq!(
+        format["data"]["semantic_digest_before"],
+        format["data"]["semantic_digest_after"]
+    );
+    let formatted = fs::read_to_string(&path).unwrap();
+    assert!(formatted.contains("# preserve the project comment"));
+    assert!(!formatted.contains("dsl_version"));
+    fs::write(&path, format!("{formatted}\n# later edit\n")).unwrap();
+    let replay = invoke(&arguments, 0);
+    assert_eq!(replay["data"], format["data"]);
+    let observed = invoke(&["request", "show", "fixture-format-original"], 0);
+    assert_eq!(observed["data"]["disposition"], "committed");
+    assert!(fs::read_to_string(&path).unwrap().contains("# later edit"));
+    invoke(
+        &[
+            "document",
+            "format",
+            "--source-file",
+            "migra.toml",
+            "--write",
+            "--if-revision",
+            revision,
+        ],
+        4,
+    );
+    let upgrade = [
+        "document",
+        "upgrade",
+        "--source-file",
+        "migra.toml",
+        "--to-version",
+        "1",
+        "--out",
+        "proposed.toml",
+    ];
+    let proposal = invoke(&upgrade, 0);
+    assert_eq!(proposal["data"]["original_preserved"], true);
+    assert!(
+        fs::read_to_string(source.join("proposed.toml"))
+            .unwrap()
+            .contains("# later edit")
+    );
+    invoke(&upgrade, 4);
+    assert!(fs::read_to_string(path).unwrap().contains("# later edit"));
+}

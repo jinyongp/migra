@@ -101,6 +101,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--cli-journey"]
 [commands."test:run-history"]
 exec = ["python3", "scripts/test-run-history.py"]
 
+[commands."test:document-edits"]
+exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--locked", "--test", "process", "document_writes_preserve_meaning_and_replay_the_original_edit"]
+
 [commands."test:postgres-records"]
 exec = ["cargo", "test", "-p", "migra-adapter-postgres", "--lib", "record_codec::tests", "--locked"]
 

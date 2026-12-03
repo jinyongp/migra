@@ -186,6 +186,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         ("migra.retained_run", "RetainedRun", "artifact", &artifacts),
         (
+            "migra.document_edit_intent",
+            "DocumentEditIntent",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.plan_run_receipt",
             "PlanRunReceipt",
             "artifact",

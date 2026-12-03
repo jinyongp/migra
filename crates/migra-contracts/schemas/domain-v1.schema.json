@@ -3356,6 +3356,75 @@
       ],
       "type": "object"
     },
+    "DocumentEditIntent": {
+      "additionalProperties": false,
+      "properties": {
+        "authored_kind": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "destination": {
+          "$ref": "#/$defs/SourcePath"
+        },
+        "expected": {
+          "$ref": "#/$defs/ExpectedRevision"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/DocumentEditIntentKind"
+        },
+        "meaning": {
+          "$ref": "#/$defs/Digest"
+        },
+        "original_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileRef"
+        },
+        "project": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "semantic_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "worktree": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "project",
+        "worktree",
+        "meaning",
+        "destination",
+        "expected",
+        "bytes",
+        "original_revision",
+        "semantic_digest",
+        "profile",
+        "authored_kind",
+        "changed"
+      ],
+      "type": "object"
+    },
+    "DocumentEditIntentKind": {
+      "enum": [
+        "migra.document_edit_intent"
+      ],
+      "type": "string"
+    },
     "DocumentKind": {
       "enum": [
         "project",
@@ -5930,6 +5999,28 @@
       ],
       "type": "object"
     },
+    "ProfileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "digest"
+      ],
+      "type": "object"
+    },
     "Program": {
       "enum": [
         "migra",
@@ -8010,6 +8101,30 @@
       ],
       "type": "object"
     },
+    "SourcePath": {
+      "additionalProperties": false,
+      "properties": {
+        "segments": {
+          "items": {
+            "minLength": 1,
+            "not": {
+              "enum": [
+                ".",
+                ".."
+              ]
+            },
+            "pattern": "^[^/\\\\\\u0000]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "segments"
+      ],
+      "type": "object"
+    },
     "SourceRole": {
       "enum": [
         "document",
@@ -9854,6 +9969,9 @@
     },
     {
       "$ref": "#/$defs/RuntimePinIntent"
+    },
+    {
+      "$ref": "#/$defs/DocumentEditIntent"
     },
     {
       "$ref": "#/$defs/StaticBuildResult"

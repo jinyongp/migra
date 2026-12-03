@@ -674,6 +674,18 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                     replayed: false,
                 });
             }
+            if matches!(&entry.record.workflow, ProjectRequestWorkflow::Management { command_id } if matches!(command_id.as_str(), "document_format" | "document_upgrade"))
+            {
+                return crate::documents::mutation::show(
+                    registry,
+                    &stores,
+                    owner.roots(),
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if crate::lock_update::is_pin_update(&entry) {
                 return crate::lock_update::show(
                     registry,
