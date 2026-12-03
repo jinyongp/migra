@@ -272,6 +272,7 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
         scope: Some(RegisteredScope {
             reference: target.requested_scope.clone().unwrap(),
             schemas: vec!["public".into()],
+            authority_context: None,
         }),
     }
 }
@@ -621,6 +622,53 @@ async fn bootstrap_scenario(fixture: Fixture) {
         BootstrapReport::Existing { record, creation_receipt, replayed: true, .. }
             if creation_receipt == receipt && record.binding == binding
     ));
+    let mut observed_target = target.clone();
+    observed_target.expected_identity = Some(ObservedTargetIdentity::Database {
+        physical_target_id: physical.clone(),
+        target_incarnation: Some(binding.intended_incarnation.clone()),
+        authority_presence: AuthorityPresence::Present,
+    });
+    for (scope_id, admitted) in [
+        (binding.context.scope_id.clone(), true),
+        (id("other-scope"), false),
+    ] {
+        let mut profile = registration(&fixture, &observed_target);
+        profile.scope.as_mut().unwrap().authority_context = Some(BootstrapContext {
+            project_id: binding.context.project_id.clone(),
+            scope_id,
+            graph_id: Some(id("fixture-graph")),
+        });
+        let reader =
+            PostgresInspector::new(profile, &read_authority, &codec, &clock, &issue).unwrap();
+        let inspected = reader
+            .inspect(InspectRequest {
+                ctx: &call,
+                auth: &read_auth,
+                actor: &read_authority.actor,
+                credential: Some(CredentialLease {
+                    auth: &secret_auth,
+                    lease: Box::new(FixtureLease {
+                        issuer: Arc::clone(&secret_issuer),
+                        provider: artifact("credentials"),
+                        purpose: credential_purpose(&read_authority.actor, &observed_target),
+                        password: Zeroizing::new(
+                            std::fs::read(fixture.files.join("password")).unwrap(),
+                        ),
+                        closed: Arc::new(AtomicUsize::new(0)),
+                    }),
+                }),
+                target: observed_target.clone(),
+                include_scope: true,
+                requested_facts: vec![],
+            })
+            .await
+            .unwrap();
+        if admitted {
+            assert!(matches!(inspected.identity, CheckResult::Satisfied { .. }));
+        } else {
+            assert!(matches!(inspected.identity, CheckResult::Unknown { .. }));
+        }
+    }
     let mut session = fixture.connect(deadline).await;
     let rename = session
         .prepare(

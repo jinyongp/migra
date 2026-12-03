@@ -24,6 +24,7 @@ pub use bootstrap::{BootstrapPreparation, PostgresBootstrapper, bootstrap_creden
 pub struct RegisteredScope {
     pub reference: ArtifactRef,
     pub schemas: Vec<String>,
+    pub authority_context: Option<BootstrapContext>,
 }
 
 /// Exact admitted settings and credential route from the host's retained
@@ -384,6 +385,12 @@ impl<'a> PostgresInspector<'a> {
             &mut connection.session,
             &registered.endpoint,
             inspected_schemas,
+            registered.scope.as_ref().and_then(|scope| {
+                scope
+                    .authority_context
+                    .as_ref()
+                    .map(|context| (context, &scope.reference))
+            }),
             self.records,
             deadline,
         )

@@ -127,6 +127,10 @@ pub(crate) async fn read(
     session: &mut PgSession,
     endpoint: &Endpoint,
     scope: Option<&[String]>,
+    authority_context: Option<(
+        &migra_app::execution::BootstrapContext,
+        &migra_app::execution::ArtifactRef,
+    )>,
     codec: &PostgresRecordCodec,
     deadline: Instant,
 ) -> Result<ObservedDatabase, DriverFailure> {
@@ -152,7 +156,16 @@ pub(crate) async fn read(
         Ok(AuthorityMetadataObservation::AbsentNamespace) => (AuthorityPresence::Absent, None),
         Ok(AuthorityMetadataObservation::OccupiedNamespace) => (AuthorityPresence::Unknown, None),
         Ok(AuthorityMetadataObservation::Found(record)) => match codec.restore_bootstrap(&record) {
-            Ok(record) if record.physical_target_id == physical => {
+            Ok(record)
+                if record.physical_target_id == physical
+                    && authority_context.is_none_or(|(expected, extent)| {
+                        let actual = &record.binding.context;
+                        actual.project_id == expected.project_id
+                            && actual.scope_id == expected.scope_id
+                            && (actual.graph_id.is_none() || actual.graph_id == expected.graph_id)
+                            && record.binding.target.requested_scope.as_ref() == Some(extent)
+                    }) =>
+            {
                 (AuthorityPresence::Present, Some(record.target_incarnation))
             }
             _ => (AuthorityPresence::Unknown, None),
