@@ -6,6 +6,7 @@ use crate::{
 };
 use migra_adapter_postgres::{
     credentials::{CredentialConnect, connect_with_credential},
+    driver::{DriverFailure, PgSession},
     guard::{DatabaseGuard, GuardAcquisition},
     ledger::{
         AuthorityIdentity, BootstrapFailure, LedgerMutation, LedgerPreparation, LedgerRecordKey,
@@ -40,6 +41,9 @@ const EFFECT_MEANING: &str = "migra/execution_request_meaning/1/jcs-rfc8785-v1";
 
 #[cfg(all(test, feature = "bundled-sqlite"))]
 mod tests;
+
+#[path = "apply_command/reconcile.rs"]
+pub(crate) mod reconcile;
 
 pub(crate) async fn execute<E, S, P>(
     registry: &BuiltinRegistry<E>,
@@ -459,6 +463,19 @@ where
         progress,
     )
     .await;
+    let stored = match stored {
+        Err(error) if error.code == ErrorCode::Conflict => {
+            // A read-only reconciler can publish the receipt while apply is
+            // completing locally. Accept only that exact result.
+            match run_store::read(registry, stores, &run_id, call, publications).await? {
+                Some(winner) if matches!(&winner.run.state, x::RetainedRunState::Committed { receipt: original } if original == receipt.artifact()) => {
+                    Ok(winner)
+                }
+                _ => Err(error),
+            }
+        }
+        other => other,
+    };
     if stored.is_err() && native_effect_may_have_committed {
         progress.effect = Some(EffectStatus::Unknown);
     }
@@ -524,7 +541,7 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
 }
 
 async fn dispatch(
-    mut prepared: plan_observation::PreparedPostgres,
+    (prepared, lease): (plan_observation::PreparedPostgres, Box<dyn SecretLease>),
     binding: TargetBinding,
     statement: migra_adapter_postgres::sql::GeneratedStatement,
     run: &x::RetainedRun,
@@ -535,40 +552,9 @@ async fn dispatch(
     publications: &Publications,
 ) -> Result<(), PortError> {
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "apply.fixed-execution");
-    let registration = &prepared.registration;
-    let deadline = prepared.call.deadline.unwrap_or_else(Instant::now);
-    let deadline = deadline.min(Instant::now() + registration.endpoint.connect_timeout);
-    let error = |failure: migra_adapter_postgres::driver::DriverFailure, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(failure).code(),
-            "apply.postgresql",
-        )
-    };
-    let session = connect_with_credential(
-        prepared.lease.as_mut(),
-        BuiltinSecretUse {
-            ctx: &prepared.call,
-            auth: &prepared.secret_auth,
-            purpose: prepared.purpose.clone(),
-            recipient: BuiltinSecretRecipient {
-                component: registration.component.clone(),
-                profile: registration.profile.clone(),
-                role: BuiltinSecretRole::Authentication,
-            },
-        },
-        CredentialConnect {
-            endpoint: registration.endpoint.clone(),
-            trust: registration.trust.clone(),
-            provider: registration.credential_provider.clone(),
-            requirement: registration.server,
-            limits: registration.limits,
-            deadline,
-        },
-        &error,
-    )
-    .await?
-    .session;
-    prepared.lease.close().await?;
+    let error =
+        |failure, _: &CallContext| postgres_error(publications, failure, "apply.postgresql");
+    let (session, deadline) = connect(&prepared, lease, &error).await?;
     let GuardAcquisition::Acquired(mut guarded) =
         DatabaseGuard::acquire(session, deadline)
             .await
@@ -576,41 +562,19 @@ async fn dispatch(
     else {
         return Err(publications.error(ErrorCode::Conflict, "apply.guard-busy"));
     };
-    let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
-        return Err(invalid());
-    };
-    let scope = registration.scope.as_ref().ok_or_else(invalid)?;
-    let context = scope.authority_context.as_ref().ok_or_else(invalid)?;
-    let meaning = w::codec::canonical_json(EFFECT_MEANING, &serde_json::json!({
-        "plan": run.plan, "request_id": run.request_id, "run_id": run.run_id, "effect_id": effect_id,
-    })).map_err(|_| invalid())?;
-    let mutation = LedgerMutation {
-        request_id: request,
-        meaning_digest: w::raw_core::digest(&meaning.digest, EFFECT_MEANING)
-            .map_err(|_| invalid())?,
-        authority: AuthorityIdentity {
-            physical_target_id: history.physical_target_id.clone(),
-            target_incarnation: history.target_incarnation.clone(),
-        },
-        expected_authority_revision: revision,
-        expected_record_revision: None,
-        key: LedgerRecordKey::Effect {
-            run_id: w::raw_core::identity(&run.run_id).map_err(|_| invalid())?,
-            effect_id: w::raw_core::identity(&effect_id).map_err(|_| invalid())?,
-        },
-        record: receipt.bytes().to_vec(),
-    };
+    let mutation = original_mutation(
+        &binding,
+        run,
+        receipt,
+        revision,
+        request,
+        &effect_id,
+        publications,
+    )?;
     let original = match guarded
         .prepare_scoped_mutation(
             mutation,
-            ScopedLedgerTarget {
-                endpoint: &registration.endpoint,
-                context,
-                scope: &scope.reference,
-                schemas: &scope.schemas,
-                absent_relations: &scope.absent_relations,
-                codec: &prepared.codec,
-            },
+            scoped_target(&prepared).ok_or_else(invalid)?,
             deadline,
         )
         .await
@@ -692,6 +656,100 @@ async fn dispatch(
     }
     let _ = guarded.release(deadline).await;
     Ok(())
+}
+
+fn postgres_error(
+    publications: &Publications,
+    failure: DriverFailure,
+    site: &'static str,
+) -> PortError {
+    publications.error(
+        migra_adapter_postgres::inspection::InspectionFailure::Driver(failure).code(),
+        site,
+    )
+}
+
+async fn connect(
+    prepared: &plan_observation::PreparedPostgres,
+    mut lease: Box<dyn SecretLease>,
+    error: &(impl Fn(DriverFailure, &CallContext) -> PortError + Sync),
+) -> Result<(PgSession, Instant), PortError> {
+    let registration = &prepared.registration;
+    let deadline = prepared.call.deadline.unwrap_or_else(Instant::now);
+    let deadline = deadline.min(Instant::now() + registration.endpoint.connect_timeout);
+    let session = connect_with_credential(
+        lease.as_mut(),
+        BuiltinSecretUse {
+            ctx: &prepared.call,
+            auth: &prepared.secret_auth,
+            purpose: prepared.purpose.clone(),
+            recipient: BuiltinSecretRecipient {
+                component: registration.component.clone(),
+                profile: registration.profile.clone(),
+                role: BuiltinSecretRole::Authentication,
+            },
+        },
+        CredentialConnect {
+            endpoint: registration.endpoint.clone(),
+            trust: registration.trust.clone(),
+            provider: registration.credential_provider.clone(),
+            requirement: registration.server,
+            limits: registration.limits,
+            deadline,
+        },
+        error,
+    )
+    .await?
+    .session;
+    lease.close().await?;
+    Ok((session, deadline))
+}
+
+fn scoped_target(prepared: &plan_observation::PreparedPostgres) -> Option<ScopedLedgerTarget<'_>> {
+    let registration = &prepared.registration;
+    let scope = registration.scope.as_ref()?;
+    Some(ScopedLedgerTarget {
+        endpoint: &registration.endpoint,
+        context: scope.authority_context.as_ref()?,
+        scope: &scope.reference,
+        schemas: &scope.schemas,
+        absent_relations: &scope.absent_relations,
+        codec: &prepared.codec,
+    })
+}
+
+fn original_mutation(
+    binding: &TargetBinding,
+    run: &x::RetainedRun,
+    receipt: &w::protocol::FrozenProtocolArtifact,
+    revision: i64,
+    request_id: RequestId,
+    effect_id: &OpaqueId,
+    publications: &Publications,
+) -> Result<LedgerMutation, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.original-effect");
+    let BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
+        return Err(invalid());
+    };
+    let meaning = w::codec::canonical_json(EFFECT_MEANING, &serde_json::json!({
+        "plan": run.plan, "request_id": run.request_id, "run_id": run.run_id, "effect_id": effect_id,
+    })).map_err(|_| invalid())?;
+    Ok(LedgerMutation {
+        request_id,
+        meaning_digest: w::raw_core::digest(&meaning.digest, EFFECT_MEANING)
+            .map_err(|_| invalid())?,
+        authority: AuthorityIdentity {
+            physical_target_id: history.physical_target_id.clone(),
+            target_incarnation: history.target_incarnation.clone(),
+        },
+        expected_authority_revision: revision,
+        expected_record_revision: None,
+        key: LedgerRecordKey::Effect {
+            run_id: w::raw_core::identity(&run.run_id).map_err(|_| invalid())?,
+            effect_id: w::raw_core::identity(effect_id).map_err(|_| invalid())?,
+        },
+        record: receipt.bytes().to_vec(),
+    })
 }
 
 async fn original_result<E: Fn(CodecFailure) -> CodecError>(

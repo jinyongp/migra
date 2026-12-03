@@ -80,13 +80,42 @@ pub(crate) struct PreparedPostgres {
     pub actor: ActorScope,
     pub auth: AuthHandle,
     pub secret_auth: AuthHandle,
-    pub lease: Box<dyn SecretLease>,
     pub purpose: SecretPurpose,
     pub registration: InspectionRegistration,
     pub codec: PostgresRecordCodec,
     pub call: CallContext,
     target: InspectionTarget,
     read: Arc<CredentialRead>,
+}
+
+impl PreparedPostgres {
+    pub(crate) async fn revalidate_observation(
+        &self,
+        publications: &Publications,
+    ) -> Result<(), PortError> {
+        let permission = self
+            .authority
+            .revalidate(AuthorizationRecheck {
+                ctx: &self.call,
+                handle: &self.auth,
+                scope: AuthorizationScope::Connection {
+                    target: self.target.clone(),
+                },
+                actions: vec![AuthorizationAction::Observe],
+            })
+            .await?;
+        let code = match permission {
+            AuthorizationDecision::Allowed { snapshot, .. } if snapshot.actor == self.actor => {
+                return Ok(());
+            }
+            AuthorizationDecision::Denied {
+                verdict: DeniedVerdict::Unknown { .. },
+                ..
+            } => ErrorCode::Unavailable,
+            _ => ErrorCode::Denied,
+        };
+        Err(publications.error(code, "run.observation-authority"))
+    }
 }
 
 pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
@@ -100,7 +129,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     execution: Option<&TargetBinding>,
     call: &CallContext,
     publications: &Publications,
-) -> Result<PreparedPostgres, PortError> {
+) -> Result<(PreparedPostgres, Box<dyn SecretLease>), PortError> {
     let failure = |code| publications.error(code, "plan.connection-policy");
     let corrupt = || failure(ErrorCode::IntegrityFailed);
     let target_id = w::raw_core::identity(&registration.selected.target).map_err(|_| corrupt())?;
@@ -329,50 +358,52 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         build_artifacts::limits(),
     )
     .map_err(|_| corrupt())?;
-    Ok(PreparedPostgres {
-        authority,
-        actor,
-        auth,
-        secret_auth,
-        lease,
-        purpose,
-        codec,
-        call,
-        registration: InspectionRegistration {
-            target_id,
-            binding: target.binding.clone(),
-            binding_revision: target.binding_revision.clone(),
-            profile,
-            component,
-            credential_provider,
-            endpoint,
-            trust,
-            server,
-            limits: DriverLimits {
-                statement_bytes: 65_536,
-                parameters: 16,
-                columns: 16,
-                response_frame_bytes: 1_048_576,
-                response_bytes: 4_194_304,
-            },
-            scope: Some(RegisteredScope {
-                reference: scope,
-                schemas: selector.names.iter().map(|name| name.0.clone()).collect(),
-                absent_relations,
-                authority_context: Some(BootstrapContext {
-                    project_id: project.clone(),
-                    scope_id: w::raw_core::identity(&registration.selected.scope)
-                        .map_err(|_| corrupt())?,
-                    graph_id: Some(
-                        w::raw_core::identity(&registration.selected.graph)
+    Ok((
+        PreparedPostgres {
+            authority,
+            actor,
+            auth,
+            secret_auth,
+            purpose,
+            codec,
+            call,
+            registration: InspectionRegistration {
+                target_id,
+                binding: target.binding.clone(),
+                binding_revision: target.binding_revision.clone(),
+                profile,
+                component,
+                credential_provider,
+                endpoint,
+                trust,
+                server,
+                limits: DriverLimits {
+                    statement_bytes: 65_536,
+                    parameters: 16,
+                    columns: 16,
+                    response_frame_bytes: 1_048_576,
+                    response_bytes: 4_194_304,
+                },
+                scope: Some(RegisteredScope {
+                    reference: scope,
+                    schemas: selector.names.iter().map(|name| name.0.clone()).collect(),
+                    absent_relations,
+                    authority_context: Some(BootstrapContext {
+                        project_id: project.clone(),
+                        scope_id: w::raw_core::identity(&registration.selected.scope)
                             .map_err(|_| corrupt())?,
-                    ),
+                        graph_id: Some(
+                            w::raw_core::identity(&registration.selected.graph)
+                                .map_err(|_| corrupt())?,
+                        ),
+                    }),
                 }),
-            }),
+            },
+            target,
+            read,
         },
-        target,
-        read,
-    })
+        lease,
+    ))
 }
 
 pub(crate) async fn observe<S: AuthorizationSource + 'static>(
@@ -390,19 +421,21 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         .iter()
         .map(|operation| (operation.schema.clone(), operation.name.clone()))
         .collect();
-    let PreparedPostgres {
-        authority,
-        actor,
-        auth,
-        secret_auth,
+    let (
+        PreparedPostgres {
+            authority,
+            actor,
+            auth,
+            secret_auth,
+            registration,
+            codec,
+            call,
+            target,
+            read,
+            ..
+        },
         lease,
-        registration,
-        codec,
-        call,
-        target,
-        read,
-        ..
-    } = prepare(
+    ) = prepare(
         policy,
         identity,
         project,

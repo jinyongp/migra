@@ -177,6 +177,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::PlanCreate(_)
                         | migra_contracts::cli::CommandInput::Apply(_)
                         | migra_contracts::cli::CommandInput::RunShow(_)
+                        | migra_contracts::cli::CommandInput::RunReconcile(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()

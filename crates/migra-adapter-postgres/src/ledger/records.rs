@@ -140,6 +140,49 @@ pub enum LedgerRecordObservation {
     },
 }
 impl PgSession {
+    /// Observe the original journal entry in a read-only transaction. A missing
+    /// entry only establishes what was visible in this snapshot.
+    pub async fn read_scoped_original(
+        &mut self,
+        original: &LedgerMutation,
+        target: ScopedLedgerTarget<'_>,
+        deadline: Instant,
+    ) -> Result<OriginalLedgerObservation, BootstrapFailure> {
+        let observe = async {
+            original.validate()?;
+            let pid = self.facts().backend_pid;
+            let mut transaction = self.transaction(mode(true), deadline).await?;
+            let metadata = observe_metadata(&mut transaction, deadline).await?;
+            let AuthorityMetadataObservation::Found(metadata) = metadata else {
+                transaction.commit(deadline).await.map_err(end_error)?;
+                return Ok(OriginalLedgerObservation::DifferentAuthority);
+            };
+            let observation = if !scoped_authority_matches(
+                &mut transaction,
+                pid,
+                &metadata,
+                &original.authority,
+                &target,
+                deadline,
+            )
+            .await?
+            {
+                OriginalLedgerObservation::DifferentAuthority
+            } else {
+                match read_journal(&mut transaction, &original.request_id, deadline).await? {
+                    Some(journal) if journal.matches(original) => {
+                        OriginalLedgerObservation::Committed(journal.receipt(original.key.clone()))
+                    }
+                    Some(_) => OriginalLedgerObservation::DifferentRequest,
+                    None => OriginalLedgerObservation::Unconfirmed,
+                }
+            };
+            transaction.commit(deadline).await.map_err(end_error)?;
+            Ok(observation)
+        };
+        observe.await.map_err(BootstrapFailure::Driver)
+    }
+
     pub async fn read_ledger_record(
         &mut self,
         identity: &AuthorityIdentity,
@@ -205,6 +248,53 @@ impl PgSession {
         Ok(observation)
     }
 }
+
+pub enum OriginalLedgerObservation {
+    Committed(LedgerRecordReceipt),
+    DifferentAuthority,
+    DifferentRequest,
+    Unconfirmed,
+}
+
+async fn scoped_authority_matches(
+    transaction: &mut PgTransaction<'_>,
+    pid: i32,
+    metadata: &AuthorityMetadata,
+    identity: &AuthorityIdentity,
+    expected: &ScopedLedgerTarget<'_>,
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    if metadata.bootstrap.physical_target_id != identity.physical_target_id
+        || metadata.bootstrap.target_incarnation != identity.target_incarnation
+    {
+        return Ok(false);
+    }
+    let physical = physical_identity(transaction, expected.endpoint, pid, deadline).await?;
+    let bootstrap = expected
+        .codec
+        .restore_bootstrap(metadata)
+        .map_err(|_| invalid())?;
+    Ok(physical == identity.physical_target_id
+        && authority_scope_matches(&bootstrap, expected.context, expected.scope)
+        && !expected.schemas.is_empty()
+        && expected.schemas.len() <= 128
+        && scope_matches(transaction, expected.schemas, deadline).await?)
+}
+
+async fn read_journal(
+    transaction: &mut PgTransaction<'_>,
+    request_id: &RequestId,
+    deadline: Instant,
+) -> Result<Option<Journal>, DriverFailure> {
+    let statement = transaction
+        .prepare(READ_JOURNAL, &[Type::TEXT], deadline)
+        .await?;
+    let reply = transaction
+        .query(&statement, &[&request_id.as_str()], READ_LIMITS, deadline)
+        .await?;
+    Journal::decode(reply.into_rows())
+}
+
 struct Journal {
     namespace: String,
     left: String,
@@ -295,6 +385,15 @@ impl Journal {
             && self.hash == request.meaning_digest.bytes()
             && self.record == request.record
     }
+
+    fn receipt(self, key: LedgerRecordKey) -> LedgerRecordReceipt {
+        LedgerRecordReceipt {
+            key,
+            record_revision: self.result_record,
+            authority_revision: self.result_authority,
+            record: self.record,
+        }
+    }
 }
 fn current_record(rows: Vec<Vec<QueryValue>>) -> Result<Option<(i64, Vec<u8>)>, DriverFailure> {
     if rows.is_empty() {
@@ -364,45 +463,28 @@ impl DatabaseGuard {
             return rollback_conflict(transaction, deadline).await;
         }
         if let Some(expected) = &expected {
-            let physical = physical_identity(
+            if !scoped_authority_matches(
                 &mut transaction.transaction,
-                expected.endpoint,
                 original_pid,
+                &metadata,
+                &original.authority,
+                expected,
                 deadline,
             )
-            .await?;
-            let bootstrap = expected
-                .codec
-                .restore_bootstrap(&metadata)
-                .map_err(|_| invalid())?;
-            if physical != original.authority.physical_target_id
-                || !authority_scope_matches(&bootstrap, expected.context, expected.scope)
-                || !scope_matches(&mut transaction.transaction, expected.schemas, deadline).await?
+            .await?
             {
                 return rollback_conflict(transaction, deadline).await;
             }
         }
-        let statement = transaction
-            .transaction
-            .prepare(READ_JOURNAL, &[Type::TEXT], deadline)
-            .await?;
-        let request_id = original.request_id.as_str();
-        let reply = transaction
-            .transaction
-            .query(&statement, &[&request_id], READ_LIMITS, deadline)
-            .await?;
-        if let Some(journal) = Journal::decode(reply.into_rows())? {
+        if let Some(journal) =
+            read_journal(&mut transaction.transaction, &original.request_id, deadline).await?
+        {
             if !journal.matches(&original) {
                 return rollback_conflict(transaction, deadline).await;
             }
             // Replays use the retained result before current revision checks.
             // A later writer cannot replace this original result with its row.
-            let receipt = LedgerRecordReceipt {
-                key: original.key,
-                record_revision: journal.result_record,
-                authority_revision: journal.result_authority,
-                record: journal.record,
-            };
+            let receipt = journal.receipt(original.key);
             transaction.commit(deadline).await.map_err(end_error)?;
             return Ok(LedgerPreparation::Original(receipt));
         }

@@ -61,7 +61,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) => (0, None, None),
             CommandInput::PlanCreate(_) => (0, None, None),
-            CommandInput::Apply(_) | CommandInput::RunShow(_) => (0, None, None),
+            CommandInput::Apply(_) | CommandInput::RunShow(_) | CommandInput::RunReconcile(_) => {
+                (0, None, None)
+            }
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -180,9 +182,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
     let applying = matches!(invocation.request, CommandInput::Apply(_));
+    let reconciling = matches!(invocation.request, CommandInput::RunReconcile(_));
     let mutation = build
         || planning
         || applying
+        || reconciling
         || lock_update
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
@@ -199,7 +203,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             &publications,
             if lock_update {
                 Access::UpdateLock
-            } else if build || planning || applying {
+            } else if build || planning || applying || reconciling {
                 Access::PublishArtifact
             } else if mutation {
                 if matches!(
@@ -266,6 +270,19 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .await
             .map(|value| CommandData::RunShow(Box::new(value)));
+        }
+        if let CommandInput::RunReconcile(request) = &invocation.request {
+            return crate::apply_command::reconcile::execute(
+                registry,
+                &stores,
+                &context,
+                &host,
+                &request.body.run_id,
+                &publications,
+                &mut progress,
+            )
+            .await
+            .map(|value| CommandData::RunReconcile(Box::new(value)));
         }
         if let CommandInput::PlanCreate(request) = &mut invocation.request {
             return crate::plan_command::create(
@@ -526,6 +543,15 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             facts.required_effect = false;
         }
     }
+    if let Some(CommandData::RunReconcile(value)) = &data {
+        facts.contract = CompletionContract::Query;
+        facts.required_effect = false;
+        facts.effect = EffectStatus::None;
+        facts.effect_resolution = EffectResolution::NotApplicable;
+        if let Nullable::Value(run) = &value.run {
+            facts.queried_subject_effect = Some(run.effect_status);
+        }
+    }
     if let CommandInput::PlanCreate(request) = &invocation.request {
         facts.required_condition = request.body.check;
         if let Some(CommandData::PlanCreate(view)) = &data
@@ -581,9 +607,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .collect::<Vec<_>>();
     let mut consequences = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
-        Some(CommandData::Apply(view) | CommandData::RunShow(view)) => {
-            crate::run_store::text_lines(view)
-        }
+        Some(
+            CommandData::Apply(view) | CommandData::RunShow(view) | CommandData::RunReconcile(view),
+        ) => crate::run_store::text_lines(view),
         Some(CommandData::PlanCreate(view)) => match view.as_ref() {
             PlanCreateData::Single { plan } => {
                 let mut lines = crate::plan_command::summary_lines(plan);

@@ -405,7 +405,7 @@ async fn foreground() {
     };
     let receipt = freeze_receipt(&registry, &run, Some(2), &publications)
         .unwrap_or_else(|_| panic!("freeze original receipt"));
-    let prepare = || async {
+    let prepare = async |dispatching: bool| {
         let policy = RegisteredConnectionPolicy::load(
             root_handle.clone(),
             &context.project_id,
@@ -422,14 +422,29 @@ async fn foreground() {
             &wire_scope,
             &runtime_profile,
             vec![("public".into(), "foreground_planned_table".into())],
-            Some(&binding),
+            dispatching.then_some(&binding),
             &call,
             &publications,
         )
         .await
     };
+    let original = original_mutation(
+        &binding,
+        &run,
+        &receipt,
+        1,
+        id(&run.request_id.0),
+        &effect_id,
+        &publications,
+    )
+    .unwrap_or_else(|_| panic!("original mutation"));
+    let observer = must(prepare(false).await, &publications);
+    assert!(!must(
+        reconcile::observe(observer, &original, &publications).await,
+        &publications
+    ));
     for _ in 0..2 {
-        let admitted = must(prepare().await, &publications);
+        let admitted = must(prepare(true).await, &publications);
         let statement = PayloadCodec.decode(PayloadClass::Transactional,
             br#"{"kind":"create_table","table":{"schema":"public","name":"foreground_planned_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#,
             objects::limits(), SqlBuildLimits { statement_bytes: 65_536, columns: 16 }).unwrap();
@@ -468,5 +483,18 @@ async fn foreground() {
     } if record == receipt.bytes()));
     document["dispatch_graphs"] = serde_json::json!([]);
     fs::write(policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert!(matches!(prepare().await, Err(error) if error.code == ErrorCode::Denied));
+    assert!(matches!(prepare(true).await, Err(error) if error.code == ErrorCode::Denied));
+    let observer = must(prepare(false).await, &publications);
+    assert!(must(
+        reconcile::observe(observer, &original, &publications).await,
+        &publications
+    ));
+    let mut mismatched = original;
+    mismatched.expected_authority_revision += 1;
+    let observer = must(prepare(false).await, &publications);
+    let error = reconcile::observe(observer, &mismatched, &publications)
+        .await
+        .err()
+        .expect("require the original revision");
+    assert_eq!(error.code, ErrorCode::IntegrityFailed);
 }
