@@ -18,7 +18,6 @@ use migra_adapter_postgres::{
 use migra_app::{
     execution::*,
     foundation::{CallContext, PortError, UseCaseContext},
-    management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
 };
 use migra_contracts::{
     self as w, EffectStatus, Nullable, OpaqueId,
@@ -103,19 +102,15 @@ where
         return Err(publications.error(ErrorCode::InvalidInput, "apply.detached-runner"));
     }
     let queue = request.detach && worker.is_none();
-    if request_id.is_none() {
-        let diagnostics = |fault: migra_platform::PlatformError, _: &CallContext| {
-            publications.error(crate::local_errors::native(&fault.code), "apply.request-id")
-        };
-        let AllocatedIdentity::Request(id) =
-            (migra_host::identities::RandomIdentities { diagnostics })
-                .allocate(call, IdentityPurpose::Request)?
-        else {
-            return Err(publications.error(ErrorCode::Internal, "apply.request-id"));
-        };
-        *request_id = Some(OpaqueId(id.as_str().into()));
-    }
-    let request_id = request_id.as_ref().expect("allocated request ID").clone();
+    let request_id = request_id
+        .get_or_insert_with(|| {
+            let identity = format!("{}\u{0}{}", stores.project_id().as_str(), plan_id.0);
+            OpaqueId(format!(
+                "apply:{}",
+                &w::codec::sha256(identity.as_bytes()).0[7..]
+            ))
+        })
+        .clone();
     let request_key: c::RequestId = w::raw_core::identity(&request_id)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "apply.request-id"))?;
     crate::environment_mutation::link(publications, &request_key, None, None);
@@ -164,42 +159,13 @@ where
         if original.run.meaning_digest != meaning || original.run.request_id != request_id {
             return Err(publications.error(ErrorCode::Conflict, "apply.request-meaning"));
         }
-        if queue {
-            let assignment = crate::worker_command::original_assignment(
-                registry,
-                stores,
-                &run_id,
-                call,
-                publications,
-            )
-            .await?
-            .ok_or_else(|| invalid(publications))?;
-            if assignment.request != original.run.request_id
-                || assignment.meaning != original.run.meaning_digest
-                || assignment.plan != original.run.plan
-                || assignment.runtime != original.run.runtime
-                || request.runner.as_ref() != Some(&assignment.runner)
-            {
-                return Err(invalid(publications));
-            }
-            return crate::worker_command::accepted_result(
+        if queue || !matches!(original.run.state, x::RetainedRunState::Reserved {}) {
+            return replay_activation(
                 registry,
                 stores,
                 original,
-                &assignment,
-                true,
-                call,
-                publications,
-                progress,
-            )
-            .await;
-        }
-        if !matches!(original.run.state, x::RetainedRunState::Reserved {}) {
-            return original_result(
-                registry,
-                stores,
-                original,
-                true,
+                request,
+                queue,
                 call,
                 publications,
                 progress,
@@ -211,7 +177,7 @@ where
         return Err(publications.error(ErrorCode::NotFound, "worker.original-job"));
     }
     if existing.is_none()
-        && stores
+        && let Some(entry) = stores
             .projects
             .lookup_request(
                 stores.project_id().clone(),
@@ -219,8 +185,29 @@ where
                 call.clone(),
             )
             .await?
-            .is_some()
     {
+        if run_store::activation::is_alias(&entry) {
+            let original = run_store::activation::alias(
+                registry,
+                stores,
+                &entry,
+                &meaning,
+                call,
+                publications,
+            )
+            .await?;
+            return replay_activation(
+                registry,
+                stores,
+                &original,
+                request,
+                queue,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+        }
         return Err(publications.error(ErrorCode::Conflict, "apply.request-identity"));
     }
     let errors = publications.clone();
@@ -238,6 +225,44 @@ where
     let (Nullable::Value(summary), Nullable::Value(core)) = (view.summary, view.core) else {
         return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
     };
+    if existing.is_none()
+        && let Some(original) = run_store::activation::original(
+            registry,
+            stores,
+            plan_id,
+            &summary.r#ref,
+            call,
+            publications,
+        )
+        .await?
+    {
+        if original.run.request_id != request_id {
+            run_store::activation::record_alias(
+                registry,
+                stores,
+                &request_key,
+                &meaning,
+                &original,
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+        } else if original.run.meaning_digest != meaning {
+            return Err(publications.error(ErrorCode::Conflict, "apply.request-meaning"));
+        }
+        return replay_activation(
+            registry,
+            stores,
+            &original,
+            request,
+            queue,
+            call,
+            publications,
+            progress,
+        )
+        .await;
+    }
     if summary.ready
         && matches!(
             core.intent,
@@ -250,7 +275,7 @@ where
         if request.detach {
             return Err(publications.error(ErrorCode::Unsupported, "baseline.detached-apply"));
         }
-        return crate::bootstrap_plan::apply(
+        let result = crate::bootstrap_plan::apply(
             registry,
             stores,
             context,
@@ -265,6 +290,45 @@ where
             progress,
         )
         .await;
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == ErrorCode::Conflict)
+            && existing.is_none()
+            && let Some(original) = run_store::activation::original(
+                registry,
+                stores,
+                plan_id,
+                &summary.r#ref,
+                call,
+                publications,
+            )
+            .await?
+            && original.run.request_id != request_id
+        {
+            run_store::activation::record_alias(
+                registry,
+                stores,
+                &request_key,
+                &meaning,
+                &original,
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+            return replay_activation(
+                registry,
+                stores,
+                &original,
+                request,
+                queue,
+                call,
+                publications,
+                progress,
+            )
+            .await;
+        }
+        return result;
     }
     let reversing = matches!(
         core.intent,
@@ -649,11 +713,10 @@ where
         Some(original) if original.run == run => original,
         Some(_) => return Err(invalid(publications)),
         None => {
-            let reservation = run_store::store(
+            let reservation = run_store::reserve(
                 registry,
                 stores,
                 &run,
-                None,
                 fences.clone(),
                 call,
                 publications,
@@ -663,34 +726,39 @@ where
             match reservation {
                 Ok(reserved) => reserved,
                 Err(error) if error.code == ErrorCode::Conflict => {
-                    let Some(winner) =
-                        run_store::read(registry, stores, &run_id, call, publications).await?
+                    let Some(winner) = run_store::activation::original(
+                        registry,
+                        stores,
+                        plan_id,
+                        &run.plan,
+                        call,
+                        publications,
+                    )
+                    .await?
                     else {
                         return Err(error);
                     };
-                    if winner.run.request_id != run.request_id
-                        || winner.run.meaning_digest != run.meaning_digest
-                    {
-                        return Err(error);
-                    }
-                    if let Some(assignment) = assignment.as_ref().filter(|_| queue) {
-                        return crate::worker_command::accepted_result(
+                    if winner.run.request_id != run.request_id {
+                        run_store::activation::record_alias(
                             registry,
                             stores,
+                            &request_key,
+                            &run.meaning_digest,
                             &winner,
-                            assignment,
-                            true,
                             call,
                             publications,
                             progress,
                         )
-                        .await;
+                        .await?;
+                    } else if winner.run.meaning_digest != run.meaning_digest {
+                        return Err(error);
                     }
-                    return original_result(
+                    return replay_activation(
                         registry,
                         stores,
                         &winner,
-                        true,
+                        request,
+                        queue,
                         call,
                         publications,
                         progress,
@@ -1224,6 +1292,60 @@ fn original_mutation(
         },
         record: receipt.bytes().to_vec(),
     })
+}
+
+async fn replay_activation<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    original: &run_store::StoredRun,
+    request: &ApplyInput,
+    queue: bool,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<RunData, PortError> {
+    if queue {
+        let run = &original.run;
+        let assignment = crate::worker_command::original_assignment(
+            registry,
+            stores,
+            &run.run_id,
+            call,
+            publications,
+        )
+        .await?
+        .filter(|assignment| {
+            assignment.request == run.request_id
+                && assignment.meaning == run.meaning_digest
+                && assignment.plan == run.plan
+                && assignment.runtime == run.runtime
+                && request.runner.as_ref() == Some(&assignment.runner)
+        })
+        .ok_or_else(|| {
+            publications.error(ErrorCode::IntegrityFailed, "worker.original-assignment")
+        })?;
+        return crate::worker_command::accepted_result(
+            registry,
+            stores,
+            original,
+            &assignment,
+            true,
+            call,
+            publications,
+            progress,
+        )
+        .await;
+    }
+    original_result(
+        registry,
+        stores,
+        original,
+        true,
+        call,
+        publications,
+        progress,
+    )
+    .await
 }
 
 async fn original_result<E: Fn(CodecFailure) -> CodecError>(

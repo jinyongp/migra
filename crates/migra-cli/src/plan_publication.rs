@@ -525,9 +525,28 @@ pub(crate) async fn commit<E: Fn(CodecFailure) -> CodecError>(
     let operation =
         w::raw_core::identity::<c::identity::Operation>(&plan_id).map_err(|_| corrupt())?;
     let operation_id = objects::address(&operation, "plan-commit", &manifest.artifact().digest.0);
+    let activation = crate::run_store::activation::document(
+        registry,
+        &OpaqueId(stores.project_id().as_str().into()),
+        &plan_id,
+        manifest.artifact(),
+        None,
+        publications,
+    )?;
+    objects::publish(
+        stores,
+        registry,
+        &operation,
+        &activation,
+        call,
+        publications,
+        progress,
+    )
+    .await?;
     let mut writes = vec![];
     for (key, frozen) in [
         (plan_command::key(&plan_id), record),
+        (crate::run_store::activation::key(&plan_id), &activation),
         (
             ProjectRecordKey::RequestReceipt {
                 id: OpaqueId(request.as_str().into()),

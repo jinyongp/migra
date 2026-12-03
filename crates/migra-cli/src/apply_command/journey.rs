@@ -654,6 +654,31 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .affected_rows,
         1
     );
+    cli.invoke_status(
+        &[
+            "apply",
+            "--plan",
+            rollback,
+            "--request-id",
+            "journey-same-rejected-plan",
+        ],
+        4,
+    );
+    let replanned = cli.invoke(&[
+        "plan",
+        "create",
+        "--intent",
+        "down",
+        "--to",
+        first_plan.as_str(),
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    let rollback = replanned["data"]["plan"]["id"].as_str().unwrap();
     let apply_rollback = [
         "apply",
         "--plan",

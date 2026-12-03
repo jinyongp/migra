@@ -498,7 +498,11 @@ async fn scenario(cli: Option<&Path>) {
         &mut progress,
     )
     .await;
-    assert!(matches!(conflict, Err(error) if error.code == ErrorCode::Conflict));
+    assert!(
+        matches!(&conflict, Err(error) if error.code == ErrorCode::Conflict),
+        "stale plan publication: {:?}",
+        conflict.err().map(|error| error.code)
+    );
     stale.target.revision = current_revision;
     let first = must(
         publish(
@@ -828,17 +832,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         previous: None,
     };
     let reserved = must(
-        run_store::store(
-            registry,
-            stores,
-            &run,
-            None,
-            vec![],
-            call,
-            publications,
-            progress,
-        )
-        .await,
+        run_store::reserve(registry, stores, &run, vec![], call, publications, progress).await,
         publications,
     );
     let mut detached = run.clone();
@@ -849,6 +843,10 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         "command":"apply","project_id":stores.project_id().as_str(),
         "body":{"plan":{"type":"stored","plan_id":plan.id},"detach":true,"runner":"fixture-worker"},
     })).unwrap().digest;
+    assert!(
+        matches!(run_store::reserve(registry, stores, &detached, vec![], call, publications, progress).await,
+        Err(error) if error.code == ErrorCode::Conflict)
+    );
     let assignment = w::worker::Assignment {
         run: detached.run_id.clone(),
         request: detached.request_id.clone(),
@@ -1289,6 +1287,24 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         assert_eq!(history["coverage"][0]["status"], "unknown");
         let exact = serde_json::to_value(receipt.artifact()).unwrap();
         assert_eq!(shown["data"]["receipt_ref"], exact);
+        let aliases = [
+            "apply",
+            "--plan",
+            &plan.id.0,
+            "--request-id",
+            "fixture-run-alias",
+        ];
+        let rebound = cli.invoke(&aliases);
+        assert_eq!(rebound["data"]["run"]["id"], run.run_id.0);
+        assert_eq!(rebound["data"]["receipt_ref"], exact);
+        assert_eq!(cli.invoke(&aliases)["data"]["replayed"], true);
+        let alias = cli.invoke(&["request", "show", "fixture-run-alias"]);
+        assert_eq!(alias["data"]["run_id"], run.run_id.0);
+        assert_eq!(alias["data"]["receipt_ref"], exact);
+        let first_default = cli.invoke(&["apply", "--plan", &plan.id.0]);
+        let second_default = cli.invoke(&["apply", "--plan", &plan.id.0]);
+        assert_eq!(first_default["request_id"], second_default["request_id"]);
+        assert_eq!(first_default["data"]["receipt_ref"], exact);
         let report = cli.invoke(&[
             "report",
             "create",

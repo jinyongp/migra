@@ -21,6 +21,8 @@ use migra_contracts::{
 use migra_core::{self as c, ErrorCode};
 use migra_store::management::LocalManagementStore;
 
+#[path = "run_store/activation.rs"]
+pub(crate) mod activation;
 #[path = "run_store/events.rs"]
 pub(crate) mod events;
 
@@ -264,6 +266,54 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<StoredRun, PortError> {
+    store_with_activation(
+        registry,
+        stores,
+        run,
+        original,
+        additional_fences,
+        false,
+        call,
+        publications,
+        progress,
+    )
+    .await
+}
+
+pub(crate) async fn reserve<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    run: &RetainedRun,
+    fences: Vec<ProjectReadCondition>,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<StoredRun, PortError> {
+    store_with_activation(
+        registry,
+        stores,
+        run,
+        None,
+        fences,
+        true,
+        call,
+        publications,
+        progress,
+    )
+    .await
+}
+
+async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    run: &RetainedRun,
+    original: Option<&StoredRun>,
+    additional_fences: Vec<ProjectReadCondition>,
+    new_activation: bool,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<StoredRun, PortError> {
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.record-publication");
     if run.project_id.0 != stores.project_id().as_str() || run_id(&run.request_id) != run.run_id {
         return Err(invalid());
@@ -364,11 +414,21 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
     // A competing invocation must hit the row CAS, even if both writers chose
     // the same timestamp and exact next state.
     let write = objects::address(&write, "run-writer", call.correlation_id.as_str());
-    let mut writes = vec![];
-    for (key, document, expected) in [
+    let mut documents = vec![
         (run_key(&run.run_id), &frozen, record_revision),
         (request_key, &request, request_revision),
-    ] {
+    ];
+    let activation;
+    if new_activation {
+        activation = activation::freeze(registry, run, publications)?;
+        documents.push((
+            activation::key(&run.plan_id),
+            &activation,
+            activation::expected(registry, stores, run, call, publications).await?,
+        ));
+    }
+    let mut writes = Vec::with_capacity(documents.len());
+    for (key, document, expected) in documents {
         objects::publish(
             stores,
             registry,
@@ -417,8 +477,10 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
         publications,
         progress,
     )?;
-    let [row, request_row]: [ProjectRecord; 2] =
-        result.records.try_into().map_err(|_| invalid())?;
+    let mut rows = result.records.into_iter();
+    let row = rows.next().ok_or_else(invalid)?;
+    let request_row = rows.next().ok_or_else(invalid)?;
+    let anchor = rows.next();
     if row.key != run_key(&run.run_id)
         || row.payload != *frozen.artifact()
         || request_row.key
@@ -426,6 +488,9 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
                 id: run.request_id.clone(),
             })
         || request_row.payload != *request.artifact()
+        || anchor.is_some() != new_activation
+        || anchor.is_some_and(|row| row.key != activation::key(&run.plan_id))
+        || rows.next().is_some()
     {
         return Err(invalid());
     }

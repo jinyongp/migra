@@ -362,11 +362,10 @@ where
         let started = if let Some(original) = original {
             original
         } else {
-            reserved = run_store::store(
+            reserved = run_store::reserve(
                 registry,
                 stores,
                 &run,
-                None,
                 fences.clone(),
                 call,
                 publications,
