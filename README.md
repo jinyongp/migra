@@ -57,3 +57,18 @@ migra request show apply-orders-labels --output json
 ```
 
 Set `plan_id` from the created plan. `apply` uses that fixed plan and reports the run ID and outcome. If delivery is ambiguous, use `request show` or `run reconcile` with the original run ID before deciding how to proceed. Use `migra --help` to see the command hierarchy.
+
+## Verify a migration in a fixture
+
+Use a dedicated PostgreSQL database initialized at its first Migra authority revision. The fixture's owner enrolls the database incarnation and exact suite for the current worktree. Revoke public connection access and remove connection grants to roles other than the owner. The built-in forward case runs a pinned candidate through the usual planning and apply commands and keeps the fixture for inspection.
+
+```sh
+migra test list --suite migration.migra-test.toml
+migra test run --suite migration.migra-test.toml --fixture "$fixture_id" \
+  --request-id verify-order-labels --output json
+migra request show verify-order-labels --output json
+```
+
+The result includes the test assertion and the underlying migration run ID. Keep the request ID to recover the same result after a retry.
+
+The [fixture enrollment provider](crates/migra-host/src/fixture_registration.rs) defines the owner-managed record and its location. The [signed fixture test](crates/migra-cli/src/apply_command/journey.rs) shows the complete enrollment and verification sequence against a disposable database.
