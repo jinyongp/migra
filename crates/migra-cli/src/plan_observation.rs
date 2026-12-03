@@ -1,0 +1,396 @@
+//! Compose the exact local policy, credential provider and read-only PostgreSQL adapter.
+use crate::{
+    build_artifacts, initialization_command::Publications, plan_selection::RegisteredSelection,
+};
+use migra_adapter_postgres::{
+    crypto::builtin_provider,
+    driver::{DriverLimits, Endpoint, ServerRequirement, TlsTrust},
+    inspection::{InspectionRegistration, PostgresInspector, RegisteredScope, credential_purpose},
+    record_codec::PostgresRecordCodec,
+};
+use migra_app::{
+    execution::*,
+    foundation::{CallContext, PortError, PortFuture},
+};
+use migra_contracts::{
+    self as w,
+    documents::{ConnectionEndpoint, CredentialReference, SourceSelector, TlsPolicy},
+};
+use migra_host::{
+    authorization::{AuthorizationSource, PolicyAuthorization},
+    connection_policy::{ConnectionAuthorization, RegisteredConnectionPolicy},
+    credential_files::{CredentialEvidence, CredentialFileBinding, CredentialFiles},
+    secrets::{GatedSecrets, MonotonicSecretClock},
+};
+use migra_platform::{NativePath, RelativePath, unix::private_input::PrivateFileObservation};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+pub(crate) struct TargetObservation {
+    pub inspection: Inspection,
+    pub authority_revision: Option<i64>,
+    pub policy: w::ArtifactRef,
+    pub credential_observation: serde_json::Value,
+}
+
+struct CredentialRead {
+    observation: Mutex<Option<serde_json::Value>>,
+    publications: Publications,
+}
+impl CredentialEvidence for CredentialRead {
+    fn record<'a>(
+        &'a self,
+        provider: &'a ArtifactRef,
+        _: PrivateFileObservation,
+        call: &'a CallContext,
+    ) -> PortFuture<'a, Result<ArtifactRef, PortError>> {
+        Box::pin(async move {
+            let failed = || {
+                self.publications
+                    .error(ErrorCode::IntegrityFailed, "plan.credential-evidence")
+            };
+            let evidence = serde_json::json!({
+                "kind": "migra.credential_file_observation",
+                "provider": w::semantic_json::artifact_ref(provider).map_err(|_| failed())?,
+                "invocation_id": call.correlation_id.as_str(),
+            });
+            let document = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &evidence)
+                .map_err(|_| failed())?;
+            let reference = w::raw_core::artifact(&w::ArtifactRef {
+                kind: "migra.data".into(),
+                format_revision: 1,
+                digest: document.digest,
+                byte_length: w::UInt64Decimal(document.bytes.len().to_string()),
+            })
+            .map_err(|_| failed())?;
+            let mut slot = self.observation.lock().map_err(|_| failed())?;
+            if slot.is_some() {
+                return Err(failed());
+            }
+            *slot = Some(evidence);
+            Ok(reference)
+        })
+    }
+}
+
+pub(crate) async fn observe<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    project: &ProjectId,
+    registration: &RegisteredSelection,
+    scope: &w::ArtifactRef,
+    profile: &w::domain::FixedRuntimeProfileRef,
+    operation: Option<&crate::plan_lowering::TableCreation>,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<TargetObservation, PortError> {
+    let failure = |code| publications.error(code, "plan.connection-policy");
+    let corrupt = || failure(ErrorCode::IntegrityFailed);
+    let target_id = w::raw_core::identity(&registration.selected.target).map_err(|_| corrupt())?;
+    let document = policy.document();
+    let (
+        ConnectionEndpoint::TcpDatabase {
+            host,
+            port,
+            database,
+            user,
+            tls: TlsPolicy::VerifyFull { trust_ref },
+        },
+        CredentialReference::Provider {
+            provider,
+            reference,
+        },
+        SourceSelector::PostgresqlSchemas(selector),
+    ) = (
+        &registration.connection.endpoint,
+        &registration.connection.credential,
+        &registration.declaration.selector,
+    )
+    else {
+        return Err(failure(ErrorCode::Unsupported));
+    };
+    if trust_ref.0 != document.trust_ref
+        || provider.0 != document.credential_provider_id
+        || reference.0 != document.secret_ref
+    {
+        return Err(failure(ErrorCode::Denied));
+    }
+    let Some(w::execution::ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: Some(incarnation),
+        authority_presence: w::execution::AuthorityPresence::Present,
+    }) = &document.target.expected_identity
+    else {
+        return Err(failure(ErrorCode::InvalidInput));
+    };
+    let profile = w::raw_core::runtime_profile(profile).map_err(|_| corrupt())?;
+    let scope = w::raw_core::artifact(scope).map_err(|_| corrupt())?;
+    let target = InspectionTarget {
+        registered_target_id: target_id.clone(),
+        binding: w::raw_core::artifact(&registration.target.payload).map_err(|_| corrupt())?,
+        binding_revision: w::raw_core::revision(&registration.target.revision)
+            .map_err(|_| corrupt())?,
+        profile: profile.clone(),
+        expected_identity: Some(ObservedTargetIdentity::Database {
+            physical_target_id: w::raw_core::identity(physical_target_id).map_err(|_| corrupt())?,
+            target_incarnation: Some(w::raw_core::identity(incarnation).map_err(|_| corrupt())?),
+            authority_presence: AuthorityPresence::Present,
+        }),
+        requested_scope: Some(scope.clone()),
+    };
+    let credential_provider =
+        w::raw_core::artifact(&document.secret_provider).map_err(|_| corrupt())?;
+    let endpoint = Endpoint {
+        address: document.address,
+        port: *port,
+        server_name: host.0.clone(),
+        database: database.0.clone(),
+        user: user.0.clone(),
+        application_name: "migra-plan".into(),
+        connect_timeout: Duration::from_secs(10),
+    };
+    let server = ServerRequirement {
+        major: (document.minimum_server_version / 10000) as u16,
+        minimum_version_num: document.minimum_server_version,
+    };
+    let trust = TlsTrust::new(
+        vec![policy.tls_root(call).map_err(failure)?],
+        builtin_provider(),
+    )
+    .map_err(|error| {
+        failure(migra_adapter_postgres::inspection::InspectionFailure::Driver(error).code())
+    })?;
+    let credential_directory = Arc::new(policy.credential_directory(call).map_err(failure)?);
+    let mut call = call.clone();
+    for (name, limit) in [
+        ("host.secret_bytes", 32_768),
+        ("host.secret_path_entries", 16),
+        ("host.secret_evidence", 1),
+    ] {
+        call.budget.limits.insert(standard_name(name), limit);
+    }
+    let auth_errors = publications.clone();
+    let source = ConnectionAuthorization::new(
+        identity,
+        policy,
+        target.clone(),
+        call.clone(),
+        move |code, _: &CallContext| auth_errors.error(code, "plan.connection-authority"),
+    )
+    .map_err(failure)?;
+    let auth_errors = publications.clone();
+    let authority = Arc::new(PolicyAuthorization::new(
+        Arc::new(source),
+        AuthorizationLimits {
+            max_rules: 1,
+            max_actions: 4,
+            max_evidence: 4,
+        },
+        move |error: migra_host::authorization::AuthorizationFault, _: &CallContext| {
+            auth_errors.error(error.code, "plan.connection-authority")
+        },
+    ));
+    let identity = authority.authenticate_current(&call).await?;
+    let (auth, actor) = permit(
+        &*authority,
+        &identity,
+        &call,
+        AuthorizationScope::Connection {
+            target: target.clone(),
+        },
+        vec![AuthorizationAction::Observe],
+        publications,
+    )
+    .await?;
+    let purpose = credential_purpose(&actor, &target);
+    let (secret_auth, secret_actor) = permit(
+        &*authority,
+        &identity,
+        &call,
+        AuthorizationScope::Secret {
+            provider: credential_provider.clone(),
+            purpose: purpose.clone(),
+        },
+        vec![
+            AuthorizationAction::ResolveSecret,
+            AuthorizationAction::DeliverSecret,
+        ],
+        publications,
+    )
+    .await?;
+    if secret_actor != actor {
+        return Err(corrupt());
+    }
+    let read = Arc::new(CredentialRead {
+        observation: Mutex::new(None),
+        publications: publications.clone(),
+    });
+    let errors = publications.clone();
+    let files = CredentialFiles::new(
+        vec![CredentialFileBinding {
+            provider: credential_provider.clone(),
+            purpose: purpose.clone(),
+            directory: credential_directory,
+            relative: RelativePath {
+                segments: vec![NativePath::Unix {
+                    bytes: b"password".to_vec(),
+                }],
+            },
+        }],
+        1,
+        Arc::clone(&read),
+        move |error: migra_host::credential_files::CredentialFileFault, _: &CallContext| {
+            errors.error(error.code, "plan.credential-file")
+        },
+    )
+    .map_err(failure)?;
+    let component = profile.descriptor.clone();
+    let recipient = BuiltinSecretRecipient {
+        component: component.clone(),
+        profile: profile.clone(),
+        role: BuiltinSecretRole::Authentication,
+    };
+    let errors = publications.clone();
+    let secrets = GatedSecrets::new(
+        Arc::clone(&authority),
+        Arc::new(files),
+        Arc::new(MonotonicSecretClock),
+        vec![recipient],
+        move |error: migra_host::secrets::SecretFault, _: &CallContext| {
+            errors.error(error.code, "plan.credential")
+        },
+    )
+    .map_err(failure)?;
+    let lease = secrets
+        .resolve(SecretRequest {
+            ctx: &call,
+            auth: &secret_auth,
+            actor: &actor,
+            provider: credential_provider.clone(),
+            purpose,
+            required_lifetime: DurationMs(10_000),
+            detachable: false,
+        })
+        .await?;
+    let codec = PostgresRecordCodec::new(
+        standard_name("migra/execution_request_meaning/1/jcs-rfc8785-v1"),
+        standard_name("migra/admission_reservation/1/jcs-rfc8785-v1"),
+        standard_name("migra/execution_unit/1/jcs-rfc8785-v1"),
+        build_artifacts::limits(),
+    )
+    .map_err(|_| corrupt())?;
+    let time = |_: &CallContext| {
+        migra_host::clock::observe()
+            .map(|stamp| stamp.utc)
+            .map_err(|_| publications.error(ErrorCode::Unavailable, "plan.clock"))
+    };
+    let issue = |error: migra_adapter_postgres::inspection::InspectionFailure, _: &CallContext| {
+        publications.error(error.code(), "plan.postgresql-observation")
+    };
+    let inspector = PostgresInspector::new(
+        InspectionRegistration {
+            target_id,
+            binding: target.binding.clone(),
+            binding_revision: target.binding_revision.clone(),
+            profile,
+            component,
+            credential_provider,
+            endpoint,
+            trust,
+            server,
+            limits: DriverLimits {
+                statement_bytes: 65_536,
+                parameters: 16,
+                columns: 16,
+                response_frame_bytes: 1_048_576,
+                response_bytes: 4_194_304,
+            },
+            scope: Some(RegisteredScope {
+                reference: scope,
+                schemas: selector.names.iter().map(|name| name.0.clone()).collect(),
+                absent_relations: operation
+                    .iter()
+                    .map(|operation| (operation.schema.clone(), operation.name.clone()))
+                    .collect(),
+                authority_context: Some(BootstrapContext {
+                    project_id: project.clone(),
+                    scope_id: w::raw_core::identity(&registration.selected.scope)
+                        .map_err(|_| corrupt())?,
+                    graph_id: Some(
+                        w::raw_core::identity(&registration.selected.graph)
+                            .map_err(|_| corrupt())?,
+                    ),
+                }),
+            }),
+        },
+        &*authority,
+        &codec,
+        &time,
+        &issue,
+    )
+    .map_err(|error| issue(error, &call))?;
+    let inspection = inspector
+        .inspect_with_authority(InspectRequest {
+            ctx: &call,
+            auth: &auth,
+            actor: &actor,
+            target,
+            requested_facts: vec![],
+            include_scope: true,
+            credential: Some(CredentialLease {
+                auth: &secret_auth,
+                lease,
+            }),
+        })
+        .await?;
+    let credential_observation = read
+        .observation
+        .lock()
+        .map_err(|_| corrupt())?
+        .take()
+        .ok_or_else(corrupt)?;
+    Ok(TargetObservation {
+        inspection: inspection.observation,
+        authority_revision: inspection.authority_revision,
+        policy: w::semantic_json::artifact_ref(&actor.policy).map_err(|_| corrupt())?,
+        credential_observation,
+    })
+}
+
+async fn permit(
+    policy: &dyn AuthorizationPort,
+    identity: &IdentityHandle,
+    call: &CallContext,
+    scope: AuthorizationScope,
+    actions: Vec<AuthorizationAction>,
+    publications: &Publications,
+) -> Result<(AuthHandle, ActorScope), PortError> {
+    let decision = policy
+        .authorize(AuthorizationQuery {
+            ctx: call,
+            identity,
+            scope,
+            actions,
+        })
+        .await?;
+    match decision {
+        AuthorizationDecision::Allowed {
+            handle, snapshot, ..
+        } => Ok((handle, snapshot.actor)),
+        AuthorizationDecision::Denied {
+            verdict: DeniedVerdict::Unknown { .. },
+            ..
+        } => Err(publications.error(ErrorCode::Unavailable, "plan.connection-authority")),
+        AuthorizationDecision::Denied { .. } => {
+            Err(publications.error(ErrorCode::Denied, "plan.connection-authority"))
+        }
+    }
+}
+
+fn standard_name(value: &str) -> Name {
+    StandardScalars
+        .name(value.into())
+        .expect("fixed PostgreSQL admission name")
+}

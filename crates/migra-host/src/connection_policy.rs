@@ -22,6 +22,7 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct ConnectionPolicy {
     pub project_id: w::OpaqueId,
+    pub scope_id: w::OpaqueId,
     pub target: w::execution::InspectionTarget,
     pub address: IpAddr,
     pub certificate_authority: w::BlobRef,
@@ -45,11 +46,12 @@ impl RegisteredConnectionPolicy {
         state: Arc<ManagedDirectory>,
         project: &ProjectId,
         target: &RegisteredTargetId,
+        scope: &ScopeId,
         call: &CallContext,
     ) -> Result<Self, ErrorCode> {
         let key = w::codec::canonical_json(
             "migra/connection-policy-path/1/jcs-rfc8785-v1",
-            &serde_json::json!({"project": project.as_str(), "target": target.as_str()}),
+            &serde_json::json!({"project": project.as_str(), "target": target.as_str(), "scope": scope.as_str()}),
         )
         .map_err(|_| ErrorCode::InvalidInput)?;
         let key = key.digest.0[7..].to_owned();
@@ -68,6 +70,7 @@ impl RegisteredConnectionPolicy {
         .map_err(|_| ErrorCode::IntegrityFailed)?;
         if document.project_id.0 != project.as_str()
             || document.target.registered_target_id.0 != target.as_str()
+            || document.scope_id.0 != scope.as_str()
             || document.target.requested_scope.is_none()
             || document.trust_ref.is_empty()
             || document.secret_ref.is_empty()
@@ -512,7 +515,7 @@ mod tests {
         let project = id("project");
         let name = w::codec::canonical_json(
             "migra/connection-policy-path/1/jcs-rfc8785-v1",
-            &serde_json::json!({"project":"project","target":"target"}),
+            &serde_json::json!({"project":"project","target":"target","scope":"fixture-scope"}),
         )
         .unwrap()
         .digest
@@ -524,6 +527,7 @@ mod tests {
         let path = directory.join("policy.json");
         let original = serde_json::json!({
             "project_id":"project",
+            "scope_id":"fixture-scope",
             "target":w::semantic_json::inspection_target(&target).unwrap(),
             "address":"127.0.0.1",
             "certificate_authority":{"digest":w::codec::sha256(b"ca"),"byte_length":"2"},
@@ -544,6 +548,7 @@ mod tests {
             root.clone(),
             &project,
             &target.registered_target_id,
+            &id("fixture-scope"),
             &call,
         )
         .unwrap_or_else(|_| panic!("retained policy"));

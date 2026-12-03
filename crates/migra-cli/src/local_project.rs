@@ -437,6 +437,9 @@ where
     pub fn policy_source(&self) -> &LocalAuthorizationSource<S> {
         &self.source
     }
+    pub(crate) fn shared_policy_source(&self) -> Arc<LocalAuthorizationSource<S>> {
+        Arc::clone(&self.source)
+    }
     /// Scoped native ancestry over the same runtime session; never global
     /// absence proof or permission to submit another initialization.
     pub async fn initialization_request<E, D>(

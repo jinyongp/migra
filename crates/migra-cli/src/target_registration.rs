@@ -1,22 +1,20 @@
 //! Capture the selected project's declarations under the original registration.
 use crate::{environment_outcome::Progress, initialization_command::Publications};
 use migra_app::{
-    foundation::{MutationOutcome, PortError, UseCaseContext},
+    foundation::{CallContext, MutationOutcome, PortError, UseCaseContext},
     management::{
         target_lifecycle::TargetChange,
         target_plan::TargetRegistration,
         target_read::{TargetLookup, TargetObservation, TargetReader},
     },
-    storage::{
-        BlobReadRequest, ProjectNameRead, ProjectStorePort, ReadRange, SourceSnapshotRequest,
-    },
+    storage::{ProjectNameRead, ProjectStorePort, SourceSnapshotRequest},
 };
 use migra_contracts::{
     self as w, EffectStatus,
     cli::{TargetRegisterInput, TargetState, TargetUpdateInput},
     codec::CodecFailure,
     commands::CodecError,
-    documents::{AuthoredDocument, PROJECT_FILENAME},
+    documents::{AuthoredDocument, PROJECT_FILENAME, ProjectDocument},
     management_result::ManagementExpectedRevision,
     registry::BuiltinRegistry,
     storage::*,
@@ -247,54 +245,37 @@ pub async fn capture(
     {
         return Err(invalid());
     }
-    let [entry] = stored.entries.as_slice() else {
+    let (document, source_revision) =
+        read_declarations(stores, &stored, &context.call, publications).await?;
+    let scope_snapshots =
+        migra_authoring::project::target_scopes(&document, input, &source_revision).map_err(
+            |_| publications.error(c::ErrorCode::InvalidInput, "target.connection-or-scope"),
+        )?;
+    Ok(TargetRegistration {
+        id: w::OpaqueId(format!("target:{short}")),
+        name: input.name.clone(),
+        adapter_id: input.adapter.clone(),
+        connection_ref: input.connection_ref.clone(),
+        connection_snapshot: stored.manifest,
+        connection_revision: source_revision,
+        scope_snapshots,
+    })
+}
+
+pub(crate) async fn read_declarations(
+    stores: &LocalManagementStore,
+    snapshot: &CapturedSourceSnapshot,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(ProjectDocument, w::Revision), PortError> {
+    let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "target.source-snapshot");
+    let [entry] = snapshot.entries.as_slice() else {
         return Err(invalid());
     };
-    if entry.path != path || entry.role != SourceRole::ProjectConfig {
+    if entry.path.segments != [PROJECT_FILENAME] || entry.role != SourceRole::ProjectConfig {
         return Err(invalid());
     }
-    let blob = w::raw_core::blob(&entry.blob).map_err(|_| invalid())?;
-    let length = blob.byte_length;
-    if length == 0 || length > MAXIMUM {
-        return Err(invalid());
-    }
-    let mut reader = stores
-        .artifacts
-        .open_blob(BlobReadRequest {
-            blob,
-            ctx: context.call.clone(),
-        })
-        .await?;
-    let capture = async {
-        let mut bytes = Vec::new();
-        while (bytes.len() as u64) < length {
-            let offset = bytes.len() as u64;
-            let max_bytes = (length - offset).min(65536);
-            let part = reader.read(ReadRange { offset, max_bytes }).await?;
-            if part.offset != offset
-                || part.bytes.is_empty()
-                || part.bytes.len() as u64 > max_bytes
-                || part.end != (offset + part.bytes.len() as u64 == length)
-            {
-                return Err(invalid());
-            }
-            bytes.extend(part.bytes);
-        }
-        Ok::<_, PortError>(bytes)
-    }
-    .await;
-    let close = reader.close().await;
-    let bytes = match (capture, close) {
-        (Err(mut error), Err(close)) => {
-            error.diagnostics.extend(close.diagnostics);
-            return Err(error);
-        }
-        (Err(error), _) | (_, Err(error)) => return Err(error),
-        (Ok(bytes), Ok(())) => bytes,
-    };
-    if w::codec::sha256(&bytes) != entry.blob.digest {
-        return Err(invalid());
-    }
+    let bytes = crate::drafts::read_entry(stores, entry, call, publications).await?;
     let parsed = migra_authoring::toml::read(&bytes, Default::default())
         .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "target.project-config"))?;
     let AuthoredDocument::Project(document) = parsed.document else {
@@ -306,17 +287,5 @@ pub async fn capture(
     if !migra_authoring::project::check(&document).is_empty() {
         return Err(publications.error(c::ErrorCode::InvalidInput, "target.project-declarations"));
     }
-    let scope_snapshots =
-        migra_authoring::project::target_scopes(&document, input, &entry.source_revision).map_err(
-            |_| publications.error(c::ErrorCode::InvalidInput, "target.connection-or-scope"),
-        )?;
-    Ok(TargetRegistration {
-        id: w::OpaqueId(format!("target:{short}")),
-        name: input.name.clone(),
-        adapter_id: input.adapter.clone(),
-        connection_ref: input.connection_ref.clone(),
-        connection_snapshot: stored.manifest,
-        connection_revision: entry.source_revision.clone(),
-        scope_snapshots,
-    })
+    Ok((document, entry.source_revision.clone()))
 }

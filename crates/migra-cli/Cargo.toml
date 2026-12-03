@@ -8,7 +8,7 @@ description = "Registry-driven CLI parsing, dispatch composition and presentatio
 
 [features]
 default = []
-native-local = ["migra-store/sqlite", "migra-host/release-cache", "dep:migra-release"]
+native-local = ["migra-store/sqlite", "migra-host/release-cache", "dep:migra-release", "dep:migra-adapter-postgres"]
 bundled-sqlite = ["native-local", "migra-store/sqlite-bundled"]
 
 [dependencies]
@@ -26,6 +26,9 @@ clap_complete.workspace = true
 migra-host = { path = "../migra-host" }
 migra-release = { path = "../migra-release", optional = true }
 tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+migra-adapter-postgres = { path = "../migra-adapter-postgres", features = ["native-crypto"], optional = true }
 
 [[bin]]
 name = "migra"

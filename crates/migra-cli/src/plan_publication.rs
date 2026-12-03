@@ -1,0 +1,551 @@
+//! Durable project-side plan publication and original-request recovery.
+use crate::{
+    build_artifacts as objects, build_command, environment_outcome::Progress,
+    initialization_command::Publications, plan_command, plan_observation::TargetObservation,
+    plan_selection::RegisteredSelection,
+};
+use migra_app::{
+    foundation::{CallContext, MutationOutcome, PortError},
+    planning::{ProjectRequestResult, ProjectRequestState, ProjectRequestWorkflow},
+    storage::{ProjectRecordBatch, ProjectRecordWrite, ProjectRequestEntry},
+};
+use migra_contracts::{
+    self as w, Nullable, OpaqueId,
+    cli::{
+        BoundSelectionView, PlanCreateData, PlanRecord, PlanRecordKind, SelectionInput,
+        SelectionOrigin, SelectionResolved, SelectionSource,
+    },
+    codec::CodecFailure,
+    commands::CodecError,
+    domain as d, execution as x,
+    protocol::{FrozenProtocolArtifact, ProtocolCodec},
+    registry::BuiltinRegistry,
+    storage::{ExpectedRevision, ProjectReadCondition, ProjectRecordKey},
+};
+use migra_core::{self as c, ErrorCode};
+use migra_release::RuntimeReleaseIdentity;
+use migra_store::management::LocalManagementStore;
+use serde_json::json;
+
+macro_rules! wire {
+    ($value:expr, $error:expr) => {
+        serde_json::to_value($value).map_err(|_| $error())?
+    };
+}
+
+pub(crate) const MEANING: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
+
+pub(crate) fn id(request: &c::RequestId) -> OpaqueId {
+    OpaqueId(format!(
+        "plan:{}",
+        &w::codec::sha256(request.as_str().as_bytes()).0[7..]
+    ))
+}
+
+pub(crate) struct ReadyPlan<'a> {
+    pub request_id: &'a c::RequestId,
+    pub meaning: w::Digest,
+    pub requested: &'a SelectionInput,
+    pub selected: &'a RegisteredSelection,
+    pub candidate: w::ArtifactRef,
+    pub recipe: d::RecipeIr,
+    pub operation: Option<crate::plan_lowering::TableCreation>,
+    pub lock: &'a w::storage::ProjectRecord,
+    pub worktree_lock: ProjectRecordKey,
+    pub runtime: &'a RuntimeReleaseIdentity,
+    pub profile: &'a d::FixedRuntimeProfileRef,
+    pub scope: FrozenProtocolArtifact,
+    pub observed: TargetObservation,
+    pub alias: Option<ProjectReadCondition>,
+}
+
+pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    plan: ReadyPlan<'_>,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<PlanCreateData, PortError> {
+    let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.publication");
+    let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
+    let request_id = OpaqueId(plan.request_id.as_str().into());
+    let plan_id = id(plan.request_id);
+    let operation =
+        w::raw_core::identity::<c::identity::Operation>(&plan_id).map_err(|_| corrupt())?;
+    let project_id = OpaqueId(stores.project_id().as_str().into());
+    let selected = &plan.selected.selected;
+    let observed_at = d::Timestamp(plan.observed.inspection.stamp.observed_at.as_str().into());
+    let c::IdentityObservation::Observed { value, .. } = &plan.observed.inspection.actual_identity
+    else {
+        return Err(corrupt());
+    };
+    let c::ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: Some(incarnation),
+        authority_presence: c::AuthorityPresence::Present,
+    } = value.as_ref()
+    else {
+        return Err(corrupt());
+    };
+    let physical = OpaqueId(physical_target_id.as_str().into());
+    let incarnation = OpaqueId(incarnation.as_str().into());
+    let authority_revision = plan
+        .observed
+        .authority_revision
+        .filter(|revision| *revision > 0)
+        .ok_or_else(|| publications.error(ErrorCode::Unavailable, "plan.authority-revision"))?;
+    let graph_revision = w::Revision(plan.candidate.digest.0.clone());
+    let target = x::TargetBinding {
+        binding: plan.selected.target.payload.clone(),
+        binding_revision: plan.selected.target.revision.clone(),
+        resource_name: plan.operation.as_ref().map_or_else(
+            || d::Name(selected.resource.clone()),
+            |operation| operation.resource().clone(),
+        ),
+        profile: plan.profile.clone(),
+        identity: w::BindingIdentity::DatabaseGraph {
+            history: w::HistoryKey {
+                physical_target_id: physical.clone(),
+                target_incarnation: incarnation.clone(),
+                project_id: project_id.clone(),
+                scope_id: selected.scope.clone(),
+                graph_id: selected.graph.clone(),
+            },
+            scope_revision: plan.selected.scope.revision.clone(),
+            graph_revision: graph_revision.clone(),
+        },
+    };
+    let mut observation = json!({
+            "kind": "migra.plan_authority_observation",
+            "policy_digest": plan.observed.policy.digest,
+            "project_id": project_id,
+            "target_id": selected.target,
+            "binding_revision": target.binding_revision,
+            "scope_digest": plan.selected.scope.digest,
+            "physical_target_id": physical,
+            "target_incarnation": incarnation,
+        "authority_revision": authority_revision.to_string(),
+            "observed_at": observed_at,
+    });
+    if let Some(operation) = &plan.operation {
+        observation["absent_relation"] = json!({"schema":operation.schema, "name":operation.name});
+    }
+    let policy = freeze("migra.data", observation)?;
+    let has_changes = plan.operation.is_some();
+    let units = plan
+        .operation
+        .map(|operation| {
+            operation.bind(
+                target.clone(),
+                policy.artifact().clone(),
+                &plan_id,
+                publications,
+            )
+        })
+        .transpose()?
+        .into_iter()
+        .collect();
+    let credential = freeze("migra.data", plan.observed.credential_observation)?;
+    let schema_value = w::documents::postgresql_schemas_schema().map_err(|_| corrupt())?;
+    let scope_schema = freeze("migra.schema", schema_value)?;
+    let selector = d::ObjectSelector {
+        r#type: d::Name("postgresql.schemas".into()),
+        version: d::PositiveInt(1),
+        schema: w::SchemaRef {
+            id: "postgresql.schemas".into(),
+            revision: 1,
+            digest: scope_schema.artifact().digest.clone(),
+        },
+        value: plan.scope.artifact().clone(),
+    };
+    let runtime = freeze(
+        "migra.runtime_closure",
+        wire!(
+            x::ExecutionRuntimeClosure {
+                kind: x::ExecutionRuntimeClosureKind::Closure,
+                format_revision: 1,
+                requirement: plan.runtime.requirement().clone(),
+                project_lock: plan.lock.payload.clone(),
+                schema_bundle: plan.runtime.schema_bundle().clone(),
+                providers: vec![
+                    plan.profile.descriptor.clone(),
+                    plan.profile.runtime_manifest.clone()
+                ],
+            },
+            corrupt
+        ),
+    )?;
+    let execution = freeze(
+        "migra.execution",
+        wire!(
+            x::ExecutionManifest {
+                kind: x::ExecutionManifestKind::Execution,
+                execution_version: 1,
+                candidate: plan.candidate.clone(),
+                recipe: plan.recipe,
+                admission_target: target.clone(),
+                resources: has_changes.then(|| target.clone()).into_iter().collect(),
+                units,
+                preconditions: vec![],
+                runtime_closure: runtime.artifact().clone(),
+            },
+            corrupt
+        ),
+    )?;
+    let observed = d::NamedCondition {
+        id: d::Name("target.identity_scope_and_profile".into()),
+        condition: d::Condition::Satisfied {
+            evidence: vec![d::Evidence {
+                artifact: policy.artifact().clone(),
+                observed_at: observed_at.clone(),
+                coverage: d::ObjectCoverage {
+                    selection: selector.clone(),
+                    mode: d::CoverageMode::DeclaredSubset,
+                    required_facets: vec![],
+                },
+                profile: plan.profile.clone(),
+            }],
+        },
+    };
+    let intent = d::PlanIntent::Forward {
+        goal: d::GoalSelection::Artifact {
+            selector: d::ArtifactSelector::Exact {
+                artifact: plan.candidate.clone(),
+            },
+        },
+    };
+    let binding = d::PlanBinding {
+        resource: target.resource_name,
+        identity: target.identity,
+        binding_ref: target.binding.clone(),
+        binding_revision: target.binding_revision.clone(),
+        selector,
+        profile: target.profile,
+    };
+    let retained = vec![
+        scope_schema.artifact().clone(),
+        credential.artifact().clone(),
+    ];
+    let manifest = freeze(
+        "migra.plan",
+        wire!(
+            d::BoundPlanManifest {
+                kind: d::PlanKind::MigraPlan,
+                plan_version: 1,
+                candidate: plan.candidate.clone(),
+                project_id: project_id.clone(),
+                intent: intent.clone(),
+                bindings: vec![binding.clone()],
+                plan_inputs: vec![],
+                semantic_secrets: vec![],
+                observations: vec![d::PlanObservation {
+                    id: observed.id.clone(),
+                    condition: observed.condition.clone(),
+                    recheck: d::RecheckRequirement::GuardRequired,
+                }],
+                guard_contracts: vec![],
+                policy: policy.artifact().clone(),
+                execution: execution.artifact().clone(),
+                obligations: vec![],
+                recovery_link: None,
+                retention: retained.clone(),
+            },
+            corrupt
+        ),
+    )?;
+    let w::cli::TargetState::Active {
+        connection_revision,
+        ..
+    } = &plan.selected.target.record.state
+    else {
+        return Err(corrupt());
+    };
+    let selection = BoundSelectionView::Database {
+        selection: Box::new(SelectionResolved {
+            requested: plan.requested.clone(),
+            sources: vec![SelectionSource {
+                field: "target".into(),
+                origin: if selected.binding.is_some() {
+                    SelectionOrigin::EnvironmentBinding
+                } else {
+                    SelectionOrigin::Input
+                },
+                source_ref: selected
+                    .binding
+                    .as_ref()
+                    .map_or_else(|| selected.target.0.clone(), |(id, _)| id.0.clone()),
+            }],
+            project_id: project_id.clone(),
+            environment_id: nullable(selected.environment.as_ref().map(|(id, _)| id.clone())),
+            binding_id: nullable(selected.binding.as_ref().map(|(id, _)| id.clone())),
+            binding_revision: nullable(
+                selected
+                    .binding
+                    .as_ref()
+                    .map(|(_, revision)| revision.clone()),
+            ),
+            goal_revision: Nullable::Null,
+            target_ref: selected.target.clone(),
+            target_binding_revision: plan.selected.target.revision.clone(),
+            adapter_id: plan.profile.adapter_id.0.clone(),
+            adapter_digest: plan.profile.descriptor.digest.clone(),
+            connection_revision: connection_revision.clone(),
+            physical_target_id: Nullable::Value(physical),
+            target_incarnation: Nullable::Value(incarnation),
+            identity_evidence_ref: Nullable::Value(policy.artifact().clone()),
+            scope_id: selected.scope.clone(),
+            scope_revision: plan.selected.scope.revision.clone(),
+            scope_digest: plan.selected.scope.digest.clone(),
+            resolved_extent: Nullable::Value(plan.scope.artifact().clone()),
+            graph_id: Nullable::Value(selected.graph.clone()),
+            graph_revision: Nullable::Value(graph_revision),
+            graph_digest: Nullable::Value(plan.candidate.digest.clone()),
+            goal_ref: Nullable::Value(plan.candidate.clone()),
+            goal_digest: Nullable::Value(plan.candidate.digest.clone()),
+        }),
+    };
+    let record = freeze(
+        "migra.plan_record",
+        wire!(
+            PlanRecord {
+                kind: PlanRecordKind::Record,
+                format_revision: 1,
+                project_id,
+                request_id: request_id.clone(),
+                id: plan_id.clone(),
+                manifest: manifest.artifact().clone(),
+                selection,
+                required_permissions: has_changes
+                    .then(|| w::PermissionSpec {
+                        action: "plan.execute".into(),
+                        scope: w::PermissionScope::Target,
+                        resource_path: None,
+                    })
+                    .into_iter()
+                    .collect(),
+                diagnostics: vec![],
+                ready_at_creation: true,
+            },
+            corrupt
+        ),
+    )?;
+    let receipt = freeze(
+        "migra.project_request",
+        wire!(
+            d::ProjectRequestRecord {
+                kind: d::ProjectRequestKind::MigraProjectRequest,
+                format_version: 1,
+                request_id: request_id.clone(),
+                meaning_digest: plan.meaning.clone(),
+                workflow: d::ProjectRequestWorkflow::Plan {
+                    intent: Box::new(intent.clone()),
+                    selection: Box::new(d::PlanSelection::Single {
+                        target: d::ScalarTargetSelection {
+                            registered_target_id: selected.target.clone(),
+                            scope_id: selected.scope.clone(),
+                            graph_id: selected.graph.clone(),
+                            environment: plan.requested.env.clone().map(d::Name),
+                            binding_id: selected.binding.as_ref().map(|(id, _)| id.clone()),
+                        },
+                    }),
+                },
+                state: d::ProjectRequestState::Completed {
+                    result: Box::new(d::ProjectRequestResult::Plan {
+                        receipt: Box::new(d::PlanReceipt {
+                            request_id: request_id.clone(),
+                            meaning_digest: plan.meaning.clone(),
+                            plan: manifest.artifact().clone(),
+                            core: d::BoundPlanCore {
+                                plan: manifest.artifact().clone(),
+                                candidate: plan.candidate,
+                                intent,
+                                bindings: vec![binding],
+                                plan_inputs: vec![],
+                                semantic_secrets: vec![],
+                                conditions: vec![observed],
+                                guard_contracts: vec![],
+                                policy: policy.artifact().clone(),
+                                execution: execution.artifact().clone(),
+                                obligations: vec![],
+                                recovery_link: None,
+                                retention: retained,
+                            },
+                            observation_refs: vec![policy.artifact().clone()],
+                            receipt: record.artifact().clone(),
+                        })
+                    }),
+                    observed_at,
+                },
+            },
+            corrupt
+        ),
+    )?;
+    for artifact in [
+        &scope_schema,
+        &plan.scope,
+        &policy,
+        &credential,
+        &runtime,
+        &execution,
+        &manifest,
+        &record,
+        &receipt,
+    ] {
+        objects::publish(
+            stores,
+            registry,
+            &operation,
+            artifact,
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+    }
+    let mut conditions = vec![
+        exact(plan.lock.key.clone(), plan.lock.revision.clone()),
+        exact(
+            ProjectRecordKey::Target {
+                id: selected.target.clone(),
+            },
+            plan.selected.target.revision.clone(),
+        ),
+    ];
+    if plan.lock.key != plan.worktree_lock {
+        conditions.push(ProjectReadCondition {
+            key: plan.worktree_lock,
+            expected: ExpectedRevision::Absent {},
+        });
+    }
+    if let Some((id, revision)) = &selected.environment {
+        conditions.push(exact(
+            ProjectRecordKey::Environment { id: id.clone() },
+            revision.clone(),
+        ));
+    }
+    if let Some((id, revision)) = &selected.binding {
+        conditions.push(exact(
+            ProjectRecordKey::Binding { id: id.clone() },
+            revision.clone(),
+        ));
+    }
+    conditions.extend(plan.alias);
+    let operation_id = objects::address(&operation, "plan-commit", &manifest.artifact().digest.0);
+    let mut writes = vec![];
+    for (key, frozen) in [
+        (plan_command::key(&plan_id), &record),
+        (
+            ProjectRecordKey::RequestReceipt { id: request_id },
+            &receipt,
+        ),
+    ] {
+        let pin = build_command::retain(
+            stores,
+            &operation,
+            frozen.artifact(),
+            call,
+            publications,
+            progress,
+        )
+        .await?;
+        writes.push(ProjectRecordWrite {
+            operation_id: operation_id.clone(),
+            project_id: stores.project_id().clone(),
+            key,
+            schema: w::raw_core::schema(frozen.schema()).map_err(|_| corrupt())?,
+            payload: w::raw_core::artifact(frozen.artifact()).map_err(|_| corrupt())?,
+            references: ProtocolCodec::new(registry)
+                .artifact_references(frozen.artifact(), frozen.bytes(), objects::limits())
+                .map_err(|_| corrupt())?,
+            expected: c::ExpectedRevision::Absent,
+            runtime_pin_ids: vec![pin],
+            ctx: call.clone(),
+        });
+    }
+    let mutation = stores
+        .projects
+        .compare_batch(ProjectRecordBatch {
+            operation_id,
+            project_id: stores.project_id().clone(),
+            expected_generation: None,
+            writes,
+            read_conditions: conditions,
+            ctx: call.clone(),
+        })
+        .await;
+    if matches!(
+        mutation,
+        MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. }
+    ) {
+        progress.effect = Some(w::EffectStatus::Complete);
+    } else if !matches!(&mutation, MutationOutcome::Rejected { error } if error.code == ErrorCode::Conflict)
+    {
+        build_command::effect(mutation, publications, progress)?;
+    }
+    let previous = stores
+        .projects
+        .lookup_request(
+            stores.project_id().clone(),
+            plan.request_id.clone(),
+            call.clone(),
+        )
+        .await?
+        .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.binding-revision"))?;
+    if w::semantic_json::digest(&previous.record.meaning_digest, MEANING).map_err(|_| corrupt())?
+        != plan.meaning
+    {
+        return Err(publications.error(ErrorCode::Conflict, "plan.request-meaning"));
+    }
+    recover(registry, stores, &previous, call, publications).await
+}
+
+fn nullable<T>(value: Option<T>) -> Nullable<T> {
+    value.map_or(Nullable::Null, Nullable::Value)
+}
+
+pub(crate) fn exact(key: ProjectRecordKey, revision: w::Revision) -> ProjectReadCondition {
+    ProjectReadCondition {
+        key,
+        expected: ExpectedRevision::Exact { revision },
+    }
+}
+
+pub(crate) async fn recover<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    original: &ProjectRequestEntry,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<PlanCreateData, PortError> {
+    let malformed = || publications.error(ErrorCode::IntegrityFailed, "plan.original-request");
+    if !matches!(
+        &original.record.workflow,
+        ProjectRequestWorkflow::Plan { .. }
+    ) {
+        return Err(publications.error(ErrorCode::Conflict, "plan.request-identity"));
+    }
+    let ProjectRequestState::Completed { result, .. } = &original.record.state else {
+        return Err(publications.error(ErrorCode::Unavailable, "plan.original-request"));
+    };
+    let ProjectRequestResult::Plan { receipt } = result.as_ref() else {
+        return Err(malformed());
+    };
+    let record = w::semantic_json::artifact_ref(&receipt.receipt).map_err(|_| malformed())?;
+    let view = plan_command::show_exact(
+        registry,
+        stores,
+        call,
+        &id(&original.record.request_id),
+        Some(&record),
+        publications,
+    )
+    .await?;
+    let Nullable::Value(summary) = view.summary else {
+        return Err(malformed());
+    };
+    if w::raw_core::artifact(&summary.r#ref).map_err(|_| malformed())? != receipt.plan {
+        return Err(malformed());
+    }
+    Ok(PlanCreateData::Single { plan: summary })
+}

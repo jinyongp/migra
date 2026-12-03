@@ -1,26 +1,363 @@
-//! Read the original fixed plan through its project-owned index.
-use crate::{build_artifacts, initialization_command::Publications};
+//! Admit a fixed planning input and read the original result through its index.
+use crate::{
+    build_artifacts, environment_outcome::Progress, initialization_command::Publications,
+    local_project::LocalProjectOwner, lock_command, plan_publication, plan_selection,
+};
 use migra_app::{
-    foundation::{CallContext, PortError},
+    foundation::{CallContext, PortError, UseCaseContext},
+    management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
     storage::ProjectRecordRead,
 };
 use migra_contracts::{
     self as w, Nullable, OpaqueId,
-    cli::{BoundSelectionView, PlanShowData, PlanSummary},
+    cli::{
+        ArtifactInput, BoundSelectionView, PlanCreateData, PlanCreateInput, PlanIntentInput,
+        PlanSelectionInput, PlanShowData, PlanSummary,
+    },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
-    domain::{BoundPlanCore, NamedCondition, PlanIntent},
+    documents::{ConnectionEndpoint, SourceSelector, TlsPolicy},
+    domain::{BoundPlanCore, CandidateContext, NamedCondition, PlanIntent},
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
-    storage::ProjectRecordKey,
+    storage::{ProjectRecordKey, ResourceState, ResourceSubject},
 };
-use migra_core::ErrorCode;
+use migra_core::{self as c, ErrorCode};
+use migra_host::{
+    authorization::AuthorizationFault, cached_release::verify_cached_release,
+    connection_policy::RegisteredConnectionPolicy, local_authorization::LocalAuthorizationFault,
+};
 use migra_store::management::LocalManagementStore;
+use std::sync::Arc;
 
-fn key(id: &OpaqueId) -> ProjectRecordKey {
+pub(crate) fn key(id: &OpaqueId) -> ProjectRecordKey {
     ProjectRecordKey::ArtifactNamedRef {
         name: format!("migra.plan.{}", id.0),
     }
+}
+
+pub async fn create<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    host: &LocalProjectOwner<S, P>,
+    input: &PlanCreateInput,
+    request_id: &mut Option<OpaqueId>,
+    publications: &mut Publications,
+    progress: &mut Progress,
+) -> Result<PlanCreateData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
+    let roots = host.roots();
+    if request_id.is_none() {
+        let diagnostics = |fault: migra_platform::PlatformError, _: &CallContext| {
+            publications.error(crate::local_errors::native(&fault.code), "plan.request-id")
+        };
+        let AllocatedIdentity::Request(id) =
+            (migra_host::identities::RandomIdentities { diagnostics })
+                .allocate(call, IdentityPurpose::Request)?
+        else {
+            return Err(publications.error(ErrorCode::Internal, "plan.request-id"));
+        };
+        *request_id = Some(OpaqueId(id.as_str().into()));
+    }
+    let id: c::RequestId =
+        w::raw_core::identity(request_id.as_ref().expect("allocated request identity"))
+            .map_err(|_| publications.error(ErrorCode::InvalidInput, "plan.request-id"))?;
+    crate::environment_mutation::link(publications, &id, None, None);
+    let meaning = w::codec::canonical_json(
+        plan_publication::MEANING,
+        &serde_json::json!({
+            "command": "plan_create", "project_id": stores.project_id().as_str(),
+            "worktree_id": roots.worktree_id().as_str(), "body": input,
+        }),
+    )
+    .map_err(|_| publications.error(ErrorCode::InvalidInput, "plan.request-meaning"))?
+    .digest;
+    if let Some(original) = stores
+        .projects
+        .lookup_request(stores.project_id().clone(), id.clone(), call.clone())
+        .await?
+    {
+        let original_meaning =
+            w::semantic_json::digest(&original.record.meaning_digest, plan_publication::MEANING)
+                .map_err(|_| {
+                    publications.error(ErrorCode::IntegrityFailed, "plan.original-request")
+                })?;
+        if original_meaning != meaning {
+            return Err(publications.error(ErrorCode::Conflict, "plan.request-meaning"));
+        }
+        let data =
+            plan_publication::recover(registry, stores, &original, call, publications).await?;
+        progress.effect = Some(w::EffectStatus::None);
+        progress.replayed = true;
+        return Ok(data);
+    }
+    let errors = publications.clone();
+    use migra_store::initialization::supersession::InitializationRequestObservation as Init;
+    match host
+        .initialization_request(&id, move |authority, call| errors.store(authority, call))
+        .await
+        .map_err(|error| crate::local_project_session::failure(publications, error))?
+    {
+        Init::NotRecorded => {}
+        Init::Recorded { .. } => {
+            return Err(publications.error(ErrorCode::Conflict, "plan.request-identity"));
+        }
+        Init::Unresolved { .. } => {
+            return Err(publications.error(ErrorCode::Unavailable, "plan.request-history"));
+        }
+    }
+    let PlanSelectionInput::Scalar { selection } = &input.selection else {
+        return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
+    };
+    let PlanIntentInput::Forward { to } = &input.intent else {
+        return Err(publications.error(ErrorCode::Unsupported, "plan.intent"));
+    };
+    if input.values.is_some() {
+        return Err(publications.error(ErrorCode::Unsupported, "plan.values"));
+    }
+    let admitted = plan_selection::read(
+        registry,
+        stores,
+        context,
+        host.authorization(),
+        selection,
+        publications,
+    )
+    .await?;
+    let (candidate_ref, alias) = match to {
+        Some(ArtifactInput::Exact { artifact }) => (artifact.clone(), None),
+        Some(ArtifactInput::Registered {
+            id,
+            expected_revision,
+        }) => {
+            w::raw_core::name(&w::domain::Name(id.clone()))
+                .map_err(|_| publications.error(ErrorCode::InvalidInput, "plan.candidate-name"))?;
+            let named = stores
+                .projects
+                .read(ProjectRecordRead {
+                    project_id: stores.project_id().clone(),
+                    key: ProjectRecordKey::ArtifactNamedRef { name: id.clone() },
+                    ctx: call.clone(),
+                })
+                .await?
+                .ok_or_else(|| publications.error(ErrorCode::NotFound, "plan.candidate-name"))?;
+            if expected_revision
+                .as_ref()
+                .is_some_and(|revision| &named.revision != revision)
+            {
+                return Err(publications.error(ErrorCode::Conflict, "plan.candidate-revision"));
+            }
+            (
+                named.payload,
+                Some(plan_publication::exact(named.key, named.revision)),
+            )
+        }
+        None => (
+            admitted.selected.goal.clone().ok_or_else(|| {
+                publications.error(ErrorCode::InvalidInput, "plan.candidate-required")
+            })?,
+            None,
+        ),
+    };
+    let ArtifactDocument::Candidate(candidate) =
+        build_artifacts::document(stores, registry, &candidate_ref, call, publications).await?
+    else {
+        return Err(publications.error(ErrorCode::InvalidInput, "plan.candidate-kind"));
+    };
+    let expected = CandidateContext::Graph {
+        project_id: OpaqueId(stores.project_id().as_str().into()),
+        graph_id: admitted.selected.graph.clone(),
+    };
+    if candidate.context != expected {
+        return Err(publications.error(ErrorCode::Conflict, "plan.candidate-graph"));
+    }
+    let ArtifactDocument::Ir(recipe) =
+        build_artifacts::document(stores, registry, &candidate.ir, call, publications).await?
+    else {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "plan.candidate-recipe"));
+    };
+    if recipe.context != expected {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "plan.recipe-graph"));
+    }
+    let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+    if candidate.lock != lock.record.payload
+        || lock_command::file_status(roots, &lock.record.payload, call, publications)?
+            != w::ConditionStatus::Satisfied
+    {
+        return Err(publications.error(ErrorCode::Conflict, "plan.candidate-lock"));
+    }
+    let pin = lock
+        .document
+        .cli
+        .as_ref()
+        .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.runtime-pin-required"))?;
+    let image = lock_command::running_image(call, publications)?;
+    let actual = crate::version::build_identity(*image.sha256())
+        .map_err(|_| publications.error(ErrorCode::Unsupported, "plan.runtime-platform"))?;
+    let release = verify_cached_release(roots.state(), &pin.version, actual.target, call)
+        .map_err(|error| lock_command::cache_failure(publications, &error))?;
+    let runtime = release
+        .runtime_identity(1)
+        .map_err(|_| publications.error(ErrorCode::Unsupported, "plan.runtime-cli-api"))?;
+    runtime
+        .admit_running_image(&lock.document, &image)
+        .map_err(|_| publications.error(ErrorCode::Conflict, "plan.runtime-image"))?;
+    if stores
+        .observe_resource(
+            &ResourceSubject::RuntimeBytes {
+                requirement: runtime.requirement().clone(),
+            },
+            call,
+        )?
+        .is_none_or(|record| !matches!(record.state, ResourceState::Available {}))
+    {
+        return Err(publications.error(ErrorCode::NotFound, "plan.retained-runtime"));
+    }
+    if admitted.connection.adapter.0 != "postgresql"
+        || !matches!(
+            admitted.declaration.selector,
+            SourceSelector::PostgresqlSchemas(_)
+        )
+        || !matches!(
+            admitted.connection.endpoint,
+            ConnectionEndpoint::TcpDatabase {
+                tls: TlsPolicy::VerifyFull { .. },
+                ..
+            }
+        )
+    {
+        return Err(publications.error(ErrorCode::Unsupported, "plan.connection-profile"));
+    }
+    let target_id = w::raw_core::identity(&admitted.selected.target)
+        .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "plan.target-selection"))?;
+    let scope_id = w::raw_core::identity(&admitted.selected.scope)
+        .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "plan.target-selection"))?;
+    let target_policy = Arc::new(
+        RegisteredConnectionPolicy::load(
+            Arc::clone(roots.state()),
+            stores.project_id(),
+            &target_id,
+            &scope_id,
+            call,
+        )
+        .map_err(|error| publications.error(error, "plan.connection-policy"))?,
+    );
+    let profile = lock
+        .document
+        .profiles
+        .iter()
+        .find(|profile| {
+            *profile == &target_policy.document().target.profile
+                && profile.adapter_id.0
+                    == migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id
+        })
+        .ok_or_else(|| publications.error(ErrorCode::Unsupported, "plan.adapter-profile"))?;
+    let ArtifactDocument::Adapter(descriptor) =
+        build_artifacts::document(stores, registry, &profile.descriptor, call, publications)
+            .await?
+    else {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "plan.adapter-descriptor"));
+    };
+    if descriptor.adapter_id != profile.adapter_id
+        || !descriptor.roles.contains(&w::execution::Role::Inspect)
+        || !descriptor.profiles.iter().any(|registered| {
+            registered.profile_id == profile.profile_id
+                && registered.runtime_manifest == profile.runtime_manifest
+        })
+        || !release
+            .manifest()
+            .profiles
+            .reader_profiles
+            .iter()
+            .any(|registered| {
+                registered.id == profile.profile_id
+                    && registered.revision == profile.runtime_manifest.format_revision
+                    && registered.digest == profile.runtime_manifest.digest
+            })
+    {
+        return Err(publications.error(ErrorCode::Denied, "plan.adapter-admission"));
+    }
+    if admitted.target.record.id != admitted.selected.target
+        || admitted.scope.id != admitted.selected.scope
+    {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "plan.target-selection"));
+    }
+    let scope = build_artifacts::freeze(
+        registry,
+        "migra.data",
+        serde_json::to_value(&admitted.declaration.selector)
+            .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "plan.scope"))?,
+        publications,
+    )?;
+    let operation = crate::plan_lowering::lower(
+        registry,
+        stores,
+        &recipe,
+        &lock.document,
+        &descriptor,
+        profile,
+        &admitted.declaration.selector,
+        call,
+        publications,
+    )
+    .await?;
+    let observed = crate::plan_observation::observe(
+        target_policy,
+        host.shared_policy_source(),
+        stores.project_id(),
+        &admitted,
+        scope.artifact(),
+        profile,
+        operation.as_ref(),
+        call,
+        publications,
+    )
+    .await?;
+    use migra_core::CheckResult;
+    for result in [
+        &observed.inspection.identity,
+        &observed.inspection.scope,
+        &observed.inspection.profile_eligibility,
+    ] {
+        match result {
+            CheckResult::Satisfied { .. } => {}
+            CheckResult::Unsatisfied { .. } => {
+                return Err(publications.error(ErrorCode::Conflict, "plan.target-observation"));
+            }
+            _ => return Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
+        }
+    }
+    publications.error_phase = w::Phase::Materialization;
+    plan_publication::publish(
+        registry,
+        stores,
+        plan_publication::ReadyPlan {
+            request_id: &id,
+            meaning,
+            requested: selection,
+            selected: &admitted,
+            candidate: candidate_ref,
+            recipe: *recipe,
+            operation,
+            lock: &lock.record,
+            worktree_lock: lock_command::worktree_key(roots),
+            runtime: &runtime,
+            profile,
+            scope,
+            observed,
+            alias,
+        },
+        call,
+        publications,
+        progress,
+    )
+    .await
 }
 
 pub async fn show<E: Fn(CodecFailure) -> CodecError>(
@@ -28,6 +365,17 @@ pub async fn show<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     call: &CallContext,
     id: &OpaqueId,
+    publications: &Publications,
+) -> Result<PlanShowData, PortError> {
+    show_exact(registry, stores, call, id, None, publications).await
+}
+
+pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    id: &OpaqueId,
+    expected_record: Option<&w::ArtifactRef>,
     publications: &Publications,
 ) -> Result<PlanShowData, PortError> {
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "plan.retained-record");
@@ -42,6 +390,9 @@ pub async fn show<E: Fn(CodecFailure) -> CodecError>(
         })
         .await?
         .ok_or_else(|| publications.error(ErrorCode::NotFound, "plan.id"))?;
+    if expected_record.is_some_and(|expected| &index.payload != expected) {
+        return Err(invalid());
+    }
     let bytes = build_artifacts::read(stores, &index.payload, call, publications).await?;
     let decoded = ProtocolCodec::new(registry)
         .verify_artifact(&index.payload, &bytes, build_artifacts::limits())
@@ -49,8 +400,10 @@ pub async fn show<E: Fn(CodecFailure) -> CodecError>(
     let ArtifactDocument::PlanRecord(record) = decoded.value else {
         return Err(invalid());
     };
+    let request = w::raw_core::identity(&record.request_id).map_err(|_| invalid())?;
     if decoded.contract != index.schema
         || &record.id != id
+        || &plan_publication::id(&request) != id
         || record.project_id.0 != stores.project_id().as_str()
     {
         return Err(invalid());
@@ -138,6 +491,10 @@ pub fn text_lines(view: &PlanShowData) -> Vec<String> {
     let Nullable::Value(summary) = &view.summary else {
         return Vec::new();
     };
+    summary_lines(summary)
+}
+
+pub(crate) fn summary_lines(summary: &PlanSummary) -> Vec<String> {
     let mut lines = vec![format!("Plan {} · {}", summary.id.0, summary.intent)];
     if let BoundSelectionView::Database { selection } = &summary.selection {
         if let Some(environment) = &selection.requested.env {

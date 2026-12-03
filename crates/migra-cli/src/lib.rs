@@ -46,6 +46,14 @@ pub mod pipeline;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod plan_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod plan_lowering;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod plan_observation;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod plan_publication;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod plan_selection;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 pub mod request_command;
 pub mod session;
 #[cfg(all(target_os = "linux", feature = "native-local"))]

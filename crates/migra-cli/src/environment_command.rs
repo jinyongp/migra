@@ -60,6 +60,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::LockCheck(_) => (0, None, None),
             CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::PlanShow(_) => (0, None, None),
+            CommandInput::PlanCreate(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -176,8 +177,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     publications.error_phase = Phase::Observation;
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
-    let mutation =
-        build || lock_update || crate::environment_mutation::is_mutation(&invocation.request);
+    let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
+    let mutation = build
+        || planning
+        || lock_update
+        || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
         use crate::local_project_session::{Access, Session};
@@ -192,7 +196,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             &publications,
             if lock_update {
                 Access::UpdateLock
-            } else if build {
+            } else if build || planning {
                 Access::PublishArtifact
             } else if mutation {
                 if matches!(
@@ -225,6 +229,20 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::PlanCreate(request) = &mut invocation.request {
+            return crate::plan_command::create(
+                registry,
+                &stores,
+                &context,
+                &host,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|view| CommandData::PlanCreate(Box::new(view)));
+        }
         if let CommandInput::PlanShow(request) = &invocation.request {
             return crate::plan_command::show(
                 registry,
@@ -453,6 +471,25 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         diagnostics
     };
     let mut facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
+    if let CommandInput::PlanCreate(request) = &invocation.request {
+        facts.required_condition = request.body.check;
+        if let Some(CommandData::PlanCreate(view)) = &data
+            && let PlanCreateData::Single { plan } = view.as_ref()
+        {
+            facts.condition = if request.body.check && plan.has_changes {
+                facts.failures.push(w::TypedFailureFact {
+                    basis: w::FailureBasis::UnsatisfiedCondition,
+                    category: w::FailureCategory::Execution,
+                    phase: Phase::Observation,
+                    causal_rank: 0,
+                    obligation: w::FailureObligation::Contract,
+                });
+                ConditionStatus::Unsatisfied
+            } else {
+                ConditionStatus::Satisfied
+            };
+        }
+    }
     if matches!(invocation.request, CommandInput::LockCheck(_)) {
         facts.contract = w::CompletionContract::Gate;
         facts.required_condition = true;
@@ -489,6 +526,16 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .collect::<Vec<_>>();
     let mut consequences = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
+        Some(CommandData::PlanCreate(view)) => match view.as_ref() {
+            PlanCreateData::Single { plan } => {
+                let mut lines = crate::plan_command::summary_lines(plan);
+                if progress.replayed {
+                    lines.insert(0, "Original plan restored.".into());
+                }
+                lines
+            }
+            PlanCreateData::Set { .. } => vec![],
+        },
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
         Some(CommandData::LockUpdate(view)) => {
             let mut lines = Vec::new();

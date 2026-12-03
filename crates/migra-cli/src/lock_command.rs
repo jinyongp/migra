@@ -39,51 +39,8 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     let protocol = ProtocolCodec::new(registry);
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "lock.retained-document");
 
-    let mut context = local_initialization::native(call);
-    context.max_read_bytes = 1_048_576;
-    context.max_write_bytes = 0;
-    let source = roots.source().read(
-        RelativePath {
-            segments: vec![NativePath::Unix {
-                bytes: b"migra.lock.json".to_vec(),
-            }],
-        },
-        context.max_read_bytes,
-        context,
-    );
-    let file_status = match source {
-        Ok(file) => {
-            let observed = file
-                .digest_domain(b"migra/lock/1/jcs-rfc8785-v1")
-                .map_err(|cause| {
-                    publications.error(
-                        crate::local_errors::native(&cause.code),
-                        "lock.worktree-file",
-                    )
-                })?;
-            if digest(&observed) == record.payload.digest {
-                Status::Satisfied
-            } else {
-                Status::Unsatisfied
-            }
-        }
-        Err(cause) if cause.code == PlatformErrorCode::Missing => Status::Unsatisfied,
-        Err(cause) => {
-            return Err(publications.error(
-                crate::local_errors::native(&cause.code),
-                "lock.worktree-file",
-            ));
-        }
-    };
-    let mut context = local_initialization::native(call);
-    context.max_read_bytes = 512 * 1024 * 1024;
-    context.max_write_bytes = 0;
-    let image = RunningImage::observe(&context).map_err(|cause| {
-        publications.error(
-            crate::local_errors::native(&cause.code),
-            "lock.running-image",
-        )
-    })?;
+    let file_status = file_status(roots, &record.payload, call, publications)?;
+    let image = running_image(call, publications)?;
     let mut actual = crate::version::build_identity(*image.sha256())
         .map_err(|_| publications.error(ErrorCode::Unavailable, "lock.running-image"))?;
     let mut closure = vec![record.payload.clone()];
@@ -181,6 +138,66 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
         actual_cli: w::Nullable::Value(actual),
         local_installations: vec![],
         locked_closure: closure,
+    })
+}
+
+pub(crate) fn file_status(
+    roots: &RegisteredLocalRoots,
+    lock: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Status, PortError> {
+    let mut context = local_initialization::native(call);
+    context.max_read_bytes = 1_048_576;
+    context.max_write_bytes = 0;
+    let source = roots.source().read(
+        RelativePath {
+            segments: vec![NativePath::Unix {
+                bytes: b"migra.lock.json".to_vec(),
+            }],
+        },
+        context.max_read_bytes,
+        context,
+    );
+    let status = match source {
+        Ok(file) => {
+            let observed = file
+                .digest_domain(b"migra/lock/1/jcs-rfc8785-v1")
+                .map_err(|cause| {
+                    publications.error(
+                        crate::local_errors::native(&cause.code),
+                        "lock.worktree-file",
+                    )
+                })?;
+            if digest(&observed) == lock.digest {
+                Status::Satisfied
+            } else {
+                Status::Unsatisfied
+            }
+        }
+        Err(cause) if cause.code == PlatformErrorCode::Missing => Status::Unsatisfied,
+        Err(cause) => {
+            return Err(publications.error(
+                crate::local_errors::native(&cause.code),
+                "lock.worktree-file",
+            ));
+        }
+    };
+    Ok(status)
+}
+
+pub(crate) fn running_image(
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<RunningImage, PortError> {
+    let mut context = local_initialization::native(call);
+    context.max_read_bytes = 512 * 1024 * 1024;
+    context.max_write_bytes = 0;
+    RunningImage::observe(&context).map_err(|cause| {
+        publications.error(
+            crate::local_errors::native(&cause.code),
+            "lock.running-image",
+        )
     })
 }
 

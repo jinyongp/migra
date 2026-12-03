@@ -542,6 +542,68 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                     replayed: false,
                 });
             }
+            if matches!(&entry.record.workflow, ProjectRequestWorkflow::Plan { .. }) {
+                let mut resources = vec![
+                    format!("project:{}", owner.project_id().as_str()),
+                    "workflow:plan".into(),
+                ];
+                let (disposition, receipt_ref) = match &entry.record.state {
+                    ProjectRequestState::Completed { result, .. } => {
+                        crate::plan_publication::recover(
+                            registry,
+                            &stores,
+                            &entry,
+                            call,
+                            publications,
+                        )
+                        .await?;
+                        let migra_app::planning::ProjectRequestResult::Plan { receipt } =
+                            result.as_ref()
+                        else {
+                            return Err(publications
+                                .error(c::ErrorCode::IntegrityFailed, "request.original-plan"));
+                        };
+                        resources.push(format!("plan:{}", crate::plan_publication::id(target).0));
+                        let artifact =
+                            w::semantic_json::artifact_ref(&receipt.receipt).map_err(|_| {
+                                publications.error(
+                                    c::ErrorCode::IntegrityFailed,
+                                    "request.original-plan-receipt",
+                                )
+                            })?;
+                        (RequestDisposition::Committed, Nullable::Value(artifact))
+                    }
+                    ProjectRequestState::Prepared { .. } | ProjectRequestState::Running { .. } => {
+                        (RequestDisposition::Accepted, Nullable::Null)
+                    }
+                    ProjectRequestState::Rejected { .. } => {
+                        (RequestDisposition::Rejected, Nullable::Null)
+                    }
+                    ProjectRequestState::Unknown { .. } => {
+                        (RequestDisposition::Unknown, Nullable::Null)
+                    }
+                };
+                let semantic_digest = w::semantic_json::digest(
+                    &entry.record.meaning_digest,
+                    DOMAIN,
+                )
+                .map_err(|_| {
+                    publications.error(c::ErrorCode::IntegrityFailed, "request.original-meaning")
+                })?;
+                let observed = migra_host::clock::observe().map_err(|_| {
+                    publications.error(c::ErrorCode::Unavailable, "local.observation-clock")
+                })?;
+                return Ok(RequestData {
+                    request_id: OpaqueId(target.as_str().into()),
+                    semantic_digest,
+                    resource_refs: resources,
+                    run_id: Nullable::Null,
+                    receipt_ref,
+                    disposition,
+                    observed_at: w::foundation::Timestamp(observed.utc.as_str().into()),
+                    replayed: false,
+                });
+            }
             if crate::lock_update::is_pin_update(&entry) {
                 return crate::lock_update::show(
                     registry,

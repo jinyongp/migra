@@ -123,6 +123,17 @@ pub struct PostgresqlSchemasSelector {
     pub names: Vec<SourceName>,
 }
 
+pub fn postgresql_schemas_schema() -> Result<serde_json::Value, crate::codec::CodecFailure> {
+    let schema = serde_json::from_str(include_str!("../schemas/documents-v1.schema.json"))
+        .map_err(|_| {
+            crate::codec::CodecFailure::from(crate::commands::CodecErrorCode::UnresolvedSchema)
+        })?;
+    Ok(crate::codec::schema_slice(
+        &schema,
+        "PostgresqlSchemasSelector",
+    )?)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

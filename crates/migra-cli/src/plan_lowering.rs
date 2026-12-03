@@ -1,0 +1,202 @@
+//! First PostgreSQL execution profile: one typed transaction-bound table creation.
+use crate::{build_artifacts as objects, initialization_command::Publications};
+use migra_adapter_postgres::{
+    payload::{PayloadClass, PayloadCodec, TransactionalPayload},
+    sql::SqlBuildLimits,
+};
+use migra_app::foundation::{CallContext, PortError};
+use migra_contracts::{
+    self as w, ArtifactRef, Digest, OpaqueId,
+    codec::CodecFailure,
+    commands::{CodecError, LockDocument},
+    documents::SourceSelector,
+    domain as d, execution as x,
+    registry::BuiltinRegistry,
+};
+use migra_core::ErrorCode;
+use migra_store::management::LocalManagementStore;
+
+pub(crate) struct TableCreation {
+    pub schema: String,
+    pub name: String,
+    step: d::StepPath,
+    operation: d::Operation,
+    digest: Digest,
+}
+
+pub(crate) async fn lower<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    recipe: &d::RecipeIr,
+    lock: &LockDocument,
+    adapter: &x::AdapterDescriptor,
+    profile: &d::FixedRuntimeProfileRef,
+    scope: &SourceSelector,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<TableCreation>, PortError> {
+    let unsupported = || publications.error(ErrorCode::Unsupported, "plan.execution-lowering");
+    if !recipe.inputs.is_empty() || !recipe.secrets.is_empty() || !recipe.obligations.is_empty() {
+        return Err(unsupported());
+    }
+    if recipe.steps.is_empty() && recipe.resources.is_empty() {
+        return Ok(None);
+    }
+    let [d::Step::Invoke(step)] = recipe.steps.as_slice() else {
+        return Err(unsupported());
+    };
+    let [resource] = recipe.resources.as_slice() else {
+        return Err(unsupported());
+    };
+    let operation = &step.operation;
+    if resource.name != operation.resource
+        || resource
+            .adapter
+            .as_ref()
+            .is_some_and(|id| id != &profile.adapter_id)
+        || !step.header.needs.is_empty()
+        || operation.r#type.0 != "postgresql.schema.transactional"
+        || operation.version.0 != 1
+        || operation.transaction != d::TransactionRequirement::Required
+        || operation.completion != d::CompletionRequirement::EffectReceipt
+        || operation.output.is_some()
+        || !matches!(
+            operation.recovery,
+            d::RecoveryContract::TransactionReceipt { .. }
+        )
+        || !operation.payload.bindings.is_empty()
+    {
+        return Err(unsupported());
+    }
+    let malformed = || publications.error(ErrorCode::IntegrityFailed, "plan.postgresql-payload");
+    let schema = PayloadClass::Transactional
+        .schema()
+        .map_err(|_| malformed())?;
+    if w::raw_core::schema(&operation.payload.schema).map_err(|_| malformed())? != schema
+        || !lock.operations.iter().any(|registered| {
+            registered.r#type == operation.r#type
+                && registered.version == operation.version
+                && registered.schema == operation.schema
+                && registered.payload_schema == operation.payload.schema
+                && registered.profiles.contains(&profile.profile_id)
+        })
+    {
+        return Err(unsupported());
+    }
+    let allowed = adapter
+        .profiles
+        .iter()
+        .find(|item| {
+            item.profile_id == profile.profile_id
+                && item.runtime_manifest == profile.runtime_manifest
+        })
+        .ok_or_else(unsupported)?;
+    let operation_key = x::OperationKey {
+        namespace: x::RegistryKey("postgresql.schema".into()),
+        name: x::RegistryKey("transactional".into()),
+        semantic_revision: d::PositiveInt(1),
+    };
+    if !adapter.roles.contains(&x::Role::Execute)
+        || !allowed.operations.contains(&operation_key)
+        || !adapter.operations.iter().any(|entry| {
+            entry.key == operation_key
+                && entry.roles.contains(&x::Role::Execute)
+                && entry.payload_schema == operation.payload.schema
+        })
+        || !operation.required_capabilities.iter().all(|name| {
+            allowed.capabilities.iter().any(|capability| {
+                capability.name.0 == name.0
+                    && capability.declared
+                    && matches!(
+                        capability.conformance,
+                        x::ConformanceDeclaration::Recorded { .. }
+                    )
+            })
+        })
+    {
+        return Err(unsupported());
+    }
+    let template = &operation.payload.template;
+    let bytes = objects::read(stores, template, call, publications).await?;
+    w::protocol::ProtocolCodec::new(registry)
+        .verify_artifact(template, &bytes, objects::limits())
+        .map_err(|_| malformed())?;
+    PayloadCodec
+        .decode(
+            PayloadClass::Transactional,
+            &bytes,
+            objects::limits(),
+            SqlBuildLimits {
+                statement_bytes: 65_536,
+                columns: 1600,
+            },
+        )
+        .map_err(|_| malformed())?;
+    let TransactionalPayload::CreateTable { table, .. } =
+        serde_json::from_slice(&bytes).map_err(|_| malformed())?
+    else {
+        return Err(unsupported());
+    };
+    let SourceSelector::PostgresqlSchemas(selector) = scope else {
+        return Err(unsupported());
+    };
+    if !selector.names.iter().any(|name| name.0 == table.schema.0) {
+        return Err(publications.error(ErrorCode::Conflict, "plan.operation-outside-scope"));
+    }
+    let value = serde_json::to_value(operation).map_err(|_| malformed())?;
+    let digest = w::codec::canonical_json(migra_core::OPERATION_DIGEST_DOMAIN, &value)
+        .map_err(|_| malformed())?
+        .digest;
+    Ok(Some(TableCreation {
+        schema: table.schema.0,
+        name: table.name.0,
+        step: d::StepPath(vec![step.header.id.clone()]),
+        operation: operation.clone(),
+        digest,
+    }))
+}
+
+impl TableCreation {
+    pub fn resource(&self) -> &d::Name {
+        &self.operation.resource
+    }
+
+    pub fn bind(
+        self,
+        target: x::TargetBinding,
+        exact_validation: ArtifactRef,
+        plan_id: &OpaqueId,
+        publications: &Publications,
+    ) -> Result<x::PlannedUnit, PortError> {
+        let invalid = || publications.error(ErrorCode::IntegrityFailed, "plan.effect-template");
+        let unit = x::ExecutionUnit::Single {
+            operation: Box::new(x::ValidatedOperation {
+                operation: self.operation,
+                operation_digest: self.digest,
+                descriptor: target.profile.descriptor.clone(),
+                profile: target.profile.clone(),
+                validation_evidence: exact_validation,
+            }),
+        };
+        let effect = w::codec::canonical_json(
+            "migra/effect-identity/1/jcs-rfc8785-v1",
+            &serde_json::json!({"plan_id":plan_id, "step": self.step}),
+        )
+        .map_err(|_| invalid())?;
+        let template = x::UnitTemplate::Fixed {
+            unit,
+            effect_id: OpaqueId(format!("effect:{}", &effect.digest.0[7..])),
+        };
+        let value = serde_json::to_value(&template).map_err(|_| invalid())?;
+        let digest = w::codec::canonical_json("migra/unit_template/1/jcs-rfc8785-v1", &value)
+            .map_err(|_| invalid())?
+            .digest;
+        Ok(x::PlannedUnit {
+            step: self.step,
+            needs: vec![],
+            target,
+            template,
+            template_digest: digest,
+        })
+    }
+}

@@ -87,6 +87,45 @@ fn plan_show_refuses_missing_plan_in_initialized_project() {
 
 #[cfg(feature = "native-local")]
 #[test]
+fn plan_create_refuses_an_unregistered_target_before_any_effect() {
+    let fixture = Project::new();
+    let source = fixture.0.join("checkout");
+    let home = fixture.0.join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let init = run_with_home(&source, &["init", "--output", "json"], Some(&home));
+    assert_eq!(init.status.code(), Some(0), "{:?}", init);
+    let output = run_with_home(
+        &source,
+        &[
+            "plan",
+            "create",
+            "--target",
+            "unregistered",
+            "--scope",
+            "public",
+            "--graph",
+            "ledger",
+            "--request-id",
+            "first-plan-rejected",
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(output.status.code(), Some(0), "{view}");
+    assert_eq!(view["request_id"], "first-plan-rejected", "{view}");
+    assert_eq!(view["effect_status"], "none", "{view}");
+    assert_eq!(
+        view["diagnostics"][0]["code"], "migra.observation.unavailable",
+        "{view}"
+    );
+    assert!(view["data"].is_null(), "{view}");
+}
+
+#[cfg(feature = "native-local")]
+#[test]
 fn init_process_creates_project_and_restores_original_after_user_edit() {
     let fixture = Project::new();
     let source = fixture.0.join("checkout");
