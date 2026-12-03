@@ -1169,6 +1169,7 @@ dependencies = [
 name = "migra-release"
 version = "0.0.0"
 dependencies = [
+ "jiff",
  "jsonschema",
  "migra-catalog",
  "migra-contracts",

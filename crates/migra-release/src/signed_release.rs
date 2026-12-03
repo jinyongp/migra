@@ -8,7 +8,7 @@ use sigstore_verify::trust_root::TrustedRoot;
 use sigstore_verify::types::{Artifact, Bundle, Sha256Hash, SignatureContent};
 use sigstore_verify::{IdentityMatcher, VerificationPolicy, Verifier};
 
-const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ROOTS: usize = 8;
 const MAX_SIGNERS: usize = 16;
 const MAX_SOURCES: usize = 32;
@@ -23,6 +23,7 @@ pub enum SignedReleaseError {
     ProvenanceMismatch,
     SourceMismatch,
     UnsupportedWorkflowPolicy,
+    EvidenceAfterRevocationSnapshot,
 }
 
 /// Select this policy and its roots from the host's trust configuration before
@@ -87,6 +88,17 @@ impl OfflineSigningTrust {
         bundle_ref: &BlobRef,
         bundle_bytes: &[u8],
     ) -> Result<(), SignedReleaseError> {
+        self.verify_manifest_at(source, manifest, bundle_ref, bundle_bytes, None)
+    }
+
+    pub(crate) fn verify_manifest_at(
+        &self,
+        source: &SourceIdentity,
+        manifest: &[u8],
+        bundle_ref: &BlobRef,
+        bundle_bytes: &[u8],
+        as_of: Option<jiff::Timestamp>,
+    ) -> Result<(), SignedReleaseError> {
         if manifest.len() > MAX_METADATA_BYTES {
             return Err(SignedReleaseError::MetadataLimit);
         }
@@ -94,7 +106,7 @@ impl OfflineSigningTrust {
         if !matches!(bundle.content, SignatureContent::MessageSignature(_)) {
             return Err(SignedReleaseError::SignatureInvalid);
         }
-        self.verify(source, Artifact::from_blob(manifest), &bundle)
+        self.verify(source, Artifact::from_blob(manifest), &bundle, as_of)
     }
 
     /// The statement is retained independently as evidence. Its bytes must
@@ -106,6 +118,18 @@ impl OfflineSigningTrust {
         statement: &[u8],
         bundle_ref: &BlobRef,
         bundle_bytes: &[u8],
+    ) -> Result<(), SignedReleaseError> {
+        self.verify_provenance_at(source, subject, statement, bundle_ref, bundle_bytes, None)
+    }
+
+    pub(crate) fn verify_provenance_at(
+        &self,
+        source: &SourceIdentity,
+        subject: &[u8],
+        statement: &[u8],
+        bundle_ref: &BlobRef,
+        bundle_bytes: &[u8],
+        as_of: Option<jiff::Timestamp>,
     ) -> Result<(), SignedReleaseError> {
         if statement.len() > MAX_METADATA_BYTES {
             return Err(SignedReleaseError::MetadataLimit);
@@ -130,6 +154,7 @@ impl OfflineSigningTrust {
             source,
             Artifact::from_digest(Sha256Hash::from(digest)),
             &bundle,
+            as_of,
         )
     }
 
@@ -138,6 +163,7 @@ impl OfflineSigningTrust {
         source: &SourceIdentity,
         subject: Artifact<'_>,
         bundle: &Bundle,
+        as_of: Option<jiff::Timestamp>,
     ) -> Result<(), SignedReleaseError> {
         let workflows = authorized_workflows(&self.snapshot, source)?;
         let mut verified_other_source = false;
@@ -160,6 +186,15 @@ impl OfflineSigningTrust {
                         .iter()
                         .any(|workflow| workflow.matches(source, &cert.ci_claims))
                 }) {
+                    if as_of.is_some_and(|limit| {
+                        result.verified_timestamps().is_empty()
+                            || result
+                                .verified_timestamps()
+                                .iter()
+                                .any(|time| *time > limit)
+                    }) {
+                        return Err(SignedReleaseError::EvidenceAfterRevocationSnapshot);
+                    }
                     return Ok(());
                 }
                 verified_other_source = true;
@@ -341,6 +376,17 @@ mod tests {
         assert_eq!(
             verify(&trust, &source, subject.as_bytes(), statement),
             Ok(())
+        );
+        assert_eq!(
+            trust.verify_provenance_at(
+                &source,
+                subject.as_bytes(),
+                statement,
+                &bundle_ref,
+                &bundle_bytes,
+                Some("2020-01-01T00:00:00Z".parse().unwrap()),
+            ),
+            Err(SignedReleaseError::EvidenceAfterRevocationSnapshot)
         );
         assert_eq!(
             verify(&trust, &source, b"substituted artifact", statement),

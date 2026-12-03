@@ -186,7 +186,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "serde_json_canonicalizer",
         ],
         "migra-platform" => &["serde", "schemars", "sha2", "rustix"],
-        "migra-release" => &["serde", "serde_json", "sha2", "sigstore-verify"],
+        "migra-release" => &["serde", "serde_json", "sha2", "sigstore-verify", "jiff"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
             "tokio",

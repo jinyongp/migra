@@ -1,9 +1,15 @@
 //! Release trust, verification and installation boundaries.
 #![forbid(unsafe_code)]
 
+mod release_admission;
+mod release_assets;
+mod release_authenticity;
 mod release_selection;
 mod signed_release;
 
+pub use release_admission::{NativeReleaseTrust, OfflineReleaseError, OfflineReleaseVerifier};
+pub use release_assets::ReleaseAssetError;
+pub use release_authenticity::{ReleaseAuthenticityError, SlsaBuildExpectation};
 pub use release_selection::{ReleaseSelection, ReleaseSelectionError};
 pub use signed_release::{OfflineSigningTrust, SignedReleaseError};
 
@@ -99,7 +105,7 @@ pub struct VerifyReleaseRequest<P: PlatformTypes> {
     pub installer_identity: InstallerIdentity,
 }
 
-/// Only the future release verifier may mint this capability. It owns exact bytes.
+/// Only the release verifier may mint this capability. It owns the opened inputs.
 /// A serialized summary, current directory or repository pin cannot construct it.
 /// ```compile_fail
 /// fn duplicate<P: migra_platform::PlatformTypes>(token: migra_release::VerifiedReleaseToken<P>) {
@@ -107,9 +113,20 @@ pub struct VerifyReleaseRequest<P: PlatformTypes> {
 /// }
 /// ```
 pub struct VerifiedReleaseToken<P: PlatformTypes> {
-    _summary: VerifiedReleaseSummary,
+    summary: VerifiedReleaseSummary,
+    manifest: ReleaseManifest,
     _assets: Vec<AssetSnapshot<P>>,
     _trust: TrustSnapshot,
+}
+
+impl<P: PlatformTypes> VerifiedReleaseToken<P> {
+    pub fn summary(&self) -> &VerifiedReleaseSummary {
+        &self.summary
+    }
+
+    pub fn manifest(&self) -> &ReleaseManifest {
+        &self.manifest
+    }
 }
 
 #[must_use]

@@ -8,6 +8,7 @@ use migra_contracts::registry::BuiltinRegistry;
 use migra_contracts::release::{
     ArchiveMember, ArchiveMemberRole, ExactVersion, NativeTarget, PlatformRelease, ReleaseAsset,
     ReleaseAssetRole, ReleaseEvidence, ReleaseManifest, ReleaseProvenance, ReleaseSignature,
+    SourceIdentity,
 };
 use migra_contracts::{ArtifactRef, BlobRef};
 
@@ -27,6 +28,7 @@ pub enum ReleaseSelectionError {
 /// checks authenticate these bytes separately with the host's signing policy.
 pub struct ReleaseSelection<'a> {
     canonical_manifest: Vec<u8>,
+    source: &'a SourceIdentity,
     platform: &'a PlatformRelease,
     executable: &'a ArchiveMember,
     signatures: Vec<&'a ReleaseSignature>,
@@ -137,6 +139,7 @@ impl<'a> ReleaseSelection<'a> {
         required_assets.extend(&manifest.shared_assets);
         Ok(Self {
             canonical_manifest,
+            source: &manifest.source,
             platform,
             executable,
             signatures,
@@ -147,6 +150,10 @@ impl<'a> ReleaseSelection<'a> {
 
     pub fn canonical_manifest(&self) -> &[u8] {
         &self.canonical_manifest
+    }
+
+    pub(crate) fn source(&self) -> &SourceIdentity {
+        self.source
     }
 
     pub fn platform(&self) -> &PlatformRelease {
@@ -200,9 +207,14 @@ fn canonical_manifest(
 
 fn executable_member(platform: &PlatformRelease) -> Result<&ArchiveMember, ReleaseSelectionError> {
     let invalid = ReleaseSelectionError::InvalidPlatformAssets;
+    let windows = matches!(
+        platform.target,
+        NativeTarget::X86_64PcWindowsMsvc | NativeTarget::Aarch64PcWindowsMsvc
+    );
     if platform.archive.role != ReleaseAssetRole::Archive
         || platform.installer.role != ReleaseAssetRole::Installer
         || platform.sbom.role != ReleaseAssetRole::Sbom
+        || windows != platform.selector_member.is_some()
     {
         return Err(invalid);
     }
