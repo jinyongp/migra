@@ -1,6 +1,11 @@
 //! Release trust, verification and installation boundaries.
 #![forbid(unsafe_code)]
 
+mod archive;
+#[cfg(target_os = "linux")]
+mod cached_policy;
+#[cfg(target_os = "linux")]
+mod native_materialization;
 mod release_admission;
 mod release_assets;
 mod release_authenticity;
@@ -10,6 +15,16 @@ mod signed_release;
 #[cfg(unix)]
 mod unix_bundle;
 
+pub use archive::{ArchiveError, unpack_ustar};
+#[cfg(target_os = "linux")]
+pub use cached_policy::{
+    CachedReleaseError, LocalReleaseSource, verify_cached_release, verify_release_for_install,
+};
+#[cfg(target_os = "linux")]
+pub use native_materialization::{
+    NativeInstallRequest, NativeMaterialization, NativeMaterializationError,
+    materialize_native_release,
+};
 pub use release_admission::{NativeReleaseTrust, OfflineReleaseError, OfflineReleaseVerifier};
 pub use release_assets::ReleaseAssetError;
 pub use release_authenticity::{ReleaseAuthenticityError, SlsaBuildExpectation};
@@ -19,7 +34,7 @@ pub use runtime::AdmittedCliRuntime;
 pub use runtime::{PreparedRuntimePin, RuntimePinError, RuntimeReleaseIdentity};
 pub use signed_release::{OfflineSigningTrust, SignedReleaseError, offline_verifier_profile};
 #[cfg(unix)]
-pub use unix_bundle::OfflineBundleError;
+pub use unix_bundle::{OfflineBundleError, bundle_version};
 
 use migra_contracts::release::*;
 use migra_contracts::{ArtifactRef, BlobRef, Digest, OpaqueId, Revision, SchemaRef};

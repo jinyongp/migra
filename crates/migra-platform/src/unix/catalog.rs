@@ -304,6 +304,11 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    pub fn read_file(&self, request: ReadOpen<Identity>) -> Result<OpenFile, PlatformError> {
+        root_current(&self.root, &request.ctx)?;
+        self.root.read(request)
+    }
+
     pub fn private_input(
         &self,
         request: ReadOpen<Identity>,

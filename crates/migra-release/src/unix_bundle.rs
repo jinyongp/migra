@@ -44,38 +44,7 @@ impl OfflineReleaseVerifier<'_> {
     ) -> Result<VerifiedReleaseToken<ReadOnlyTypes>, OfflineBundleError> {
         use OfflineBundleError as Error;
         let read_limit = budget(&context, "release.asset_bytes")?;
-        let descriptor_limit = read_limit.min(MAX_METADATA_BYTES as u64);
-        let mut read = root
-            .read(ReadOpen {
-                relative: descriptor,
-                expected_identity: None,
-                max_bytes: descriptor_limit,
-                ctx: native_context(&context, descriptor_limit)?,
-            })
-            .map_err(|cause| file_error(cause.code))?;
-        let mut bytes = Vec::new();
-        loop {
-            let offset = bytes.len() as u64;
-            let chunk = ReadHandle::read(
-                &mut read,
-                NativeReadRange {
-                    offset,
-                    max_bytes: 65_536,
-                },
-            )
-            .map_err(|cause| file_error(cause.code))?;
-            if chunk.offset != offset || (!chunk.end && chunk.bytes.is_empty()) {
-                return Err(Error::ChangedFile);
-            }
-            bytes.extend(chunk.bytes);
-            if chunk.end {
-                break;
-            }
-        }
-        read.close().map_err(|cause| file_error(cause.code))?;
-        let value = parse_json(&bytes, &metadata_limits()).map_err(|_| Error::InvalidDescriptor)?;
-        let bundle: InstallBundle =
-            serde_json::from_value(value).map_err(|_| Error::InvalidDescriptor)?;
+        let (bundle, descriptor_bytes) = read_bundle(root, descriptor, &context)?;
         if bundle.format_revision != 1 || bundle.release_manifest.version != version {
             return Err(Error::InvalidDescriptor);
         }
@@ -103,7 +72,7 @@ impl OfflineReleaseVerifier<'_> {
         }
         let mut paths = BTreeSet::new();
         let mut remaining = read_limit
-            .checked_sub(bytes.len() as u64)
+            .checked_sub(descriptor_bytes)
             .ok_or(Error::Budget)?;
         let mut available_assets = Vec::with_capacity(bundle.assets.len());
         for asset in bundle.assets {
@@ -160,6 +129,60 @@ impl OfflineReleaseVerifier<'_> {
         })
         .map_err(Error::Admission)
     }
+}
+
+/// Untrusted routing hint for selecting the independent trust profile. Install
+/// verification must still bind the selected release to this exact version.
+pub fn bundle_version(
+    root: &Directory,
+    descriptor: RelativePath,
+    context: &ReleaseContext,
+) -> Result<ExactVersion, OfflineBundleError> {
+    let (bundle, _) = read_bundle(root, descriptor, context)?;
+    if bundle.format_revision != 1 {
+        return Err(OfflineBundleError::InvalidDescriptor);
+    }
+    Ok(bundle.release_manifest.version)
+}
+
+fn read_bundle(
+    root: &Directory,
+    descriptor: RelativePath,
+    context: &ReleaseContext,
+) -> Result<(InstallBundle, u64), OfflineBundleError> {
+    use OfflineBundleError as Error;
+    let limit = budget(context, "release.asset_bytes")?.min(MAX_METADATA_BYTES as u64);
+    let mut read = root
+        .read(ReadOpen {
+            relative: descriptor,
+            expected_identity: None,
+            max_bytes: limit,
+            ctx: native_context(context, limit)?,
+        })
+        .map_err(|cause| file_error(cause.code))?;
+    let mut bytes = Vec::new();
+    loop {
+        let offset = bytes.len() as u64;
+        let chunk = ReadHandle::read(
+            &mut read,
+            NativeReadRange {
+                offset,
+                max_bytes: 65_536,
+            },
+        )
+        .map_err(|cause| file_error(cause.code))?;
+        if chunk.offset != offset || (!chunk.end && chunk.bytes.is_empty()) {
+            return Err(Error::ChangedFile);
+        }
+        bytes.extend(chunk.bytes);
+        if chunk.end {
+            break;
+        }
+    }
+    read.close().map_err(|cause| file_error(cause.code))?;
+    let value = parse_json(&bytes, &metadata_limits()).map_err(|_| Error::InvalidDescriptor)?;
+    let descriptor = serde_json::from_value(value).map_err(|_| Error::InvalidDescriptor)?;
+    Ok((descriptor, bytes.len() as u64))
 }
 
 fn budget(context: &ReleaseContext, name: &str) -> Result<u64, OfflineBundleError> {

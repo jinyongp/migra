@@ -644,6 +644,43 @@ fn observation(file: &File, ctx: &PlatformContext) -> Result<Observation, Platfo
 }
 
 impl OpenFile {
+    /// Charge a new caller-supplied read budget to the same previously opened
+    /// file. Reopening a path after verification could select unrelated bytes.
+    pub fn duplicate_reader(
+        &self,
+        ctx: PlatformContext,
+        maximum: u64,
+    ) -> Result<Self, PlatformError> {
+        let observed = observation(&self.file, &ctx)?;
+        if observed.change != self.initial {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        if observed.byte_length > maximum || observed.byte_length > ctx.max_read_bytes {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let file = self
+            .file
+            .try_clone()
+            .map_err(|cause| io_error(&ctx, cause, PlatformPhase::Opened, false))?;
+        Ok(Self {
+            file,
+            initial: observed.change,
+            ctx,
+            limit: maximum,
+            consumed: Cell::new(0),
+        })
+    }
+
     pub fn sync_snapshot(&self) -> Result<(), PlatformError> {
         if self.observe()?.change != self.initial {
             return Err(error(

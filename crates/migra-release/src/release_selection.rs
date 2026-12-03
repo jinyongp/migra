@@ -177,7 +177,7 @@ impl<'a> ReleaseSelection<'a> {
     }
 }
 
-fn canonical_manifest(
+pub(crate) fn canonical_manifest(
     manifest: &ReleaseManifest,
     expected: &ArtifactRef,
 ) -> Result<Vec<u8>, ReleaseSelectionError> {
