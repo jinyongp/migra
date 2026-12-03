@@ -1,6 +1,15 @@
 #![cfg(feature = "schema")]
 
-use migra_contracts::commands::{ArtifactDocument, LockDocument};
+use migra_contracts::{
+    UInt64Decimal,
+    codec::CodecFailure,
+    commands::{
+        ArtifactDocument, CodecError, CodecLimits, ContractCodec, ContractId, DecodeRequest,
+        LockDocument,
+    },
+    protocol::ProtocolCodec,
+    registry::BuiltinRegistry,
+};
 use serde_json::{Value, json};
 
 fn fixture() -> Value {
@@ -10,6 +19,28 @@ fn fixture() -> Value {
 fn validator() -> jsonschema::Validator {
     jsonschema::validator_for(&serde_json::to_value(schemars::schema_for!(LockDocument)).unwrap())
         .unwrap()
+}
+
+fn decode_lock(value: &Value) -> Result<ArtifactDocument, CodecError> {
+    let registry = BuiltinRegistry::load(|cause: CodecFailure| CodecError {
+        code: cause.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    ProtocolCodec::new(&registry)
+        .decode_artifact(DecodeRequest {
+            contract: ContractId {
+                kind: "migra.lock".into(),
+                revision: 1,
+            },
+            bytes: &serde_json::to_vec(value).unwrap(),
+            limits: CodecLimits {
+                max_bytes: UInt64Decimal("1048576".into()),
+                max_depth: 64,
+                max_items: UInt64Decimal("10000".into()),
+            },
+        })
+        .map(|decoded| decoded.value)
 }
 
 #[test]
@@ -23,7 +54,7 @@ fn full_lock_document_roundtrips_all_independently_pinned_fields() {
     assert!(errors.is_empty(), "{errors:?}");
     let document: LockDocument = serde_json::from_value(original.clone()).unwrap();
     assert_eq!(serde_json::to_value(&document).unwrap(), original);
-    let selected: ArtifactDocument = serde_json::from_value(original.clone()).unwrap();
+    let selected = decode_lock(&original).unwrap();
     assert!(matches!(selected, ArtifactDocument::Lock(_)));
     assert_eq!(serde_json::to_value(selected).unwrap(), original);
     assert_eq!(original["project_config"]["schema_ref"]["revision"], 1);
@@ -90,7 +121,7 @@ fn lock_rejects_projection_host_state_unknown_fields_and_unsupported_formats() {
     old_projection["bytes"] = json!("e30=");
     old_projection["revision"] = json!("lock-r7");
     assert!(!validator.is_valid(&old_projection));
-    assert!(serde_json::from_value::<ArtifactDocument>(old_projection).is_err());
+    assert!(decode_lock(&old_projection).is_err());
     let mut no_cli = original.clone();
     no_cli.as_object_mut().unwrap().remove("cli");
     assert!(validator.is_valid(&no_cli));

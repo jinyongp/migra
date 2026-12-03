@@ -5957,6 +5957,369 @@
       ],
       "type": "object"
     },
+    "ProjectRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ProjectRecordKey"
+        },
+        "payload": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "references": {
+          "items": {
+            "$ref": "#/$defs/ResourceSubject"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "schema": {
+          "$ref": "#/$defs/SchemaRef"
+        }
+      },
+      "required": [
+        "key",
+        "schema",
+        "payload",
+        "references",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ProjectRecordKey": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "draft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "context",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "compile_attempt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "request_receipt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "artifact_named_ref",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "history": {
+              "$ref": "#/$defs/HistoryKey"
+            },
+            "kind": {
+              "const": "projection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "history"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "environment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "target",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "environment_name",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "target_name",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "environment_id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "binding_name",
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "environment_id",
+            "resource"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "context_for_worktree",
+              "type": "string"
+            },
+            "worktree_id": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "worktree_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "binding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "scope",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "graph",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "support_entry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "waiver",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "squash",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProjectRequestKind": {
       "enum": [
         "migra.project_request"
@@ -6960,6 +7323,99 @@
       ],
       "type": "string"
     },
+    "ResourceSubject": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blob": {
+              "$ref": "#/$defs/BlobRef"
+            },
+            "kind": {
+              "const": "blob",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "blob"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "runtime",
+              "type": "string"
+            },
+            "runtime": {
+              "$ref": "#/$defs/RuntimeSubject"
+            }
+          },
+          "required": [
+            "kind",
+            "runtime"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "runtime_bytes",
+              "type": "string"
+            },
+            "requirement": {
+              "$ref": "#/$defs/RuntimeRequirement"
+            }
+          },
+          "required": [
+            "kind",
+            "requirement"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closure_digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "kind": {
+              "const": "closure",
+              "type": "string"
+            },
+            "root": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          },
+          "required": [
+            "kind",
+            "root",
+            "closure_digest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Retry": {
       "enum": [
         "never",
@@ -7143,6 +7599,68 @@
       ],
       "type": "object"
     },
+    "RuntimePinIntent": {
+      "additionalProperties": false,
+      "description": "Immutable intent shared by the worktree file CAS and project catalog CAS.",
+      "properties": {
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/RuntimePinIntentKind"
+        },
+        "meaning_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "original_lock": {
+          "$ref": "#/$defs/ProjectRecord"
+        },
+        "prepared_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "replacement": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "request_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeRequirement"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "worktree_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "project_id",
+        "worktree_id",
+        "request_id",
+        "meaning_digest",
+        "original_lock",
+        "replacement",
+        "source_revision",
+        "prepared_at",
+        "runtime"
+      ],
+      "type": "object"
+    },
+    "RuntimePinIntentKind": {
+      "enum": [
+        "migra.runtime_pin_intent"
+      ],
+      "type": "string"
+    },
     "RuntimeProfileRef": {
       "additionalProperties": false,
       "properties": {
@@ -7162,6 +7680,43 @@
         "id",
         "revision",
         "digest"
+      ],
+      "type": "object"
+    },
+    "RuntimeRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "executable_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "native_target": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "release_manifest": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "release_manifest",
+        "executable_digest",
+        "native_target"
+      ],
+      "type": "object"
+    },
+    "RuntimeSubject": {
+      "additionalProperties": false,
+      "properties": {
+        "installation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "requirement": {
+          "$ref": "#/$defs/RuntimeRequirement"
+        }
+      },
+      "required": [
+        "installation_id",
+        "requirement"
       ],
       "type": "object"
     },
@@ -9296,6 +9851,9 @@
     },
     {
       "$ref": "#/$defs/BuildInputSnapshot"
+    },
+    {
+      "$ref": "#/$defs/RuntimePinIntent"
     },
     {
       "$ref": "#/$defs/StaticBuildResult"

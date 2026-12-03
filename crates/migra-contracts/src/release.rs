@@ -962,6 +962,32 @@ pub struct CliPin {
     pub platforms: Vec<CliPlatformPin>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum RuntimePinIntentKind {
+    #[serde(rename = "migra.runtime_pin_intent")]
+    RuntimePinIntent,
+}
+
+/// Immutable intent shared by the worktree file CAS and project catalog CAS.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RuntimePinIntent {
+    pub kind: RuntimePinIntentKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    pub format_revision: u32,
+    pub project_id: OpaqueId,
+    pub worktree_id: OpaqueId,
+    pub request_id: OpaqueId,
+    pub meaning_digest: Digest,
+    pub original_lock: crate::storage::ProjectRecord,
+    pub replacement: ArtifactRef,
+    pub source_revision: Revision,
+    pub prepared_at: crate::domain::Timestamp,
+    pub runtime: crate::storage::RuntimeRequirement,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

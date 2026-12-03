@@ -62,6 +62,7 @@ pub struct LocalManagementStore {
     authority: ArtifactRef,
     owner: Option<PinOwner>,
     publication_revision: Arc<PublicationRevision>,
+    resource_observation: Arc<ResourceObservation>,
     pub artifacts: Arc<dyn ArtifactStorePort>,
     pub projects: Arc<dyn ProjectStorePort>,
     pub pins: Arc<dyn RuntimePinPort>,
@@ -72,6 +73,12 @@ type PublicationRevision = dyn Fn(
         &migra_contracts::storage::StoredClosure,
         &CallContext,
     ) -> Result<migra_core::ExpectedRevision, PortError>
+    + Send
+    + Sync;
+type ResourceObservation = dyn Fn(
+        &migra_contracts::storage::ResourceSubject,
+        &CallContext,
+    ) -> Result<Option<migra_contracts::storage::ResourceRecord>, PortError>
     + Send
     + Sync;
 
@@ -93,6 +100,13 @@ impl LocalManagementStore {
         call: &CallContext,
     ) -> Result<migra_core::ExpectedRevision, PortError> {
         (self.publication_revision)(closure, call)
+    }
+    pub fn observe_resource(
+        &self,
+        subject: &migra_contracts::storage::ResourceSubject,
+        call: &CallContext,
+    ) -> Result<Option<migra_contracts::storage::ResourceRecord>, PortError> {
+        (self.resource_observation)(subject, call)
     }
     /// Composition performs no IO and creates no catalog or source file. Every
     /// operation subsequently follows the existing durable provider path.
@@ -177,6 +191,9 @@ impl LocalManagementStore {
                 .map_err(ManagementStoreFailure::Catalog)?,
         );
         let resource_owner = blobs.clone();
+        let observation_owner = blobs.clone();
+        let resource_observation: Arc<ResourceObservation> =
+            Arc::new(move |subject, call| observation_owner.current(subject, call));
         let publication_revision: Arc<PublicationRevision> = Arc::new(move |closure, call| {
             use migra_contracts::storage::{CatalogErrorCode, ResourceState, ResourceSubject};
             let subject = ResourceSubject::Artifact {
@@ -278,6 +295,7 @@ impl LocalManagementStore {
             authority,
             owner,
             publication_revision,
+            resource_observation,
             artifacts,
             projects,
             pins,

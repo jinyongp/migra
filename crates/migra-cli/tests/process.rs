@@ -20,6 +20,10 @@ impl Project {
         Self(path)
     }
 }
+
+#[cfg(all(feature = "native-local", target_arch = "x86_64"))]
+#[path = "process/runtime_pin_fixture.rs"]
+mod runtime_pin_fixture;
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -107,6 +111,52 @@ fn init_process_creates_project_and_restores_original_after_user_edit() {
             .as_str()
             .is_some()
     );
+    assert_eq!(fs::read(&lock_file).unwrap(), lock_bytes);
+
+    let wrong_revision = run_with_home(
+        &source,
+        &[
+            "lock",
+            "update",
+            "--cli",
+            "1.2.3",
+            "--if-revision",
+            "older-lock",
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&wrong_revision.stdout).unwrap();
+    assert_eq!(wrong_revision.status.code(), Some(4), "{reply}");
+    assert_eq!(reply["effect_status"], "none");
+    assert_eq!(
+        reply["diagnostics"][0]["code"],
+        "migra.storage.transition_conflict"
+    );
+
+    let unavailable = run_with_home(
+        &source,
+        &[
+            "lock",
+            "update",
+            "--cli",
+            "1.2.3",
+            "--if-revision",
+            gate["data"]["lock_revision"].as_str().unwrap(),
+            "--output",
+            "json",
+        ],
+        Some(&home),
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&unavailable.stdout).unwrap();
+    assert_ne!(unavailable.status.code(), Some(0), "{reply}");
+    assert_eq!(reply["effect_status"], "none");
+    assert_eq!(
+        reply["diagnostics"][0]["code"],
+        "migra.observation.unavailable"
+    );
+    assert!(!home.join(".migra/release-trust").exists());
     assert_eq!(fs::read(&lock_file).unwrap(), lock_bytes);
 
     let mut edited = lock_bytes.clone();

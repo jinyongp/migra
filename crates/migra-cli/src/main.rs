@@ -172,6 +172,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::ChangeRemove(_)
                         | migra_contracts::cli::CommandInput::ChangeBuild(_)
                         | migra_contracts::cli::CommandInput::LockCheck(_)
+                        | migra_contracts::cli::CommandInput::LockUpdate(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()

@@ -58,6 +58,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::ContextShow(_) => (0, None, None),
             CommandInput::ChangeShow(_) => (0, None, None),
             CommandInput::LockCheck(_) => (0, None, None),
+            CommandInput::LockUpdate(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -173,7 +174,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     };
     publications.error_phase = Phase::Observation;
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
-    let mutation = build || crate::environment_mutation::is_mutation(&invocation.request);
+    let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
+    let mutation =
+        build || lock_update || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
         use crate::local_project_session::{Access, Session};
@@ -186,7 +189,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             native(&state),
             call.clone(),
             &publications,
-            if build {
+            if lock_update {
+                Access::UpdateLock
+            } else if build {
                 Access::PublishArtifact
             } else if mutation {
                 if matches!(
@@ -230,6 +235,22 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .await
             .map(|view| CommandData::LockCheck(Box::new(view)));
+        }
+        if let CommandInput::LockUpdate(request) = &mut invocation.request {
+            publications.error_phase = Phase::Materialization;
+            return crate::lock_update::run(
+                registry,
+                inputs,
+                &host,
+                &context,
+                &stores,
+                &request.body,
+                &mut request.request_id,
+                &mut publications,
+                &mut progress,
+            )
+            .await
+            .map(|view| CommandData::LockUpdate(Box::new(view)));
         }
         if let CommandInput::ChangeBuild(request) = &mut invocation.request {
             publications.error_phase = Phase::Materialization;
@@ -456,6 +477,18 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         .collect::<Vec<_>>();
     let mut consequences = match &data {
         Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
+        Some(CommandData::LockUpdate(view)) => {
+            let mut lines = Vec::new();
+            if view.mutation.replayed {
+                lines.push("Original lock result restored.".into());
+            }
+            if let Nullable::Value(lock) = &view.mutation.resource
+                && let Nullable::Value(pin) = &lock.cli
+            {
+                lines.push(format!("Pinned CLI {}", pin.version.0));
+            }
+            lines
+        }
         Some(CommandData::ChangeBuild(value)) => {
             let mut lines = vec![format!("Graph {}", value.graph_id.0)];
             if let Nullable::Value(candidate) = &value.candidate {
@@ -649,6 +682,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ChangeBuild(value) if value.replayed => "Original build restored",
                     CommandData::ChangeBuild(_) => "Candidate built",
                     CommandData::LockCheck(_) => "Project lock",
+                    CommandData::LockUpdate(_) => "Worktree lock saved",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {

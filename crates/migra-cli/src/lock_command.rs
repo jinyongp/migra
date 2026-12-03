@@ -7,10 +7,10 @@ use migra_contracts::{
     self as w, ConditionStatus as Status,
     cli::{CheckResult, GateResult, LockCheckData, LockSelector, UncheckedLayer},
     codec::CodecFailure,
-    commands::{ArtifactDocument, CodecError},
+    commands::{ArtifactDocument, CodecError, LockDocument},
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
-    storage::{ProjectRecordKey, ResourceSubject},
+    storage::{ProjectRecord, ProjectRecordKey, ResourceSubject},
 };
 use migra_core::ErrorCode;
 use migra_host::{
@@ -31,32 +31,13 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     if matches!(selector, LockSelector::Adapter { .. }) {
         return Err(publications.error(ErrorCode::Unsupported, "lock.adapter-profile"));
     }
-    let record = stores
-        .projects
-        .read(ProjectRecordRead {
-            project_id: stores.project_id().clone(),
-            key: ProjectRecordKey::ArtifactNamedRef {
-                name: w::initialization_journal::LOCK_REFERENCE.into(),
-            },
-            ctx: call.clone(),
-        })
-        .await?
-        .ok_or_else(|| publications.error(ErrorCode::NotFound, "lock.registration"))?;
-    let bytes = build_artifacts::read(stores, &record.payload, call, publications).await?;
+    let RegisteredLock {
+        record,
+        document: lock,
+        bytes,
+    } = read_lock(registry, roots, stores, call, publications).await?;
     let protocol = ProtocolCodec::new(registry);
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "lock.retained-document");
-    let decoded = protocol
-        .verify_artifact(&record.payload, &bytes, build_artifacts::limits())
-        .map_err(|_| invalid())?;
-    if decoded.contract != record.schema {
-        return Err(invalid());
-    }
-    let ArtifactDocument::Lock(lock) = decoded.value else {
-        return Err(invalid());
-    };
-    if lock.project_id.0 != stores.project_id().as_str() {
-        return Err(invalid());
-    }
 
     let mut context = local_initialization::native(call);
     context.max_read_bytes = 1_048_576;
@@ -203,7 +184,59 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-fn cache_error(error: &CachedReleaseError) -> ErrorCode {
+pub(crate) struct RegisteredLock {
+    pub record: ProjectRecord,
+    pub document: Box<LockDocument>,
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) fn worktree_key(roots: &RegisteredLocalRoots) -> ProjectRecordKey {
+    ProjectRecordKey::ArtifactNamedRef {
+        name: format!("migra.worktree.lock.{}", roots.worktree_id().as_str()),
+    }
+}
+
+pub(crate) async fn read_lock<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    roots: &RegisteredLocalRoots,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<RegisteredLock, PortError> {
+    let read = |key| {
+        stores.projects.read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key,
+            ctx: call.clone(),
+        })
+    };
+    let record = match read(worktree_key(roots)).await? {
+        Some(record) => record,
+        None => read(ProjectRecordKey::ArtifactNamedRef {
+            name: w::initialization_journal::LOCK_REFERENCE.into(),
+        })
+        .await?
+        .ok_or_else(|| publications.error(ErrorCode::NotFound, "lock.registration"))?,
+    };
+    let bytes = build_artifacts::read(stores, &record.payload, call, publications).await?;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "lock.retained-document");
+    let decoded = ProtocolCodec::new(registry)
+        .verify_artifact(&record.payload, &bytes, build_artifacts::limits())
+        .map_err(|_| invalid())?;
+    let ArtifactDocument::Lock(document) = decoded.value else {
+        return Err(invalid());
+    };
+    if decoded.contract != record.schema || document.project_id.0 != stores.project_id().as_str() {
+        return Err(invalid());
+    }
+    Ok(RegisteredLock {
+        record,
+        document,
+        bytes,
+    })
+}
+
+pub(crate) fn cache_error(error: &CachedReleaseError) -> ErrorCode {
     use CachedReleaseError as Cache;
     use migra_release::{OfflineBundleError as Bundle, OfflineReleaseError as Release};
     match error {
@@ -225,7 +258,13 @@ fn cache_error(error: &CachedReleaseError) -> ErrorCode {
     }
 }
 
-fn digest(bytes: &[u8; 32]) -> w::Digest {
+pub(crate) fn cache_failure(publications: &Publications, error: &CachedReleaseError) -> PortError {
+    let mut reader = publications.clone();
+    reader.error_phase = w::Phase::Observation;
+    reader.error(cache_error(error), "lock.cached-release")
+}
+
+pub(crate) fn digest(bytes: &[u8; 32]) -> w::Digest {
     use std::fmt::Write;
     let mut output = String::from("sha256:");
     for byte in bytes {

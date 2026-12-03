@@ -3371,6 +3371,16 @@
       "source": "artifact"
     },
     {
+      "definition": "RuntimePinIntent",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:763c39dbb2ae94b1b5be636e9ae05e517b76a244a6e412db906bbbef5d56ed20",
+        "id": "migra.runtime_pin_intent",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "StaticBuildResult",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

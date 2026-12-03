@@ -160,6 +160,7 @@ artifacts! {
     EnvironmentRecord,"migra.environment_record",crate::cli::EnvironmentRecord;
     DraftRecord,"migra.draft",crate::domain::DraftRecord;
     BuildInput,"migra.build_input",crate::domain::BuildInputSnapshot;
+    RuntimePinIntent,"migra.runtime_pin_intent",crate::release::RuntimePinIntent;
     StaticBuildResult,"migra.static_build_result",crate::domain::StaticBuildResult;
     TargetRecord,"migra.target_record",crate::cli::TargetRecord;
     BindingRecord,"migra.binding_record",crate::cli::BindingRecord;

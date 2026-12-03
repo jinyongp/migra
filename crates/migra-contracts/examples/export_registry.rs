@@ -189,6 +189,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             &artifacts,
         ),
         (
+            "migra.runtime_pin_intent",
+            "RuntimePinIntent",
+            "artifact",
+            &artifacts,
+        ),
+        (
             "migra.static_build_result",
             "StaticBuildResult",
             "artifact",

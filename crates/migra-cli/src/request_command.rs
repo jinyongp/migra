@@ -542,6 +542,17 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                     replayed: false,
                 });
             }
+            if crate::lock_update::is_pin_update(&entry) {
+                return crate::lock_update::show(
+                    registry,
+                    &stores,
+                    owner.roots(),
+                    &entry,
+                    call,
+                    publications,
+                )
+                .await;
+            }
             if !matches!(
                 &entry.record.workflow,
                 ProjectRequestWorkflow::Management { command_id } if matches!(command_id.as_str(), "env_create" | "env_update" | "env_remove" | "env_bind" | "env_unbind" | "context_set" | "context_clear" | "target_register" | "target_update" | "target_remove" | "change_new" | "change_remove")

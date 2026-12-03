@@ -595,7 +595,7 @@ pub(crate) async fn recover<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-async fn retain(
+pub(crate) async fn retain(
     stores: &LocalManagementStore,
     operation: &c::OperationId,
     reference: &w::ArtifactRef,
@@ -674,7 +674,7 @@ async fn retain(
     Ok(id)
 }
 
-fn effect<T>(
+pub(crate) fn effect<T>(
     outcome: MutationOutcome<T>,
     publications: &Publications,
     progress: &mut Progress,

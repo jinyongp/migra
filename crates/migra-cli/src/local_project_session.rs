@@ -23,6 +23,7 @@ pub(crate) enum Access {
     ManageBinding,
     EditSource,
     PublishArtifact,
+    UpdateLock,
 }
 pub(crate) struct Session<S, P> {
     pub owner: LocalProjectOwner<S, P>,
@@ -171,6 +172,18 @@ pub(crate) async fn open(
                 policy_callback,
                 diagnostic_callback,
                 crate::local_project::ProjectAccess::Manage(c::ManagementAction::PublishArtifact),
+            )
+            .await
+        }
+        Access::UpdateLock => {
+            LocalProjectOwner::open_access(
+                source,
+                state,
+                call,
+                source_callback,
+                policy_callback,
+                diagnostic_callback,
+                crate::local_project::ProjectAccess::Manage(c::ManagementAction::UpdateLock),
             )
             .await
         }

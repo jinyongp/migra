@@ -138,6 +138,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 d::CompileAttemptRecord,
                 d::DraftRecord,
                 d::BuildInputSnapshot,
+                migra_contracts::release::RuntimePinIntent,
                 d::StaticBuildResult,
                 d::PlanSetIndex,
                 d::PlanOutcome,

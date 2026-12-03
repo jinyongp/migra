@@ -38,6 +38,8 @@ pub mod local_project;
 mod local_project_session;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod lock_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod lock_update;
 pub mod output;
 pub mod parse;
 pub mod pipeline;

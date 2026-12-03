@@ -570,7 +570,7 @@ where
             )],
             matches!(
                 self.access,
-                ProjectAccess::Manage(ManagementAction::EditSource)
+                ProjectAccess::Manage(ManagementAction::EditSource | ManagementAction::UpdateLock)
             ),
             &context.call,
         )
