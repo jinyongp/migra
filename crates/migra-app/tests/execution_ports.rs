@@ -13,14 +13,16 @@ struct OwnedWriteHandle {
 
 struct IndependentControl;
 
-impl TargetAdapter for NonPostgresAdapter {
+impl TargetInspector for NonPostgresAdapter {
     fn inspect<'a>(
         &'a self,
         _req: InspectRequest<'a>,
     ) -> PortFuture<'a, Result<Inspection, PortError>> {
         Box::pin(pending())
     }
+}
 
+impl TargetAdapter for NonPostgresAdapter {
     fn read_authority<'a>(
         &'a self,
         _req: AuthorityQuery<'a>,

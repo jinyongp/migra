@@ -228,7 +228,7 @@ impl GuardedTransaction<'_> {
         }
     }
 }
-async fn observe_metadata(
+pub(crate) async fn observe_metadata(
     transaction: &mut PgTransaction<'_>,
     deadline: Instant,
 ) -> Result<AuthorityMetadataObservation, DriverFailure> {

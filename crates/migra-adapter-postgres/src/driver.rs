@@ -188,6 +188,7 @@ impl Password {
         Ok(Self(bytes))
     }
 }
+#[derive(Clone)]
 pub struct Endpoint {
     /// Explicit resolved address prevents DNS/environment/host-list fallback.
     pub address: IpAddr,

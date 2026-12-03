@@ -26,6 +26,9 @@ struct Fixture {
     files: PathBuf,
 }
 
+#[path = "first_migration/inspection.rs"]
+mod inspection;
+
 impl Fixture {
     async fn connect(&self, deadline: Instant) -> PgSession {
         let trust = TlsTrust::new(

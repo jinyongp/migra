@@ -1,5 +1,6 @@
 """Provision an isolated TLS PostgreSQL fixture and run the adapter journey."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,14 @@ def wait_for_postgres(container):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inspection", action="store_true")
+    options = parser.parse_args()
+    test = (
+        "inspection::observe_explicit_targets_without_creating_authority"
+        if options.inspection
+        else "schema_effect_and_original_result_survive_new_sessions"
+    )
     command = [
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
@@ -103,7 +112,10 @@ def main():
                 "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:" + bindings[0]["HostPort"],
                 "MIGRA_PG_FIXTURE_FILES": str(directory),
             }
-            subprocess.run([*command, "--", "--ignored"], env=env, timeout=60, check=True)
+            subprocess.run(
+                [*command, test, "--", "--ignored", "--exact"],
+                env=env, timeout=60, check=True,
+            )
         finally:
             live = subprocess.run(
                 ["docker", "container", "inspect", container],

@@ -193,11 +193,15 @@ pub struct ControlRequest<'a> {
     pub locator: Option<ArtifactRef>,
     pub credential: Option<Box<dyn SecretLease>>,
 }
-pub trait TargetAdapter: Send + Sync {
+/// Read-only target capability. Planning and binding can consume this port
+/// without a provider for authority writes or guarded execution.
+pub trait TargetInspector: Send + Sync {
     fn inspect<'a>(
         &'a self,
         req: InspectRequest<'a>,
     ) -> PortFuture<'a, Result<Inspection, PortError>>;
+}
+pub trait TargetAdapter: TargetInspector {
     fn read_authority<'a>(
         &'a self,
         req: AuthorityQuery<'a>,

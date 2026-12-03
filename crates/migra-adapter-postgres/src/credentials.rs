@@ -12,6 +12,7 @@ use tokio::time::timeout_at;
 pub struct CredentialConnect {
     pub endpoint: Endpoint,
     pub trust: TlsTrust,
+    pub provider: ArtifactRef,
     pub requirement: ServerRequirement,
     pub limits: DriverLimits,
     pub deadline: Instant,
@@ -223,7 +224,7 @@ where
             &call,
         )
     })??;
-    if metadata.purpose != purpose {
+    if metadata.purpose != purpose || metadata.provider != request.provider {
         return Err(errors(
             failure(DriverFailureCode::InvalidReply, DriverStage::BeforeRequest),
             &call,
