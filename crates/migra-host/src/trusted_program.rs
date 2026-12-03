@@ -30,9 +30,11 @@ const MAX_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_POLICY_BYTES: u64 = 65_536;
 
+mod authorization;
 mod journal;
 #[cfg(test)]
 mod tests;
+pub use authorization::ProgramAuthorization;
 pub use journal::LocalProgramJournal;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

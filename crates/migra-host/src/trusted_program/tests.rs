@@ -236,8 +236,10 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
         &context(&call, "admit-fixture", MAX_POLICY_BYTES, 0),
     )
     .unwrap_or_else(|_| panic!("private fixture state"));
-    let host = RegisteredProgram::load(&state, &program, ProgramRole::Writer, &call)
-        .unwrap_or_else(|code| panic!("{code:?}"));
+    let host = Arc::new(
+        RegisteredProgram::load(&state, &program, ProgramRole::Writer, &call)
+            .unwrap_or_else(|code| panic!("{code:?}")),
+    );
     let authority = Authority {
         issuer: HandleIssuer::create(),
         actor: ActorScope {
@@ -304,6 +306,81 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
             code: ErrorCode::BudgetExceeded,
             ..
         }
+    ));
+    let base = Arc::new(
+        crate::local_authorization::LocalAuthorizationSource::new(
+            crate::local_authorization::LocalAuthorizationRegistration {
+                scope: AuthorizationScope::Project {
+                    project_id: id("fixture-project"),
+                },
+                root: state.clone(),
+                management: vec![],
+                max_observations: 8,
+                max_path_segments: 128,
+            },
+            call.clone(),
+            |_, ctx| error(ErrorCode::Denied, ctx),
+        )
+        .unwrap_or_else(|_| panic!("native subject source")),
+    );
+    let writer_source = Arc::new(
+        ProgramAuthorization::writer(base, host.clone(), call.clone(), error)
+            .unwrap_or_else(|cause| panic!("{cause:?}")),
+    );
+    let writer_policy = crate::authorization::PolicyAuthorization::new(
+        writer_source,
+        migra_core::AuthorizationLimits {
+            max_rules: 4,
+            max_actions: 2,
+            max_evidence: 8,
+        },
+        |fault: crate::authorization::AuthorizationFault, ctx: &CallContext| error(fault.code, ctx),
+    );
+    let identity = poll(writer_policy.authenticate_current(&call))
+        .unwrap_or_else(|_| panic!("native subject"));
+    let scope = AuthorizationScope::Program {
+        program: program.clone(),
+    };
+    assert!(matches!(
+        poll(writer_policy.authorize(AuthorizationQuery {
+            ctx: &call,
+            identity: &identity,
+            scope: scope.clone(),
+            actions: vec![AuthorizationAction::Dispatch],
+        })),
+        Ok(AuthorizationDecision::Denied { .. }),
+    ));
+    let Ok(AuthorizationDecision::Allowed {
+        handle, snapshot, ..
+    }) = poll(writer_policy.authorize(AuthorizationQuery {
+        ctx: &call,
+        identity: &identity,
+        scope,
+        actions: vec![AuthorizationAction::CompileWriter],
+    }))
+    else {
+        panic!("registered owner writer permission");
+    };
+    let journal = LocalProgramJournal::new(state.clone(), error);
+    let native_launch = id("owner-authorized-writer");
+    assert!(matches!(
+        poll(host.launch(
+            ProgramLaunch {
+                call: &call,
+                operation: &native_launch,
+                actor: &snapshot.actor,
+                authorization: &writer_policy,
+                auth: &handle,
+                journal: &journal,
+                working_directory: open(&fixture.0, &call, RootMode::ExistingReadOnly),
+                message: b"owner-authorized",
+            },
+            &error
+        )),
+        ProgramOutcome::Exited {
+            status: WaitResult::Exited { code: 0 },
+            ..
+        },
     ));
     fs::write(program_file, b"replacement").unwrap();
     assert!(
