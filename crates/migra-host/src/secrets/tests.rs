@@ -3,7 +3,7 @@ use super::*;
 use std::{
     future::Future,
     sync::Mutex,
-    sync::atomic::{AtomicU8, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     task::{Context, Poll, Waker},
 };
 fn ready<T>(future: impl Future<Output = T>) -> T {
@@ -167,6 +167,26 @@ impl AuthorizationPort for Authorization {
 struct Source {
     reads: AtomicUsize,
     expires: Mutex<Option<Instant>>,
+    current: Arc<AtomicBool>,
+}
+struct FixedVersion(Arc<AtomicBool>);
+impl SecretContinuity for FixedVersion {
+    fn verify<'a>(&'a self, call: &'a CallContext) -> PortFuture<'a, Result<(), PortError>> {
+        Box::pin(async move {
+            if self.0.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(report(
+                    SecretFault {
+                        code: ErrorCode::Conflict,
+                        reason: "fixture credential version changed",
+                        diagnostics: vec![],
+                    },
+                    call,
+                ))
+            }
+        })
+    }
 }
 impl SecretMaterialSource for Source {
     fn resolve<'a>(
@@ -193,6 +213,7 @@ impl SecretMaterialSource for Source {
                     evidence: vec![reference()],
                 },
                 expires,
+                continuity: Box::new(FixedVersion(Arc::clone(&self.current))),
             })
         })
     }
@@ -214,6 +235,7 @@ fn fixture() -> (Provider, Arc<Authorization>, Arc<Source>, AuthHandle) {
     let source = Arc::new(Source {
         reads: AtomicUsize::new(0),
         expires: Mutex::new(None),
+        current: Arc::new(AtomicBool::new(true)),
     });
     let publisher: fn(SecretFault, &CallContext) -> PortError = report;
     (
@@ -340,6 +362,38 @@ fn exact_builtin_recipient_gets_only_a_synchronous_borrow_after_current_authoriz
         required_lifetime: DurationMs(1000),
     }))
     .unwrap();
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+    ready(lease.close()).unwrap();
+}
+
+#[test]
+fn credential_version_change_invalidates_the_original_lease_without_reresolution() {
+    let (provider, _, source, auth) = fixture();
+    let call = call();
+    let actor = actor();
+    let mut lease = ready(resolve(&provider, &call, &auth, &actor)).unwrap();
+    source.current.store(false, Ordering::Release);
+    assert_eq!(
+        error(ready(lease.refresh(SecretRefreshRequest {
+            ctx: &call,
+            auth: &auth,
+            required_lifetime: DurationMs(0),
+        }))),
+        ErrorCode::Conflict
+    );
+    source.current.store(true, Ordering::Release);
+    let mut consumer = Consumer::default();
+    let delivery = BuiltinSecretUse {
+        ctx: &call,
+        auth: &auth,
+        recipient: recipient(),
+        purpose: purpose(),
+    };
+    assert_eq!(
+        error(ready(lease.with_builtin_consumer(delivery, &mut consumer))),
+        ErrorCode::Conflict
+    );
+    assert!(consumer.0.is_empty());
     assert_eq!(source.reads.load(Ordering::SeqCst), 1);
     ready(lease.close()).unwrap();
 }

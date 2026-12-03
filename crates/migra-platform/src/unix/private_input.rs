@@ -13,6 +13,15 @@ pub struct PrivateFileRead {
     position: u64,
     length: u64,
 }
+/// Opaque native identity and metadata for the exact private file read. Its
+/// representation contains no credential bytes or content digest.
+#[derive(Eq, PartialEq)]
+pub struct PrivateFileVersion {
+    identity: NativeObjectKey,
+    change: Change,
+    owner_uid: u32,
+    mode: u32,
+}
 fn private(owner: u32, current: u32, mode: u32, links: u64) -> bool {
     owner == current && links == 1 && matches!(mode & 0o7777, 0o400 | 0o600)
 }
@@ -21,6 +30,7 @@ impl Directory {
         &self,
         request: ReadOpen<Identity>,
     ) -> Result<PrivateFileRead, PlatformError> {
+        catalog::source_root_current(self, &request.ctx)?;
         let reader = self.read(request)?;
         let stat = fs::fstat(&reader.file)
             .map_err(|e| native_error(&reader.ctx, e, PlatformPhase::Opened, false))?;
@@ -113,6 +123,13 @@ impl PrivateFileRead {
         Ok(length)
     }
     pub fn finish(self) -> Result<PrivateFileObservation, PlatformError> {
+        self.finish_with_version()
+            .map(|(observation, _)| observation)
+    }
+
+    pub fn finish_with_version(
+        self,
+    ) -> Result<(PrivateFileObservation, PrivateFileVersion), PlatformError> {
         let ctx = &self.reader.ctx;
         if self.position != self.length {
             return Err(error(
@@ -123,6 +140,34 @@ impl PrivateFileRead {
             ));
         }
         self.reader.sync_snapshot()?;
+        let version = self.version()?;
+        let identity = self.reader.observe()?.identity.key;
+        Ok((
+            PrivateFileObservation {
+                identity,
+                byte_length: self.length,
+                owner_uid: version.owner_uid,
+                mode: version.mode,
+            },
+            version,
+        ))
+    }
+
+    /// Recheck the exact private file version without reading secret contents.
+    pub fn verify_version(self, expected: &PrivateFileVersion) -> Result<(), PlatformError> {
+        if &self.version()? != expected {
+            return Err(error(
+                &self.reader.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn version(&self) -> Result<PrivateFileVersion, PlatformError> {
+        let ctx = &self.reader.ctx;
         let stat = fs::fstat(&self.reader.file)
             .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
         if !private(
@@ -139,9 +184,17 @@ impl PrivateFileRead {
             ));
         }
         let observation = self.reader.observe()?;
-        Ok(PrivateFileObservation {
+        if observation.change != self.reader.initial {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(PrivateFileVersion {
             identity: observation.identity.key,
-            byte_length: self.length,
+            change: observation.change,
             owner_uid: stat.st_uid,
             mode: stat.st_mode & 0o7777,
         })

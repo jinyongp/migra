@@ -19,6 +19,10 @@ pub struct SecretMaterial {
     /// Same monotonic time domain as SecretClock, paired with expires_at by the
     /// trusted source. It cannot be inferred from a caller-authored timestamp.
     pub expires: Option<Instant>,
+    pub continuity: Box<dyn SecretContinuity>,
+}
+pub trait SecretContinuity: Send + Sync {
+    fn verify<'a>(&'a self, call: &'a CallContext) -> PortFuture<'a, Result<(), PortError>>;
 }
 pub trait SecretMaterialSource: Send + Sync {
     fn resolve<'a>(
@@ -54,10 +58,11 @@ pub struct GatedSecrets<A: ?Sized, S: ?Sized, C: ?Sized, E> {
 }
 struct Lease<A: ?Sized, S: ?Sized, C: ?Sized, E> {
     gate: Arc<Gate<A, S, C, E>>,
-    bytes: ProtectedBytes,
+    bytes: Option<ProtectedBytes>,
     metadata: SecretMetadata,
     expires: Option<Instant>,
     actor: ActorScope,
+    continuity: Box<dyn SecretContinuity>,
 }
 fn metadata(value: &SecretMetadata) -> SecretMetadata {
     SecretMetadata {
@@ -294,10 +299,11 @@ where
                 .lifetime(req.ctx, req.required_lifetime, material.expires)?;
             Ok(Box::new(Lease {
                 gate: self.gate.clone(),
-                bytes: material.bytes,
+                bytes: Some(material.bytes),
                 metadata: material.metadata,
                 expires: material.expires,
                 actor: req.actor.clone(),
+                continuity: material.continuity,
             }) as Box<dyn SecretLease>)
         })
     }
@@ -364,10 +370,22 @@ where
                 )
                 .await?;
             self.gate.lifetime(req.ctx, DurationMs(0), self.expires)?;
+            if let Err(error) = self.continuity.verify(req.ctx).await {
+                self.bytes = None;
+                return Err(error);
+            }
+            let bytes = self.bytes.as_ref().ok_or_else(|| {
+                self.gate.error(
+                    req.ctx,
+                    ErrorCode::Conflict,
+                    "The original credential version is no longer admitted.",
+                )
+            })?;
+            self.gate.lifetime(req.ctx, DurationMs(0), self.expires)?;
             // No await occurs while the consumer borrows bytes. Consumer errors
             // preserve the original source facts; no second delivery is inferred.
             consumer.accept(SecretBytesView {
-                bytes: self.bytes.as_bytes(),
+                bytes: bytes.as_bytes(),
             })?;
             Ok(SecretUseReceipt {
                 recipient: req.recipient,
@@ -393,6 +411,19 @@ where
                 .await?;
             self.gate
                 .lifetime(req.ctx, req.required_lifetime, self.expires)?;
+            if let Err(error) = self.continuity.verify(req.ctx).await {
+                self.bytes = None;
+                return Err(error);
+            }
+            if self.bytes.is_none() {
+                return Err(self.gate.error(
+                    req.ctx,
+                    ErrorCode::Conflict,
+                    "The original credential version is no longer admitted.",
+                ));
+            }
+            self.gate
+                .lifetime(req.ctx, req.required_lifetime, self.expires)?;
             // Revalidate the same material; never silently extend validity or
             // replace semantic bytes under the same version/snapshot identity.
             Ok(metadata(&self.metadata))
@@ -400,7 +431,9 @@ where
     }
     fn close(mut self: Box<Self>) -> PortFuture<'static, Result<SecretMetadata, PortError>> {
         Box::pin(async move {
-            self.bytes.erase();
+            if let Some(mut bytes) = self.bytes.take() {
+                bytes.erase();
+            }
             Ok(metadata(&self.metadata))
         })
     }

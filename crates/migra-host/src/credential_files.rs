@@ -2,12 +2,15 @@
 //! discovery, environment fallback or semantic-secret version inference.
 use crate::{
     protected::ProtectedBytes,
-    secrets::{SecretMaterial, SecretMaterialSource},
+    secrets::{SecretContinuity, SecretMaterial, SecretMaterialSource},
 };
 use migra_app::foundation::{CallContext, PortError, PortFuture};
 use migra_core::*;
 use migra_platform::{
-    unix::{Directory, private_input::PrivateFileObservation},
+    unix::{
+        Directory,
+        private_input::{PrivateFileObservation, PrivateFileVersion},
+    },
     *,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
@@ -36,7 +39,58 @@ pub struct CredentialFileFault {
 pub struct CredentialFiles<P: ?Sized, E> {
     bindings: BTreeMap<ArtifactRef, CredentialFileBinding>,
     publisher: Arc<P>,
-    errors: E,
+    errors: Arc<E>,
+}
+
+struct FileContinuity<E> {
+    directory: Arc<Directory>,
+    relative: RelativePath,
+    version: PrivateFileVersion,
+    maximum: u64,
+    entries: u64,
+    errors: Arc<E>,
+}
+
+impl<E: Fn(CredentialFileFault, &CallContext) -> PortError + Send + Sync> SecretContinuity
+    for FileContinuity<E>
+{
+    fn verify<'a>(&'a self, call: &'a CallContext) -> PortFuture<'a, Result<(), PortError>> {
+        Box::pin(async move {
+            let result = self
+                .directory
+                .private_input(ReadOpen {
+                    relative: path(&self.relative),
+                    expected_identity: None,
+                    max_bytes: self.maximum,
+                    ctx: native_context(call, self.maximum, self.entries),
+                })
+                .and_then(|reader| reader.verify_version(&self.version));
+            result.map_err(|error| (self.errors)(CredentialFileFault {
+                code: if error.code == PlatformErrorCode::IdentityChanged { ErrorCode::Conflict } else { native_code(&error.code) },
+                reason: "The original credential file version is no longer available for delivery.",
+                native: Some(error),
+            }, call))
+        })
+    }
+}
+
+fn native_context(call: &CallContext, maximum: u64, entries: u64) -> PlatformContext {
+    PlatformContext {
+        operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
+        deadline_monotonic_ns: call.deadline.map(|deadline| {
+            migra_platform::unix::monotonic_ns().saturating_add(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .try_into()
+                    .unwrap_or(u64::MAX),
+            )
+        }),
+        max_read_bytes: maximum,
+        max_write_bytes: 0,
+        max_entries: entries,
+        max_processes: 0,
+    }
 }
 fn path(value: &RelativePath) -> RelativePath {
     RelativePath {
@@ -99,14 +153,14 @@ impl<P: ?Sized, E> CredentialFiles<P, E> {
         Ok(Self {
             bindings: indexed,
             publisher,
-            errors,
+            errors: Arc::new(errors),
         })
     }
 }
 impl<P, E> SecretMaterialSource for CredentialFiles<P, E>
 where
     P: CredentialEvidence + ?Sized,
-    E: Fn(CredentialFileFault, &CallContext) -> PortError + Send + Sync,
+    E: Fn(CredentialFileFault, &CallContext) -> PortError + Send + Sync + 'static,
 {
     fn resolve<'a>(
         &'a self,
@@ -166,22 +220,7 @@ where
                     None,
                 ));
             }
-            let ctx = PlatformContext {
-                operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
-                deadline_monotonic_ns: call.deadline.map(|deadline| {
-                    migra_platform::unix::monotonic_ns().saturating_add(
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_nanos()
-                            .try_into()
-                            .unwrap_or(u64::MAX),
-                    )
-                }),
-                max_read_bytes: maximum,
-                max_write_bytes: 0,
-                max_entries: entries,
-                max_processes: 0,
-            };
+            let ctx = native_context(call, maximum, entries);
             let native = |error: PlatformError| {
                 fail(
                     native_code(&error.code),
@@ -212,7 +251,7 @@ where
                     .read_into(&mut bytes.as_mut_bytes()[position..])
                     .map_err(native)?;
             }
-            let observation = reader.finish().map_err(native)?;
+            let (observation, version) = reader.finish_with_version().map_err(native)?;
             let evidence = self.publisher.record(provider, observation, call).await?;
             if call
                 .deadline
@@ -235,6 +274,14 @@ where
                     evidence: vec![evidence],
                 },
                 expires: None,
+                continuity: Box::new(FileContinuity {
+                    directory: Arc::clone(&binding.directory),
+                    relative: path(&binding.relative),
+                    version,
+                    maximum,
+                    entries,
+                    errors: Arc::clone(&self.errors),
+                }),
             })
         })
     }
@@ -243,6 +290,184 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        fs,
+        future::Future,
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, OpenOptionsExt},
+        },
+        path::PathBuf,
+        task::{Context, Poll, Waker},
+    };
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ready<T>(work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(result) => result,
+            Poll::Pending => panic!("native fixture resolver must be ready"),
+        }
+    }
+
+    struct Evidence;
+    impl CredentialEvidence for Evidence {
+        fn record<'a>(
+            &'a self,
+            provider: &'a ArtifactRef,
+            _: PrivateFileObservation,
+            _: &'a CallContext,
+        ) -> PortFuture<'a, Result<ArtifactRef, PortError>> {
+            Box::pin(async { Ok(provider.clone()) })
+        }
+    }
+
+    #[test]
+    fn exact_native_provider_and_scope_are_required_and_rotations_invalidate_read_bytes() {
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "migra-private-credential-{}-{}",
+            std::process::id(),
+            migra_platform::unix::monotonic_ns()
+        )));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&fixture.0)
+            .unwrap();
+        let file = fixture.0.join("credential");
+        let create = |path: &std::path::Path, bytes: &[u8]| {
+            fs::OpenOptions::new()
+                .mode(0o600)
+                .create_new(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        create(&file, b"isolated-value");
+        let name = |value: &str| StandardScalars.name(value.into()).unwrap();
+        let call = CallContext {
+            correlation_id: StandardScalars
+                .identity("credential-version".into())
+                .unwrap(),
+            deadline: Some(Instant::now() + std::time::Duration::from_secs(5)),
+            budget: ResourceBudget {
+                limits: [
+                    (name("host.secret_bytes"), 64),
+                    (name("host.secret_path_entries"), 8),
+                ]
+                .into(),
+            },
+        };
+        let root = Arc::new(
+            Directory::open(RootOpen {
+                path: NativePath::Unix {
+                    bytes: fixture.0.as_os_str().as_bytes().to_vec(),
+                },
+                mode: RootMode::ExistingReadOnly,
+                ctx: native_context(&call, 64, 8),
+            })
+            .unwrap_or_else(|_| panic!("private fixture root")),
+        );
+        let provider = ArtifactRef {
+            kind: name("migra.data"),
+            format_revision: StandardScalars.positive_int(1).unwrap(),
+            digest: StandardScalars
+                .digest(
+                    name("migra/data/1/jcs-rfc8785-v1"),
+                    DigestAlgorithm::Sha256,
+                    [2; 32],
+                )
+                .unwrap(),
+            byte_length: 16,
+        };
+        let purpose = ExecutionSecretPurpose::Authentication {
+            issuer: StandardScalars
+                .identity("credential-issuer".into())
+                .unwrap(),
+            principal: StandardScalars
+                .identity("credential-principal".into())
+                .unwrap(),
+            audience: "credential-audience".into(),
+            target: Box::new(CredentialTarget::Unresolved {
+                target: InspectionTarget {
+                    registered_target_id: StandardScalars
+                        .identity("credential-target".into())
+                        .unwrap(),
+                    binding: provider.clone(),
+                    binding_revision: StandardScalars
+                        .revision("credential-binding".into())
+                        .unwrap(),
+                    profile: RuntimeProfileRef {
+                        adapter_id: StandardScalars.identity("adapter".into()).unwrap(),
+                        descriptor: provider.clone(),
+                        profile_id: StandardScalars.identity("reader".into()).unwrap(),
+                        runtime_manifest: provider.clone(),
+                    },
+                    expected_identity: None,
+                    requested_scope: Some(provider.clone()),
+                },
+            }),
+            allowed_actions: vec![name("observe")],
+            renewable: false,
+        };
+        let credential = CredentialFiles::new(
+            vec![CredentialFileBinding {
+                provider: provider.clone(),
+                purpose: purpose.clone(),
+                directory: root,
+                relative: RelativePath {
+                    segments: vec![NativePath::Unix {
+                        bytes: b"credential".to_vec(),
+                    }],
+                },
+            }],
+            1,
+            Arc::new(Evidence),
+            |fault: CredentialFileFault, _: &CallContext| {
+                assert!(!fault.reason.contains("isolated-value"));
+                PortError {
+                    code: fault.code,
+                    diagnostics: vec![],
+                    retry: Retry::Never,
+                    phase: Phase::BeforeDispatch,
+                }
+            },
+        )
+        .unwrap();
+        let mut missing = provider.clone();
+        missing.byte_length += 1;
+        assert!(
+            matches!(ready(credential.resolve(&missing, &purpose, &call)), Err(error) if error.code == ErrorCode::NotFound)
+        );
+        let mut foreign = purpose.clone();
+        if let ExecutionSecretPurpose::Authentication { audience, .. } = &mut foreign {
+            *audience = "different-audience".into();
+        }
+        assert!(
+            matches!(ready(credential.resolve(&provider, &foreign, &call)), Err(error) if error.code == ErrorCode::Denied)
+        );
+        let material = ready(credential.resolve(&provider, &purpose, &call)).unwrap();
+        assert_eq!(material.bytes.as_bytes(), b"isolated-value");
+        ready(material.continuity.verify(&call)).unwrap();
+        let replacement = fixture.0.join("new");
+        create(&replacement, b"rotated-value!");
+        fs::rename(replacement, file).unwrap();
+        assert!(
+            matches!(ready(material.continuity.verify(&call)), Err(error) if error.code == ErrorCode::Conflict)
+        );
+        let rotated = ready(credential.resolve(&provider, &purpose, &call)).unwrap();
+        assert_eq!(rotated.bytes.as_bytes(), b"rotated-value!");
+        ready(rotated.continuity.verify(&call)).unwrap();
+    }
+
     #[test]
     fn private_credential_failures_retain_distinct_native_meanings() {
         for (input, expected) in [
