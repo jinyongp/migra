@@ -796,13 +796,7 @@ impl FixtureCli<'_> {
 
     #[track_caller]
     pub(crate) fn invoke_status(&self, args: &[&str], exit: i32) -> serde_json::Value {
-        let output = Command::new(self.executable)
-            .args(args)
-            .args(["--output", "json"])
-            .current_dir(self.source)
-            .env("HOME", self.home)
-            .output()
-            .unwrap();
+        let output = self.output(args);
         let result: serde_json::Value =
             serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
                 panic!(
@@ -819,6 +813,16 @@ impl FixtureCli<'_> {
             String::from_utf8_lossy(&output.stderr),
         );
         result
+    }
+
+    pub(crate) fn output(&self, args: &[&str]) -> std::process::Output {
+        Command::new(self.executable)
+            .args(args)
+            .args(["--output", "json"])
+            .current_dir(self.source)
+            .env("HOME", self.home)
+            .output()
+            .unwrap()
     }
 }
 

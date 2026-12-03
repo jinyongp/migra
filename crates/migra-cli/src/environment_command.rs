@@ -1,6 +1,7 @@
 //! Explicit environment metadata queries through real read-only project owners.
 use crate::{
     ParsedInvocation,
+    environment_outcome::Progress,
     initialization_command::{Publications, absolute, call, native},
     local_project::LocalProjectReadFailure,
     pipeline,
@@ -1564,11 +1565,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     };
     let mut facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
     if matches!(&invocation.request, CommandInput::Apply(request) if request.body.detach) {
-        facts.contract = CompletionContract::Acceptance;
-        facts.required_effect = false;
-        if matches!(&data, Some(CommandData::Apply(_))) {
-            facts.completion = CompletionFact::AcceptedDurably;
-        }
+        Progress::assess_acceptance(&mut facts, matches!(&data, Some(CommandData::Apply(_))));
     }
     if let Some(CommandData::Apply(value) | CommandData::RunResume(value)) = &data {
         if progress.effect == Some(EffectStatus::Unknown) {
@@ -1578,6 +1575,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let Nullable::Value(run) = &value.run
             && run.effect_status == EffectStatus::None
+            && facts.effect != EffectStatus::Unknown
         {
             facts.required_effect = false;
         }

@@ -80,6 +80,21 @@ pub(crate) struct Progress {
     pub observing_original: bool,
 }
 impl Progress {
+    pub fn assess_acceptance(facts: &mut TypedFailureFacts, durable: bool) {
+        facts.contract = CompletionContract::Acceptance;
+        if facts.effect == EffectStatus::Unknown {
+            facts.required_effect = true;
+            facts.completion = CompletionFact::Unknown;
+        } else {
+            facts.required_effect = false;
+            facts.completion = if durable {
+                CompletionFact::AcceptedDurably
+            } else {
+                CompletionFact::NotReached
+            };
+        }
+    }
+
     pub fn facts(
         &self,
         mutation: bool,
@@ -177,6 +192,35 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detached_acknowledgement_preserves_unresolved_original_effects() {
+        let engine = classifier::AssessmentEngine::builtin().unwrap();
+        let progress = Progress {
+            effect: Some(EffectStatus::Unknown),
+            ..Default::default()
+        };
+        let mut pending = progress.facts(
+            true,
+            false,
+            Some((ErrorCode::Unavailable, Phase::Observation)),
+            false,
+        );
+        Progress::assess_acceptance(&mut pending, false);
+        let assessed = engine.assess(&pending).unwrap();
+        assert_eq!(assessed.assessment.code, 6);
+        assert_eq!(assessed.effect_status, EffectStatus::Unknown);
+
+        let acknowledged = Progress {
+            effect: Some(EffectStatus::None),
+            completed: true,
+            ..Default::default()
+        };
+        let mut accepted = acknowledged.facts(true, true, None, false);
+        Progress::assess_acceptance(&mut accepted, true);
+        let assessed = engine.assess(&accepted).unwrap();
+        assert_eq!(assessed.assessment.code, 0);
+        assert_eq!(assessed.effect_status, EffectStatus::None);
+    }
     #[test]
     fn original_success_partial_conflict_and_uncertainty_keep_distinct_results() {
         let engine = classifier::AssessmentEngine::builtin().unwrap();
