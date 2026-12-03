@@ -148,6 +148,7 @@ artifacts! {
     Operation,"migra.operation",crate::domain::Operation;
     Ir,"migra.ir",crate::domain::RecipeIr;
     Candidate,"migra.candidate",crate::domain::CandidateManifest;
+    AuthorityBootstrap,"migra.authority_bootstrap",crate::execution::AuthorityBootstrapManifest;
     Plan,"migra.plan",crate::domain::BoundPlanManifest;
     PlanSet,"migra.plan_set",crate::domain::PlanSetIndex;
     Lock,"migra.lock",LockDocument;
@@ -931,6 +932,61 @@ mod tests {
             assert!(crate::storage_codec::validate_name_index(&extra, &reference.kind).is_err());
         }
     }
+    #[test]
+    fn bootstrap_artifact_is_metadata_only_and_retains_its_management_scope() {
+        let registry = BuiltinRegistry::load(|failure| CodecError {
+            code: failure.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let codec = ProtocolCodec::new(&registry);
+        let scope = ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: sha256(b"management scope"),
+            byte_length: UInt64Decimal("16".into()),
+        };
+        let body = serde_json::json!({
+            "kind": "migra.authority_bootstrap",
+            "bootstrap_version": 1,
+            "authority_namespace": "_migra",
+            "authority_format": {"id": "migra.postgres.authority", "revision": 1, "digest": sha256(b"authority schema")},
+            "intended_incarnation": "intended-incarnation",
+            "context": {"project_id": "project", "scope_id": "scope"},
+            "management_scope": scope,
+            "metadata_only": true
+        });
+        let canonical = |value: &serde_json::Value| {
+            let document =
+                canonical_json("migra/authority_bootstrap/1/jcs-rfc8785-v1", value).unwrap();
+            let reference = ArtifactRef {
+                kind: "migra.authority_bootstrap".into(),
+                format_revision: 1,
+                digest: document.digest,
+                byte_length: UInt64Decimal(document.bytes.len().to_string()),
+            };
+            (reference, document.bytes)
+        };
+        let (reference, bytes) = canonical(&body);
+        assert!(matches!(
+            codec
+                .verify_artifact(&reference, &bytes, limits())
+                .unwrap()
+                .value,
+            ArtifactDocument::AuthorityBootstrap(_)
+        ));
+        assert_eq!(
+            codec
+                .artifact_references(&reference, &bytes, limits())
+                .unwrap(),
+            [crate::storage::ResourceSubject::Artifact { artifact: scope }]
+        );
+        let mut changed = body;
+        changed["metadata_only"] = false.into();
+        let (reference, bytes) = canonical(&changed);
+        assert!(codec.verify_artifact(&reference, &bytes, limits()).is_err());
+    }
+
     #[test]
     fn storage_observations_are_closed_artifacts_without_retaining_observed_targets() {
         let registry = BuiltinRegistry::load(|failure| CodecError {

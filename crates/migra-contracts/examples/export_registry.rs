@@ -170,6 +170,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             "artifact",
             &artifacts,
         ),
+        (
+            "migra.authority_bootstrap",
+            "AuthorityBootstrapManifest",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.plan", "BoundPlanManifest", "artifact", &artifacts),
         ("migra.plan_set", "PlanSetIndex", "artifact", &artifacts),
         ("migra.lock", "LockDocument", "artifact", &artifacts),

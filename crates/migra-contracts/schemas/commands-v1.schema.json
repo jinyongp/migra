@@ -379,6 +379,9 @@
           "$ref": "#/$defs/CandidateManifest"
         },
         {
+          "$ref": "#/$defs/AuthorityBootstrapManifest"
+        },
+        {
           "$ref": "#/$defs/BoundPlanManifest"
         },
         {
@@ -809,6 +812,50 @@
         "toml"
       ],
       "type": "string"
+    },
+    "AuthorityBootstrapManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "authority_format": {
+          "$ref": "#/$defs/SchemaRef"
+        },
+        "authority_namespace": {
+          "$ref": "#/$defs/Name"
+        },
+        "bootstrap_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "context": {
+          "$ref": "#/$defs/BootstrapContext"
+        },
+        "intended_incarnation": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/BootstrapManifestKind"
+        },
+        "management_scope": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "metadata_only": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "bootstrap_version",
+        "authority_namespace",
+        "authority_format",
+        "intended_incarnation",
+        "context",
+        "management_scope",
+        "metadata_only"
+      ],
+      "type": "object"
     },
     "AuthorityScopeView": {
       "oneOf": [
@@ -1482,6 +1529,35 @@
       ],
       "type": "object"
     },
+    "BootstrapContext": {
+      "additionalProperties": false,
+      "properties": {
+        "graph_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "project_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "scope_id": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "project_id",
+        "scope_id"
+      ],
+      "type": "object"
+    },
     "BootstrapInstaller": {
       "additionalProperties": false,
       "properties": {
@@ -1502,6 +1578,12 @@
       "enum": [
         "sh",
         "powershell"
+      ],
+      "type": "string"
+    },
+    "BootstrapManifestKind": {
+      "enum": [
+        "migra.authority_bootstrap"
       ],
       "type": "string"
     },

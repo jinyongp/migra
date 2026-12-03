@@ -454,6 +454,7 @@ pub enum ArtifactDocument {
     Operation(Box<crate::domain::Operation>),
     Ir(Box<crate::domain::RecipeIr>),
     Candidate(Box<crate::domain::CandidateManifest>),
+    AuthorityBootstrap(Box<crate::execution::AuthorityBootstrapManifest>),
     Plan(Box<crate::domain::BoundPlanManifest>),
     PlanSet(Box<crate::domain::PlanSetIndex>),
     Lock(Box<LockDocument>),

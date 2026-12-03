@@ -3291,6 +3291,16 @@
       "source": "artifact"
     },
     {
+      "definition": "AuthorityBootstrapManifest",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:47a102ef9e6a3ce04accc4e598296d98e96f59a0d64387dfe94cbefa00d35811",
+        "id": "migra.authority_bootstrap",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "BoundPlanManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
