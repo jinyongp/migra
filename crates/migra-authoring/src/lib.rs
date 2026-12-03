@@ -4,6 +4,7 @@ pub mod assembly;
 pub mod backend;
 pub mod change_assets;
 pub mod compiler;
+pub mod composition;
 pub mod format;
 pub mod frontend;
 pub mod initialization;

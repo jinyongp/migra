@@ -6,6 +6,66 @@
 use migra_contracts::*;
 use migra_core::ErrorCode;
 
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+pub(crate) fn condition_diagnostic(
+    check: &cli::CheckResult,
+    reference: &ArtifactRef,
+    missing: MissingFactKind,
+    publications: &crate::initialization_command::Publications,
+) -> Result<CommandDiagnostic, migra_app::foundation::PortError> {
+    let mut facts = publications.facts.clone();
+    facts.context_slots.insert(
+        catalog::ContextSlot::Phase,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Phase {
+                value: Phase::Observation,
+            }),
+        },
+    );
+    let evidence = EvidenceRef {
+        artifact: reference.clone(),
+        subject: check.code.clone(),
+        coverage_digest: reference.digest.clone(),
+    };
+    facts.evidence_refs.push(evidence.clone());
+    let code = if check.status == ConditionStatus::Unsatisfied {
+        facts.condition = ConditionKnowledge::Unsatisfied {
+            evidence_refs: vec![evidence],
+        };
+        "migra.condition.unsatisfied"
+    } else {
+        facts.condition = ConditionKnowledge::Unknown {
+            evidence_refs: vec![evidence],
+        };
+        facts.missing_facts.push(MissingFact {
+            kind: missing,
+            scope: facts.responsibility.clone(),
+        });
+        "migra.condition.unknown"
+    };
+    publications
+        .catalog
+        .issue(diagnostics::DiagnosticEmission {
+            code: DiagnosticCode(code.into()),
+            parameters: [(
+                "condition".into(),
+                DiagnosticParameterValue::TextSafe {
+                    value: check.code.clone(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            severity: Severity::Error,
+            phase: Phase::Observation,
+            retry: Retry::Never,
+            facts,
+            path: Location::None,
+            related: vec![],
+            observation: diagnostics::ObservationContext::OwnedContract,
+        })
+        .map_err(|_| publications.error(ErrorCode::Internal, "project.condition-diagnostic"))
+}
+
 #[derive(Default)]
 pub(crate) struct Progress {
     pub effect: Option<EffectStatus>,

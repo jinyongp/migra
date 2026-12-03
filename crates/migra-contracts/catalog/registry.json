@@ -7768,6 +7768,26 @@
             "long": "--source-file",
             "type": "flag"
           }
+        },
+        {
+          "alternatives": [],
+          "binding": {
+            "discriminator_path": "/body/source/type",
+            "type": "with_variant",
+            "variant": "registered"
+          },
+          "enum_values": [],
+          "field_path": "/body/source/source_ref",
+          "kind": "id",
+          "repeated": false,
+          "required": false,
+          "secret": "forbidden",
+          "semantic_path": "/body/source",
+          "source": "semantic",
+          "spelling": {
+            "long": "--source-ref",
+            "type": "flag"
+          }
         }
       ],
       "source_file": [

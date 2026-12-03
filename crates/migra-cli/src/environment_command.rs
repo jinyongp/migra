@@ -151,6 +151,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::PlanShow(_) => (0, None, None),
             CommandInput::PlanCreate(_) => (0, None, None),
             CommandInput::PolicyShow(_) | CommandInput::PolicyCheck(_) => (0, None, None),
+            CommandInput::SourceCompose(_)
+            | CommandInput::SourceCheck(_)
+            | CommandInput::SourceShow(_) => (0, None, None),
             CommandInput::ReportCreate(_) => (0, None, None),
             CommandInput::Inspect(_) | CommandInput::Diff(_) | CommandInput::Verify(_) => {
                 (0, None, None)
@@ -284,6 +287,15 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let build = matches!(invocation.request, CommandInput::ChangeBuild(_));
     let lock_update = matches!(invocation.request, CommandInput::LockUpdate(_));
     let document_edit = crate::documents::mutation::handles(&invocation.request);
+    let capturing_source = match &invocation.request {
+        CommandInput::SourceCompose(request) => {
+            matches!(request.body.source, SourceInput::File { .. })
+        }
+        CommandInput::SourceCheck(request) => {
+            matches!(request.body.source, SourceInput::File { .. })
+        }
+        _ => false,
+    };
     let planning = matches!(invocation.request, CommandInput::PlanCreate(_));
     let applying = matches!(
         invocation.request,
@@ -326,7 +338,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 Access::RequestWaiver
             } else if lock_update {
                 Access::UpdateLock
-            } else if build || planning || applying || reconciling || observes_target {
+            } else if build
+                || planning
+                || applying
+                || reconciling
+                || observes_target
+                || capturing_source
+            {
                 Access::PublishArtifact
             } else if document_edit {
                 Access::EditSource
@@ -361,6 +379,44 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        match &invocation.request {
+            CommandInput::SourceCompose(request) => {
+                return crate::source_command::compose(
+                    registry,
+                    &stores,
+                    host.roots(),
+                    &context.call,
+                    &request.body.source,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::SourceCompose(Box::new(data)));
+            }
+            CommandInput::SourceCheck(request) => {
+                return crate::source_command::compose(
+                    registry,
+                    &stores,
+                    host.roots(),
+                    &context.call,
+                    &request.body.source,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::SourceCheck(Box::new(data)));
+            }
+            CommandInput::SourceShow(request) => {
+                return crate::source_command::show(
+                    registry,
+                    &stores,
+                    &context.call,
+                    &request.body.source,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::SourceShow(Box::new(data)));
+            }
+            _ => {}
+        }
         if let CommandInput::Inspect(request) = &invocation.request {
             return crate::state_query::inspect(
                 registry,
@@ -825,6 +881,15 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     .iter()
                     .flat_map(|check| check.diagnostics.iter().cloned())
                     .collect(),
+                CommandData::SourceCheck(view) => {
+                    gate_diagnostics(&view.gate, &view.normalized_manifest, &publications)
+                }
+                CommandData::Verify(view) => view
+                    .observation_refs
+                    .first()
+                    .map_or_else(Vec::new, |observation| {
+                        gate_diagnostics(&view.gate, observation, &publications)
+                    }),
                 CommandData::PlanCreate(view) => match view.as_ref() {
                     PlanCreateData::Set { children, .. } => {
                         crate::plan_set::diagnostics(children, &publications)
@@ -974,13 +1039,16 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     }
     if matches!(
         invocation.request,
-        CommandInput::PolicyCheck(_) | CommandInput::Verify(_)
+        CommandInput::PolicyCheck(_) | CommandInput::Verify(_) | CommandInput::SourceCheck(_)
     ) {
         facts.contract = CompletionContract::Gate;
         facts.required_condition = true;
         let condition = match &data {
             Some(CommandData::PolicyCheck(view)) => Some(crate::policy_command::condition(view)),
             Some(CommandData::Verify(view)) => Some(crate::state_query::condition(
+                view.gate.checks.iter().map(|check| check.status),
+            )),
+            Some(CommandData::SourceCheck(view)) => Some(crate::state_query::condition(
                 view.gate.checks.iter().map(|check| check.status),
             )),
             _ => None,
@@ -1113,6 +1181,24 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
         ],
         Some(CommandData::Diff(view)) => vec![format!("{} changed fields", view.changes.len())],
+        Some(
+            CommandData::SourceCompose(view)
+            | CommandData::SourceCheck(view)
+            | CommandData::SourceShow(view),
+        ) => {
+            let mut lines = vec![
+                format!("{} fragments", view.fragments.len()),
+                format!("Source {}", view.normalized_manifest.digest.0),
+            ];
+            lines.extend(
+                view.gate
+                    .checks
+                    .iter()
+                    .filter(|check| check.status != ConditionStatus::Satisfied)
+                    .map(|check| format!("{}  {}", check.subject_ref, check.code)),
+            );
+            lines
+        }
         Some(CommandData::Verify(view)) => view
             .gate
             .checks
@@ -1354,6 +1440,9 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ReportCreate(_) => "Report saved",
                     CommandData::Inspect(_) => "Target observation",
                     CommandData::Diff(_) => "State comparison",
+                    CommandData::SourceCompose(_) => "Source composition",
+                    CommandData::SourceCheck(_) => "Source check",
+                    CommandData::SourceShow(_) => "Source snapshot",
                     CommandData::Verify(_) => "Target verification",
                     CommandData::Apply(_) => "Migration run",
                     CommandData::RunShow(_)
@@ -1394,6 +1483,29 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+
+fn gate_diagnostics(
+    gate: &GateResult,
+    reference: &w::ArtifactRef,
+    publications: &Publications,
+) -> Vec<w::CommandDiagnostic> {
+    gate.checks
+        .iter()
+        .filter(|check| check.status != ConditionStatus::Satisfied)
+        .take(16)
+        .flat_map(|check| {
+            match crate::environment_outcome::condition_diagnostic(
+                check,
+                reference,
+                w::MissingFactKind::RequiredPredicate,
+                publications,
+            ) {
+                Ok(diagnostic) => vec![diagnostic],
+                Err(error) => publications.wire(&error),
+            }
+        })
+        .collect()
 }
 
 fn assess_wait(facts: &mut TypedFailureFacts, status: RunStatus) {

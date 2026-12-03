@@ -62,7 +62,7 @@ filter = [
 ]
 revision = [{field_path="/body/if_revision",spelling={type="flag",long="--if-revision"},kind="revision",required=true}]
 optional_revision = [{field_path="/body/if_revision",spelling={type="flag",long="--if-revision"},kind="revision"}]
-source = [{field_path="/body/source/source_file",semantic_path="/body/source",binding={type="with_variant",discriminator_path="/body/source/type",variant="file"},spelling={type="flag",long="--source-file"},kind="path"}]
+source = [{field_path="/body/source/source_file",semantic_path="/body/source",binding={type="with_variant",discriminator_path="/body/source/type",variant="file"},spelling={type="flag",long="--source-file"},kind="path"},{field_path="/body/source/source_ref",semantic_path="/body/source",binding={type="with_variant",discriminator_path="/body/source/type",variant="registered"},spelling={type="flag",long="--source-ref"},kind="id"}]
 source_file = [{field_path="/body/source_file",spelling={type="flag",long="--source-file"},kind="path",required=true}]
 out = [{field_path="/body/out",spelling={type="flag",long="--out"},kind="path",required=true}]
 live = [{field_path="/body/live",spelling={type="flag",long="--live"},kind="bool",default={type="bool",value=false}}]

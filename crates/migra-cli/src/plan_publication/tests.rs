@@ -1052,6 +1052,53 @@ graph = "graph-one"
         assert_eq!(cli.invoke_status(&arguments, 8)["data"], group["data"]);
         fs::write(&targets, original.replace("graph-one", "other-graph")).unwrap();
         assert!(cli.invoke_status(&arguments, 4)["data"].is_null());
+
+        let fragment = include_str!("../../../migra-authoring/fixtures/fragment.toml");
+        fs::create_dir_all(cli.source.join("definitions")).unwrap();
+        fs::create_dir_all(cli.source.join("predicates")).unwrap();
+        fs::write(
+            cli.source.join("definitions/orders.json"),
+            b"{\"tables\":[]}",
+        )
+        .unwrap();
+        fs::write(cli.source.join("predicates/orders.json"), b"{}").unwrap();
+        fs::write(cli.source.join("orders.toml"), fragment).unwrap();
+        let composed = cli.invoke(&["source", "compose", "--source-file", "orders.toml"]);
+        let source_ref = composed["data"]["normalized_manifest"]["digest"]
+            .as_str()
+            .unwrap();
+        assert_eq!(composed["data"]["fragments"].as_array().unwrap().len(), 1);
+        assert_eq!(composed["effect_status"], "none");
+        assert_eq!(
+            cli.invoke(&["source", "show", "--source-ref", source_ref])["data"],
+            composed["data"],
+        );
+
+        fs::write(
+            cli.source.join("second.toml"),
+            fragment.replace("orders-definition", "second-definition"),
+        )
+        .unwrap();
+        fs::write(
+            cli.source.join("compose.toml"),
+            r#"kind = "migra.project"
+project_id = "plan-project"
+store_ref = "local"
+scopes = []
+graphs = []
+environments = []
+sources = [{id = "orders", file = "orders.toml"}, {id = "second", file = "second.toml"}]
+"#,
+        )
+        .unwrap();
+        let conflict = cli.invoke_status(&["source", "check", "--source-file", "compose.toml"], 5);
+        let check = &conflict["data"]["gate"]["checks"][0];
+        assert_eq!(check["code"], "fragment.overlapping_ownership");
+        assert_eq!(
+            check["subject_ref"],
+            "orders-definition / second-definition"
+        );
+        assert_eq!(check["evidence_refs"].as_array().unwrap().len(), 2);
     }
 }
 

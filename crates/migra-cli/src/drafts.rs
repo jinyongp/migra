@@ -246,7 +246,11 @@ fn child(operation: &c::OperationId, phase: &str) -> c::OperationId {
         .expect("bounded draft operation identity")
 }
 
-fn request(path: SourcePath, role: SourceRole, digest: Option<w::Digest>) -> SourceEntryRequest {
+pub(crate) fn request(
+    path: SourcePath,
+    role: SourceRole,
+    digest: Option<w::Digest>,
+) -> SourceEntryRequest {
     SourceEntryRequest {
         path,
         role,
@@ -255,7 +259,7 @@ fn request(path: SourcePath, role: SourceRole, digest: Option<w::Digest>) -> Sou
     }
 }
 
-async fn capture(
+pub(crate) async fn capture(
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
     call: &CallContext,

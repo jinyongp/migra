@@ -98,7 +98,12 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
         if matches!(check.status, Status::Unsatisfied | Status::Unknown) {
             check
                 .diagnostics
-                .push(condition_diagnostic(check, &record.payload, publications)?);
+                .push(crate::environment_outcome::condition_diagnostic(
+                    check,
+                    &record.payload,
+                    w::MissingFactKind::OriginalRequestMapping,
+                    publications,
+                )?);
         }
     }
     if pin_status == Status::Unknown {
@@ -288,64 +293,6 @@ pub(crate) fn digest(bytes: &[u8; 32]) -> w::Digest {
         write!(output, "{byte:02x}").expect("String write");
     }
     w::Digest(output)
-}
-
-fn condition_diagnostic(
-    check: &CheckResult,
-    lock: &w::ArtifactRef,
-    publications: &Publications,
-) -> Result<w::CommandDiagnostic, PortError> {
-    let mut facts = publications.facts.clone();
-    facts.context_slots.insert(
-        w::catalog::ContextSlot::Phase,
-        w::ContextSlotValue::Observed {
-            value: Box::new(w::ContextObservedValue::Phase {
-                value: w::Phase::Observation,
-            }),
-        },
-    );
-    let evidence = w::EvidenceRef {
-        artifact: lock.clone(),
-        subject: check.code.clone(),
-        coverage_digest: lock.digest.clone(),
-    };
-    facts.evidence_refs.push(evidence.clone());
-    let code = if check.status == Status::Unsatisfied {
-        facts.condition = w::ConditionKnowledge::Unsatisfied {
-            evidence_refs: vec![evidence],
-        };
-        "migra.condition.unsatisfied"
-    } else {
-        facts.condition = w::ConditionKnowledge::Unknown {
-            evidence_refs: vec![evidence],
-        };
-        facts.missing_facts.push(w::MissingFact {
-            kind: w::MissingFactKind::OriginalRequestMapping,
-            scope: facts.responsibility.clone(),
-        });
-        "migra.condition.unknown"
-    };
-    publications
-        .catalog
-        .issue(w::diagnostics::DiagnosticEmission {
-            code: w::DiagnosticCode(code.into()),
-            parameters: [(
-                "condition".into(),
-                w::DiagnosticParameterValue::TextSafe {
-                    value: check.code.clone(),
-                },
-            )]
-            .into_iter()
-            .collect(),
-            severity: w::Severity::Error,
-            phase: w::Phase::Observation,
-            retry: w::Retry::Never,
-            facts,
-            path: w::Location::None,
-            related: vec![],
-            observation: w::diagnostics::ObservationContext::OwnedContract,
-        })
-        .map_err(|_| publications.error(ErrorCode::Internal, "lock.condition-diagnostic"))
 }
 
 pub(crate) fn condition(view: &LockCheckData) -> Status {
