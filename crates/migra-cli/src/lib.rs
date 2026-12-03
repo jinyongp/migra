@@ -36,6 +36,8 @@ pub mod local_initialization;
 pub mod local_project;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod local_project_session;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod lock_command;
 pub mod output;
 pub mod parse;
 pub mod pipeline;

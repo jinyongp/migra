@@ -171,6 +171,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::ChangeShow(_)
                         | migra_contracts::cli::CommandInput::ChangeRemove(_)
                         | migra_contracts::cli::CommandInput::ChangeBuild(_)
+                        | migra_contracts::cli::CommandInput::LockCheck(_)
                 ) {
                     let executor = match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -203,30 +204,9 @@ fn start() -> Result<u8, ()> {
                             ),
                         ));
                     }
-                    if matches!(
-                        input.request,
-                        migra_contracts::cli::CommandInput::EnvList(_)
-                            | migra_contracts::cli::CommandInput::EnvShow(_)
-                            | migra_contracts::cli::CommandInput::EnvCreate(_)
-                            | migra_contracts::cli::CommandInput::EnvUpdate(_)
-                            | migra_contracts::cli::CommandInput::EnvRemove(_)
-                            | migra_contracts::cli::CommandInput::EnvBind(_)
-                            | migra_contracts::cli::CommandInput::EnvUnbind(_)
-                            | migra_contracts::cli::CommandInput::TargetList(_)
-                            | migra_contracts::cli::CommandInput::TargetShow(_)
-                            | migra_contracts::cli::CommandInput::TargetRegister(_)
-                            | migra_contracts::cli::CommandInput::TargetUpdate(_)
-                            | migra_contracts::cli::CommandInput::TargetRemove(_)
-                            | migra_contracts::cli::CommandInput::ContextShow(_)
-                            | migra_contracts::cli::CommandInput::ContextSet(_)
-                            | migra_contracts::cli::CommandInput::ContextClear(_)
-                            | migra_contracts::cli::CommandInput::ChangeNew(_)
-                            | migra_contracts::cli::CommandInput::ChangeShow(_)
-                            | migra_contracts::cli::CommandInput::ChangeRemove(_)
-                            | migra_contracts::cli::CommandInput::ChangeBuild(_)
-                    ) {
+                    if matches!(input.request, migra_contracts::cli::CommandInput::Init(_)) {
                         return std::future::ready(executor.block_on(
-                            migra_cli::environment_command::execute(
+                            migra_cli::initialization_command::execute(
                                 registry_ref,
                                 codec_ref,
                                 inputs_ref,
@@ -238,7 +218,7 @@ fn start() -> Result<u8, ()> {
                         ));
                     }
                     return std::future::ready(executor.block_on(
-                        migra_cli::initialization_command::execute(
+                        migra_cli::environment_command::execute(
                             registry_ref,
                             codec_ref,
                             inputs_ref,

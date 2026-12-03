@@ -5,12 +5,14 @@ mod release_admission;
 mod release_assets;
 mod release_authenticity;
 mod release_selection;
+mod runtime;
 mod signed_release;
 
 pub use release_admission::{NativeReleaseTrust, OfflineReleaseError, OfflineReleaseVerifier};
 pub use release_assets::ReleaseAssetError;
 pub use release_authenticity::{ReleaseAuthenticityError, SlsaBuildExpectation};
 pub use release_selection::{ReleaseSelection, ReleaseSelectionError};
+pub use runtime::{PreparedRuntimePin, RuntimePinError, RuntimeReleaseIdentity};
 pub use signed_release::{OfflineSigningTrust, SignedReleaseError};
 
 use migra_contracts::release::*;

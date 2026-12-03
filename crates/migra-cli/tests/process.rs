@@ -82,6 +82,49 @@ fn init_process_creates_project_and_restores_original_after_user_edit() {
     assert!(source.join("migra.toml").is_file());
     assert!(source.join("migra.lock.json").is_file());
     assert!(home.join(".migra/runtime.sqlite").is_file());
+    let lock_file = source.join("migra.lock.json");
+    let lock_bytes = fs::read(&lock_file).unwrap();
+    let locked = run_with_home(
+        &source,
+        &["lock", "check", "--cli", "--output", "json"],
+        Some(&home),
+    );
+    let gate: serde_json::Value = serde_json::from_slice(&locked.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}\n{}",
+            String::from_utf8_lossy(&locked.stdout),
+            String::from_utf8_lossy(&locked.stderr)
+        )
+    });
+    assert_eq!(locked.status.code(), Some(5), "{gate}");
+    assert_eq!(gate["condition_status"], "unsatisfied");
+    assert_eq!(gate["effect_status"], "none");
+    assert_eq!(gate["data"]["gate"]["checks"][0]["status"], "satisfied");
+    assert_eq!(gate["data"]["gate"]["checks"][1]["status"], "unsatisfied");
+    assert!(gate["data"]["required_cli"].is_null());
+    assert!(
+        gate["data"]["actual_cli"]["executable_digest"]
+            .as_str()
+            .is_some()
+    );
+    assert_eq!(fs::read(&lock_file).unwrap(), lock_bytes);
+
+    let mut edited = lock_bytes.clone();
+    edited.push(b'\n');
+    fs::write(&lock_file, &edited).unwrap();
+    let changed = run_with_home(&source, &["lock", "check", "--output", "json"], Some(&home));
+    let changed_result: serde_json::Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(changed.status.code(), Some(5), "{changed_result}");
+    assert_eq!(
+        changed_result["data"]["gate"]["checks"][0]["status"],
+        "unsatisfied"
+    );
+    assert_eq!(
+        changed_result["data"]["lock_revision"],
+        gate["data"]["lock_revision"]
+    );
+    assert_eq!(fs::read(&lock_file).unwrap(), edited);
+    fs::write(&lock_file, lock_bytes).unwrap();
     fs::write(source.join("migra.toml"), "# user edit after init\n").unwrap();
     let again = run_with_home(&source, &["init", "--output", "json"], Some(&home));
     assert_eq!(

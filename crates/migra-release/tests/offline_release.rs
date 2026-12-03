@@ -174,6 +174,55 @@ fn offline_admission_authenticates_exact_manifest_provenance_and_assets() {
         VerificationFreshness::OfflineAsOf { timestamp: as_of }
     );
 
+    let identity = result.runtime_identity(1).unwrap();
+    assert_eq!(
+        identity.requirement().release_manifest,
+        result.summary().manifest_ref
+    );
+    assert_eq!(
+        identity.requirement().executable_digest,
+        result.summary().executable.digest
+    );
+    assert_eq!(
+        identity.requirement().native_target,
+        "x86_64-unknown-linux-gnu"
+    );
+    assert_eq!(
+        result.runtime_identity(2).err(),
+        Some(RuntimePinError::IncompatibleCliApi)
+    );
+    let mut current: migra_contracts::commands::LockDocument = serde_json::from_str(include_str!(
+        "../../migra-contracts/fixtures/lock-document-v1.json"
+    ))
+    .unwrap();
+    current.cli = None;
+    let revision = Revision("original-lock-revision".into());
+    assert_eq!(
+        identity.verify_lock(&current),
+        Err(RuntimePinError::MissingPin)
+    );
+    assert_eq!(
+        identity
+            .prepare_pin(&current, &revision, &Revision("older".into()))
+            .err(),
+        Some(RuntimePinError::RevisionConflict)
+    );
+    let edit = identity
+        .prepare_pin(&current, &revision, &revision)
+        .unwrap();
+    assert_eq!(edit.expected(), &revision);
+    assert_eq!(edit.requirement(), identity.requirement());
+    assert_eq!(identity.verify_lock(edit.replacement()), Ok(()));
+    let mut comparable = edit.replacement().clone();
+    comparable.cli = None;
+    assert_eq!(comparable, current);
+    let mut substituted_pin = edit.replacement().clone();
+    substituted_pin.cli.as_mut().unwrap().platforms[0].archive_digest = sha256(b"changed archive");
+    assert_eq!(
+        identity.verify_lock(&substituted_pin),
+        Err(RuntimePinError::PinMismatch)
+    );
+
     let mut substituted = request();
     substituted.available_assets[0].snapshot.read.0[0] ^= 1;
     assert_eq!(

@@ -205,7 +205,9 @@ fn canonical_manifest(
     Ok(canonical.bytes)
 }
 
-fn executable_member(platform: &PlatformRelease) -> Result<&ArchiveMember, ReleaseSelectionError> {
+pub(crate) fn executable_member(
+    platform: &PlatformRelease,
+) -> Result<&ArchiveMember, ReleaseSelectionError> {
     let invalid = ReleaseSelectionError::InvalidPlatformAssets;
     let windows = matches!(
         platform.target,

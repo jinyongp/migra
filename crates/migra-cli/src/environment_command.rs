@@ -57,6 +57,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::TargetShow(_) => (0, None, None),
             CommandInput::ContextShow(_) => (0, None, None),
             CommandInput::ChangeShow(_) => (0, None, None),
+            CommandInput::LockCheck(_) => (0, None, None),
             CommandInput::EnvCreate(_)
             | CommandInput::EnvUpdate(_)
             | CommandInput::EnvRemove(_)
@@ -218,6 +219,18 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        if let CommandInput::LockCheck(request) = &invocation.request {
+            return crate::lock_command::check(
+                registry,
+                host.roots(),
+                &stores,
+                &context.call,
+                &request.body.selector,
+                &publications,
+            )
+            .await
+            .map(|view| CommandData::LockCheck(Box::new(view)));
+        }
         if let CommandInput::ChangeBuild(request) = &mut invocation.request {
             publications.error_phase = Phase::Materialization;
             return crate::build_command::run(
@@ -386,7 +399,18 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         )
     });
     let (data, diagnostics) = match result {
-        Ok(data) => (Some(data), vec![]),
+        Ok(data) => {
+            let diagnostics = match &data {
+                CommandData::LockCheck(view) => view
+                    .gate
+                    .checks
+                    .iter()
+                    .flat_map(|check| check.diagnostics.iter().cloned())
+                    .collect(),
+                _ => vec![],
+            };
+            (Some(data), diagnostics)
+        }
         Err(error) => (None, publications.wire(&error)),
     };
     let reporting_failed = publications.failed.load(Ordering::Acquire);
@@ -395,12 +419,43 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     } else {
         diagnostics
     };
-    let facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
+    let mut facts = progress.facts(mutation, data.is_some(), failure_fact, reporting_failed);
+    if matches!(invocation.request, CommandInput::LockCheck(_)) {
+        facts.contract = w::CompletionContract::Gate;
+        facts.required_condition = true;
+        if let Some(CommandData::LockCheck(view)) = &data {
+            facts.condition = crate::lock_command::condition(view);
+            match facts.condition {
+                ConditionStatus::Unsatisfied => {
+                    facts.completion = w::CompletionFact::NotReached;
+                    facts.failures.push(w::TypedFailureFact {
+                        basis: w::FailureBasis::UnsatisfiedCondition,
+                        category: w::FailureCategory::Execution,
+                        phase: Phase::Observation,
+                        causal_rank: 0,
+                        obligation: w::FailureObligation::Contract,
+                    });
+                }
+                ConditionStatus::Unknown => {
+                    facts.completion = w::CompletionFact::Unknown;
+                    facts.failures.push(w::TypedFailureFact {
+                        basis: w::FailureBasis::UnknownCondition,
+                        category: w::FailureCategory::Unknown,
+                        phase: Phase::Observation,
+                        causal_rank: 0,
+                        obligation: w::FailureObligation::Contract,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
     let messages = diagnostics
         .iter()
         .map(|error| error.message.clone())
         .collect::<Vec<_>>();
     let mut consequences = match &data {
+        Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
         Some(CommandData::ChangeBuild(value)) => {
             let mut lines = vec![format!("Graph {}", value.graph_id.0)];
             if let Nullable::Value(candidate) = &value.candidate {
@@ -559,7 +614,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     };
     let transcript = text::summary(
         &text::Summary {
-            status: if data.is_some() {
+            status: if facts.condition == ConditionStatus::Unsatisfied {
+                w::text::TextStatus::Failed
+            } else if facts.condition == ConditionStatus::Unknown {
+                w::text::TextStatus::Unknown
+            } else if data.is_some() {
                 w::text::TextStatus::Ok
             } else if progress.effect == Some(EffectStatus::Unknown) {
                 w::text::TextStatus::Unknown
@@ -589,6 +648,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::ChangeRemove(_) => "Draft removed",
                     CommandData::ChangeBuild(value) if value.replayed => "Original build restored",
                     CommandData::ChangeBuild(_) => "Candidate built",
+                    CommandData::LockCheck(_) => "Project lock",
                     _ => "Environments",
                 }
             } else if failure == Some(c::ErrorCode::NotFound) {

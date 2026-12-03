@@ -3,6 +3,21 @@
 use super::*;
 use std::os::fd::AsRawFd;
 
+/// Evidence obtained from the kernel's executing image for this process.
+pub struct RunningImage {
+    sha256: Sha256Bytes,
+}
+
+impl RunningImage {
+    pub fn observe(ctx: &PlatformContext) -> Result<Self, PlatformError> {
+        running_image_digest(ctx).map(|sha256| Self { sha256 })
+    }
+
+    pub fn sha256(&self) -> &Sha256Bytes {
+        &self.sha256
+    }
+}
+
 /// Hash the running Linux image through its kernel-owned handle, including
 /// after unlink/rename. Reopening current_exe's display path could hash a newer
 /// installation instead. This is byte identity, never release authenticity.

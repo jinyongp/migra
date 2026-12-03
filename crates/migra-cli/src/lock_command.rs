@@ -1,0 +1,283 @@
+use crate::{build_artifacts, initialization_command::Publications, local_initialization};
+use migra_app::{
+    foundation::{CallContext, PortError},
+    storage::ProjectRecordRead,
+};
+use migra_contracts::{
+    self as w, ConditionStatus as Status,
+    cli::{CheckResult, GateResult, LockCheckData, LockSelector, UncheckedLayer},
+    codec::CodecFailure,
+    commands::{ArtifactDocument, CodecError},
+    protocol::ProtocolCodec,
+    registry::BuiltinRegistry,
+    storage::{ProjectRecordKey, ResourceSubject},
+};
+use migra_core::ErrorCode;
+use migra_host::local_roots::RegisteredLocalRoots;
+use migra_platform::{NativePath, PlatformErrorCode, RelativePath, unix::executable::RunningImage};
+use migra_store::management::LocalManagementStore;
+
+pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    roots: &RegisteredLocalRoots,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    selector: &LockSelector,
+    publications: &Publications,
+) -> Result<LockCheckData, PortError> {
+    if matches!(selector, LockSelector::Adapter { .. }) {
+        return Err(publications.error(ErrorCode::Unsupported, "lock.adapter-profile"));
+    }
+    let record = stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: ProjectRecordKey::ArtifactNamedRef {
+                name: w::initialization_journal::LOCK_REFERENCE.into(),
+            },
+            ctx: call.clone(),
+        })
+        .await?
+        .ok_or_else(|| publications.error(ErrorCode::NotFound, "lock.registration"))?;
+    let bytes = build_artifacts::read(stores, &record.payload, call, publications).await?;
+    let protocol = ProtocolCodec::new(registry);
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "lock.retained-document");
+    let decoded = protocol
+        .verify_artifact(&record.payload, &bytes, build_artifacts::limits())
+        .map_err(|_| invalid())?;
+    if decoded.contract != record.schema {
+        return Err(invalid());
+    }
+    let ArtifactDocument::Lock(lock) = decoded.value else {
+        return Err(invalid());
+    };
+    if lock.project_id.0 != stores.project_id().as_str() {
+        return Err(invalid());
+    }
+
+    let mut context = local_initialization::native(call);
+    context.max_read_bytes = 1_048_576;
+    context.max_write_bytes = 0;
+    let source = roots.source().read(
+        RelativePath {
+            segments: vec![NativePath::Unix {
+                bytes: b"migra.lock.json".to_vec(),
+            }],
+        },
+        context.max_read_bytes,
+        context,
+    );
+    let file_status = match source {
+        Ok(file) => {
+            let observed = file
+                .digest_domain(b"migra/lock/1/jcs-rfc8785-v1")
+                .map_err(|cause| {
+                    publications.error(
+                        crate::local_errors::native(&cause.code),
+                        "lock.worktree-file",
+                    )
+                })?;
+            if digest(&observed) == record.payload.digest {
+                Status::Satisfied
+            } else {
+                Status::Unsatisfied
+            }
+        }
+        Err(cause) if cause.code == PlatformErrorCode::Missing => Status::Unsatisfied,
+        Err(cause) => {
+            return Err(publications.error(
+                crate::local_errors::native(&cause.code),
+                "lock.worktree-file",
+            ));
+        }
+    };
+    let mut context = local_initialization::native(call);
+    context.max_read_bytes = 512 * 1024 * 1024;
+    context.max_write_bytes = 0;
+    let image = RunningImage::observe(&context).map_err(|cause| {
+        publications.error(
+            crate::local_errors::native(&cause.code),
+            "lock.running-image",
+        )
+    })?;
+    let actual = crate::version::build_identity(*image.sha256())
+        .map_err(|_| publications.error(ErrorCode::Unavailable, "lock.running-image"))?;
+    let pin_status = match &lock.cli {
+        None => Status::Unsatisfied,
+        Some(pin)
+            if pin.platforms.iter().any(|p| {
+                p.target == actual.target && p.executable_digest == actual.executable_digest
+            }) =>
+        {
+            Status::Unknown
+        }
+        Some(_) => Status::Unsatisfied,
+    };
+    let mut gate = GateResult {
+        checks: [("project.lock_file", file_status), ("cli.pin", pin_status)]
+            .into_iter()
+            .map(|(code, status)| CheckResult {
+                code: code.into(),
+                status,
+                subject_ref: record.payload.digest.0.clone(),
+                evidence_refs: vec![record.payload.clone()],
+                diagnostics: vec![],
+            })
+            .collect(),
+        checked_layers: vec!["project.lock_file".into(), "cli.pin".into()],
+        unchecked_layers: vec![],
+    };
+    for check in &mut gate.checks {
+        if matches!(check.status, Status::Unsatisfied | Status::Unknown) {
+            check
+                .diagnostics
+                .push(condition_diagnostic(check, &record.payload, publications)?);
+        }
+    }
+    if pin_status == Status::Unknown {
+        gate.unchecked_layers.push(UncheckedLayer {
+            layer: "runtime.trust".into(),
+            reason: "Release verification is required for the exact running image.".into(),
+        });
+    }
+    let mut closure = vec![record.payload.clone()];
+    if matches!(selector, LockSelector::All) {
+        let references = protocol
+            .artifact_references(&record.payload, &bytes, build_artifacts::limits())
+            .map_err(|_| invalid())?;
+        let mut observed = Vec::new();
+        for reference in references {
+            if let ResourceSubject::Artifact { artifact } = reference {
+                let fixed = build_artifacts::read(stores, &artifact, call, publications).await?;
+                protocol
+                    .verify_artifact(&artifact, &fixed, build_artifacts::limits())
+                    .map_err(|_| invalid())?;
+                observed.push(artifact);
+            }
+        }
+        gate.checked_layers.push("lock.direct_dependencies".into());
+        gate.checks.push(CheckResult {
+            code: "lock.direct_dependencies".into(),
+            status: Status::Satisfied,
+            subject_ref: record.payload.digest.0.clone(),
+            evidence_refs: observed.clone(),
+            diagnostics: vec![],
+        });
+        closure.extend(observed);
+    }
+    Ok(LockCheckData {
+        lock_revision: record.revision,
+        gate,
+        required_cli: lock.cli.map_or(w::Nullable::Null, w::Nullable::Value),
+        actual_cli: w::Nullable::Value(actual),
+        local_installations: vec![],
+        locked_closure: closure,
+    })
+}
+
+fn digest(bytes: &[u8; 32]) -> w::Digest {
+    use std::fmt::Write;
+    let mut output = String::from("sha256:");
+    for byte in bytes {
+        write!(output, "{byte:02x}").expect("String write");
+    }
+    w::Digest(output)
+}
+
+fn condition_diagnostic(
+    check: &CheckResult,
+    lock: &w::ArtifactRef,
+    publications: &Publications,
+) -> Result<w::CommandDiagnostic, PortError> {
+    let mut facts = publications.facts.clone();
+    facts.context_slots.insert(
+        w::catalog::ContextSlot::Phase,
+        w::ContextSlotValue::Observed {
+            value: Box::new(w::ContextObservedValue::Phase {
+                value: w::Phase::Observation,
+            }),
+        },
+    );
+    let evidence = w::EvidenceRef {
+        artifact: lock.clone(),
+        subject: check.code.clone(),
+        coverage_digest: lock.digest.clone(),
+    };
+    facts.evidence_refs.push(evidence.clone());
+    let code = if check.status == Status::Unsatisfied {
+        facts.condition = w::ConditionKnowledge::Unsatisfied {
+            evidence_refs: vec![evidence],
+        };
+        "migra.condition.unsatisfied"
+    } else {
+        facts.condition = w::ConditionKnowledge::Unknown {
+            evidence_refs: vec![evidence],
+        };
+        facts.missing_facts.push(w::MissingFact {
+            kind: w::MissingFactKind::OriginalRequestMapping,
+            scope: facts.responsibility.clone(),
+        });
+        "migra.condition.unknown"
+    };
+    publications
+        .catalog
+        .issue(w::diagnostics::DiagnosticEmission {
+            code: w::DiagnosticCode(code.into()),
+            parameters: [(
+                "condition".into(),
+                w::DiagnosticParameterValue::TextSafe {
+                    value: check.code.clone(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            severity: w::Severity::Error,
+            phase: w::Phase::Observation,
+            retry: w::Retry::Never,
+            facts,
+            path: w::Location::None,
+            related: vec![],
+            observation: w::diagnostics::ObservationContext::OwnedContract,
+        })
+        .map_err(|_| publications.error(ErrorCode::Internal, "lock.condition-diagnostic"))
+}
+
+pub(crate) fn condition(view: &LockCheckData) -> Status {
+    if view
+        .gate
+        .checks
+        .iter()
+        .any(|check| check.status == Status::Unsatisfied)
+    {
+        Status::Unsatisfied
+    } else if view
+        .gate
+        .checks
+        .iter()
+        .any(|check| check.status == Status::Unknown)
+    {
+        Status::Unknown
+    } else {
+        Status::Satisfied
+    }
+}
+
+pub(crate) fn text_lines(view: &LockCheckData) -> Vec<String> {
+    let mut lines = Vec::new();
+    if view
+        .gate
+        .checks
+        .first()
+        .is_some_and(|check| check.status == Status::Unsatisfied)
+    {
+        lines.push("The worktree lock differs from the registered lock.".into());
+    }
+    match &view.required_cli {
+        w::Nullable::Null => lines.push("CLI version pin is missing.".into()),
+        w::Nullable::Value(pin) => lines.push(format!("Required CLI {}", pin.version.0)),
+    }
+    if let w::Nullable::Value(actual) = &view.actual_cli {
+        lines.push(format!("Running CLI {}", actual.version.0));
+    }
+    lines
+}
