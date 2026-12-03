@@ -258,6 +258,53 @@ impl<D> FixedBackend<D> {
     pub fn validator(&self) -> &c::PinnedComponent {
         self.validator.descriptor()
     }
+    // Internal compiler documents use their own builtin format contracts.
+    // These checks do not amend the project's locked authoring schema closure.
+    pub fn compilation_schema(&self, kind: &str) -> Result<c::SchemaRef, c::DomainViolation> {
+        let (schema, _) = self.compilation_metadata(kind)?;
+        Ok(schema)
+    }
+
+    fn compilation_metadata(
+        &self,
+        kind: &str,
+    ) -> Result<(c::SchemaRef, SchemaValidationBytes), c::DomainViolation> {
+        let missing = || {
+            violation(
+                c::DomainViolationCode::UnsupportedSemantics,
+                "The builtin compilation format contract is unavailable.",
+            )
+        };
+        if !matches!(kind, "migra.lock" | "migra.ir" | "migra.candidate") {
+            return Err(missing());
+        }
+        let reference = self
+            .registry
+            .contract(&ContractId {
+                kind: kind.into(),
+                revision: 1,
+            })
+            .map_err(|_| missing())?;
+        let value = self
+            .registry
+            .schema_value(reference)
+            .map_err(|_| missing())?;
+        let doc = codec::canonical_json(schema::SCHEMA_DOMAIN, &value).map_err(|_| missing())?;
+        let artifact = schema::artifact("migra.schema", &doc);
+        Ok((
+            c::SchemaRef {
+                id: schema::name(kind),
+                revision: StandardScalars
+                    .positive_int(1)
+                    .expect("fixed format revision"),
+                digest: artifact.digest.clone(),
+            },
+            SchemaValidationBytes {
+                reference: artifact,
+                bytes: doc.bytes,
+            },
+        ))
+    }
     /// Attest the exact operation envelope and check its available fixed
     /// template/types. Dynamic bindings still require resolved payload checks
     /// before dispatch. This schema proof grants no runtime/profile capability.
@@ -684,6 +731,40 @@ impl<D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeErro
         subject: &c::ArtifactRef,
     ) -> Result<c::ValidationProof, c::DomainViolation> {
         let bytes = self.read(subject)?;
+        let (schemas, schema_documents) = if self.schemas.roots.contains(expected) {
+            (
+                self.schemas.clone(),
+                self.schema_documents
+                    .iter()
+                    .map(|value| SchemaValidationBytes {
+                        reference: value.reference.clone(),
+                        bytes: value.bytes.clone(),
+                    })
+                    .collect(),
+            )
+        } else {
+            let (builtin, document) = self.compilation_metadata(subject.kind.as_str())?;
+            if &builtin != expected || subject.format_revision.get() != 1 {
+                return Err(violation(
+                    c::DomainViolationCode::MissingFixedBytes,
+                    "The requested proof schema differs from the builtin format contract.",
+                ));
+            }
+            // The policy schema describes this compiler's own metadata. Keep
+            // its proof closure separate from the selected project's schemas.
+            self.remember(document.reference.clone(), document.bytes.clone())?;
+            (
+                c::SchemaClosure {
+                    roots: vec![builtin],
+                    documents: vec![c::ArtifactEntry {
+                        name: schema::name("compiler.metadata"),
+                        artifact: document.reference.clone(),
+                    }],
+                    supported_vocabularies: self.schemas.supported_vocabularies.clone(),
+                },
+                vec![document],
+            )
+        };
         let result = self
             .validator
             .check(SchemaValidationRequest {
@@ -692,15 +773,8 @@ impl<D: Fn(&c::Diagnostics) -> Result<w::domain::Diagnostics, SemanticBridgeErro
                     bytes: bytes.as_ref().clone(),
                 },
                 schema: expected.clone(),
-                schemas: self.schemas.clone(),
-                schema_documents: self
-                    .schema_documents
-                    .iter()
-                    .map(|value| SchemaValidationBytes {
-                        reference: value.reference.clone(),
-                        bytes: value.bytes.clone(),
-                    })
-                    .collect(),
+                schemas,
+                schema_documents,
                 validator: self.validator.descriptor().clone(),
                 budget: self.budget.clone(),
             })

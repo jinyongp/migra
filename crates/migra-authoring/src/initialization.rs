@@ -8,6 +8,7 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 
+#[derive(Debug)]
 pub enum InitialProjectFailure {
     InvalidInput,
     Boundary(codec::JsonBoundaryError),

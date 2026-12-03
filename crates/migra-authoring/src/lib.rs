@@ -11,6 +11,7 @@ pub mod lowering;
 pub mod project;
 pub mod schema;
 mod schema_set;
+pub mod static_compile;
 pub mod toml;
 pub mod values;
 

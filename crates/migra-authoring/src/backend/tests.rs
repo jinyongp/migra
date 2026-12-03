@@ -602,6 +602,85 @@ fn compile_error(failure: crate::compiler::CompileFailure) -> migra_app::foundat
         phase: c::Phase::BeforeDispatch,
     }
 }
+
+#[test]
+fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
+    use crate::static_compile::{self, FrozenChange, FrozenFile};
+    use migra_app::foundation::CallContext;
+
+    let template = crate::initialization::BuiltinProjectTemplate::new().unwrap();
+    let project = StandardScalars.identity("local-project".into()).unwrap();
+    let prepared = template.prepare(&project, "local", None).unwrap();
+    let frontend = crate::frontend::BuiltinTomlFrontend::new(frontend_error).unwrap();
+    let lock_bytes = &prepared
+        .files()
+        .iter()
+        .find(|file| file.path.segments == ["migra.lock.json"])
+        .unwrap()
+        .bytes;
+    let lock = w::raw_core::lock(
+        prepared.lock(),
+        &semantic_json::artifact_ref(prepared.lock_artifact()).unwrap(),
+        lock_bytes,
+        &w::Revision("source:original-lock".into()),
+        frontend.reader(),
+    )
+    .unwrap();
+    let entry = StandardScalars.virtual_path("change.toml".into()).unwrap();
+    let build = |comment: &str| {
+        let bytes = format!("kind='migra.change'\ndsl_version=1\nchange_id='initial'\nresources=[]\ninputs=[]\nsteps=[]\nobligations=[]\n{comment}").into_bytes();
+        static_compile::compile(
+            &frontend,
+            frontend.reader().clone(),
+            FrozenChange {
+                entry: entry.clone(),
+                files: vec![FrozenFile {
+                    path: entry.clone(),
+                    role: c::SourceRole::Document,
+                    bytes,
+                }],
+                source_revision: StandardScalars.revision("capture:original".into()).unwrap(),
+                lock: lock.clone(),
+                graph_id: StandardScalars.identity("migration-graph".into()).unwrap(),
+                build_inputs: vec![],
+            },
+            template.fixed_bytes(),
+            &crate::lowering::FixedInputs::default(),
+            CallContext {
+                correlation_id: StandardScalars.identity("static-build".into()).unwrap(),
+                deadline: None,
+                budget: budget(),
+            },
+            export,
+            compile_error,
+            assembly_error,
+        )
+        .unwrap()
+    };
+    let first = build("");
+    assert_eq!(first.bundle.manifest.lock, lock.artifact);
+    assert_eq!(first.bundle.manifest.schemas, lock.schemas.roots);
+    for required in [
+        &first.bundle.candidate,
+        &first.bundle.manifest.ir,
+        &first.bundle.manifest.source,
+        &first.bundle.manifest.provenance,
+        &first.bundle.manifest.lock,
+    ] {
+        assert!(
+            first
+                .objects
+                .iter()
+                .any(|object| &object.reference == required)
+        );
+    }
+    assert_eq!(first.bundle.candidate, build("").bundle.candidate);
+    assert_ne!(
+        first.bundle.candidate,
+        build("# changed raw source\n").bundle.candidate
+    );
+}
+
 #[test]
 fn actual_toml_entry_compiles_through_lowering_proofs_and_candidate_assembly() {
     use migra_app::{
