@@ -30,6 +30,100 @@ use migra_host::{
 use migra_store::management::LocalManagementStore;
 use std::sync::Arc;
 
+pub(crate) async fn export<E, S, P>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    host: &LocalProjectOwner<S, P>,
+    context: &UseCaseContext,
+    plan: &OpaqueId,
+    destination: &std::path::Path,
+    request_id: &mut Option<OpaqueId>,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<w::cli::FileResult, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
+    let row = stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: key(plan),
+            ctx: call.clone(),
+        })
+        .await?
+        .ok_or_else(|| publications.error(ErrorCode::NotFound, "plan.id"))?;
+    show_exact(
+        registry,
+        stores,
+        call,
+        plan,
+        Some(&row.payload),
+        publications,
+    )
+    .await?;
+    let operation =
+        crate::artifact_command::operation(stores, "plan-export", request_id, call, publications)?;
+    let bytes =
+        crate::archive_file::capture(registry, stores, &row.payload, call, publications).await?;
+    crate::report_command::write_output(
+        host,
+        stores,
+        context,
+        destination,
+        operation,
+        "migra.export_bundle",
+        &row.payload,
+        &bytes,
+        publications,
+        progress,
+    )
+    .await
+}
+
+pub(crate) async fn plan_from_file<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    bytes: &[u8],
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<OpaqueId, PortError> {
+    let bundle = crate::archive_file::read(registry, bytes, publications)?;
+    if bundle.manifest.root.kind != "migra.plan_record" {
+        return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
+    }
+    let record = bundle
+        .artifacts
+        .last()
+        .filter(|doc| doc.artifact() == &bundle.manifest.root)
+        .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "apply.plan-file"))?;
+    let decoded = ProtocolCodec::new(registry)
+        .verify_artifact(record.artifact(), record.bytes(), build_artifacts::limits())
+        .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.plan-file"))?;
+    let ArtifactDocument::PlanRecord(plan) = decoded.value else {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "apply.plan-file"));
+    };
+    if plan.project_id.0 != stores.project_id().as_str() {
+        return Err(publications.error(ErrorCode::Conflict, "apply.plan-project"));
+    }
+    let view = show_exact(
+        registry,
+        stores,
+        call,
+        &plan.id,
+        Some(record.artifact()),
+        publications,
+    )
+    .await?;
+    if !matches!(view.summary, Nullable::Value(_)) {
+        return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
+    }
+    Ok(plan.id.clone())
+}
+
 pub(crate) fn key(id: &OpaqueId) -> ProjectRecordKey {
     ProjectRecordKey::ArtifactNamedRef {
         name: format!("migra.plan.{}", id.0),
@@ -183,30 +277,13 @@ where
     .await?;
     let (candidate_ref, alias) = match to {
         Some(ArtifactInput::Exact { artifact }) => (artifact.clone(), None),
-        Some(ArtifactInput::Registered {
-            id,
-            expected_revision,
-        }) => {
-            w::raw_core::name(&w::domain::Name(id.clone()))
-                .map_err(|_| publications.error(ErrorCode::InvalidInput, "plan.candidate-name"))?;
-            let named = stores
-                .projects
-                .read(ProjectRecordRead {
-                    project_id: stores.project_id().clone(),
-                    key: ProjectRecordKey::ArtifactNamedRef { name: id.clone() },
-                    ctx: call.clone(),
-                })
-                .await?
-                .ok_or_else(|| publications.error(ErrorCode::NotFound, "plan.candidate-name"))?;
-            if expected_revision
-                .as_ref()
-                .is_some_and(|revision| &named.revision != revision)
-            {
-                return Err(publications.error(ErrorCode::Conflict, "plan.candidate-revision"));
-            }
+        Some(reference @ ArtifactInput::Registered { .. }) => {
+            let (artifact, observed) =
+                crate::artifact_command::resolve(registry, stores, reference, call, publications)
+                    .await?;
             (
-                named.payload,
-                Some(plan_publication::exact(named.key, named.revision)),
+                artifact,
+                observed.map(|row| plan_publication::exact(row.key, row.revision)),
             )
         }
         None => (

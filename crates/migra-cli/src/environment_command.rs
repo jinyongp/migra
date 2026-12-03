@@ -151,7 +151,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             CommandInput::ChangeShow(_) => (0, None, None),
             CommandInput::LockCheck(_) => (0, None, None),
             CommandInput::LockUpdate(_) => (0, None, None),
-            CommandInput::PlanShow(_) => (0, None, None),
+            CommandInput::PlanShow(_) | CommandInput::PlanExport(_) => (0, None, None),
             CommandInput::PlanList(_) | CommandInput::RunList(_) | CommandInput::Status(_) => {
                 (0, None, None)
             }
@@ -162,6 +162,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::SourceCheck(_)
             | CommandInput::SourceShow(_) => (0, None, None),
             CommandInput::ReportCreate(_) => (0, None, None),
+            CommandInput::ArtifactShow(_)
+            | CommandInput::ArtifactList(_)
+            | CommandInput::ArtifactImport(_)
+            | CommandInput::ArtifactExport(_)
+            | CommandInput::ArtifactPublish(_) => (0, None, None),
             CommandInput::Inspect(_) | CommandInput::Diff(_) | CommandInput::Verify(_) => {
                 (0, None, None)
             }
@@ -314,7 +319,16 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         CommandInput::RunReconcile(_) | CommandInput::RunCancel(_)
     );
     let waiver_mutation = crate::waiver_command::mutation(&invocation.request);
-    let creating_report = matches!(invocation.request, CommandInput::ReportCreate(_));
+    let writing_output = matches!(
+        invocation.request,
+        CommandInput::ReportCreate(_)
+            | CommandInput::ArtifactExport(_)
+            | CommandInput::PlanExport(_)
+    );
+    let publishing_artifact = matches!(
+        invocation.request,
+        CommandInput::ArtifactImport(_) | CommandInput::ArtifactPublish(_)
+    );
     let worktree_mutation = matches!(
         invocation.request,
         CommandInput::WorktreeLink(_) | CommandInput::WorktreeUnlink(_)
@@ -331,7 +345,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         || document_edit
         || lock_update
         || waiver_mutation
-        || creating_report
+        || writing_output
+        || publishing_artifact
         || worktree_mutation
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
@@ -346,7 +361,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             native(&state),
             call.clone(),
             &publications,
-            if creating_report {
+            if writing_output {
                 Access::WriteOutput
             } else if waiver_mutation {
                 Access::RequestWaiver
@@ -359,6 +374,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 || planning
                 || applying
                 || reconciling
+                || publishing_artifact
                 || observes_target
                 || capturing_source
             {
@@ -594,6 +610,90 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .await
             .map(|data| CommandData::ReportCreate(Box::new(data)));
         }
+        match &mut invocation.request {
+            CommandInput::ArtifactShow(request) => {
+                return crate::artifact_command::show(
+                    registry,
+                    &stores,
+                    &request.body.artifact,
+                    &call,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::ArtifactShow(Box::new(data)));
+            }
+            CommandInput::ArtifactList(request) => {
+                return crate::artifact_command::list(
+                    registry,
+                    &stores,
+                    &request.body,
+                    &call,
+                    &publications,
+                )
+                .await
+                .map(|data| CommandData::ArtifactList(Box::new(data)));
+            }
+            CommandInput::ArtifactExport(request) => {
+                let destination = inputs
+                    .path(Path::new(&request.body.out.0))
+                    .ok()
+                    .and_then(absolute)
+                    .ok_or_else(|| {
+                        publications.error(c::ErrorCode::InvalidInput, "artifact.output-path")
+                    })?;
+                return crate::artifact_command::export(
+                    registry,
+                    &host,
+                    &stores,
+                    &context,
+                    &request.body.artifact,
+                    &destination,
+                    &mut request.request_id,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::ArtifactExport(Box::new(data)));
+            }
+            CommandInput::ArtifactImport(request) => {
+                let bytes = inputs
+                    .file(
+                        Path::new(&request.body.file.0),
+                        crate::archive_file::MAX_BYTES as u64,
+                    )
+                    .map_err(|error| {
+                        publications.error(
+                            crate::local_errors::native(&error.code),
+                            "artifact.input-file",
+                        )
+                    })?;
+                return crate::artifact_command::import(
+                    registry,
+                    &stores,
+                    &context,
+                    &bytes,
+                    &mut request.request_id,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::ArtifactImport(Box::new(data)));
+            }
+            CommandInput::ArtifactPublish(request) => {
+                return crate::artifact_command::publish(
+                    registry,
+                    &stores,
+                    &context,
+                    &request.body,
+                    &mut request.request_id,
+                    &publications,
+                    &mut progress,
+                )
+                .await
+                .map(|data| CommandData::ArtifactPublish(Box::new(data)));
+            }
+            _ => {}
+        }
         if waiver_mutation
             || matches!(
                 &invocation.request,
@@ -627,18 +727,61 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .await;
         }
         if let CommandInput::Apply(request) = &mut invocation.request {
+            let mut body = request.body.clone();
+            if let PlanRefInput::File { plan_file } = &body.plan {
+                let bytes = inputs
+                    .file(
+                        Path::new(&plan_file.0),
+                        crate::archive_file::MAX_BYTES as u64,
+                    )
+                    .map_err(|error| {
+                        publications
+                            .error(crate::local_errors::native(&error.code), "apply.plan-file")
+                    })?;
+                let plan_id = crate::plan_command::plan_from_file(
+                    registry,
+                    &stores,
+                    &bytes,
+                    &call,
+                    &publications,
+                )
+                .await?;
+                body.plan = PlanRefInput::Stored { plan_id };
+            }
             return crate::apply_command::execute(
                 registry,
                 &stores,
                 &context,
                 &host,
-                &request.body,
+                &body,
                 &mut request.request_id,
                 &mut publications,
                 &mut progress,
             )
             .await
             .map(|value| CommandData::Apply(Box::new(value)));
+        }
+        if let CommandInput::PlanExport(request) = &mut invocation.request {
+            let destination = inputs
+                .path(Path::new(&request.body.out.0))
+                .ok()
+                .and_then(absolute)
+                .ok_or_else(|| {
+                    publications.error(c::ErrorCode::InvalidInput, "plan.output-path")
+                })?;
+            return crate::plan_command::export(
+                registry,
+                &stores,
+                &host,
+                &context,
+                &request.body.plan_id,
+                &destination,
+                &mut request.request_id,
+                &publications,
+                &mut progress,
+            )
+            .await
+            .map(|data| CommandData::PlanExport(Box::new(data)));
         }
         if let CommandInput::RunShow(request) = &invocation.request {
             let original = crate::run_store::read(
@@ -1348,6 +1491,16 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             Nullable::Null => vec![],
         },
         Some(CommandData::ReportCreate(view)) => vec![view.output.path.0.clone()],
+        Some(CommandData::ArtifactExport(file)) => vec![file.path.0.clone()],
+        Some(CommandData::PlanExport(file)) => vec![file.path.0.clone()],
+        Some(CommandData::ArtifactShow(view)) => {
+            vec![format!("{}  {}", view.r#ref.kind, view.r#ref.digest.0)]
+        }
+        Some(CommandData::ArtifactList(page)) => page
+            .items
+            .iter()
+            .map(|view| format!("{}  {}", view.r#ref.kind, view.r#ref.digest.0))
+            .collect(),
         Some(CommandData::Inspect(view)) => vec![
             format!("{} confirmed checks", view.gate.checked_layers.len()),
             format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
@@ -1610,6 +1763,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::PlanCreate(_) => "Plan created",
                     CommandData::PlanShow(_) => "Plan",
                     CommandData::PlanList(_) => "Fixed plans",
+                    CommandData::PlanExport(_) => "Fixed plan archive saved",
                     CommandData::RunList(_) => "Migration runs",
                     CommandData::Status(_) => "Known migration histories",
                     CommandData::WorkerServe(_) | CommandData::WorkerShow(_) => "Worker",
@@ -1621,6 +1775,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::WaiverShow(_) => "Waiver",
                     CommandData::WaiverList(_) => "Waivers",
                     CommandData::ReportCreate(_) => "Report saved",
+                    CommandData::ArtifactShow(_) => "Artifact",
+                    CommandData::ArtifactList(_) => "Project artifacts",
+                    CommandData::ArtifactExport(_) => "Artifact archive saved",
+                    CommandData::ArtifactImport(_) => "Artifact archive imported",
+                    CommandData::ArtifactPublish(_) => "Artifact reference saved",
                     CommandData::Inspect(_) => "Target observation",
                     CommandData::Diff(_) => "State comparison",
                     CommandData::WorktreeList(_) => "Worktrees",

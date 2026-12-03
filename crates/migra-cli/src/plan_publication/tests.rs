@@ -525,6 +525,22 @@ async fn scenario(cli: Option<&Path>) {
         ),
         first
     );
+    if let Some(executable) = cli {
+        exercise_artifact_archive(
+            &registry,
+            &stores,
+            &FixtureCli {
+                executable,
+                source: &source,
+                home: &home,
+            },
+            &fixture.0,
+            call,
+            &publications,
+            &mut progress,
+        )
+        .await;
+    }
     fields.env = Some("Different environment".into());
     let changed = publish(
         &registry,
@@ -565,6 +581,136 @@ async fn scenario(cli: Option<&Path>) {
         &mut progress,
     )
     .await;
+}
+
+async fn exercise_artifact_archive<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    cli: &FixtureCli<'_>,
+    fixture: &Path,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) {
+    let child = must(
+        objects::freeze(
+            registry,
+            "migra.data",
+            serde_json::json!({ "fixture": "immutable child" }),
+            publications,
+        ),
+        publications,
+    );
+    let root = must(
+        objects::freeze(
+            registry,
+            "migra.artifact_ref",
+            serde_json::json!({
+                "kind":"migra.artifact_ref", "format_version":1, "name":"archive-fixture", "artifact":child.artifact(),
+            }),
+            publications,
+        ),
+        publications,
+    );
+    for entry in [&child, &root] {
+        must(
+            objects::publish(
+                stores,
+                registry,
+                &id("fixture-archive"),
+                entry,
+                call,
+                publications,
+                progress,
+            )
+            .await,
+            publications,
+        );
+    }
+    fs::write(
+        cli.source.join("export-input.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "api_version":1, "command":["artifact","export"], "request_id":"fixture-export",
+            "body":{"artifact":{"type":"exact", "artifact":root.artifact()},"out":"archive.migra"},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let exported = cli.invoke(&["artifact", "export", "--input", "export-input.json"]);
+    assert_eq!(
+        exported["data"]["source_ref"],
+        serde_json::to_value(root.artifact()).unwrap()
+    );
+    let archive = cli.source.join("archive.migra");
+    let cold = fixture.join("archive-receiver");
+    let cold_home = fixture.join("archive-receiver-home");
+    fs::create_dir(&cold).unwrap();
+    fs::create_dir(&cold_home).unwrap();
+    let target = FixtureCli {
+        executable: cli.executable,
+        source: &cold,
+        home: &cold_home,
+    };
+    target.invoke(&["init", "--project-id", "fixture-archive-receiver"]);
+    assert_eq!(
+        target.invoke(&["artifact", "list"])["data"]["items"],
+        serde_json::json!([])
+    );
+    let mut tampered = fs::read(&archive).unwrap();
+    *tampered.last_mut().unwrap() ^= 1;
+    fs::write(cold.join("tampered.migra"), &tampered).unwrap();
+    let output = Command::new(target.executable)
+        .args([
+            "artifact",
+            "import",
+            "--file",
+            "tampered.migra",
+            "--output",
+            "json",
+        ])
+        .current_dir(target.source)
+        .env("HOME", target.home)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let rejected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(rejected["data"].is_null());
+    assert_eq!(
+        target.invoke(&["artifact", "list"])["data"]["items"],
+        serde_json::json!([])
+    );
+    let args = [
+        "artifact",
+        "import",
+        "--file",
+        archive.to_str().unwrap(),
+        "--request-id",
+        "fixture-import",
+    ];
+    let imported = target.invoke(&args);
+    assert_eq!(
+        imported["data"]["resource"]["ref"],
+        serde_json::to_value(root.artifact()).unwrap()
+    );
+    assert_eq!(
+        imported["data"]["resource"]["closure"],
+        serde_json::json!([child.artifact()])
+    );
+    assert_eq!(imported["data"]["resource"]["pins"][0]["state"], "active");
+    let replay = target.invoke(&args);
+    assert_eq!(replay["data"]["resource"], imported["data"]["resource"]);
+    assert_eq!(replay["data"]["replayed"], true);
+    fs::write(cold.join("publish-input.json"), serde_json::to_vec(&serde_json::json!({
+        "api_version":1, "command":["artifact","publish"], "request_id":"fixture-artifact-alias",
+        "body":{"artifact":{"type":"exact", "artifact":root.artifact()},"ref_name":"restored-history"},
+    })).unwrap()).unwrap();
+    target.invoke(&["artifact", "publish", "--input", "publish-input.json"]);
+    let shown = target.invoke(&["artifact", "show", "restored-history"]);
+    assert_eq!(
+        shown["data"]["ref"],
+        serde_json::to_value(root.artifact()).unwrap()
+    );
+    assert_eq!(shown["data"]["display_name"], "restored-history");
 }
 
 pub(crate) struct FixtureCli<'a> {
@@ -1171,6 +1317,16 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         ]);
         assert_eq!(replay["data"]["receipt_ref"], exact);
         assert_eq!(replay["data"]["replayed"], true);
+        cli.invoke(&["plan", "export", &plan.id.0, "--out", "original-plan.migra"]);
+        let by_file = cli.invoke(&[
+            "apply",
+            "--plan-file",
+            "original-plan.migra",
+            "--request-id",
+            &run.request_id.0,
+        ]);
+        assert_eq!(by_file["data"]["receipt_ref"], exact);
+        assert_eq!(by_file["data"]["replayed"], true);
         let targets = cli.source.join("fixture-targets.toml");
         let original = r#"kind = "migra.targets"
 dsl_version = 1

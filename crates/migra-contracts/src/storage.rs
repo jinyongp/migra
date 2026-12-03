@@ -210,6 +210,20 @@ record!(NamedArtifactRefRecord {
     name: String,
     artifact: ArtifactRef
 });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ArtifactIndexKind {
+    #[serde(rename = "migra.artifact_index")]
+    ArtifactIndex,
+}
+record!(ArtifactIndexRecord {
+    kind: ArtifactIndexKind,
+    format_revision: crate::cli::FormatRevisionOne,
+    artifact: ArtifactRef,
+    origin: crate::cli::ArtifactOrigin,
+    created_at: crate::domain::Timestamp,
+    project_pin: OpaqueId,
+});
 union!(UniqueIndexState { Bound {}, Released { operation_id: OpaqueId } });
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -329,7 +329,7 @@ async fn scan(
         .await
 }
 
-fn page<T>(
+pub(crate) fn page<T>(
     stores: &LocalManagementStore,
     items: Vec<T>,
     revision: Revision,
@@ -404,7 +404,7 @@ fn entry_budget(call: &CallContext) -> u32 {
         .map_or(0, |(_, value)| (*value).try_into().unwrap_or(u32::MAX))
 }
 
-fn limit(
+pub(crate) fn limit(
     paging: &PageInput,
     call: &CallContext,
     publications: &Publications,

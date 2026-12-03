@@ -5,7 +5,11 @@
 pub mod admission;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod apply_command;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod archive_file;
 pub mod argv;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod artifact_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod build_artifacts;
 #[cfg(all(target_os = "linux", feature = "native-local"))]

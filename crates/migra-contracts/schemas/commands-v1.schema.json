@@ -340,6 +340,9 @@
           "$ref": "#/$defs/NamedArtifactRefRecord"
         },
         {
+          "$ref": "#/$defs/ArtifactIndexRecord"
+        },
+        {
           "$ref": "#/$defs/EnvironmentNameIndexRecord"
         },
         {
@@ -522,6 +525,44 @@
       ],
       "type": "object"
     },
+    "ArtifactIndexKind": {
+      "enum": [
+        "migra.artifact_index"
+      ],
+      "type": "string"
+    },
+    "ArtifactIndexRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "format_revision": {
+          "$ref": "#/$defs/FormatRevisionOne"
+        },
+        "kind": {
+          "$ref": "#/$defs/ArtifactIndexKind"
+        },
+        "origin": {
+          "$ref": "#/$defs/ArtifactOrigin"
+        },
+        "project_pin": {
+          "$ref": "#/$defs/OpaqueId"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "artifact",
+        "origin",
+        "created_at",
+        "project_pin"
+      ],
+      "type": "object"
+    },
     "ArtifactInput": {
       "oneOf": [
         {
@@ -572,6 +613,14 @@
           "type": "object"
         }
       ]
+    },
+    "ArtifactOrigin": {
+      "enum": [
+        "imported",
+        "built",
+        "restored"
+      ],
+      "type": "string"
     },
     "ArtifactPublishInput": {
       "additionalProperties": false,

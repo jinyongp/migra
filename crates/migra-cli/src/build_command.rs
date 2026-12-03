@@ -315,6 +315,17 @@ where
         progress,
     )
     .await?;
+    crate::artifact_command::index(
+        registry,
+        stores,
+        operation,
+        &candidate,
+        w::cli::ArtifactOrigin::Built,
+        call,
+        publications,
+        progress,
+    )
+    .await?;
     let receipt = StaticBuildResult {
         kind: StaticBuildResultKind::StaticBuildResult,
         format_version: 1,

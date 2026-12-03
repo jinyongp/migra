@@ -40,14 +40,7 @@ where
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
     let call = &context.call;
-    let path_error = || publications.error(c::ErrorCode::InvalidInput, "report.output-path");
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "report.saved-evidence");
-    let destination_path = destination.to_str().ok_or_else(path_error)?;
-    let parent = destination.parent().ok_or_else(path_error)?;
-    let filename = destination
-        .file_name()
-        .and_then(|path| path.to_str())
-        .ok_or_else(path_error)?;
     let request_id = request_id
         .get_or_insert_with(|| OpaqueId(format!("report:{}", call.correlation_id.as_str())))
         .clone();
@@ -107,6 +100,55 @@ where
     if bytes.len() > 1_048_576 {
         return Err(publications.error(c::ErrorCode::BudgetExceeded, "report.bytes"));
     }
+    let output = write_output(
+        host,
+        stores,
+        context,
+        destination,
+        operation,
+        kind,
+        &subject_ref,
+        &bytes,
+        publications,
+        progress,
+    )
+    .await?;
+    let generated_at = migra_host::clock::observe()
+        .map_err(|_| publications.error(c::ErrorCode::Unavailable, "report.output-clock"))?;
+    Ok(ReportData {
+        subject_ref,
+        output,
+        evidence_refs,
+        generated_at: w::domain::Timestamp(generated_at.utc.as_str().into()),
+        new_checks_performed: AlwaysFalse(false),
+    })
+}
+
+pub(crate) async fn write_output<S, P>(
+    host: &LocalProjectOwner<S, P>,
+    stores: &LocalManagementStore,
+    context: &UseCaseContext,
+    destination: &Path,
+    operation: c::OperationId,
+    kind: &str,
+    subject_ref: &w::ArtifactRef,
+    bytes: &[u8],
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<FileResult, PortError>
+where
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let call = &context.call;
+    let path_error = || publications.error(c::ErrorCode::InvalidInput, "output.path");
+    let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "output.receipt");
+    let destination_path = destination.to_str().ok_or_else(path_error)?;
+    let parent = destination.parent().ok_or_else(path_error)?;
+    let filename = destination
+        .file_name()
+        .and_then(|path| path.to_str())
+        .ok_or_else(path_error)?;
     let native_context = crate::local_initialization::native(call);
     let registered = Arc::new(
         SourceDirectory::admit(
@@ -116,23 +158,22 @@ where
                 ctx: crate::local_initialization::native(call),
             })
             .map_err(|error| {
-                publications.error(
-                    crate::local_errors::native(&error.code),
-                    "report.output-root",
-                )
+                publications.error(crate::local_errors::native(&error.code), "output.root")
             })?,
             &native_context,
         )
         .map_err(|error| {
-            publications.error(
-                crate::local_errors::native(&error.code),
-                "report.output-root",
-            )
+            publications.error(crate::local_errors::native(&error.code), "output.root")
         })?,
     );
     let locator = StandardScalars
         .identity(format!(
-            "report:{}",
+            "{}:{}",
+            if kind == "migra.export_bundle" {
+                "artifact"
+            } else {
+                "report"
+            },
             &crate::lock_command::digest(&registered.root_identity()).0[7..]
         ))
         .map_err(|_| invalid())?;
@@ -145,14 +186,14 @@ where
         .await
         .map_err(|error| crate::local_project_session::failure(publications, error))?;
     let content = BlobRef {
-        digest: w::codec::sha256(&bytes),
+        digest: w::codec::sha256(bytes),
         byte_length: UInt64Decimal(bytes.len().to_string()),
     };
     crate::documents::mutation::upload(
         stores,
         &operation,
         &content,
-        &bytes,
+        bytes,
         call,
         publications,
         progress,
@@ -179,20 +220,12 @@ where
     }
     progress.completed = true;
     progress.effect = Some(EffectStatus::Complete);
-    let generated_at = migra_host::clock::observe()
-        .map_err(|_| publications.error(c::ErrorCode::Unavailable, "report.output-clock"))?;
-    Ok(ReportData {
-        subject_ref: subject_ref.clone(),
-        output: FileResult {
-            path: w::cli::AbsolutePath(destination_path.into()),
-            blob: content,
-            kind: kind.into(),
-            created: true,
-            source_ref: Nullable::Value(subject_ref),
-        },
-        evidence_refs,
-        generated_at: w::domain::Timestamp(generated_at.utc.as_str().into()),
-        new_checks_performed: AlwaysFalse(false),
+    Ok(FileResult {
+        path: w::cli::AbsolutePath(destination_path.into()),
+        blob: content,
+        kind: kind.into(),
+        created: true,
+        source_ref: Nullable::Value(subject_ref.clone()),
     })
 }
 
