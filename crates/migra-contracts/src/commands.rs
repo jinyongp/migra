@@ -366,6 +366,14 @@ pub trait ContractCodec {
         command: &CommandKey,
         value: &crate::ResultEnvelope<crate::cli::CommandData>,
     ) -> Result<Vec<u8>, CodecError>;
+    /// Validate the same envelope when the caller only needs a text projection.
+    fn validate_result(
+        &self,
+        command: &CommandKey,
+        value: &crate::ResultEnvelope<crate::cli::CommandData>,
+    ) -> Result<(), CodecError> {
+        self.encode_result(command, value).map(|_| ())
+    }
     fn encode_installer(
         &self,
         value: &crate::ResultEnvelope<crate::installer::InstallerData>,

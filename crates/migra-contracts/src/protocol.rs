@@ -341,6 +341,20 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProtocolCodec<'a, E> {
     fn reject(&self, code: CodecErrorCode) -> CodecError {
         self.registry.rejection(code)
     }
+    fn checked_result(
+        &self,
+        command: &CommandKey,
+        value: &ResultEnvelope<CommandData>,
+    ) -> Result<Value, CodecError> {
+        let spec = self.registry.lookup(command, 1)?;
+        if value.command != command.path {
+            return Err(self.reject(CodecErrorCode::InvalidValue));
+        }
+        let document = envelope_json(value).map_err(|code| self.reject(code))?;
+        self.validate(&spec.output, &document)?;
+        Ok(document)
+    }
+
     fn validate(&self, reference: &SchemaRef, value: &Value) -> Result<(), CodecError> {
         if reference.id == "migra.schema" {
             if value
@@ -482,13 +496,15 @@ impl<E: Fn(CodecFailure) -> CodecError> ContractCodec for ProtocolCodec<'_, E> {
         command: &CommandKey,
         value: &ResultEnvelope<CommandData>,
     ) -> Result<Vec<u8>, CodecError> {
-        let spec = self.registry.lookup(command, 1)?;
-        if value.command != command.path {
-            return Err(self.reject(CodecErrorCode::InvalidValue));
-        }
-        let document = envelope_json(value).map_err(|e| self.reject(e))?;
-        self.validate(&spec.output, &document)?;
+        let document = self.checked_result(command, value)?;
         serde_json::to_vec(&document).map_err(|_| self.reject(CodecErrorCode::NoncanonicalValue))
+    }
+    fn validate_result(
+        &self,
+        command: &CommandKey,
+        value: &ResultEnvelope<CommandData>,
+    ) -> Result<(), CodecError> {
+        self.checked_result(command, value).map(|_| ())
     }
     fn encode_unselected_result(
         &self,

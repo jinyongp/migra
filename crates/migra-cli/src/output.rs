@@ -43,13 +43,14 @@ pub fn result(
     if !spec.output_modes.contains(&options.output) || options.output == OutputMode::Jsonl {
         return Err(CodecFailure::from(CodecErrorCode::InvalidValue).into());
     }
-    let mut encoded = codec.encode_result(&spec.key, envelope)?;
     let (stdout, stderr) = match options.output {
         OutputMode::Json => {
+            let mut encoded = codec.encode_result(&spec.key, envelope)?;
             encoded.push(b'\n');
             (encoded, vec![])
         }
         OutputMode::Text => {
+            codec.validate_result(&spec.key, envelope)?;
             let text = text.ok_or_else(|| {
                 ParseFailure::from(CodecFailure::from(CodecErrorCode::UnsupportedContract))
             })?;
