@@ -36,6 +36,13 @@ fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError>
 }
 
 fn platform_error(error: PlatformError) -> CatalogError {
+    #[cfg(all(windows, debug_assertions))]
+    if std::env::var_os("MIGRA_TEST_NATIVE_CATALOG").is_some() {
+        eprintln!(
+            "native catalog fixture error: {:?} {:?} {:?}",
+            error.code, error.phase, error.os_code
+        );
+    }
     use PlatformErrorCode as P;
     let code = match error.code {
         P::InvalidPath => CatalogErrorCode::Invalid,

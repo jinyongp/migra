@@ -403,7 +403,16 @@ impl ManagedDirectory {
             match self.regular_key(&format!("{name}{suffix}"), ctx) {
                 Ok(_) => {}
                 Err(error) if error.code == PlatformErrorCode::Missing => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("MIGRA_TEST_NATIVE_CATALOG").is_some() {
+                        eprintln!(
+                            "SQLite fixture sidecar {suffix}: {:?} {:?}",
+                            error.code, error.os_code
+                        );
+                    }
+                    return Err(error);
+                }
             }
         }
         Ok(())
