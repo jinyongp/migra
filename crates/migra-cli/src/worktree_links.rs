@@ -172,14 +172,14 @@ pub(crate) async fn change(
     if bytes.len() as u64 > BYTES {
         return Err(no_effect(ErrorCode::BudgetExceeded));
     }
+    let blob = w::raw_core::blob(&crate::archive_file::blob_ref(&bytes))
+        .map_err(|_| no_effect(ErrorCode::IntegrityFailed))?;
     let mut stage = files
         .stage_file(native())
         .map_err(|e| no_effect(platform(e)))?;
     stage
         .append(0, &bytes)
         .map_err(|e| no_effect(platform(e)))?;
-    let digest = stage.digest().map_err(|e| no_effect(platform(e)))?;
-    stage.sync().map_err(|e| no_effect(platform(e)))?;
     let expected = revision.map_or(SourceExpected::Absent, |revision| SourceExpected::Exact {
         revision,
     });
@@ -190,7 +190,7 @@ pub(crate) async fn change(
             relative: path(),
             root_scope: roots.host_id().as_str().as_bytes(),
             expected,
-            expected_sha256: digest,
+            expected_sha256: *blob.digest.bytes(),
             ctx: native(),
         },
     ) {
