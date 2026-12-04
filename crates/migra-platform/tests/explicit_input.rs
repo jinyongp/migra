@@ -258,6 +258,35 @@ Set-Acl -LiteralPath 'request.json' -AclObject $acl
     };
     let first = open_private();
     assert_eq!(first.object_key(), open_private().object_key());
+    if std::env::var_os("MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY").is_some() {
+        let managed =
+            migra_platform::windows::catalog::ManagedDirectory::admit(open_private(), &context())
+                .unwrap_or_else(|cause| {
+                    panic!(
+                        "private directory admission: {:?}, OS code {:?}",
+                        cause.code, cause.os_code
+                    )
+                });
+        let owner = managed.observe_owner(&context()).unwrap_or_else(|cause| {
+            panic!(
+                "private directory owner: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+        assert_eq!(&owner.directory, first.object_key());
+        assert!(!owner.owner_sid.is_empty());
+        assert!(fs::rename(&private_root, scratch.0.join("moved")).is_err());
+        let durability = managed.sync_metadata(&context()).unwrap_or_else(|cause| {
+            panic!(
+                "directory sync: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+        assert!(matches!(
+            durability,
+            migra_platform::NativeDurability::Confirmed { .. }
+        ));
+    }
 
     let subject = "ab".repeat(32);
     let mut guard_context = context();

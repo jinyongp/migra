@@ -27,7 +27,7 @@ use windows_sys::Win32::{
         DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
         FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         FILE_STANDARD_INFO, FILE_TRAVERSE, FileIdInfo, FileStandardInfo,
-        GetFileInformationByHandleEx, GetVolumeInformationByHandleW, SYNCHRONIZE,
+        GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, SYNCHRONIZE,
     },
     System::IO::IO_STATUS_BLOCK,
 };
@@ -39,6 +39,8 @@ pub use security::private_owner;
 #[derive(Clone, Copy)]
 enum Access {
     Read,
+    Metadata,
+    DirectoryPin,
     DirectoryWrite,
     Stage,
     Guard,
@@ -52,6 +54,22 @@ pub fn open_relative(root: &File, name: &[u16], directory: bool) -> io::Result<F
 
 pub fn open_writable_directory(root: &File, name: &[u16]) -> io::Result<File> {
     open_at(root, name, true, Access::DirectoryWrite, None).map(|(file, _)| file)
+}
+
+/// Inspect a named object without contending with a reader or writer using
+/// ordinary data access. The returned handle grants no access to file contents.
+pub fn open_metadata(root: &File, name: &[u16], directory: bool) -> io::Result<File> {
+    open_at(root, name, directory, Access::Metadata, None).map(|(file, _)| file)
+}
+
+/// Keep a directory name in place while it serves a path-based native API.
+pub fn pin_directory(root: &File, name: &[u16]) -> io::Result<File> {
+    open_at(root, name, true, Access::DirectoryPin, None).map(|(file, _)| file)
+}
+
+/// Reopen a stage by its retained parent after a native library closes it.
+pub fn reopen_stage(root: &File, name: &[u16]) -> io::Result<File> {
+    open_at(root, name, false, Access::Stage, None).map(|(file, _)| file)
 }
 
 pub fn create_private_directory(root: &File, name: &[u16]) -> io::Result<(File, bool)> {
@@ -115,17 +133,30 @@ fn open_at(
     let mut handle: HANDLE = ptr::null_mut();
     let (share, kind) = if directory {
         (
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_SHARE_READ
+                | FILE_SHARE_WRITE
+                | if matches!(mode, Access::DirectoryPin) {
+                    0
+                } else {
+                    FILE_SHARE_DELETE
+                },
             FILE_DIRECTORY_FILE,
         )
-    } else if matches!(mode, Access::Guard) {
-        (FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_NON_DIRECTORY_FILE)
     } else {
-        (FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE)
+        (
+            match mode {
+                Access::Metadata => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                Access::Guard => FILE_SHARE_READ | FILE_SHARE_WRITE,
+                _ => FILE_SHARE_READ,
+            },
+            FILE_NON_DIRECTORY_FILE,
+        )
     };
     let access = match mode {
         Access::Read if directory => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::Read => FILE_GENERIC_READ,
+        Access::Metadata => FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+        Access::DirectoryPin => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::DirectoryWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         Access::Stage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
         Access::Guard if create.is_some() => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
@@ -159,7 +190,13 @@ fn open_at(
                 &object,
                 &mut status,
                 share,
-                kind | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                kind | FILE_OPEN_REPARSE_POINT
+                    | FILE_SYNCHRONOUS_IO_NONALERT
+                    | if matches!(mode, Access::Stage) {
+                        FILE_WRITE_THROUGH
+                    } else {
+                        0
+                    },
             )
         }
     };
@@ -205,9 +242,7 @@ pub fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
-/// Admit the local NTFS write-through rename guarantee only for the actual
-/// synchronous file handle used to submit the rename.
-pub fn ntfs_write_through(file: &File) -> io::Result<bool> {
+pub fn local_ntfs(file: &File) -> io::Result<bool> {
     let handle = file.as_raw_handle();
     let mut status = IO_STATUS_BLOCK::default();
     let mut device = FILE_FS_DEVICE_INFORMATION::default();
@@ -243,15 +278,21 @@ pub fn ntfs_write_through(file: &File) -> io::Result<bool> {
     if result == 0 {
         return Err(io::Error::last_os_error());
     }
-    if !fs_name.iter().take(5).copied().eq("NTFS\0".encode_utf16()) {
+    Ok(fs_name.iter().take(5).copied().eq("NTFS\0".encode_utf16()))
+}
+
+/// Admit the local NTFS write-through rename guarantee only for the actual
+/// synchronous file handle used to submit the rename.
+pub fn ntfs_write_through(file: &File) -> io::Result<bool> {
+    if !local_ntfs(file)? {
         return Ok(false);
     }
-
+    let mut status = IO_STATUS_BLOCK::default();
     let mut mode = FILE_MODE_INFORMATION::default();
     // SAFETY: The borrowed handle is live and both native output slots are writable.
     let result = unsafe {
         NtQueryInformationFile(
-            handle,
+            file.as_raw_handle(),
             &mut status,
             ptr::from_mut(&mut mode).cast(),
             size_of::<FILE_MODE_INFORMATION>() as u32,

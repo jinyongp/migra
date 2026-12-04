@@ -5,12 +5,15 @@ use std::{
     cell::Cell,
     fs::File,
     os::windows::fs::{FileExt, MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+pub mod catalog;
 
 pub struct Directory {
     handle: File,
     key: NativeObjectKey,
+    path: PathBuf,
     writable: bool,
 }
 impl RootHandle for Directory {}
@@ -120,25 +123,11 @@ fn attribute_check(handle: &File) -> std::io::Result<std::fs::Metadata> {
     Ok(metadata)
 }
 
-fn open_absolute(
-    path: &Path,
-    directory: bool,
-    create: bool,
-    writable: bool,
-    limit: u64,
-) -> std::io::Result<(File, bool)> {
+fn absolute_components(path: &Path, limit: u64) -> std::io::Result<(PathBuf, Vec<Vec<u16>>)> {
     use std::{
-        fs::OpenOptions,
-        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+        os::windows::ffi::OsStrExt,
         path::{Component, Prefix},
     };
-    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const SHARE_READ: u32 = 1;
-    const SHARE_WRITE: u32 = 2;
-    const SHARE_DELETE: u32 = 4;
-    const TRAVERSE_ATTRIBUTES_SYNC: u32 = 0x0010_00a0;
-    const GENERIC_READ_WRITE: u32 = 0xc000_0000;
-    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
     let mut components = path.components().peekable();
     let Some(Component::Prefix(drive)) = components.next() else {
@@ -146,7 +135,6 @@ fn open_absolute(
     };
     if !matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         || components.next() != Some(Component::RootDir)
-        || ((!directory || create) && components.peek().is_none())
     {
         return Err(invalid());
     }
@@ -173,16 +161,43 @@ fn open_absolute(
     }
     let mut drive_root = drive.as_os_str().to_os_string();
     drive_root.push("\\");
-    let mut current = OpenOptions::new()
-        .access_mode(if writable && segments.is_empty() {
+    Ok((drive_root.into(), segments))
+}
+
+fn open_drive(drive: &Path, writable: bool) -> std::io::Result<File> {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const SHARE_READ: u32 = 1;
+    const SHARE_WRITE: u32 = 2;
+    const SHARE_DELETE: u32 = 4;
+    const TRAVERSE_ATTRIBUTES_SYNC: u32 = 0x0010_00a0;
+    const GENERIC_READ_WRITE: u32 = 0xc000_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let root = OpenOptions::new()
+        .access_mode(if writable {
             GENERIC_READ_WRITE
         } else {
             TRAVERSE_ATTRIBUTES_SYNC
         })
         .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
         .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-        .open(drive_root)?;
-    attribute_check(&current)?;
+        .open(drive)?;
+    attribute_check(&root)?;
+    Ok(root)
+}
+
+fn open_absolute(
+    path: &Path,
+    directory: bool,
+    create: bool,
+    writable: bool,
+    limit: u64,
+) -> std::io::Result<(File, bool)> {
+    let (drive, segments) = absolute_components(path, limit)?;
+    if (!directory || create) && segments.is_empty() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut current = open_drive(&drive, writable && segments.is_empty())?;
     for (index, segment) in segments.iter().enumerate() {
         if create && index + 1 == segments.len() {
             return migra_platform_sys::windows::create_private_directory(&current, segment);
@@ -252,6 +267,7 @@ impl Directory {
         Ok(Self {
             handle,
             key,
+            path: path.into(),
             writable,
         })
     }
