@@ -17,6 +17,8 @@ from fixture_tests import run_ignored_test
 
 # Pinned journeys allow 360 seconds for storage plus setup and teardown.
 PINNED_JOURNEY_TIMEOUT = 450
+# Optimized builds can use most of the former eight-minute cap on hosted Intel Macs.
+FIXTURE_BUILD_TIMEOUT = 900
 
 
 def run(args, **kwargs):
@@ -259,7 +261,7 @@ def main():
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
              *products, "--message-format=json"],
-            check=True, stdout=subprocess.PIPE, text=True, timeout=480,
+            check=True, stdout=subprocess.PIPE, text=True, timeout=FIXTURE_BUILD_TIMEOUT,
         )
         candidates = {
             event["target"]["name"]: event["executable"] for line in build.stdout.splitlines()
@@ -268,7 +270,7 @@ def main():
             and event["target"]["kind"] in (["bin"], ["example"])
         }
         cli = candidates["migra"]
-    subprocess.run([*command, "--no-run"], timeout=480, check=True)
+    subprocess.run([*command, "--no-run"], timeout=FIXTURE_BUILD_TIMEOUT, check=True)
     if options.adapter_cli:
         external = "apply_command::tests::journey::pinned_fixture_inspects_and_compiles_with_a_locked_stdio_adapter"
         for journey in (test, external):
