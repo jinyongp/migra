@@ -562,14 +562,42 @@ pub(crate) async fn verify_disjoint_history<S: AuthorizationSource + 'static>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(), PortError> {
-    use migra_adapter_postgres::ledger::AuthorityIdentity;
     let conflict = || publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current");
     let through = observed.authority_revision.ok_or_else(conflict)?;
     if origin.revision == through {
         return Ok(());
     }
+    if scope_history_matches(
+        policy,
+        identity,
+        target,
+        observed,
+        origin,
+        call,
+        publications,
+    )
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(conflict())
+    }
+}
+
+pub(crate) async fn scope_history_matches<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    target: TargetBoundary<'_>,
+    observed: &TargetObservation,
+    origin: &migra_adapter_postgres::ledger::ScopedEffectOrigin,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<bool, PortError> {
+    use migra_adapter_postgres::ledger::AuthorityIdentity;
+    let conflict = || publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current");
+    let through = observed.authority_revision.ok_or_else(conflict)?;
     if origin.revision <= 0 || origin.revision > through {
-        return Err(conflict());
+        return Ok(false);
     }
     let IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity else {
         return Err(conflict());
@@ -616,10 +644,7 @@ pub(crate) async fn verify_disjoint_history<S: AuthorizationSource + 'static>(
         .await
         .map_err(|error| failure(error, call))?;
     prepared.revalidate_observation(publications).await?;
-    if !proven {
-        return Err(conflict());
-    }
-    Ok(())
+    Ok(proven)
 }
 
 pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(

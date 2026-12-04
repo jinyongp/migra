@@ -1,0 +1,381 @@
+//! Observe one explicit authority without publishing artifacts or mutating its ledger.
+use crate::{
+    build_artifacts as objects, history_query, initialization_command::Publications,
+    local_project_session::ProjectCommand, plan_observation, run_store, state_query,
+};
+use migra_adapter_postgres::ledger::ScopedEffectOrigin;
+use migra_app::foundation::{CallContext, PortError};
+use migra_contracts::{
+    self as w, ArtifactRef, ConditionStatus, HistoryKey, Nullable, OpaqueId, Revision,
+    cli::{AuthorityState, CheckResult, FilterInput, Page, ReadConsistency, ReadScope, StatusRow},
+    codec::CodecFailure,
+    commands::{ArtifactDocument, CodecError},
+    domain::BoundPlanManifest,
+    execution::{RetainedRun, RetainedRunState},
+    registry::BuiltinRegistry,
+};
+use migra_core::{self as c, ErrorCode};
+use migra_host::{
+    authorization::AuthorizationFault, connection_policy::RegisteredConnectionPolicy,
+    local_authorization::LocalAuthorizationFault,
+};
+use migra_store::management::LocalManagementStore;
+use std::{collections::BTreeSet, sync::Arc};
+
+struct Head {
+    origin: ScopedEffectOrigin,
+    receipt: ArtifactRef,
+    frontier: Option<ArtifactRef>,
+}
+
+#[derive(Default)]
+struct History {
+    head: Option<Head>,
+    active: Vec<OpaqueId>,
+    unresolved: BTreeSet<String>,
+    uncertain: bool,
+    failed: Vec<CheckResult>,
+}
+
+pub(crate) async fn read<E, S, P>(
+    project: &ProjectCommand<'_, E, S, P>,
+    filter: &FilterInput,
+    publications: &Publications,
+) -> Result<Page<StatusRow>, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *project;
+    let call = &context.call;
+    history_query::limit(&filter.page, call, publications)?;
+    if filter.page.cursor.is_some() {
+        return Err(publications.error(ErrorCode::InvalidInput, "status.live-cursor"));
+    }
+    let (registered, extent, profile, observed) = state_query::observe_postgres(
+        registry,
+        host,
+        stores,
+        context,
+        &filter.selection,
+        false,
+        publications,
+    )
+    .await?;
+    let (physical, incarnation, authority) = match &observed.inspection.actual_identity {
+        c::IdentityObservation::Observed { value, .. } => match value.as_ref() {
+            c::ObservedTargetIdentity::Database {
+                physical_target_id,
+                target_incarnation,
+                authority_presence,
+            } => (
+                Some(OpaqueId(physical_target_id.as_str().into())),
+                target_incarnation
+                    .as_ref()
+                    .map(|value| OpaqueId(value.as_str().into())),
+                match authority_presence {
+                    c::AuthorityPresence::Present => AuthorityState::Initialized,
+                    c::AuthorityPresence::Absent => AuthorityState::Uninitialized,
+                    c::AuthorityPresence::Unknown => AuthorityState::Unknown,
+                },
+            ),
+            _ => (None, None, AuthorityState::Unknown),
+        },
+        c::IdentityObservation::NotChecked { .. } => (None, None, AuthorityState::Unavailable),
+        _ => (None, None, AuthorityState::Unknown),
+    };
+    let project_id = OpaqueId(stores.project_id().as_str().into());
+    let target = registered.selected.target.clone();
+    let key = physical
+        .as_ref()
+        .zip(incarnation.as_ref())
+        .map(|(physical, incarnation)| HistoryKey {
+            physical_target_id: physical.clone(),
+            target_incarnation: incarnation.clone(),
+            project_id: project_id.clone(),
+            scope_id: registered.selected.scope.clone(),
+            graph_id: registered.selected.graph.clone(),
+        });
+    let mut history = match &key {
+        Some(key) => {
+            read_history(
+                registry,
+                stores,
+                call,
+                key,
+                &registered.scope.revision,
+                publications,
+            )
+            .await?
+        }
+        None => History::default(),
+    };
+    let checks = state_query::observation_checks(&observed);
+    let frontier = match history.head.take() {
+        Some(head)
+            if !history.uncertain
+                && head.frontier.is_some()
+                && checks
+                    .iter()
+                    .all(|(_, status)| *status == ConditionStatus::Satisfied) =>
+        {
+            let invalid =
+                || publications.error(ErrorCode::IntegrityFailed, "status.live-selection");
+            let target_id = w::raw_core::identity(&target).map_err(|_| invalid())?;
+            let scope_id =
+                w::raw_core::identity(&registered.selected.scope).map_err(|_| invalid())?;
+            let policy = RegisteredConnectionPolicy::load(
+                host.roots().state().clone(),
+                stores.project_id(),
+                &target_id,
+                &scope_id,
+                call,
+            )
+            .map_err(|code| publications.error(code, "status.connection-policy"))?;
+            if policy.document().target.profile != profile {
+                return Err(publications.error(ErrorCode::Conflict, "status.reader-profile"));
+            }
+            let proven = plan_observation::scope_history_matches(
+                Arc::new(policy),
+                host.shared_policy_source(),
+                plan_observation::TargetBoundary {
+                    project: stores.project_id(),
+                    registration: &registered,
+                    scope: extent.artifact(),
+                    profile: &profile,
+                },
+                &observed,
+                &head.origin,
+                call,
+                publications,
+            )
+            .await?;
+            proven.then(|| (head.frontier.expect("checked frontier"), head.receipt))
+        }
+        _ => None,
+    };
+    let mut coverage = checks
+        .into_iter()
+        .map(|(name, status)| CheckResult {
+            code: format!("target.{name}"),
+            status,
+            subject_ref: target.0.clone(),
+            evidence_refs: vec![],
+            diagnostics: vec![],
+        })
+        .collect::<Vec<_>>();
+    coverage.push(CheckResult {
+        code: "target_frontier".into(),
+        status: if frontier.is_some() {
+            ConditionStatus::Satisfied
+        } else {
+            ConditionStatus::Unknown
+        },
+        subject_ref: target.0.clone(),
+        evidence_refs: frontier
+            .iter()
+            .map(|(_, receipt)| receipt.clone())
+            .collect(),
+        diagnostics: vec![],
+    });
+    coverage.append(&mut history.failed);
+    let goal = registered.selected.goal.clone();
+    let selection = state_query::selection_view(
+        stores,
+        registered,
+        &profile,
+        extent.artifact(),
+        state_query::SelectionEvidence {
+            requested: filter.selection.clone(),
+            physical_target_id: physical,
+            target_incarnation: incarnation,
+            observation_ref: None,
+        },
+        publications,
+    )?;
+    Ok(Page {
+        items: vec![StatusRow {
+            selection,
+            history_key: key.map_or(Nullable::Null, Nullable::Value),
+            authority_state: authority,
+            frontier: frontier
+                .into_iter()
+                .map(|(candidate, _)| candidate)
+                .collect(),
+            coverage,
+            unresolved_effects: history.unresolved.into_iter().map(OpaqueId).collect(),
+            active_runs: history.active,
+            goal: goal.map_or(Nullable::Null, Nullable::Value),
+        }],
+        observed_at: w::domain::Timestamp(observed.inspection.stamp.observed_at.as_str().into()),
+        scope: ReadScope {
+            project_id: Nullable::Value(project_id),
+            target_ids: vec![target],
+            complete_for_requested_scope: true,
+            omitted: vec![],
+        },
+        next_cursor: Nullable::Null,
+        consistency: ReadConsistency::Live {
+            generation: Revision(observed.authority_revision.map_or_else(
+                || call.correlation_id.as_str().into(),
+                |value| value.to_string(),
+            )),
+        },
+        ordering: "explicit_selection".into(),
+    })
+}
+
+async fn read_history<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    key: &HistoryKey,
+    scope_revision: &Revision,
+    publications: &Publications,
+) -> Result<History, PortError> {
+    let mut result = History::default();
+    let mut remaining = history_query::entry_budget(call);
+    let mut cursor = None;
+    let mut generation = None;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "status.live-plan");
+    loop {
+        if remaining == 0 {
+            return Err(publications.error(ErrorCode::BudgetExceeded, "status.live-history"));
+        }
+        let page = history_query::scan(
+            stores,
+            call,
+            "migra.retained_run",
+            remaining.min(128),
+            cursor.as_ref(),
+            publications,
+        )
+        .await?;
+        if generation
+            .as_ref()
+            .is_some_and(|prior| prior != &page.generation)
+        {
+            return Err(publications.error(ErrorCode::Conflict, "status.live-catalog-revision"));
+        }
+        generation = Some(page.generation);
+        remaining -= page.items.len() as u32;
+        for row in page.items {
+            let stored = run_store::read_row(registry, stores, row, call, publications).await?;
+            let run = &stored.run;
+            let ArtifactDocument::Plan(plan) =
+                objects::document(stores, registry, &run.plan, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            let [binding] = plan.bindings.as_slice() else {
+                return Err(invalid());
+            };
+            let w::BindingIdentity::DatabaseGraph {
+                history,
+                scope_revision: historical_scope,
+                ..
+            } = &binding.identity
+            else {
+                continue;
+            };
+            if history != key {
+                continue;
+            }
+            if run_store::uncertain(&run.state) {
+                result.uncertain = true;
+                result
+                    .unresolved
+                    .extend(run.effect_id.iter().map(|id| id.0.clone()));
+            }
+            match &run.state {
+                RetainedRunState::Reserved {} | RetainedRunState::CancelRequested {} => {
+                    result.active.push(run.run_id.clone());
+                }
+                RetainedRunState::Rejected { .. } => result.failed.push(CheckResult {
+                    code: "run.failed".into(),
+                    status: ConditionStatus::Unsatisfied,
+                    subject_ref: run.run_id.0.clone(),
+                    evidence_refs: vec![stored.row.payload],
+                    diagnostics: vec![],
+                }),
+                RetainedRunState::Committed { receipt } if historical_scope == scope_revision => {
+                    if let Some(head) =
+                        read_head(registry, stores, call, run, &plan, receipt, publications).await?
+                    {
+                        if result.head.as_ref().is_some_and(|current| {
+                            current.origin.revision == head.origin.revision
+                                && current.receipt != head.receipt
+                        }) {
+                            return Err(publications
+                                .error(ErrorCode::Conflict, "status.live-duplicate-revision"));
+                        }
+                        if result
+                            .head
+                            .as_ref()
+                            .is_none_or(|current| current.origin.revision < head.origin.revision)
+                        {
+                            result.head = Some(head);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+async fn read_head<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    run: &RetainedRun,
+    plan: &BoundPlanManifest,
+    receipt: &ArtifactRef,
+    publications: &Publications,
+) -> Result<Option<Head>, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "status.live-receipt");
+    let ArtifactDocument::PlanRunReceipt(result) =
+        objects::document(stores, registry, receipt, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    if !run_store::matches_receipt(run, &result) {
+        return Err(invalid());
+    }
+    let (Some(revision), Some(effect)) = (&result.authority_revision, &result.effect_id) else {
+        return Ok(None);
+    };
+    let frontier = match &plan.intent {
+        w::domain::PlanIntent::Forward { .. } | w::domain::PlanIntent::Adopt { .. } => {
+            Some(plan.candidate.clone())
+        }
+        w::domain::PlanIntent::Down {
+            goal:
+                w::domain::GoalSelection::Artifact {
+                    selector: w::domain::ArtifactSelector::Exact { artifact },
+                },
+        } if artifact.kind == "migra.candidate" => Some(artifact.clone()),
+        _ => None,
+    };
+    Ok(Some(Head {
+        origin: ScopedEffectOrigin {
+            request: w::raw_core::identity(&run.request_id).map_err(|_| invalid())?,
+            run: w::raw_core::identity(&run.run_id).map_err(|_| invalid())?,
+            effect: w::raw_core::identity(effect).map_err(|_| invalid())?,
+            revision: revision.0.parse().map_err(|_| invalid())?,
+        },
+        frontier,
+        receipt: receipt.clone(),
+    }))
+}

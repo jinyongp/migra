@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:115cd6db4125665681ca4d2ecd68ba489e6aebf0a9263c1aa7a4f5eed06be836",
+        "digest": "sha256:e5923dc45efc91f2c3a686eab6c9e38eec47e7f6a680d0eba743ec14ddf48a43",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -213,7 +213,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:45a041b5bba2ba82865c3d6cb4398e88e45241ab3345ddca9a11ad82257d6fc6",
+        "digest": "sha256:233d1bd9ed3164cce41f93d5ca5ebbc9ec5bdd331df78ba32d9813e4fd65cf26",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -767,7 +767,7 @@
     {
       "id": "status",
       "request": {
-        "digest": "sha256:a8047f78e8e583f5375e00ff20d01d01d760321f48ce4afb51e01fe99aad7363",
+        "digest": "sha256:320b57f49e2bcdae18da1aafcad42f2cf5231e9df41644c00c83e7898f9318cb",
         "id": "migra.request.status",
         "revision": 1
       },
@@ -1453,7 +1453,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:115cd6db4125665681ca4d2ecd68ba489e6aebf0a9263c1aa7a4f5eed06be836",
+        "digest": "sha256:e5923dc45efc91f2c3a686eab6c9e38eec47e7f6a680d0eba743ec14ddf48a43",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1493,7 +1493,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:45a041b5bba2ba82865c3d6cb4398e88e45241ab3345ddca9a11ad82257d6fc6",
+        "digest": "sha256:233d1bd9ed3164cce41f93d5ca5ebbc9ec5bdd331df78ba32d9813e4fd65cf26",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2343,7 +2343,7 @@
       "definition": "Request_Status",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a8047f78e8e583f5375e00ff20d01d01d760321f48ce4afb51e01fe99aad7363",
+        "digest": "sha256:320b57f49e2bcdae18da1aafcad42f2cf5231e9df41644c00c83e7898f9318cb",
         "id": "migra.request.status",
         "revision": 1
       },
@@ -5663,14 +5663,15 @@
           "json"
         ],
         "parameter_sets": [
-          "filter"
+          "filter",
+          "live"
         ],
         "parameters": [],
         "path": [
           "status"
         ],
         "profile": "project_read",
-        "summary": "Read known binding histories and retain unknown or failed run facts."
+        "summary": "Read retained migration history or explicitly observe the current target."
       },
       {
         "constraints": [

@@ -666,10 +666,10 @@ constraints=[]
 [[commands]]
 id="status"
 path=["status"]
-summary="Read known binding histories and retain unknown or failed run facts."
+summary="Read retained migration history or explicitly observe the current target."
 profile="project_read"
 output_modes=["text","json"]
-parameter_sets=["filter"]
+parameter_sets=["filter","live"]
 parameters=[]
 constraints=[{type="semantic_check",code="known_histories",description="Never synthesize target-scope-graph cross products; successful reads may contain unknown states; uninitialized does not prove an empty target."}]
 [[commands]]

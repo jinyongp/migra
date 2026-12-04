@@ -315,7 +315,7 @@ where
     Ok((registration, scope, profile, observation))
 }
 
-fn observation_checks(
+pub(crate) fn observation_checks(
     observed: &plan_observation::TargetObservation,
 ) -> [(&'static str, ConditionStatus); 3] {
     [
@@ -639,45 +639,22 @@ where
             .collect(),
         checks,
     };
-    let connection_revision = match &registration.target.record.state {
-        w::cli::TargetState::Active {
-            connection_revision,
-            ..
-        } => connection_revision.clone(),
-        _ => return Err(invalid()),
-    };
-    let selected = registration.selected;
-    let selection = SelectionResolved {
-        requested: input.selection.clone(),
-        sources: vec![],
-        project_id: OpaqueId(stores.project_id().as_str().into()),
-        environment_id: nullable(selected.environment.map(|(id, _)| id)),
-        binding_id: nullable(selected.binding.as_ref().map(|(id, _)| id.clone())),
-        binding_revision: nullable(selected.binding.map(|(_, revision)| revision)),
-        goal_revision: Nullable::Null,
-        target_ref: selected.target,
-        target_binding_revision: registration.target.revision,
-        adapter_id: profile.adapter_id.0,
-        adapter_digest: profile.descriptor.digest,
-        connection_revision,
-        physical_target_id: nullable(physical_target_id),
-        target_incarnation: nullable(target_incarnation),
-        identity_evidence_ref: Nullable::Value(artifact.artifact().clone()),
-        scope_id: selected.scope,
-        scope_revision: registration.scope.revision,
-        scope_digest: scope.artifact().digest.clone(),
-        resolved_extent: Nullable::Value(scope.artifact().clone()),
-        graph_id: Nullable::Value(selected.graph),
-        graph_revision: Nullable::Null,
-        graph_digest: Nullable::Null,
-        goal_digest: nullable(selected.goal.as_ref().map(|item| item.digest.clone())),
-        goal_ref: nullable(selected.goal),
-    };
+    let selection = selection_view(
+        stores,
+        registration,
+        &profile,
+        scope.artifact(),
+        SelectionEvidence {
+            requested: input.selection.clone(),
+            physical_target_id,
+            target_incarnation,
+            observation_ref: Some(artifact.artifact().clone()),
+        },
+        publications,
+    )?;
     Ok((
         InspectData {
-            selection: BoundSelectionView::Database {
-                selection: Box::new(selection),
-            },
+            selection,
             observation_ref: artifact.artifact().clone(),
             observed_at: w::domain::Timestamp(observation_time.into()),
             gate: coverage,
@@ -688,6 +665,60 @@ where
             digest: profile.runtime_manifest.digest,
         },
     ))
+}
+
+pub(crate) struct SelectionEvidence {
+    pub requested: SelectionInput,
+    pub physical_target_id: Option<OpaqueId>,
+    pub target_incarnation: Option<OpaqueId>,
+    pub observation_ref: Option<ArtifactRef>,
+}
+
+pub(crate) fn selection_view(
+    stores: &LocalManagementStore,
+    registration: plan_selection::RegisteredSelection,
+    profile: &w::domain::FixedRuntimeProfileRef,
+    scope: &ArtifactRef,
+    evidence: SelectionEvidence,
+    publications: &Publications,
+) -> Result<BoundSelectionView, PortError> {
+    let connection_revision = match &registration.target.record.state {
+        w::cli::TargetState::Active {
+            connection_revision,
+            ..
+        } => connection_revision.clone(),
+        _ => return Err(publications.error(ErrorCode::IntegrityFailed, "inspect.target")),
+    };
+    let selected = registration.selected;
+    let selection = SelectionResolved {
+        requested: evidence.requested,
+        sources: vec![],
+        project_id: OpaqueId(stores.project_id().as_str().into()),
+        environment_id: nullable(selected.environment.map(|(id, _)| id)),
+        binding_id: nullable(selected.binding.as_ref().map(|(id, _)| id.clone())),
+        binding_revision: nullable(selected.binding.map(|(_, revision)| revision)),
+        goal_revision: Nullable::Null,
+        target_ref: selected.target,
+        target_binding_revision: registration.target.revision,
+        adapter_id: profile.adapter_id.0.clone(),
+        adapter_digest: profile.descriptor.digest.clone(),
+        connection_revision,
+        physical_target_id: nullable(evidence.physical_target_id),
+        target_incarnation: nullable(evidence.target_incarnation),
+        identity_evidence_ref: nullable(evidence.observation_ref),
+        scope_id: selected.scope,
+        scope_revision: registration.scope.revision,
+        scope_digest: scope.digest.clone(),
+        resolved_extent: Nullable::Value(scope.clone()),
+        graph_id: Nullable::Value(selected.graph),
+        graph_revision: Nullable::Null,
+        graph_digest: Nullable::Null,
+        goal_digest: nullable(selected.goal.as_ref().map(|item| item.digest.clone())),
+        goal_ref: nullable(selected.goal),
+    };
+    Ok(BoundSelectionView::Database {
+        selection: Box::new(selection),
+    })
 }
 
 struct State {

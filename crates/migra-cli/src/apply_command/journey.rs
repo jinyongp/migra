@@ -632,6 +632,14 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         // This restore advances the authority but supplies no typed
         // single-table creation footprint. The next plan must treat the gap
         // as unresolved even though the physical schemas are disjoint.
+        let status = inspect_live_status(&cli, &selection);
+        assert_eq!(status["authority_state"], "initialized");
+        assert_eq!(status["frontier"], json!([]));
+        assert!(
+            status["coverage"].as_array().unwrap().iter().any(|check| {
+                check["code"] == "target_frontier" && check["status"] == "unknown"
+            })
+        );
         let refused = cli.invoke_status(
             &[
                 "plan",
@@ -1836,6 +1844,15 @@ fn check_interleaved_scopes(
         };
     let stale = reverse("scope-reverse-before-secondary");
     apply("scope-secondary-before-reverse", &secondary_next, secondary);
+    let primary_status = inspect_live_status(cli, primary);
+    let secondary_status = inspect_live_status(cli, secondary);
+    assert_eq!(primary_status["authority_state"], "initialized");
+    assert_eq!(primary_status["frontier"], json!([child]));
+    assert_eq!(secondary_status["frontier"], json!([secondary_next]));
+    assert_ne!(
+        primary_status["history_key"],
+        secondary_status["history_key"]
+    );
     let refusal = cli.invoke_status(
         &[
             "apply",
@@ -1876,6 +1893,22 @@ fn check_interleaved_scopes(
     );
     write_plan("scope-primary-after-unattributed", &grandchild, primary);
     request
+}
+
+fn inspect_live_status(cli: &FixtureCli<'_>, selection: &SelectionInput) -> Value {
+    let status = cli.invoke(&[
+        "status",
+        "--live",
+        "--target",
+        &selection.target.as_ref().unwrap().0,
+        "--scope",
+        &selection.scope.as_ref().unwrap().0,
+        "--graph",
+        &selection.graph.as_ref().unwrap().0,
+    ]);
+    assert_eq!(status["effect_status"], "none");
+    assert_eq!(status["data"]["consistency"]["type"], "live");
+    status["data"]["items"][0].clone()
 }
 
 fn check_rebase_authoring(cli: &FixtureCli<'_>, source: &Path) {

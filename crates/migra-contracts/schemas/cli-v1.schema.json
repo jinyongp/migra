@@ -27735,6 +27735,10 @@
       "properties": {
         "filter": {
           "$ref": "#/$defs/FilterInput"
+        },
+        "live": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [

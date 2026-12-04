@@ -450,11 +450,8 @@ async fn verify_scoped_history(
     schemas: &[String],
     deadline: Instant,
 ) -> Result<bool, DriverFailure> {
-    if origin.revision == through {
-        return Ok(true);
-    }
     // The local receipt locates the original effect. PostgreSQL authenticates
-    // its actual starting revision before the caller may skip any revisions.
+    // the starting revision even when no intervening revision is present.
     let original = read_journal(transaction, &origin.request, deadline).await?;
     if !matches!(original, Some(record) if record.namespace == "effect"
         && record.left == origin.run.as_str()
@@ -462,6 +459,9 @@ async fn verify_scoped_history(
         && record.result_authority == origin.revision)
     {
         return Ok(false);
+    }
+    if origin.revision == through {
+        return Ok(true);
     }
     super::scope_history::disjoint(transaction, origin.revision, through, schemas, deadline).await
 }

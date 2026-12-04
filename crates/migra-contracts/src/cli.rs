@@ -444,7 +444,7 @@ records! {
     LockUpdateData { mutation: MutationResult<LockView>, diff: Vec<MeaningDiff>, preserved_closure: Vec<ArtifactRef>, pending_pins: Vec<PinSummary> } optional {}
     LockView { r#ref: ArtifactRef, revision: Revision, project_config_schema: SchemaRef, normalizer: ProfileRef, defaults: ProfileRef, cli: Nullable<CliPin>, dependencies: Vec<ArtifactRef> } optional {}
     InspectInput { selection: SelectionInput, #[serde(default)] coverage: Vec<String> } optional {}
-    StatusInput { filter: FilterInput } optional {}
+    StatusInput { filter: FilterInput, #[serde(default)] live: bool } optional {}
     DiffInput { left: StateRef, right: StateRef } optional {}
     InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional {}
     StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional {}

@@ -45,6 +45,8 @@ mod history_query;
 pub mod initialization_command;
 mod initialization_outcome;
 pub mod inputs;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+mod live_status;
 #[cfg(target_os = "linux")]
 #[cfg_attr(not(feature = "native-local"), allow(dead_code))]
 mod local_errors;

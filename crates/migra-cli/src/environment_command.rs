@@ -514,6 +514,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .await
                 .map(|page| CommandData::RunList(Box::new(page)));
             }
+            CommandInput::Status(request) if request.body.live => {
+                return crate::live_status::read(&command_project, &request.body.filter, &publications)
+                    .await
+                    .map(|page| CommandData::Status(Box::new(page)));
+            }
             CommandInput::Status(request) => {
                 return crate::history_query::status(
                     registry,
@@ -1758,9 +1763,15 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     Nullable::Null => "unknown",
                 };
                 Some(format!(
-                    "{} / {} / {graph}  {} unresolved effects",
+                    "{} / {} / {graph}  {}  {} unresolved effects",
                     selection.target_ref.0,
                     selection.scope_id.0,
+                    match row.authority_state {
+                        AuthorityState::Initialized => "Initialized",
+                        AuthorityState::Uninitialized => "Uninitialized",
+                        AuthorityState::Unavailable => "Unavailable",
+                        AuthorityState::Unknown => "Authority unknown",
+                    },
                     row.unresolved_effects.len()
                 ))
             })
@@ -2236,6 +2247,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::PlanList(_) => "Fixed plans",
                     CommandData::PlanExport(_) => "Fixed plan archive saved",
                     CommandData::RunList(_) => "Migration runs",
+                    CommandData::Status(value)
+                        if matches!(value.consistency, ReadConsistency::Live { .. }) =>
+                    {
+                        "Current migration status"
+                    }
                     CommandData::Status(_) => "Known migration histories",
                     CommandData::WorkerServe(_) | CommandData::WorkerShow(_) => "Worker",
                     CommandData::PolicyShow(_) => "Policy",
