@@ -196,6 +196,26 @@ pub fn atomic_table_creation<'a>(
     .then_some(&create.table)
 }
 
+pub(crate) fn matches_folded_table(
+    original: [&GeneratedStatement; 2],
+    replacement: &GeneratedStatement,
+) -> bool {
+    let [first, second] = original;
+    let (
+        SchemaCommand::CreateTable(create),
+        SchemaCommand::AddNullableColumn(add),
+        SchemaCommand::CreateTable(folded),
+    ) = (first.command(), second.command(), replacement.command())
+    else {
+        return false;
+    };
+    atomic_table_creation(first, second).is_some_and(|table| table == &folded.table)
+        && folded
+            .columns
+            .iter()
+            .eq(create.columns.iter().chain(std::iter::once(&add.column)))
+}
+
 impl GeneratedStatement {
     /// A syntax-level minimum requirement. Actual relation kind, partitioning,
     /// permissions and supported execution profile still require live admission.

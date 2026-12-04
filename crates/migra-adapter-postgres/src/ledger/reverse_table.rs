@@ -451,12 +451,15 @@ impl PreparedLedgerMutation<'_> {
         schema: &str,
         table: &str,
         column: Option<&str>,
+        required: bool,
         deadline: Instant,
     ) -> Result<(), DriverFailure> {
         if let Some(error) = &self.execution_failure {
             return Err(error.clone());
         }
-        let result = self.remember_table(schema, table, column, deadline).await;
+        let result = self
+            .remember_table(schema, table, column, required, deadline)
+            .await;
         if let Err(error) = &result {
             self.execution_failure = Some(error.clone());
         }
@@ -468,6 +471,7 @@ impl PreparedLedgerMutation<'_> {
         schema: &str,
         table: &str,
         column: Option<&str>,
+        required: bool,
         deadline: Instant,
     ) -> Result<(), DriverFailure> {
         let LedgerRecordKey::Effect { run_id, effect_id } = &self.original.key else {
@@ -476,6 +480,9 @@ impl PreparedLedgerMutation<'_> {
         let key = record_key(effect_id, column.is_some())?;
         let transaction = &mut self.transaction.transaction;
         let Some(witness) = fingerprint(transaction, schema, table, deadline).await? else {
+            if required {
+                return Err(malformed());
+            }
             return Ok(());
         };
         let record = match column {

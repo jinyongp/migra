@@ -1,7 +1,10 @@
 use super::{Fixture, digest};
 use migra_adapter_postgres::{
     crypto::builtin_provider,
-    driver::{DriverLimits, Endpoint, QueryLimits, QueryValue, ServerRequirement, TlsTrust},
+    driver::{
+        DriverFailureCode, DriverLimits, Endpoint, QueryLimits, QueryValue, ServerRequirement,
+        TlsTrust,
+    },
     guard::DatabaseGuard,
     inspection::{
         BootstrapPreparation, InspectionFailure, InspectionRegistration, PostgresBootstrapper,
@@ -711,11 +714,18 @@ async fn bootstrap_scenario(fixture: Fixture) {
         statement_bytes: 4096,
         columns: 16,
     };
-    let folded = PayloadCodec.fold_bootstrap_table(
-        br#"{"kind":"create_table","table":{"schema":"public","name":"planned_transactional_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#,
-        br#"{"kind":"add_nullable_column","table":{"schema":"public","name":"planned_transactional_table"},"name":"label","scalar":"text"}"#,
-        limits(), sql_limits,
-    ).unwrap().unwrap();
+    let creation = br#"{"kind":"create_table","table":{"schema":"public","name":"planned_transactional_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
+    let append = br#"{"kind":"add_nullable_column","table":{"schema":"public","name":"planned_transactional_table"},"name":"label","scalar":"text"}"#;
+    let [first, second] = [creation.as_slice(), append.as_slice()].map(|bytes| {
+        PayloadCodec
+            .decode(PayloadClass::Transactional, bytes, limits(), sql_limits)
+            .unwrap()
+    });
+    let source = [&first, &second];
+    let folded = PayloadCodec
+        .fold_bootstrap_table(creation, append, limits(), sql_limits)
+        .unwrap()
+        .unwrap();
     let change = PayloadCodec
         .decode(
             PayloadClass::Transactional,
@@ -759,6 +769,8 @@ async fn bootstrap_scenario(fixture: Fixture) {
             .prepare_scoped_bootstrap_table(
                 mutation.clone(),
                 destination(&binding.context),
+                source,
+                &change,
                 deadline
             )
             .await
@@ -786,6 +798,8 @@ async fn bootstrap_scenario(fixture: Fixture) {
             .prepare_scoped_bootstrap_table(
                 mutation.clone(),
                 destination(&binding.context),
+                source,
+                &change,
                 deadline
             )
             .await
@@ -810,12 +824,52 @@ async fn bootstrap_scenario(fixture: Fixture) {
     else {
         panic!("empty fixture guard was busy");
     };
+    assert!(matches!(guard.prepare_scoped_bootstrap_table(
+            mutation.clone(),
+            destination(&binding.context),
+            source,
+            &first,
+            deadline,
+        ).await, Err(error) if error.code == DriverFailureCode::InvalidConfiguration));
+    for attempt in ["missing", "substituted"] {
+        let LedgerPreparation::Ready(mut pending) = guard
+            .prepare_scoped_bootstrap_table(
+                mutation.clone(),
+                destination(&binding.context),
+                source,
+                &change,
+                deadline,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("exact plan was not eligible");
+        };
+        if attempt == "substituted" {
+            let failure = pending
+                .execute_schema(&first, deadline)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(failure.code, DriverFailureCode::InvalidConfiguration);
+        }
+        assert!(matches!(
+            pending.commit(deadline).await,
+            LedgerWriteOutcome::NotCommitted { .. }
+        ));
+    }
     let LedgerPreparation::Ready(mut pending) = guard
-        .prepare_scoped_bootstrap_table(mutation.clone(), destination(&binding.context), deadline)
+        .prepare_scoped_bootstrap_table(
+            mutation.clone(),
+            destination(&binding.context),
+            source,
+            &change,
+            deadline,
+        )
         .await
         .unwrap()
     else {
-        panic!("exact plan was not eligible");
+        panic!("exact plan was not eligible after refused writes");
     };
     pending.execute_schema(&change, deadline).await.unwrap();
     let LedgerWriteOutcome::Committed(receipt) = pending.commit(deadline).await else {
@@ -830,7 +884,7 @@ async fn bootstrap_scenario(fixture: Fixture) {
         panic!("fixture guard was busy on replay");
     };
     assert!(matches!(
-        replay.prepare_scoped_bootstrap_table(mutation, destination(&binding.context), deadline).await.unwrap(),
+        replay.prepare_scoped_bootstrap_table(mutation, destination(&binding.context), source, &change, deadline).await.unwrap(),
         LedgerPreparation::Original(original) if original.record == receipt.record
     ));
     replay.release(deadline).await.unwrap();

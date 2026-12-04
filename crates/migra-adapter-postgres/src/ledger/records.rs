@@ -136,6 +136,7 @@ pub struct PreparedLedgerMutation<'a> {
     schema_reverse: Option<(ReverseWitness, bool)>,
     metadata_only: bool,
     column_guard: Option<(AbsentColumnWitness, bool)>,
+    bootstrap_table: Option<(String, bool)>,
     table_restore: Option<(migra_contracts::Digest, bool)>,
     footprint: Footprint,
 }
@@ -631,13 +632,26 @@ impl DatabaseGuard {
         &mut self,
         original: LedgerMutation,
         expected: ScopedLedgerTarget<'_>,
+        source: [&GeneratedStatement; 2],
+        replacement: &GeneratedStatement,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         if original.expected_authority_revision != 1
-            || expected.absent_relations.len() != 1
+            || original.expected_record_revision.is_some()
             || !matches!(original.key, LedgerRecordKey::Effect { .. })
+            || !crate::sql::matches_folded_table(source, replacement)
+            || !matches!(
+                (replacement.command(), expected.absent_relations),
+                (crate::sql::SchemaCommand::CreateTable(create), [(schema, table)])
+                    if create.table.schema.as_str() == schema
+                    && create.table.name.as_str() == table
+                    && expected.schemas.contains(schema)
+            )
         {
-            return Err(invalid());
+            return Err(failure(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
         }
         match self
             .prepare_scoped_mutation(original, expected, deadline)
@@ -645,6 +659,7 @@ impl DatabaseGuard {
         {
             LedgerPreparation::Ready(mut pending) => {
                 if private_database(&mut pending.transaction.transaction, true, deadline).await? {
+                    pending.bootstrap_table = Some((replacement.sql().to_owned(), false));
                     Ok(LedgerPreparation::Ready(pending))
                 } else {
                     rollback_conflict(pending.transaction, deadline).await
@@ -1040,6 +1055,7 @@ impl DatabaseGuard {
             schema_reverse: reverse.map(|witness| (witness, false)),
             metadata_only: false,
             column_guard: None,
+            bootstrap_table: None,
             table_restore: None,
             footprint,
         })))
@@ -1083,6 +1099,7 @@ impl PreparedLedgerMutation<'_> {
                 || self.metadata_only
                 || self.table_restore.is_some()
                 || self.column_guard.is_some()
+                || self.bootstrap_table.is_some()
                 || !matches!(self.original.key, LedgerRecordKey::Effect { .. })
             {
                 return Err(invalid());
@@ -1097,8 +1114,14 @@ impl PreparedLedgerMutation<'_> {
             }
             self.transaction.execute_schema(first, deadline).await?;
             self.transaction.execute_schema(second, deadline).await?;
-            self.remember_schema_witness(table.schema.as_str(), table.name.as_str(), None, deadline)
-                .await
+            self.remember_schema_witness(
+                table.schema.as_str(),
+                table.name.as_str(),
+                None,
+                true,
+                deadline,
+            )
+            .await
         }
         .await;
         if let Err(error) = &result {
@@ -1116,6 +1139,7 @@ impl PreparedLedgerMutation<'_> {
             return Err(failure.clone());
         }
         if self.schema_reverse.is_some() || self.metadata_only || self.table_restore.is_some()
+            || self.bootstrap_table.as_ref().is_some_and(|(sql, executed)| *executed || sql != statement.sql())
             || self.column_guard.as_ref().is_some_and(|(proof, executed)| *executed ||
                 !matches!(statement.command(), crate::sql::SchemaCommand::AddNullableColumn(change)
                     if change.table.schema.as_str() == proof.relation.schema && change.table.name.as_str() == proof.relation.table
@@ -1135,10 +1159,18 @@ impl PreparedLedgerMutation<'_> {
             self.execution_failure = Some(error.clone());
             return Err(error);
         }
+        let bootstrap = self.bootstrap_table.is_some();
+        if bootstrap && !matches!(self.footprint, Footprint::Proven(_)) {
+            let error = invalid();
+            self.execution_failure = Some(error.clone());
+            return Err(error);
+        }
         let result = self.transaction.execute_schema(statement, deadline).await;
         if let Err(failure) = &result {
             self.execution_failure = Some(failure.clone());
         } else if let Some((_, executed)) = &mut self.column_guard {
+            *executed = true;
+        } else if let Some((_, executed)) = &mut self.bootstrap_table {
             *executed = true;
         }
         if result.is_ok() && matches!(self.original.key, LedgerRecordKey::Effect { .. }) {
@@ -1149,6 +1181,7 @@ impl PreparedLedgerMutation<'_> {
                         creation.table.schema.as_str(),
                         creation.table.name.as_str(),
                         None,
+                        bootstrap,
                         deadline,
                     )
                     .await?
@@ -1158,6 +1191,7 @@ impl PreparedLedgerMutation<'_> {
                         addition.table.schema.as_str(),
                         addition.table.name.as_str(),
                         Some(addition.column.name.as_str()),
+                        false,
                         deadline,
                     )
                     .await?
@@ -1319,6 +1353,7 @@ impl PreparedLedgerMutation<'_> {
             Some(error) => Some(error),
             None if matches!(self.schema_reverse, Some((_, false)))
                 || matches!(self.column_guard, Some((_, false)))
+                || matches!(self.bootstrap_table, Some((_, false)))
                 || matches!(self.table_restore, Some((_, false))) =>
             {
                 Some(failure(
