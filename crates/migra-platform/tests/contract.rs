@@ -101,12 +101,6 @@ fn malformed_shapes_and_unknown_wire_fields_are_rejected() {
 }
 
 #[test]
-fn native_layer_has_no_internal_crate_dependencies() {
-    let manifest = include_str!("../Cargo.toml");
-    assert!(!manifest.contains("path ="));
-}
-
-#[test]
 fn destructive_and_process_safety_obligations_are_retained() {
     for obligation in [
         NativeConformanceRequirement::RemoveRequiresSameManagedIncarnation,

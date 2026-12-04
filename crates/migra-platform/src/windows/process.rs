@@ -365,12 +365,24 @@ mod tests {
                 ctx: context(),
             })?;
             let image = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-            std::fs::write(root.join("test.exe"), &image).unwrap();
+            let digest: Sha256Bytes = Sha256::digest(&image).into();
+            let filename = || RelativePath {
+                segments: vec![paths::native_path("test.exe".as_ref())],
+            };
+            let mut stage = cwd.stage_file(context())?;
+            stage.append(0, &image)?;
+            stage.sync_verified(&digest)?;
+            match stage.publish(&cwd, filename()) {
+                FsMutation::Applied {
+                    durability: NativeDurability::Confirmed { .. },
+                    ..
+                } => {}
+                FsMutation::Rejected { error } => return Err(error),
+                _ => panic!("native fixture image publication was not confirmed"),
+            }
             let executable = cwd.seal_executable(ExecutableOpen {
-                relative: RelativePath {
-                    segments: vec![paths::native_path("test.exe".as_ref())],
-                },
-                expected_sha256: Sha256::digest(&image).into(),
+                relative: filename(),
+                expected_sha256: digest,
                 expected_length: image.len() as u64,
                 ctx: context(),
             })?;
