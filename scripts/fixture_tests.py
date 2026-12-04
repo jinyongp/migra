@@ -10,8 +10,11 @@ def run_ignored_test(command, test, *, env, timeout):
             env=env, timeout=timeout, stdout=subprocess.PIPE, text=True,
         )
     except subprocess.TimeoutExpired as failure:
-        if failure.stdout:
-            print(failure.stdout.decode(errors="replace"), end="", flush=True)
+        output = failure.stdout
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        if output:
+            print(output, end="", flush=True)
         raise
     print(result.stdout, end="", flush=True)
     result.check_returncode()

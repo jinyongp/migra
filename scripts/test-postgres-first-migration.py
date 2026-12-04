@@ -15,6 +15,10 @@ import time
 from fixture_tests import run_ignored_test
 
 
+# Pinned journeys allow 360 seconds for storage plus setup and teardown.
+PINNED_JOURNEY_TIMEOUT = 450
+
+
 def run(args, **kwargs):
     return subprocess.run(args, check=True, timeout=30, **kwargs)
 
@@ -48,21 +52,22 @@ def make_tls(directory):
         process = subprocess.run(
             ["openssl", *args],
             cwd=directory,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=30,
+            timeout=120,
         )
         if process.returncode:
             raise RuntimeError(f"OpenSSL fixture command {args[0]} failed. {process.stderr[-2000:]}")
 
     openssl(
-        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        "req", "-batch", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
         "-subj", "/CN=Migra test CA", "-keyout", "ca.key", "-out", "ca.pem",
         "-addext", "basicConstraints=critical,CA:TRUE",
     )
     openssl(
-        "req", "-new", "-newkey", "rsa:2048", "-nodes",
+        "req", "-batch", "-new", "-newkey", "rsa:2048", "-nodes",
         "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr",
     )
     (directory / "server-extensions.conf").write_text("subjectAltName = DNS:localhost\n", encoding="ascii")
@@ -274,7 +279,7 @@ def main():
                     "MIGRA_JOURNEY_CLI": copy_pinned_cli(cli, Path(tmp)),
                     "MIGRA_STDIO_FIXTURE_IMAGE": candidates["stdio-adapter-fixture"],
                 }
-                run_ignored_test(command, journey, env=env, timeout=120)
+                run_ignored_test(command, journey, env=env, timeout=PINNED_JOURNEY_TIMEOUT)
         return
     with tempfile.TemporaryDirectory(prefix="migra-first-postgres-") as tmp:
         directory = Path(tmp).resolve()
@@ -304,9 +309,7 @@ def main():
             run_ignored_test(
                 command, test,
                 env=env,
-                # The pinned fixture allows 360 seconds for storage and independently
-                # bounded CLI processes. Include setup and teardown on hosted runners.
-                timeout=450 if pinned else 60,
+                timeout=PINNED_JOURNEY_TIMEOUT if pinned else 60,
             )
 
 

@@ -47,13 +47,15 @@ class CargoFixtureTests(unittest.TestCase):
             self.run_case(f"test {self.name} ... ok\n", returncode=101)
 
     def test_timeout_retains_the_fixture_output(self):
-        output = b"running 1 test\n"
-        with (
-            patch("fixture_tests.subprocess.run", side_effect=subprocess.TimeoutExpired(
-                self.command, timeout=3, output=output
-            )),
-            contextlib.redirect_stdout(io.StringIO()) as emitted,
-            self.assertRaises(subprocess.TimeoutExpired),
-        ):
-            run_ignored_test(self.command, self.name, env={}, timeout=3)
-        self.assertEqual(emitted.getvalue(), output.decode())
+        expected = "running 1 test\n"
+        for output in (expected, expected.encode()):
+            with (
+                self.subTest(output=output),
+                patch("fixture_tests.subprocess.run", side_effect=subprocess.TimeoutExpired(
+                    self.command, timeout=3, output=output
+                )),
+                contextlib.redirect_stdout(io.StringIO()) as emitted,
+                self.assertRaises(subprocess.TimeoutExpired),
+            ):
+                run_ignored_test(self.command, self.name, env={}, timeout=3)
+            self.assertEqual(emitted.getvalue(), expected)
