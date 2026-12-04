@@ -26,8 +26,33 @@ $target = if ($IsLinux) { "$arch-unknown-linux-gnu" }
 $platform = if ($IsLinux) { 'Linux' } elseif ($IsMacOS) { 'macOS' } else { 'Windows' }
 $archLabel = if ($arch -eq 'aarch64') { 'ARM64' } else { 'x86_64' }
 
-$work = Join-Path ([IO.Path]::GetTempPath()) ('migra-' + [Guid]::NewGuid().ToString('N'))
-$null = [IO.Directory]::CreateDirectory($work)
+$windows = -not ($IsLinux -or $IsMacOS)
+$stagingRoot = if ($windows) {
+    [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+} else {
+    [IO.Path]::GetTempPath()
+}
+if (-not $stagingRoot) { throw 'Could not locate a private staging directory.' }
+$work = Join-Path $stagingRoot ('migra-stage-' + [Guid]::NewGuid().ToString('N'))
+if ($windows) {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetOwner($user)
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($user, $system)) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $security.AddAccessRule($rule)
+    }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $null = [IO.Directory]::CreateDirectory($work, $security)
+    } else {
+        $null = [IO.FileSystemAclExtensions]::CreateDirectory($security, $work)
+    }
+} else {
+    $null = [IO.Directory]::CreateDirectory($work)
+}
 try {
     if ($IsLinux -or $IsMacOS) { & chmod 700 $work; if ($LASTEXITCODE) { throw 'Could not restrict staging permissions.' } }
     function Get-Asset([string] $Upload, [string] $Name, [string] $Expected, [long] $Limit) {
