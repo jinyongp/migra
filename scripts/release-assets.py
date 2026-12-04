@@ -115,8 +115,11 @@ def archive(args):
             with path.open("rb") as data:
                 package.addfile(info, data)
             members.append(dict(path=name, role=role, blob=identity, executable=executable_bit))
-    save_json(args.inventory, dict(target=args.target, archive=artifact(args.output),
-                                   members=members, executable_member=executable))
+    inventory = dict(target=args.target, archive=artifact(args.output),
+                     members=members, executable_member=executable)
+    if args.selector:
+        inventory["selector_member"] = "migra-selector.exe"
+    save_json(args.inventory, inventory)
 
 
 
@@ -160,10 +163,15 @@ def check_product(path, installer, version, commit, target):
     return json.loads(completion)["data"]["content"]
 
 
+def build_files(target, directory):
+    names = ("migra.exe", "migra-install.exe", "completion.sh", "migra-selector.exe") \
+        if target.endswith("-pc-windows-msvc") else ("migra", "migra-install", "completion.sh")
+    return [directory / name for name in names]
+
+
 def build_identity(version, commit, target, directory):
-    files = ("migra", "migra-install", "completion.sh")
     return dict(version=version, commit=commit, target=target,
-                blobs={name: artifact(directory / name) for name in files})
+                blobs={path.name: artifact(path) for path in build_files(target, directory)})
 
 
 def prepare(args):
@@ -171,7 +179,7 @@ def prepare(args):
     builds = {}
     for item in args.build:
         target, separator, directory = item.partition("=")
-        require(separator and directory and target in INSTALL_TARGETS and target not in builds,
+        require(separator and directory and target in TARGETS and target not in builds,
                 "Unknown, unsupported or duplicate native installer target")
         builds[target] = Path(directory)
     if args.publication:
@@ -207,9 +215,7 @@ def prepare(args):
         if args.publication:
             require(document(directory / "build.json") == build_identity(args.version, args.commit, target, directory),
                     "Verified native build identity differs from the release plan")
-        executable = directory / "migra"
-        native_installer = directory / "migra-install"
-        completion = directory / "completion.sh"
+        executable, native_installer, completion, *selector = build_files(target, directory)
         if args.check_product:
             completion_text = check_product(executable, native_installer, args.version, args.commit, target)
         else:
@@ -229,7 +235,8 @@ def prepare(args):
         generated = out / f".{target}-completion.sh"
         generated.write_text(completion_text, encoding="utf-8")
         archive(argparse.Namespace(target=target, executable=executable, schema=schema_path,
-                                   license=args.license, completion=generated, selector=None,
+                                   license=args.license, completion=generated,
+                                   selector=selector[0] if selector else None,
                                    output=payload, inventory=inventory))
         info = document(inventory)
         inventory.unlink()
@@ -238,11 +245,15 @@ def prepare(args):
         chosen = {role: relative_asset(role, target, path, base) for role, path in artifact_roles}
         build_info = dict(source=source, version=args.version, target=target,
                           executable=artifact(executable), installer=chosen["installer"]["blob"])
+        if selector:
+            build_info["selector"] = artifact(selector[0])
         build_ref = canonical_ref("migra.build", "migra/build/1/jcs-rfc8785-v1", build_info)
         evidence.append(build_ref)
         platforms.append(dict(target=target, **chosen, members=info["members"],
                               executable_member=info["executable_member"], prerequisites=[],
                               provenance=build_ref, native_conformance=build_ref))
+        if "selector_member" in info:
+            platforms[-1]["selector_member"] = info["selector_member"]
     manifest = dict(kind="migra.release", format_revision=1, id=f"migra-{args.version}",
                     product="migra", version=args.version, source=source, published_at=published_at,
                     profiles=profiles, platforms=platforms, shared_assets=[schema_asset], bootstrap=[],

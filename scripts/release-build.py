@@ -61,19 +61,15 @@ def build(args):
                        cwd=source, env=env, check=True)
         output = stage / "target" / args.target / "release"
         args.out.mkdir(mode=0o700, parents=True, exist_ok=False)
-        suffix = ".exe" if "windows" in args.target else ""
-        for name in ("migra", "migra-install"):
-            executable = name + suffix
-            shutil.copy2(output / executable, args.out / executable)
         packaging = runpy.run_path(Path(__file__).with_name("release-assets.py"))
-        if args.target in packaging["INSTALL_TARGETS"]:
-            completion = packaging["check_product"](args.out / "migra", args.out / "migra-install",
-                                                    args.version, args.source, args.target)
-            completion_path = args.out / "completion.sh"
-            completion_path.write_text(completion, encoding="utf-8", newline="\n")
-            packaging["save_json"](args.out / "build.json", packaging["build_identity"](
-                args.version, args.source, args.target, args.out,
-            ))
+        executable, installer, completion_path, *selector = packaging["build_files"](args.target, args.out)
+        for destination in [executable, installer, *selector]:
+            shutil.copy2(output / destination.name, destination)
+        completion = packaging["check_product"](executable, installer, args.version, args.source, args.target)
+        completion_path.write_text(completion, encoding="utf-8", newline="\n")
+        packaging["save_json"](args.out / "build.json", packaging["build_identity"](
+            args.version, args.source, args.target, args.out,
+        ))
 
 
 def main():

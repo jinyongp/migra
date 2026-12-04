@@ -18,9 +18,12 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def check(binary, home, arguments, status=0):
+    env = {**os.environ, "HOME": str(home)}
+    if os.name == "nt":
+        env["USERPROFILE"] = str(home)
     result = subprocess.run(
         [binary, *arguments, "--no-input", "--api-version", "1", "--output", "json"],
-        env={**os.environ, "HOME": str(home)}, capture_output=True, check=False,
+        env=env, capture_output=True, check=False,
     )
     assert result.returncode == status, (arguments, result.returncode, result.stdout, result.stderr)
     assert result.stderr == b"", (arguments, result.stderr)
@@ -113,6 +116,90 @@ esac
     print("Deterministic USTAR, exact release binding and SHA-256 POSIX bootstrap checks passed.")
 
 
+def windows_installation(args):
+    if args.built_directory is None:
+        subprocess.run([
+            "cargo", "build", "--locked", "-p", "migra-cli", "-p", "migra-installer",
+            "--features", "migra-cli/bundled-sqlite,migra-installer/bundled-sqlite",
+        ], check=True)
+        built = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
+    else:
+        built = args.built_directory.resolve(strict=True)
+    executable = built / "migra.exe"
+    installer = built / "migra-install.exe"
+    selector = built / "migra-selector.exe"
+    product = json.loads(subprocess.check_output([executable, "version", "--output", "json"]))["data"]
+    version = args.version or subprocess.check_output([installer, "--version"], text=True).strip().split()[-1]
+    source = args.source or product["source_commit"]
+    target = product["target"]
+    assert target in {"x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"}, product
+    shells = [path for name in ("pwsh", "powershell.exe") if (path := shutil.which(name))]
+    assert shells, "PowerShell is required on the native Windows runner"
+
+    with TemporaryDirectory(prefix="migra-install-windows-") as temp:
+        root = Path(temp).resolve()
+        assets = root / "release"
+        license_file = root / "fixture-license.txt"
+        license_file.write_text("Disposable packaging fixture\n", encoding="utf-8")
+        subprocess.run([
+            sys.executable, REPO / "scripts/release-assets.py", "prepare",
+            "--version", version, "--commit", source, "--repository", "example/migra",
+            "--source-epoch", "0", "--build", f"{target}={built}", "--out", assets,
+            "--license", license_file, "--check-product",
+        ], check=True)
+        with tarfile.open(assets / f"migra-{target}.tar") as payload:
+            member = payload.getmember("migra-selector.exe")
+            with payload.extractfile(member) as body:
+                assert body.read() == selector.read_bytes()
+        script = assets / "install.ps1"
+
+        def bootstrap(shell, home):
+            home.mkdir()
+            return subprocess.run([
+                shell, "-NoProfile", "-NonInteractive", "-Command",
+                "$install = [ScriptBlock]::Create((Get-Content -Raw -LiteralPath $env:INSTALL_FIXTURE_SCRIPT)); "
+                "& $install -AssetsDir $env:INSTALL_FIXTURE_ASSETS -Activate",
+            ], env={**os.environ, "HOME": str(home), "USERPROFILE": str(home),
+                    "INSTALL_FIXTURE_SCRIPT": str(script), "INSTALL_FIXTURE_ASSETS": str(assets)},
+                capture_output=True, timeout=180)
+
+        for index, shell in enumerate(shells):
+            home = root / f"shell-{index}"
+            installed = bootstrap(shell, home)
+            assert installed.returncode == 0, (installed.stdout, installed.stderr)
+            assert b"Installed Migra" in installed.stdout
+            progress = [b"Reading local release files", b"SHA-256 verified", b"Installing and selecting the default version"]
+            lines = installed.stderr.splitlines()
+            assert [line.strip() for line in lines[1:4]] == progress, installed.stderr
+            assert all(line not in installed.stdout for line in progress), installed.stdout
+            entry = home / ".local/bin/migra.exe"
+            assert entry.read_bytes() == selector.read_bytes()
+            data = check(entry, home, ["version"])["data"]
+            assert data["target"] == target and data["source_commit"] == source, data
+            listed = check(installer, home, ["list"])["data"]
+            selected = listed["selection"]
+            original = listed["installations"][0]
+            assert selected["installation_id"] == original["installation_id"], listed
+            assert Path(original["executable_path"]).read_bytes() == executable.read_bytes()
+            replay = check(installer, home, ["install", "--version", version])["data"]
+            assert replay["replayed"] and replay["installation_id"] == original["installation_id"]
+            conflict = check(installer, home, [
+                "activate", "--installation", original["installation_id"], "--if-revision", "stale",
+            ], 4)
+            assert conflict["data"]["activation_status"] == "rejected"
+            assert entry.read_bytes() == selector.read_bytes()
+
+        tampered = assets / f"migra-install-{target}"
+        data = tampered.read_bytes()
+        tampered.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        home = root / "tampered"
+        refused = bootstrap(shells[0], home)
+        assert refused.returncode != 0 and not refused.stdout, (refused.stdout, refused.stderr)
+        assert b"digest check" in refused.stderr and b"SHA-256 verified" not in refused.stderr
+        assert not (home / ".migra").exists()
+    print("Windows PowerShell bootstrap, native selector, replay, activation CAS and checksum rejection passed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packaging", action="store_true")
@@ -122,6 +209,8 @@ def main():
     args = parser.parse_args()
     if any((args.built_directory, args.version, args.source)) and not all((args.built_directory, args.version, args.source)):
         parser.error("--built-directory, --version and --source must be provided together")
+    if os.name == "nt":
+        return windows_installation(args)
     if args.built_directory is None:
         subprocess.run(["cargo", "build", "--locked", "-p", "migra-installer", "--features", "bundled-sqlite"], check=True)
         built = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
