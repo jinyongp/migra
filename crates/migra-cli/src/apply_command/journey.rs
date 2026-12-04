@@ -45,6 +45,16 @@ fn signed_cli_registers_a_disjoint_scope() {
 }
 
 #[test]
+#[ignore = "devtools run test:postgres-scope-removal-cli provisions a signed disposable database"]
+fn signed_cli_releases_an_unused_scope_member() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::ScopeRemoval));
+}
+
+#[test]
 #[ignore = "devtools run test:postgres-squash-cli provisions a signed disposable database"]
 fn signed_cli_preserves_published_squash_lineage() {
     tokio::runtime::Builder::new_current_thread()
@@ -68,6 +78,7 @@ fn signed_cli_runs_an_owned_forward_scenario() {
 enum Journey {
     LocalStore,
     Scope,
+    ScopeRemoval,
     Squash,
     Scenario,
     Complete,
@@ -97,6 +108,11 @@ async fn journey(mode: Journey) {
         home: &home,
     };
     cli.invoke(&["init", "--project-id", "journey-project"]);
+    let primary_schemas: &[&str] = if mode == Journey::ScopeRemoval {
+        &["public", "unused_fixture_scope"]
+    } else {
+        &["public"]
+    };
     fs::write(source.join("migra.toml"), format!(r#"kind = "migra.project"
 project_id = "journey-project"
 store_ref = "local"
@@ -106,7 +122,7 @@ environments = []
 [[scopes]]
 id = "fixture-scope"
 adapter = "postgresql"
-selector = {{ type = "postgresql.schemas", version = 1, names = ["public"] }}
+selector = {{ type = "postgresql.schemas", version = 1, names = {} }}
 [[scopes]]
 id = "warehouse-scope"
 adapter = "postgresql"
@@ -121,7 +137,7 @@ id = "second-fixture"
 adapter = "postgresql"
 endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_second_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "fixture" }} }}
 credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
-"#, address.port(), address.port())).unwrap();
+"#, json!(primary_schemas), address.port(), address.port())).unwrap();
     let declared = cli.invoke(&[
         "target",
         "register",
@@ -470,8 +486,11 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         (second_target, "migra_second_fixture"),
     ]
     .into_iter()
-    .take(if mode == Journey::Scope { 1 } else { 2 })
-    {
+    .take(if matches!(mode, Journey::Scope | Journey::ScopeRemoval) {
+        1
+    } else {
+        2
+    }) {
         let row = must(
             stores
                 .projects
@@ -496,8 +515,99 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             (&row, &profile, &selected),
             &cli,
             true,
+            primary_schemas,
         )
         .await;
+    }
+    if mode == Journey::ScopeRemoval {
+        let configuration = source.join("migra.toml");
+        let contents = fs::read_to_string(&configuration).unwrap();
+        let primary_scope = json!(primary_schemas).to_string();
+        fs::write(
+            &configuration,
+            contents.replacen(&primary_scope, r#"["public"]"#, 1),
+        )
+        .unwrap();
+        let registered = cli.invoke(&[
+            "target",
+            "register",
+            "Reduced schema scope",
+            "--adapter",
+            "postgresql",
+            "--connection-ref",
+            "fixture",
+            "--scope-ref",
+            "fixture-scope",
+        ]);
+        let target = registered["data"]["resource"]["id"].as_str().unwrap();
+        let revision = &registered["data"]["resource"]["scope_snapshots"][0]["revision"];
+        assert!(revision.is_string());
+        let row = must(
+            stores
+                .projects
+                .read(ProjectRecordRead {
+                    project_id: stores.project_id().clone(),
+                    key: ProjectRecordKey::Target {
+                        id: OpaqueId(target.into()),
+                    },
+                    ctx: call.clone(),
+                })
+                .await,
+            &publications,
+        )
+        .unwrap();
+        let selected = SelectionInput {
+            target: Some(OpaqueId(target.into())),
+            scope: Some(OpaqueId("fixture-scope".into())),
+            ..Default::default()
+        };
+        initialize_authority(
+            (&files, &state),
+            (address, major, "migra_fixture"),
+            (&row, &profile, &selected),
+            &cli,
+            false,
+            &["public"],
+        )
+        .await;
+        let input = source.join("contract-scope.json");
+        fs::write(&input, serde_json::to_vec(&json!({
+            "api_version":1, "command":["plan","create"], "request_id":"journey-contract-scope",
+            "body":{"intent":{"type":"scope","scope":"fixture-scope","to_scope_revision":revision},
+                "selection":{"type":"scalar","selection":selected}},
+        })).unwrap()).unwrap();
+        let planned = cli.invoke(&["plan", "create", "--input", input.to_str().unwrap()]);
+        assert_eq!(planned["data"]["plan"]["intent"], "scope");
+        let plan = planned["data"]["plan"]["id"].as_str().unwrap();
+        let apply = [
+            "apply",
+            "--plan",
+            plan,
+            "--request-id",
+            "journey-contract-scope-apply",
+        ];
+        let result = cli.invoke(&apply);
+        assert_eq!(result["data"]["run"]["status"], "succeeded");
+        let receipt = &result["data"]["receipt_ref"];
+        assert!(receipt.is_object());
+        assert_eq!(&cli.invoke(&apply)["data"]["receipt_ref"], receipt);
+        assert_eq!(
+            &cli.invoke(&["request", "show", "journey-contract-scope-apply"])["data"]["receipt_ref"],
+            receipt,
+        );
+        let status = inspect_live_status(
+            &cli,
+            &SelectionInput {
+                graph: Some(OpaqueId("fixture-graph".into())),
+                ..selected
+            },
+        );
+        assert_eq!(status["authority_state"], "initialized");
+        assert_eq!(
+            &status["selection"]["selection"]["scope_revision"],
+            revision
+        );
+        return;
     }
     let warehouse = cli.invoke(&[
         "target",
@@ -538,6 +648,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         (&row, &profile, &warehouse_selection),
         &cli,
         false,
+        &["warehouse"],
     )
     .await;
     let request = source.join("warehouse-scope.json");
@@ -2030,6 +2141,7 @@ async fn initialize_authority(
     ),
     cli: &FixtureCli<'_>,
     initialize: bool,
+    schemas: &[&str],
 ) {
     let ProjectRecordKey::Target { id: target_id } = &row.key else {
         panic!("fixture target record")
@@ -2094,15 +2206,14 @@ async fn initialize_authority(
     let physical = id(&format!("postgresql:{}", &digest.0[7..]));
     let incarnation = id(&format!("journey-incarnation:{database}"));
     let scope_id = selection.scope.as_ref().unwrap();
-    let schema = if initialize { "public" } else { "warehouse" };
-    if !initialize {
+    if schemas == ["warehouse"] {
         let command = session
             .prepare("CREATE SCHEMA warehouse", &[], deadline)
             .await
             .unwrap();
         session.execute(&command, &[], deadline).await.unwrap();
     }
-    let scope = artifact(json!({"type":"postgresql.schemas","version":1,"names":[schema]})).1;
+    let scope = artifact(json!({"type":"postgresql.schemas","version":1,"names":schemas})).1;
     let mut target = InspectionTarget {
         registered_target_id: id(&target_id.0),
         binding: w::raw_core::artifact(&row.payload).unwrap(),

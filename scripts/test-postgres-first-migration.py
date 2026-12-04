@@ -79,6 +79,7 @@ def main():
     cases.add_argument("--cli-journey", action="store_true")
     cases.add_argument("--scope-cli", action="store_true")
     cases.add_argument("--scope-removal", action="store_true")
+    cases.add_argument("--scope-removal-cli", action="store_true")
     cases.add_argument("--squash-cli", action="store_true")
     cases.add_argument("--rewrite", action="store_true")
     cases.add_argument("--scenario-cli", action="store_true")
@@ -96,13 +97,15 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    signed = options.cli_journey or options.adapter_cli or options.scope_cli or options.squash_cli or options.scenario_cli
+    signed = options.cli_journey or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.squash_cli or options.scenario_cli
     if options.apply_cli or options.scope_removal or signed:
         test = (
             "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
             if options.cli_journey
             else "apply_command::tests::journey::signed_cli_registers_a_disjoint_scope"
             if options.scope_cli
+            else "apply_command::tests::journey::signed_cli_releases_an_unused_scope_member"
+            if options.scope_removal_cli
             else "apply_command::tests::journey::signed_cli_preserves_published_squash_lineage"
             if options.squash_cli
             else "apply_command::tests::journey::signed_cli_runs_an_owned_forward_scenario"
@@ -172,6 +175,10 @@ def main():
                 " -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key",
             ])
             wait_for_postgres(container)
+            if options.scope_removal_cli:
+                run(["docker", "exec", container, "psql", "-U", "migra_fixture",
+                     "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
+                     "CREATE SCHEMA unused_fixture_scope"])
             if options.cli_journey or options.squash_cli or options.scenario_cli:
                 run(["docker", "exec", container, "createdb", "-U", "migra_fixture", "migra_second_fixture"])
             if options.scenario_cli:
@@ -196,7 +203,7 @@ def main():
                 env=env,
                 timeout=(
                     360 if options.cli_journey else
-                    150 if options.scope_cli else
+                    150 if options.scope_cli or options.scope_removal_cli else
                     120 if options.squash_cli or options.scenario_cli else 60
                 ),
                 check=True,
