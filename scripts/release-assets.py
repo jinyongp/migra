@@ -208,6 +208,11 @@ def bootstrap(args):
         roots.append(root)
         plans[target] = (installer_paths[0], steps)
     require(plans and all(root == roots[0] for root in roots), "All platform packages must describe the same signed manifest")
+    if args.publication:
+        preview = "-" in args.version and plans.keys() == {"x86_64-unknown-linux-gnu"}
+        require(preview or plans.keys() == TARGETS, "The signed platform set differs from the planned publication profile")
+        require(plans.keys() == {item["target"] for item in release["platforms"]},
+                "The signed manifest advertises a different platform set from the publishing bytes")
     args.out.mkdir(mode=0o700, parents=True, exist_ok=False)
     for filename, (path, identity) in sorted(assets.items()):
         destination = args.out / filename
@@ -329,6 +334,7 @@ def main():
     scripts.add_argument("--out", type=Path, required=True)
     scripts.add_argument("--bundle", type=Path, action="append", required=True)
     scripts.add_argument("--trust-policy", type=Path, action="append", required=True)
+    scripts.add_argument("--publication", action="store_true", help="Require the published version's complete platform set")
     verify = modes.add_parser("verify")
     verify.set_defaults(run=verify_release)
     verify.add_argument("--version", required=True, type=exact_version)

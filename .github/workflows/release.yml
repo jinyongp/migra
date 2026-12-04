@@ -80,7 +80,7 @@ jobs:
         run: |
           assets="$RUNNER_TEMP/migra-signed"
           python3 scripts/release-assets.py bootstrap --version "$RELEASE_VERSION" --commit "$RELEASE_SOURCE" \
-            --repository "$GITHUB_REPOSITORY" --bundle "$assets/bundle/bundle.json" \
+            --publication --repository "$GITHUB_REPOSITORY" --bundle "$assets/bundle/bundle.json" \
             --trust-policy "$assets/release-trust/$RELEASE_VERSION/policy.json" --out "$RUNNER_TEMP/migra-release"
           python3 scripts/release-assets.py verify --version "$RELEASE_VERSION" --bundle "$assets/bundle/bundle.json" \
             --trust "$assets/release-trust" --approved-policy "$APPROVED_POLICY" --check-product

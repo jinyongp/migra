@@ -85,11 +85,18 @@ def packaging(home, bundle, installer_version, executable, profiles, source, che
     assert denied.returncode == 2 and b"independently approved bytes" in denied.stderr
     subprocess.run([*verification, "--approved-policy", sha256(policy.read_bytes()).hexdigest()], check=True)
 
-    subprocess.run([
+    bootstrap = [
         *package, "bootstrap", "--version", installer_version, "--commit", source,
-        "--repository", "example/migra", "--bundle", bundle / "bundle.json", "--out", files,
+        "--repository", "example/migra", "--bundle", bundle / "bundle.json",
         "--trust-policy", policy,
-    ], check=True)
+    ]
+    if "-" in installer_version:
+        subprocess.run([*bootstrap, "--publication", "--out", files], check=True)
+    else:
+        rejected = subprocess.run([*bootstrap, "--publication", "--out", files], capture_output=True)
+        assert rejected.returncode == 2 and b"platform set" in rejected.stderr
+        assert not files.exists()
+        subprocess.run([*bootstrap, "--out", files], check=True)
     assert json.loads((files / "distribution.json").read_bytes())["targets"] == [target]
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=files, check=True, capture_output=True)
     shell = files / "install.sh"
