@@ -200,7 +200,8 @@ fn windows_root_reads_the_named_file_and_checks_its_native_identity() {
 
     let acl = r#"
 $ErrorActionPreference = 'Stop'
-$acl = Get-Acl -LiteralPath 'request.json'
+$file = [IO.Path]::GetFullPath('request.json')
+$acl = [IO.File]::GetAccessControl($file)
 $acl.SetAccessRuleProtection($true, $false)
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl.SetOwner($owner)
@@ -209,7 +210,7 @@ if ($env:MIGRA_FIXTURE_SHARED -eq '1') {
     $others = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
     $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, 'Read', 'Allow'))
 }
-Set-Acl -LiteralPath 'request.json' -AclObject $acl
+[IO.File]::SetAccessControl($file, $acl)
 "#;
     let set_acl = |share: &str| {
         let result = std::process::Command::new("powershell.exe")
