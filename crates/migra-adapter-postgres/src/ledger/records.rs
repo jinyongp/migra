@@ -848,6 +848,17 @@ impl DatabaseGuard {
                 let Some(revision) = current.transition(&bootstrap, previous, next) else {
                     return rollback_conflict(pending.transaction, deadline).await;
                 };
+                if !super::scope_admission::confirm_removal(
+                    &mut pending.transaction.transaction,
+                    previous,
+                    next,
+                    metadata.revision,
+                    deadline,
+                )
+                .await?
+                {
+                    return rollback_conflict(pending.transaction, deadline).await;
+                }
                 super::scope_admission::write(
                     &mut pending.transaction.transaction,
                     next,
@@ -856,7 +867,7 @@ impl DatabaseGuard {
                 )
                 .await?;
                 pending.metadata_only = true;
-                pending.footprint.prove_scope_metadata();
+                pending.footprint.prove_scope_metadata(previous);
                 Ok(LedgerPreparation::Ready(pending))
             }
             prior => Ok(prior),

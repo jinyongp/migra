@@ -83,10 +83,20 @@ fn foreground_dispatch_replays_original_guarded_table_receipt() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(foreground());
+        .block_on(foreground(false));
 }
 
-async fn foreground() {
+#[test]
+#[ignore = "devtools run test:postgres-scope-removal provisions one disposable TLS database"]
+fn scope_removal_checks_current_empty_members_under_guard() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(foreground(true));
+}
+
+async fn foreground(removal: bool) {
     let files = PathBuf::from(std::env::var_os("MIGRA_PG_FIXTURE_FILES").unwrap());
     let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
         .unwrap()
@@ -162,8 +172,17 @@ async fn foreground() {
         scope_id: id("fixture-scope"),
         graph_id: Some(id("fixture-graph")),
     };
+    let mut schemas = vec!["public".to_owned()];
+    if removal {
+        let create = session
+            .prepare("CREATE SCHEMA unused_fixture_scope", &[], deadline)
+            .await
+            .unwrap();
+        session.execute(&create, &[], deadline).await.unwrap();
+        schemas.push("unused_fixture_scope".into());
+    }
     let (wire_scope, scope) =
-        artifact(serde_json::json!({"type":"postgresql.schemas","version":1,"names":["public"]}));
+        artifact(serde_json::json!({"type":"postgresql.schemas","version":1,"names":schemas}));
     let (wire_binding, binding) = artifact(serde_json::json!("retained fixture target"));
     let (wire_profile_descriptor, profile_descriptor) =
         artifact(serde_json::json!("fixture descriptor"));
@@ -228,7 +247,7 @@ async fn foreground() {
             .bootstrap_authority_metadata(
                 BootstrapDestination {
                     endpoint: &endpoint,
-                    required_schemas: &["public".into()],
+                    required_schemas: &schemas,
                     mode: BootstrapMode::Create
                 },
                 bootstrap,
@@ -239,6 +258,30 @@ async fn foreground() {
         AuthorityBootstrapOutcome::Created(_)
     ));
     guard.release(deadline).await.unwrap();
+    if removal {
+        let prior = migra_adapter_postgres::ledger::ScopeAdmission {
+            project_id: OpaqueId(context.project_id.as_str().into()),
+            scope_id: OpaqueId(context.scope_id.as_str().into()),
+            revision: w::Revision(wire_scope.digest.0.clone()),
+            extent: wire_scope,
+            schemas,
+            graphs: vec![OpaqueId("fixture-graph".into())],
+        };
+        verify_scope_removal(
+            &mut session,
+            connect().await.unwrap(),
+            &endpoint,
+            &codec,
+            AuthorityIdentity {
+                physical_target_id: physical,
+                target_incarnation: incarnation,
+            },
+            prior,
+            deadline,
+        )
+        .await;
+        return;
+    }
     target.expected_identity = Some(ObservedTargetIdentity::Database {
         physical_target_id: physical.clone(),
         target_incarnation: Some(incarnation.clone()),
@@ -1209,5 +1252,130 @@ async fn foreground() {
         .unwrap();
     assert!(
         matches!(reply.rows(), [row] if matches!(row.as_slice(), [QueryValue::Int64(i64::MIN), QueryValue::Text(value)] if value == data))
+    );
+}
+
+async fn verify_scope_removal(
+    observer: &mut PgSession,
+    writer: PgSession,
+    endpoint: &Endpoint,
+    codec: &PostgresRecordCodec,
+    authority: AuthorityIdentity,
+    prior: migra_adapter_postgres::ledger::ScopeAdmission,
+    deadline: Instant,
+) {
+    let (wire, extent) =
+        artifact(serde_json::json!({"type":"postgresql.schemas","version":1,"names":["public"]}));
+    let next = migra_adapter_postgres::ledger::ScopeAdmission {
+        revision: w::Revision(wire.digest.0.clone()),
+        extent: wire,
+        schemas: vec!["public".into()],
+        ..prior.clone()
+    };
+    let context = BootstrapContext {
+        project_id: id(&prior.project_id.0),
+        scope_id: id(&prior.scope_id.0),
+        graph_id: None,
+    };
+    let target = || ScopedLedgerTarget {
+        endpoint,
+        context: &context,
+        scope: &extent,
+        schemas: &next.schemas,
+        absent_relations: &[],
+        codec,
+    };
+    let observation = observer
+        .inspect_scope_transition(target(), &authority, &next, deadline)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(observation.eligible);
+    assert_eq!(observation.previous.as_ref(), Some(&prior));
+    let mutation = LedgerMutation {
+        authority,
+        request_id: id("fixture-remove-unused-scope"),
+        meaning_digest: w::raw_core::digest(
+            &w::codec::sha256(b"release unused schema"),
+            EFFECT_MEANING,
+        )
+        .unwrap(),
+        expected_authority_revision: observation.authority_revision,
+        expected_record_revision: None,
+        key: LedgerRecordKey::Effect {
+            run_id: id("scope-removal-run"),
+            effect_id: id("scope-removal-effect"),
+        },
+        record: b"scope removal receipt".to_vec(),
+    };
+    let create = observer
+        .prepare(
+            "CREATE TABLE unused_fixture_scope.witness (id integer)",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    observer.execute(&create, &[], deadline).await.unwrap();
+    let Some(mut writer) = DatabaseGuard::acquire(writer, deadline)
+        .await
+        .unwrap_or_else(|_| panic!("scope guard"))
+    else {
+        panic!("scope guard");
+    };
+    assert!(matches!(
+        writer
+            .prepare_scope_transition(mutation.clone(), target(), Some(&prior), &next, deadline)
+            .await
+            .unwrap(),
+        LedgerPreparation::Conflict
+    ));
+    let drop_fixture = observer
+        .prepare("DROP TABLE unused_fixture_scope.witness", &[], deadline)
+        .await
+        .unwrap();
+    observer
+        .execute(&drop_fixture, &[], deadline)
+        .await
+        .unwrap();
+    let LedgerPreparation::Ready(pending) = writer
+        .prepare_scope_transition(mutation.clone(), target(), Some(&prior), &next, deadline)
+        .await
+        .unwrap()
+    else {
+        panic!("empty extent can be released")
+    };
+    let LedgerWriteOutcome::Committed(receipt) = pending.commit(deadline).await else {
+        panic!("commit scope removal");
+    };
+    assert_eq!(receipt.authority_revision, 2);
+    assert!(matches!(
+        writer.prepare_scope_transition(mutation, target(), Some(&prior), &next, deadline).await.unwrap(),
+        LedgerPreparation::Original(replayed) if replayed.record == receipt.record
+    ));
+    writer.release(deadline).await.unwrap();
+    let statement = observer
+        .prepare(
+            "SELECT pg_catalog.to_regnamespace('unused_fixture_scope') IS NOT NULL",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    let result = observer
+        .query(
+            &statement,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 32,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)]))
     );
 }

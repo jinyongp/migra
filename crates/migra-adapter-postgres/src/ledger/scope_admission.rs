@@ -9,6 +9,14 @@ use std::collections::BTreeSet;
 const BOOTSTRAP_MEMBERS: &str = "migra.scope-bootstrap-members";
 const PREFIX: &str = "migra.scope-admission.";
 const READ: &str = r#"SELECT id_left, revision, record FROM "_migra"."records" WHERE namespace = 'admission' AND id_right = '' AND (id_left = $1 OR id_left = $2 OR ($3 AND pg_catalog.starts_with(id_left, $4))) LIMIT 129"#;
+const EMPTY_SCHEMAS: &str = r#"SELECT COUNT(*) = pg_catalog.cardinality($1)
+ AND NOT EXISTS (
+     SELECT FROM pg_catalog.pg_depend d
+     JOIN pg_catalog.pg_namespace owned ON owned.oid = d.refobjid
+     WHERE d.refclassid = 'pg_catalog.pg_namespace'::pg_catalog.regclass
+       AND owned.nspname = ANY($1)
+ )
+ FROM pg_catalog.pg_namespace present WHERE present.nspname = ANY($1)"#;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -256,11 +264,10 @@ impl ActiveScopes {
             .scopes
             .iter()
             .find(|(_, scope)| scope.scope_id == next.scope_id);
-        let original_members = if let Some((_, actual)) = actual {
+        if let Some((_, actual)) = actual {
             if previous != Some(actual) {
                 return None;
             }
-            actual.schemas.as_slice()
         } else if next.scope_id.0 == origin.scope_id.as_str() {
             let previous = previous?;
             if !valid(previous)
@@ -276,18 +283,10 @@ impl ActiveScopes {
             {
                 return None;
             }
-            bootstrap_schemas.as_slice()
-        } else {
-            if previous.is_some() {
-                return None;
-            }
-            &[]
-        };
-        if previous.is_some_and(|old| old.graphs != next.graphs || old.revision == next.revision)
-            || original_members
-                .iter()
-                .any(|schema| !next.schemas.contains(schema))
-        {
+        } else if previous.is_some() {
+            return None;
+        }
+        if previous.is_some_and(|old| old.graphs != next.graphs || old.revision == next.revision) {
             return None;
         }
         let other_scopes = self
@@ -304,6 +303,42 @@ impl ActiveScopes {
             .chain(bootstrap_schemas.iter().filter(|_| another_bootstrap))
             .all(|schema| !next.schemas.contains(schema));
         unclaimed.then_some(actual.map(|(revision, _)| *revision))
+    }
+}
+
+pub(super) async fn confirm_removal(
+    transaction: &mut PgTransaction<'_>,
+    previous: Option<&ScopeAdmission>,
+    next: &ScopeAdmission,
+    authority_revision: i64,
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    let removed = previous
+        .into_iter()
+        .flat_map(|scope| &scope.schemas)
+        .filter(|schema| !next.schemas.contains(schema))
+        .cloned()
+        .collect::<Vec<_>>();
+    if removed.is_empty() {
+        return Ok(true);
+    }
+    // Bootstrap declares an extent. Subsequent revisions must prove that no
+    // managed effect or scope transfer has touched the members being released.
+    if authority_revision > 4096
+        || !super::scope_history::disjoint(transaction, 1, authority_revision, &removed, deadline)
+            .await?
+    {
+        return Ok(false);
+    }
+    let statement = transaction
+        .prepare(EMPTY_SCHEMAS, &[Type::TEXT_ARRAY], deadline)
+        .await?;
+    let reply = transaction
+        .query(&statement, &[&removed], READ_LIMITS, deadline)
+        .await?;
+    match reply.rows() {
+        [row] if let [QueryValue::Boolean(empty)] = row.as_slice() => Ok(*empty),
+        _ => Err(malformed()),
     }
 }
 
@@ -346,7 +381,15 @@ impl PgSession {
                     .transition(&bootstrap, previous.as_ref(), next)
                     .is_some()
                     && target.schemas == next.schemas
-                    && scope_matches(&mut transaction, target.schemas, deadline).await?;
+                    && scope_matches(&mut transaction, target.schemas, deadline).await?
+                    && confirm_removal(
+                        &mut transaction,
+                        previous.as_ref(),
+                        next,
+                        metadata.revision,
+                        deadline,
+                    )
+                    .await?;
                 Some(ScopeTransitionObservation {
                     authority_revision: metadata.revision,
                     previous,

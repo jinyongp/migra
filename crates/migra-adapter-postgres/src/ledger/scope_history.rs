@@ -13,9 +13,18 @@ pub(super) enum Footprint {
     Proven(Vec<String>),
 }
 impl Footprint {
-    pub(super) fn prove_scope_metadata(&mut self) {
-        if let Self::Scoped(schemas) = std::mem::take(self) {
-            *self = Self::Proven(schemas);
+    pub(super) fn prove_scope_metadata(&mut self, previous: Option<&ScopeAdmission>) {
+        if let Self::Scoped(mut schemas) = std::mem::take(self) {
+            schemas.extend(
+                previous
+                    .into_iter()
+                    .flat_map(|scope| scope.schemas.iter().cloned()),
+            );
+            schemas.sort();
+            schemas.dedup();
+            if scope_admission::valid_members(&schemas) {
+                *self = Self::Proven(schemas);
+            }
         }
     }
 
