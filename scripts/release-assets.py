@@ -39,6 +39,12 @@ def exact_version(value):
     return value
 
 
+def check_publication(args):
+    if "-" not in args.version:
+        missing = sorted(TARGETS - INSTALL_TARGETS)
+        require(not missing, "Stable publication requires native installers for " + ", ".join(missing))
+
+
 def artifact(path):
     require(path.is_file() and not path.is_symlink(), "Expected a regular release asset")
     require(path.stat().st_size <= MAX_BYTES, "Release asset exceeds the byte budget")
@@ -314,6 +320,9 @@ def site_policy(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
+    publication = modes.add_parser("check-publication")
+    publication.set_defaults(run=check_publication)
+    publication.add_argument("--version", required=True, type=exact_version)
     bundle = modes.add_parser("archive")
     bundle.set_defaults(run=archive)
     bundle.add_argument("--target", choices=sorted(TARGETS), required=True)

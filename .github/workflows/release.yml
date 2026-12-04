@@ -53,6 +53,11 @@ jobs:
           RELEASE_SOURCE: ${{ steps.plan.outputs.source }}
         run: |
           [[ "$RELEASE_SOURCE" == "$GITHUB_SHA" ]]
+      - name: Require native installer targets before publication
+        if: inputs.publish
+        env:
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+        run: python3 scripts/release-assets.py check-publication --version "$RELEASE_VERSION"
       - id: archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
