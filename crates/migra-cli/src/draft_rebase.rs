@@ -1,10 +1,10 @@
 //! A draft rebase retains one exact, same-graph candidate as its new prerequisite.
 use crate::{
     build_artifacts as objects, build_command, drafts, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner,
+    initialization_command::Publications,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
     storage::{
         ProjectRecordBatch, ProjectRecordWrite, ProjectRequestEntry, ProjectRequestReserve,
@@ -51,10 +51,7 @@ pub(crate) fn is_rebase(entry: &ProjectRequestEntry) -> bool {
 }
 
 pub(crate) async fn rebase<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     input: &ChangeRebaseInput,
     request: &mut Option<OpaqueId>,
     publications: &mut Publications,
@@ -65,6 +62,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let roots = host.roots();
     let call = &context.call;
     let bad = || invalid(publications);

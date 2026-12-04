@@ -4,12 +4,10 @@ use crate::{
     build_command::{effect, retain},
     environment_outcome::Progress,
     initialization_command::Publications,
-    local_initialization,
-    local_project::LocalProjectOwner,
-    lock_command,
+    local_initialization, lock_command,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
     planning::{
         ProjectRequestRecord, ProjectRequestResult, ProjectRequestState, ProjectRequestWorkflow,
@@ -133,11 +131,8 @@ pub(crate) async fn show<E: Fn(CodecFailure) -> CodecError>(
 }
 
 pub(crate) async fn run<E, S, P, R>(
-    registry: &BuiltinRegistry<E>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     inputs: &ExplicitInputs<R>,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
-    stores: &LocalManagementStore,
     request: &LockUpdateInput,
     request_id: &mut Option<w::OpaqueId>,
     publications: &mut Publications,
@@ -149,6 +144,12 @@ where
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
     R: Read + Send,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let LockUpdate::Cli {
         version,
         cli_manifest,

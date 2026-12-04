@@ -33,6 +33,13 @@ pub(crate) struct Session<S, P> {
     pub context: UseCaseContext,
     pub stores: LocalManagementStore,
 }
+/// The admitted providers and use-case authority for one project's command.
+pub(crate) struct ProjectCommand<'a, E, S, P> {
+    pub registry: &'a BuiltinRegistry<E>,
+    pub stores: &'a LocalManagementStore,
+    pub context: &'a UseCaseContext,
+    pub host: &'a LocalProjectOwner<S, P>,
+}
 pub(crate) fn failure(publications: &Publications, failure: LocalProjectReadFailure) -> PortError {
     match failure {
         LocalProjectReadFailure::Port(error)

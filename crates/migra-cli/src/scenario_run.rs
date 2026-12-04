@@ -180,10 +180,7 @@ fn gate(code: &str, case: &str, passed: bool, evidence: Vec<ArtifactRef>) -> Gat
 }
 
 pub(crate) async fn run<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     suite: Suite,
     fixture: &OpaqueId,
     request_id: &mut Option<OpaqueId>,
@@ -195,6 +192,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let unsupported = || publications.error(ErrorCode::Unsupported, "test.builtin-forward-profile");
     let [case] = suite.document.scenarios.as_slice() else {
         return Err(unsupported());
@@ -416,10 +419,7 @@ where
         selection: setup.selection,
     };
     let created = crate::plan_command::create_with_history(
-        registry,
-        stores,
-        context,
-        host,
+        command_project,
         &PlanCreateInput {
             intent: PlanIntentInput::Forward {
                 to: Some(ArtifactInput::Exact {
@@ -466,10 +466,7 @@ where
                     .into(),
             ));
             apply_command::execute(
-                registry,
-                stores,
-                context,
-                host,
+                command_project,
                 &ApplyInput {
                     plan: PlanRefInput::Stored { plan_id: plan.id },
                     detach: false,

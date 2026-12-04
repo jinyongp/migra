@@ -47,10 +47,7 @@ pub(crate) mod control;
 pub(crate) mod reconcile;
 
 pub(crate) async fn execute<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     request: &ApplyInput,
     request_id: &mut Option<OpaqueId>,
     publications: &mut Publications,
@@ -62,10 +59,7 @@ where
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
     execute_owned(
-        registry,
-        stores,
-        context,
-        host,
+        command_project,
         request,
         request_id,
         None,
@@ -76,10 +70,7 @@ where
 }
 
 pub(crate) async fn execute_owned<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     request: &ApplyInput,
     request_id: &mut Option<OpaqueId>,
     worker: Option<&crate::worker_command::Worker>,
@@ -91,6 +82,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let invalid = |publications: &Publications| {
         publications.error(ErrorCode::IntegrityFailed, "apply.fixed-plan")

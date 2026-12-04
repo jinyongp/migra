@@ -391,7 +391,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
-        use crate::local_project_session::{Access, Session};
+        use crate::local_project_session::{Access, ProjectCommand, Session};
         let Session {
             owner: host,
             context,
@@ -453,6 +453,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        let command_project = ProjectCommand {
+            registry,
+            stores: &stores,
+            context: &context,
+            host: &host,
+        };
         match &invocation.request {
             CommandInput::WorkerServe(request) => {
                 return crate::worker_command::serve(
@@ -638,10 +644,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
             CommandInput::SquashRestoreSource(request) => {
                 return crate::squash_command::restore(
-                    registry,
-                    &stores,
-                    &host,
-                    &context,
+                    &command_project,
                     &request.body.squash_id,
                     &mut request.request_id,
                     &mut publications,
@@ -785,10 +788,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     publications.error(c::ErrorCode::InvalidInput, "report.output-path")
                 })?;
             return crate::report_command::create(
-                registry,
-                &host,
-                &stores,
-                &context,
+                &command_project,
                 &request.body,
                 &destination,
                 &mut request.request_id,
@@ -895,10 +895,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                         publications.error(c::ErrorCode::InvalidInput, "artifact.output-path")
                     })?;
                 return crate::artifact_command::export(
-                    registry,
-                    &host,
-                    &stores,
-                    &context,
+                    &command_project,
                     &request.body.artifact,
                     &destination,
                     &mut request.request_id,
@@ -966,10 +963,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let CommandInput::ChangeRebase(request) = &mut invocation.request {
             return crate::draft_rebase::rebase(
-                registry,
-                &stores,
-                &host,
-                &context,
+                &command_project,
                 &request.body,
                 &mut request.request_id,
                 &mut publications,
@@ -980,10 +974,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let CommandInput::ChangeSplit(request) = &mut invocation.request {
             return crate::draft_split::split(
-                registry,
-                &stores,
-                &host,
-                &context,
+                &command_project,
                 &request.body,
                 &mut request.request_id,
                 &mut publications,
@@ -994,10 +985,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let CommandInput::ChangeEdit(request) = &mut invocation.request {
             return crate::draft_edit::edit(
-                registry,
-                &stores,
-                &host,
-                &context,
+                &command_project,
                 inputs,
                 &request.body,
                 &mut request.request_id,
@@ -1060,10 +1048,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 }
             }
             return crate::apply_command::execute(
-                registry,
-                &stores,
-                &context,
-                &host,
+                &command_project,
                 &body,
                 &mut request.request_id,
                 &mut publications,
@@ -1081,10 +1066,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     publications.error(c::ErrorCode::InvalidInput, "plan.output-path")
                 })?;
             return crate::plan_command::export(
-                registry,
-                &stores,
-                &host,
-                &context,
+                &command_project,
                 &request.body.plan_id,
                 &destination,
                 &mut request.request_id,
@@ -1133,10 +1115,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let CommandInput::RunResume(request) = &invocation.request {
             return crate::apply_command::control::resume(
-                registry,
-                &stores,
-                &context,
-                &host,
+                &command_project,
                 &request.body.run_id,
                 request.body.runner.as_ref(),
                 &mut publications,
@@ -1159,10 +1138,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let CommandInput::RunCancel(request) = &invocation.request {
             return crate::apply_command::control::cancel(
-                registry,
-                &stores,
-                &context,
-                &host,
+                &command_project,
                 &request.body.run_id,
                 request.body.wait,
                 invocation.options.wait_timeout.as_ref(),
@@ -1211,10 +1187,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if let CommandInput::PlanCreate(request) = &mut invocation.request {
             if matches!(request.body.selection, PlanSelectionInput::Targets { .. }) {
                 return crate::plan_set::create(
-                    registry,
-                    &stores,
-                    &context,
-                    &host,
+                    &command_project,
                     &request.body,
                     &mut request.request_id,
                     &mut publications,
@@ -1224,10 +1197,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .map(|plan| CommandData::PlanCreate(Box::new(plan)));
             }
             return crate::plan_command::create(
-                registry,
-                &stores,
-                &context,
-                &host,
+                &command_project,
                 &request.body,
                 &mut request.request_id,
                 &mut publications,
@@ -1252,7 +1222,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .map_err(|error| publications.error(crate::local_errors::native(&error.code), "test.suite-file"))?;
             let suite = crate::scenario_command::read(registry, &bytes, &publications)?;
             return crate::scenario_command::native::run(
-                registry, &stores, &host, &context, suite, &request.body.fixture,
+                &command_project, suite, &request.body.fixture,
                 &mut request.request_id, &mut publications, &mut progress,
             ).await.map(|data| CommandData::TestRun(Box::new(data)));
         }
@@ -1305,11 +1275,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if let CommandInput::LockUpdate(request) = &mut invocation.request {
             publications.error_phase = Phase::Materialization;
             return crate::lock_update::run(
-                registry,
+                &command_project,
                 inputs,
-                &host,
-                &context,
-                &stores,
                 &request.body,
                 &mut request.request_id,
                 &mut publications,
@@ -1321,10 +1288,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if let CommandInput::ChangeBuild(request) = &mut invocation.request {
             publications.error_phase = Phase::Materialization;
             return crate::build_command::run(
-                registry,
-                &host,
-                &context,
-                &stores,
+                &command_project,
                 &request.body,
                 &mut request.request_id,
                 &mut publications,

@@ -4,11 +4,10 @@ use crate::{
     build_source, drafts,
     environment_outcome::Progress,
     initialization_command::Publications,
-    local_project::LocalProjectOwner,
 };
 use migra_app::{
     authoring::BuildReceipt,
-    foundation::{CallContext, MutationOutcome, PortError, UseCaseContext},
+    foundation::{CallContext, MutationOutcome, PortError},
     management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
     planning::{
         ProjectRequestRecord, ProjectRequestResult, ProjectRequestState, ProjectRequestWorkflow,
@@ -37,11 +36,8 @@ use migra_store::management::LocalManagementStore;
 
 const MEANING: &str = "migra/project_request_meaning/1/jcs-rfc8785-v1";
 
-pub async fn run<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
-    stores: &LocalManagementStore,
+pub(crate) async fn run<E, S, P>(
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     request: &BuildInput,
     request_id: &mut Option<w::OpaqueId>,
     publications: &mut Publications,
@@ -52,6 +48,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     if request_id.is_none() {
         let errors = publications.clone();

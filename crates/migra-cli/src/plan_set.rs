@@ -47,10 +47,7 @@ pub(crate) fn writer_address(
 }
 
 pub(crate) async fn create<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     input: &PlanCreateInput,
     request_id: &mut Option<OpaqueId>,
     publications: &mut Publications,
@@ -61,6 +58,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let id = request_id
         .get_or_insert_with(|| OpaqueId(format!("plan-set:{}", call.correlation_id.as_str())))
@@ -263,10 +266,7 @@ where
         } else if fresh {
             let mut child_id = Some(entry.request_id.clone());
             plan_command::create_with_history(
-                registry,
-                stores,
-                context,
-                host,
+                command_project,
                 &entry.input,
                 Some(entry.history.as_ref()),
                 &mut child_id,

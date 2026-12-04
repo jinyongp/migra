@@ -729,10 +729,12 @@ where
                 runner: Some(runner.clone()),
             };
             let result = crate::apply_command::execute_owned(
-                registry,
-                &current.stores,
-                &current.context,
-                &current.owner,
+                &crate::local_project_session::ProjectCommand {
+                    registry,
+                    stores: &current.stores,
+                    context: &current.context,
+                    host: &current.owner,
+                },
                 &request,
                 &mut Some(stored.run.request_id.clone()),
                 Some(&worker),

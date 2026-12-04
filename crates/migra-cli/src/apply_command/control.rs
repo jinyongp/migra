@@ -6,10 +6,7 @@ use migra_host::{authorization::PolicyAuthorization, connection_policy::Connecti
 use std::time::Duration;
 
 pub(crate) async fn resume<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     run_id: &OpaqueId,
     runner: Option<&OpaqueId>,
     publications: &mut Publications,
@@ -20,6 +17,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        ..
+    } = *command_project;
     if runner.is_some() {
         return Err(publications.error(ErrorCode::Unsupported, "run.foreground-runner"));
     }
@@ -56,10 +59,7 @@ where
         runner: None,
     };
     execute(
-        registry,
-        stores,
-        context,
-        host,
+        command_project,
         &request,
         &mut Some(original.run.request_id),
         publications,
@@ -122,10 +122,7 @@ fn wait_limit(input: Option<&DurationInput>) -> Option<Duration> {
 }
 
 pub(crate) async fn cancel<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     run_id: &OpaqueId,
     confirm: bool,
     timeout: Option<&DurationInput>,
@@ -137,6 +134,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     if confirm && wait_limit(timeout).is_none() {
         return Err(publications.error(ErrorCode::InvalidInput, "run.wait-timeout"));
     }

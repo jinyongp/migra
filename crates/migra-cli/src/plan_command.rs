@@ -1,10 +1,10 @@
 //! Admit a fixed planning input and read the original result through its index.
 use crate::{
     build_artifacts, environment_outcome::Progress, initialization_command::Publications,
-    local_project::LocalProjectOwner, lock_command, plan_publication, plan_selection,
+    lock_command, plan_publication, plan_selection,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
     storage::ProjectRecordRead,
 };
@@ -31,10 +31,7 @@ use migra_store::management::LocalManagementStore;
 use std::sync::Arc;
 
 pub(crate) async fn export<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     plan: &OpaqueId,
     destination: &std::path::Path,
     request_id: &mut Option<OpaqueId>,
@@ -46,6 +43,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let row = stores
         .projects
@@ -130,11 +133,8 @@ pub(crate) fn key(id: &OpaqueId) -> ProjectRecordKey {
     }
 }
 
-pub async fn create<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+pub(crate) async fn create<E, S, P>(
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     input: &PlanCreateInput,
     request_id: &mut Option<OpaqueId>,
     publications: &mut Publications,
@@ -146,10 +146,7 @@ where
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
     create_with_history(
-        registry,
-        stores,
-        context,
-        host,
+        command_project,
         input,
         None,
         request_id,
@@ -160,10 +157,7 @@ where
 }
 
 pub(crate) async fn create_with_history<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     input: &PlanCreateInput,
     frozen_history: Option<Option<&w::HistoryKey>>,
     request_id: &mut Option<OpaqueId>,
@@ -175,6 +169,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let roots = host.roots();
     if request_id.is_none() {

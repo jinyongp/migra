@@ -12,7 +12,6 @@ use migra_contracts::{
     cli::{AlwaysFalse, FileResult, ReportData, ReportInput, ReportRender, ReportSubject},
     codec::CodecFailure,
     commands::CodecError,
-    registry::BuiltinRegistry,
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
@@ -24,10 +23,7 @@ use migra_store::management::LocalManagementStore;
 use std::{path::Path, sync::Arc};
 
 pub(crate) async fn create<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    host: &LocalProjectOwner<S, P>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     input: &ReportInput,
     destination: &Path,
     request_id: &mut Option<OpaqueId>,
@@ -39,6 +35,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "report.saved-evidence");
     let request_id = request_id

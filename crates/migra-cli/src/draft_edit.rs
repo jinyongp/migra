@@ -1,10 +1,10 @@
 //! Explicit byte edits use the same durable source writer as document formatting.
 use crate::{
     build_artifacts as objects, build_command, drafts, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner,
+    initialization_command::Publications,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
     storage::{
         ProjectRequestEntry, ProjectRequestReserve, SourceViewCondition, SourceWriteRequest,
@@ -105,10 +105,7 @@ fn invalid(publications: &Publications) -> PortError {
 }
 
 pub(crate) async fn edit<E, R, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     inputs: &ExplicitInputs<R>,
     input: &ChangeEditInput,
     request_id: &mut Option<OpaqueId>,
@@ -121,6 +118,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let roots = host.roots();
     let operation =

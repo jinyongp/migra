@@ -4,7 +4,7 @@ use crate::{
     initialization_command::Publications, squash_history, squash_package,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
     storage::{ProjectRecordRead, ProjectRequestEntry, ProjectRequestReserve},
 };
@@ -629,10 +629,7 @@ pub(crate) async fn restore_view<E: Fn(CodecFailure) -> CodecError>(
 }
 
 pub(crate) async fn restore<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &crate::local_project::LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     id: &OpaqueId,
     request_id: &mut Option<OpaqueId>,
     publications: &mut Publications,
@@ -643,6 +640,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let operation =
         artifact_command::operation(stores, "squash-restore", request_id, call, publications)?;

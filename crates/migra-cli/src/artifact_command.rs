@@ -1,7 +1,7 @@
 //! Read, export and restore verified project artifacts without invoking a target.
 use crate::{
     archive_file, build_artifacts as objects, build_command, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner,
+    initialization_command::Publications,
 };
 use migra_app::{
     foundation::{CallContext, PortError, UseCaseContext},
@@ -139,10 +139,7 @@ pub(crate) async fn list<E: Fn(CodecFailure) -> CodecError>(
 }
 
 pub(crate) async fn export<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    host: &LocalProjectOwner<S, P>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     artifact: &ArtifactInput,
     destination: &Path,
     request_id: &mut Option<OpaqueId>,
@@ -154,6 +151,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     let operation = operation(stores, "artifact-export", request_id, call, publications)?;
     let (root, _) = resolve(registry, stores, artifact, call, publications).await?;

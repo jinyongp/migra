@@ -2,10 +2,10 @@
 //! The original draft and every new draft change in one project catalog batch.
 use crate::{
     build_artifacts as objects, build_command, drafts, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner,
+    initialization_command::Publications,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
     storage::{
         ProjectRecordBatch, ProjectRecordWrite, ProjectRequestEntry, ProjectRequestReserve,
@@ -62,10 +62,7 @@ pub(crate) fn is_split(entry: &ProjectRequestEntry) -> bool {
 }
 
 pub(crate) async fn split<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &LocalProjectOwner<S, P>,
-    context: &UseCaseContext,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     input: &ChangeSplitInput,
     request: &mut Option<OpaqueId>,
     publications: &mut Publications,
@@ -76,6 +73,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     if !(2..=16).contains(&input.parts.len()) {
         return Err(publications.error(ErrorCode::InvalidInput, "draft.split-part-count"));
     }
