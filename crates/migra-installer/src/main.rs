@@ -257,6 +257,15 @@ fn run() -> Result<u8, ()> {
             facts.origin = DiagnosticOrigin::Builtin {
                 component: "migra-installer".into(),
             };
+            if failure.effect == EffectStatus::Unknown {
+                facts.effect = EffectKnowledge::Unknown {
+                    evidence_refs: vec![],
+                };
+                facts.missing_facts.push(MissingFact {
+                    kind: MissingFactKind::OriginalRequestMapping,
+                    scope: facts.responsibility.clone(),
+                });
+            }
             facts.context_slots.insert(
                 ContextSlot::Phase,
                 ContextSlotValue::Observed {

@@ -152,6 +152,16 @@ def windows_installation(args):
             with payload.extractfile(member) as body:
                 assert body.read() == selector.read_bytes()
         script = assets / "install.ps1"
+        descriptor = assets / f"{target}-bundle.json"
+        manual_home = root / "native-installer"
+        manual_home.mkdir()
+        installed = check(installer, manual_home, [
+            "install", "--bundle", descriptor,
+            "--bundle-sha256", "sha256:" + sha256(descriptor.read_bytes()).hexdigest(),
+        ])["data"]
+        assert installed["installation_status"] == "installed"
+        assert installed["activation_status"] == "not_requested"
+        assert Path(installed["executable_path"]).read_bytes() == executable.read_bytes()
 
         def bootstrap(shell, home):
             home.mkdir()
