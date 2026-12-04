@@ -266,9 +266,7 @@ where
             &errors,
         )
         .await;
-    let evidence;
-    let output;
-    match outcome {
+    let (output, evidence) = match outcome {
         ProgramOutcome::Exited {
             status: WaitResult::Exited { code: 0 },
             stdout,
@@ -296,13 +294,13 @@ where
                 )
                 .await;
             };
-            output = objects::freeze(
+            let output = objects::freeze(
                 registry,
                 "migra.data",
                 serde_json::to_value(reply.output).map_err(|_| invalid())?,
                 publications,
             )?;
-            evidence = objects::freeze(
+            let evidence = objects::freeze(
                 registry,
                 "migra.data",
                 serde_json::json!({
@@ -313,6 +311,7 @@ where
                 }),
                 publications,
             )?;
+            (output, evidence)
         }
         ProgramOutcome::Rejected { error } => {
             return confirmed_failure(
@@ -348,7 +347,7 @@ where
             .await;
         }
         _ => return Err(unknown(publications, progress)),
-    }
+    };
     for document in [&output, &evidence] {
         objects::publish(
             stores,

@@ -537,10 +537,9 @@ async fn foreground() {
     let mut mismatched = original;
     mismatched.expected_authority_revision += 1;
     let observer = must(prepare(false).await, &publications);
-    let error = reconcile::observe(observer, &mismatched, &publications)
-        .await
-        .err()
-        .expect("require the original revision");
+    let Err(error) = reconcile::observe(observer, &mismatched, &publications).await else {
+        panic!("require the original revision");
+    };
     assert_eq!(error.code, ErrorCode::IntegrityFailed);
     document["dispatch_graphs"] = serde_json::json!(["fixture-graph"]);
     fs::write(&policy_path, serde_json::to_vec(&document).unwrap()).unwrap();

@@ -327,8 +327,8 @@ where
             return Err(invalid());
         };
         if run_store::same_attempt(&run.run, &previous) {
-            traversed = &link.expected_revision == &run.row.revision
-                || !run_store::uncertain(&run.run.state);
+            traversed =
+                link.expected_revision == run.row.revision || !run_store::uncertain(&run.run.state);
         }
     }
     if !traversed {

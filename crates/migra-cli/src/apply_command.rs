@@ -593,7 +593,7 @@ where
             || !execution.units.is_empty()
             || observed.absent_relation.is_some()
             || state != &core.candidate
-            || &management_scope.value != &observed.management_scope
+            || management_scope.value != observed.management_scope
             || !descriptor.roles.contains(&x::Role::Execute)
             || !matches!(&execution.recipe.context, d::CandidateContext::Metadata { intent, project_id, .. }
                 if intent.as_ref() == &core.intent && project_id.0 == stores.project_id().as_str())

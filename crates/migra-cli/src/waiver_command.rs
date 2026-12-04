@@ -167,7 +167,7 @@ pub(crate) async fn run<E: Fn(CodecFailure) -> CodecError>(
             progress.effect = Some(EffectStatus::None);
             return publish_result(name, &record, row, true, publications);
         }
-        StoreOperationObservation::NotRecorded { .. } => {}
+        StoreOperationObservation::NotRecorded => {}
         StoreOperationObservation::Unknown { .. } => {
             progress.effect = Some(EffectStatus::Unknown);
             return Err(publications.error(c::ErrorCode::Unavailable, "waiver.original-operation"));

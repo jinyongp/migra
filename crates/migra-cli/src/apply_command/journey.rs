@@ -414,7 +414,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
                 &registry,
                 &id("journey-prune-source"),
                 &deletion,
-                &call,
+                call,
                 &publications,
                 &mut progress,
             )
@@ -601,7 +601,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
                 &registry,
                 &id("fixture-restore-inputs"),
                 item,
-                &call,
+                call,
                 &publications,
                 &mut progress,
             )
