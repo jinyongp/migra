@@ -1,2 +1,3 @@
 /.plans/migration-tool/
 /target/
+/scripts/__pycache__/

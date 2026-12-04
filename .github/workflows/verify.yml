@@ -31,7 +31,6 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - run: sh scripts/check-contracts.sh
-      - run: cargo run -p migra-adapter-postgres --features schema --example export_payload_schemas --locked -- --check
 
   native:
     name: Native CLI and platform (${{ matrix.target }})

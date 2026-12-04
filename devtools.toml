@@ -25,6 +25,9 @@ exec = ["cargo", "test", "--workspace", "--all-targets", "--all-features", "--lo
 [commands."test:docs"]
 exec = ["cargo", "test", "--workspace", "--doc", "--all-features", "--locked"]
 
+[commands."test:fixture-runner"]
+exec = ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_fixture_tests.py"]
+
 [commands."test:scenarios"]
 exec = ["cargo", "test", "-p", "migra-contracts", "--test", "failure_scenarios_contract", "--test", "raw_json_contract", "--features", "schema", "--locked"]
 
@@ -148,6 +151,9 @@ exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--l
 
 [commands."test:native-installation"]
 exec = ["python3", "scripts/test-native-installation.py"]
+
+[commands."test:native-entrypoints"]
+exec = ["python3", "scripts/check-native-entrypoints.py"]
 
 [commands."test:release-packaging"]
 exec = ["python3", "scripts/test-native-installation.py", "--packaging"]
@@ -375,7 +381,7 @@ exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--t
 exec = ["cargo", "test", "-p", "migra-contracts", "--lib", "output_policy::tests", "--locked"]
 
 [commands."test:cli-text"]
-exec = ["cargo", "test", "-p", "migra-cli", "--lib", "text::tests", "--locked"]
+exec = ["cargo", "test", "-p", "migra-presentation", "--lib", "--locked"]
 
 [commands."test:cli-output"]
 exec = ["cargo", "test", "-p", "migra-cli", "--lib", "output::tests", "--locked"]

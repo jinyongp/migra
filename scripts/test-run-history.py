@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 
+from fixture_tests import run_ignored_test
+
 
 def main():
     package = ["-p", "migra-cli", "--features", "bundled-sqlite", "--locked"]
@@ -22,14 +24,11 @@ def main():
     ]
     if len(binaries) != 1:
         raise RuntimeError("expected the executable for the migra fixture")
-    subprocess.run(
-        [
-            "cargo", "test", *package, "--lib",
-            "plan_publication::tests::fresh_process_restores_original_run_and_request",
-            "--", "--ignored", "--exact",
-        ],
+    run_ignored_test(
+        ["cargo", "test", *package, "--lib"],
+        "plan_publication::tests::fresh_process_restores_original_run_and_request",
         env=os.environ | {"MIGRA_HISTORY_FIXTURE_CLI": binaries[0]},
-        check=True, timeout=120,
+        timeout=120,
     )
 
 

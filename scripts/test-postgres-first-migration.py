@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import time
 
+from fixture_tests import run_ignored_test
+
 
 def run(args, **kwargs):
     return subprocess.run(args, check=True, timeout=30, **kwargs)
@@ -154,8 +156,7 @@ def main():
                     "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
                     "MIGRA_JOURNEY_CLI": copy_signed_cli(cli, Path(tmp)),
                 }
-                subprocess.run([*command, journey, "--", "--ignored", "--exact"],
-                               env=env, timeout=120, check=True)
+                run_ignored_test(command, journey, env=env, timeout=120)
         return
     image = capture(
         ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]
@@ -206,8 +207,8 @@ def main():
             }
             if cli is not None:
                 env["MIGRA_JOURNEY_CLI"] = copy_signed_cli(cli, directory)
-            subprocess.run(
-                [*command, test, "--", "--ignored", "--exact"],
+            run_ignored_test(
+                command, test,
                 env=env,
                 timeout=(
                     # Hosted runners reached 358s for the full journey and 116s for
@@ -216,7 +217,6 @@ def main():
                     210 if options.scope_cli or options.scope_removal_cli or options.atomic_cli else
                     180 if options.squash_cli or options.scenario_cli else 60
                 ),
-                check=True,
             )
         finally:
             live = subprocess.run(
