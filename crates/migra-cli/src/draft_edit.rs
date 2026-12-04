@@ -159,10 +159,12 @@ where
                 return Err(publications.error(ErrorCode::Unavailable, "draft.request-history")),
         }
         let (draft, row_revision) = drafts::lookup(
-            stores.projects.as_ref(),
-            stores.artifacts.as_ref(),
-            host.authorization(),
-            registry,
+            &migra_app::management::environment_read::EnvironmentReader {
+                project: stores.projects.as_ref(),
+                artifacts: stores.artifacts.as_ref(),
+                authorization: host.authorization(),
+                registry,
+            },
             context,
             stores.project_id(),
             &roots.worktree_id(),

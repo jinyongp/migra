@@ -283,7 +283,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
             }
             CatalogCommitOutcome::Unknown { .. } => return self.unknown(operation_id, &meaning),
         };
-        let Some(result) = commit.store_result else {
+        let Some(result) = commit.store_result.map(|result| *result) else {
             return self.unknown(operation_id, &meaning);
         };
         let revision = outcome_revision(&result, &revision);
@@ -345,13 +345,15 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
             partial: None,
         };
         Ok(match self.lookup(operation.clone(), call)? {
-            CatalogOperationObservation::Committed { commit, .. } => match commit.store_result {
-                Some(result) => match outcome_revision(&result, &commit.generation) {
-                    Some(revision) => StoreOperationObservation::Committed { result, revision },
+            CatalogOperationObservation::Committed { commit, .. } => {
+                match commit.store_result.map(|result| *result) {
+                    Some(result) => match outcome_revision(&result, &commit.generation) {
+                        Some(revision) => StoreOperationObservation::Committed { result, revision },
+                        None => unknown(),
+                    },
                     None => unknown(),
-                },
-                None => unknown(),
-            },
+                }
+            }
             CatalogOperationObservation::NotRecorded {} => {
                 match self.lookup(bridge::child(&operation, "reserve"), call)? {
                     CatalogOperationObservation::NotRecorded {} => {

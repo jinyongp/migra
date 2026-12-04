@@ -1,6 +1,7 @@
 //! Complete project port composition over the existing retained catalog path.
 use super::*;
 use crate::admission::ContextualArtifactAdmission;
+use crate::management::ProjectPortAccess;
 use migra_app::storage::{StoreOperationObservation, UploadChunk};
 use migra_app::{project_requests::ProjectRequestCodec, storage::*};
 use migra_core::{self as core, ScalarSemantics, StandardScalars};
@@ -43,67 +44,32 @@ where
     F: Fn(CodecFailure) -> CodecError + Send + Sync,
     M: Fn(CodecFailure, &core::ArtifactRef, &CallContext) -> PortError + Send + Sync,
 {
-    pub fn new(
+    /// Read-only access refuses mutations before storage, artifact staging
+    /// or pin acquisition, even over writable native owners.
+    pub fn open(
         records: ProjectRecords<P, R, E>,
-        artifacts: Arc<S>,
-        pins: Arc<N>,
+        resources: (Arc<S>, Arc<N>),
         admission: Arc<ContextualArtifactAdmission<F, M>>,
         codec: ProjectRequestCodec,
         diagnostics: Arc<DiagnosticArchive>,
-        owner: PinOwner,
+        access: ProjectPortAccess,
         call: &CallContext,
     ) -> Result<Self, PortError> {
-        if !matches!(&owner, PinOwner::ProjectLock { project_id, .. } if project_id.0 == records.project_id.as_str())
-        {
-            return Err(records.invalid(
-                None,
-                call,
-                "Project request retention requires this project's lock owner.",
-            ));
-        }
-        Self::build(
-            records,
-            artifacts,
-            pins,
-            admission,
-            codec,
-            diagnostics,
-            Some(owner),
-            call,
-        )
-    }
-    /// An attenuated project port: every mutation is refused before storage,
-    /// artifact staging or pin acquisition, even over writable native owners.
-    pub fn read_only(
-        records: ProjectRecords<P, R, E>,
-        artifacts: Arc<S>,
-        pins: Arc<N>,
-        admission: Arc<ContextualArtifactAdmission<F, M>>,
-        codec: ProjectRequestCodec,
-        diagnostics: Arc<DiagnosticArchive>,
-        call: &CallContext,
-    ) -> Result<Self, PortError> {
-        Self::build(
-            records,
-            artifacts,
-            pins,
-            admission,
-            codec,
-            diagnostics,
-            None,
-            call,
-        )
-    }
-    fn build(
-        records: ProjectRecords<P, R, E>,
-        artifacts: Arc<S>,
-        pins: Arc<N>,
-        admission: Arc<ContextualArtifactAdmission<F, M>>,
-        codec: ProjectRequestCodec,
-        diagnostics: Arc<DiagnosticArchive>,
-        owner: Option<PinOwner>,
-        call: &CallContext,
-    ) -> Result<Self, PortError> {
+        let (artifacts, pins) = resources;
+        let owner = match access {
+            ProjectPortAccess::ReadOnly => None,
+            ProjectPortAccess::Write { owner } => {
+                if !matches!(&owner, PinOwner::ProjectLock { project_id, .. } if project_id.0 == records.project_id.as_str())
+                {
+                    return Err(records.invalid(
+                        None,
+                        call,
+                        "Project request retention requires this project's lock owner.",
+                    ));
+                }
+                Some(owner)
+            }
+        };
         let schema = admission
             .registry
             .contract(&wire::commands::ContractId {

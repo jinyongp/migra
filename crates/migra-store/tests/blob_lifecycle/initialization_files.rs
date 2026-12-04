@@ -164,7 +164,7 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
         .unwrap();
     assert!(
         matches!(journal.find_request(&old_request,&call()).unwrap(),
-        migra_store::initialization::supersession::InitializationRequestObservation::Recorded {original:observed,..} if observed==original)
+        migra_store::initialization::supersession::InitializationRequestObservation::Recorded {original:observed,..} if *observed==original)
     );
     let mut reused = replacement.clone();
     reused.request_id = original.request_id.clone();
@@ -181,7 +181,7 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
     .digest;
     assert!(
         matches!(journal.supersede(replacement.clone(),revision.clone(),reused,&call()).unwrap(),
-        InitializationReservationOutcome::Conflict {original:observed,..} if observed==original)
+        InitializationReservationOutcome::Conflict {original:observed,..} if *observed==original)
     );
     let mut repeated_operation = replacement.clone();
     repeated_operation.request_id = wire::OpaqueId("fresh-request-with-reused-operation".into());
@@ -198,11 +198,11 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
     .digest;
     assert!(
         matches!(journal.supersede(replacement.clone(),revision.clone(),repeated_operation,&call()).unwrap(),
-        InitializationReservationOutcome::Conflict {original:observed,..} if observed==original)
+        InitializationReservationOutcome::Conflict {original:observed,..} if *observed==original)
     );
     assert!(matches!(journal.observe(&call()).unwrap(),
         migra_store::initialization::InitializationReservationObservation::Reserved {original,revision:head}
-            if original==replacement && head==revision));
+            if *original==replacement && head==revision));
     let rejected = ready(provider.publish(&context, &authorization, &mapping, &digest, files()));
     assert!(rejected.is_err());
     for file in files() {
@@ -217,7 +217,9 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
     let CatalogOperationObservation::Committed { commit, .. } = observed else {
         panic!("original journal")
     };
-    let Some(StoreOperationResult::RequestReserved { request }) = commit.store_result else {
+    let Some(StoreOperationResult::RequestReserved { request }) =
+        commit.store_result.map(|result| *result)
+    else {
         panic!("original request")
     };
     assert!(
@@ -253,7 +255,7 @@ fn replacement_before_binding_preserves_history_and_fences_stale_source_writer()
         )
     ));
     assert!(matches!(journal.observe(&call()).unwrap(),
-        migra_store::initialization::InitializationReservationObservation::Reserved {original,..} if original==replacement));
+        migra_store::initialization::InitializationReservationObservation::Reserved {original,..} if *original==replacement));
 }
 fn setup(
     fixture: &Fixture,
@@ -426,7 +428,7 @@ fn initial_sources_replay_original_publication_without_overwriting_later_edits()
         .completed_files()
         .expect("all original files committed");
     assert_eq!(original_files.len(), 3);
-    assert_eq!(sources.recipe(), &recipe);
+    assert_eq!(sources.recipe(), recipe.as_ref());
     assert_eq!(
         recipe.bound_meaning_digest,
         wire::semantic_json::digest(&bound, wire::initialization_journal::FILES_DOMAIN).unwrap()
@@ -668,10 +670,10 @@ fn reservation_authorizes_and_reuses_the_native_mapping_before_allocating_more_i
         let allocated = if requested.is_some() { 1 } else { 2 };
         assert_eq!(identities.0.load(Ordering::Relaxed), allocated);
         assert!(
-            matches!(ready(service.reserve(request("request-original"))).unwrap_or_else(|_|panic!("replay")),InitializationReservationOutcome::Original(Observation::Reserved{original:observed,revision:observed_revision}) if observed==original && observed_revision==revision)
+            matches!(ready(service.reserve(request("request-original"))).unwrap_or_else(|_|panic!("replay")),InitializationReservationOutcome::Original(Observation::Reserved{original:observed,revision:observed_revision}) if *observed==original && observed_revision==revision)
         );
         assert!(
-            matches!(ready(service.reserve(request("request-different"))).unwrap_or_else(|_|panic!("conflict")),InitializationReservationOutcome::Conflict{original:observed,revision:observed_revision} if observed==original && observed_revision==revision)
+            matches!(ready(service.reserve(request("request-different"))).unwrap_or_else(|_|panic!("conflict")),InitializationReservationOutcome::Conflict{original:observed,revision:observed_revision} if *observed==original && observed_revision==revision)
         );
         let denied = Authorization {
             actor: actor.clone(),

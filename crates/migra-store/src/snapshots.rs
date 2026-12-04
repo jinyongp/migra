@@ -262,7 +262,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
             return;
         };
         if !matches!(&receipt.body, CatalogBody::Operation { value: CatalogOperationObservation::Committed { commit, .. } }
-            if matches!(&commit.store_result, Some(StoreOperationResult::SourceCaptured { snapshot: stored }) if stored.manifest == snapshot.manifest))
+            if matches!(commit.store_result.as_deref(), Some(StoreOperationResult::SourceCaptured { snapshot: stored }) if stored.manifest == snapshot.manifest))
         {
             return;
         }
@@ -279,7 +279,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
             else {
                 continue;
             };
-            let (pin, subject) = match commit.store_result {
+            let (pin, subject) = match commit.store_result.map(|result| *result) {
                 Some(StoreOperationResult::BlobPublished { publication }) => (
                     publication.publication_pin,
                     ResourceSubject::Blob {
@@ -440,7 +440,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
         {
             Ok(CatalogOperationObservation::Committed { commit, .. }) => {
                 if let (Some(StoreOperationResult::SourceCaptured { snapshot }), Ok(revision)) = (
-                    commit.store_result,
+                    commit.store_result.map(|result| *result),
                     StandardScalars.revision(commit.generation.0),
                 ) {
                     self.release_inputs(&request.operation_id, &snapshot, &request.ctx);
@@ -473,7 +473,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
         {
             Ok(CatalogOperationObservation::Committed { commit, .. }) => {
                 if let (Some(StoreOperationResult::SourceCaptured { snapshot }), Ok(revision)) = (
-                    commit.store_result,
+                    commit.store_result.map(|result| *result),
                     StandardScalars.revision(commit.generation.0),
                 ) {
                     self.release_inputs(&request.operation_id, &snapshot, &request.ctx);
@@ -916,7 +916,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                 .lookup(bridge::child(&manifest_operation, "intent"), &request.ctx)
             {
                 Ok(CatalogOperationObservation::Committed { commit, .. }) => {
-                    match commit.store_result {
+                    match commit.store_result.map(|result| *result) {
                         Some(StoreOperationResult::RequestReserved { request: stored }) => {
                             match *stored {
                                 StorageRequestDocument::ArtifactPublication {

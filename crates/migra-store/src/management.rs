@@ -28,6 +28,11 @@ use migra_contracts::{
 use migra_core::{ArtifactRef, ProjectId};
 use std::sync::Arc;
 
+type LocalSourcePorts = (
+    Option<Arc<dyn SourceSnapshotPort>>,
+    Option<Arc<dyn migra_app::storage::SourceWritePort>>,
+);
+
 pub enum ManagementStoreFailure {
     Catalog(CatalogError),
     Port(PortError),
@@ -236,10 +241,7 @@ impl LocalManagementStore {
                 max_edges: 65536,
             },
         ));
-        let (sources, source_writes): (
-            Option<Arc<dyn SourceSnapshotPort>>,
-            Option<Arc<dyn migra_app::storage::SourceWritePort>>,
-        ) = if roots.is_empty() {
+        let (sources, source_writes): LocalSourcePorts = if roots.is_empty() {
             (None, None)
         } else {
             let snapshots = Arc::new(
@@ -273,27 +275,15 @@ impl LocalManagementStore {
             ProjectPortAccess::Write { owner } => Some(owner.clone()),
         };
         let projects = Arc::new(
-            match project_access {
-                ProjectPortAccess::ReadOnly => LocalProjects::read_only(
-                    records,
-                    Arc::clone(&artifacts),
-                    Arc::clone(&pins),
-                    admission,
-                    request_codec,
-                    archive,
-                    call,
-                ),
-                ProjectPortAccess::Write { owner } => LocalProjects::new(
-                    records,
-                    Arc::clone(&artifacts),
-                    Arc::clone(&pins),
-                    admission,
-                    request_codec,
-                    archive,
-                    owner,
-                    call,
-                ),
-            }
+            LocalProjects::open(
+                records,
+                (Arc::clone(&artifacts), Arc::clone(&pins)),
+                admission,
+                request_codec,
+                archive,
+                project_access,
+                call,
+            )
             .map_err(ManagementStoreFailure::Port)?,
         );
         Ok(Self {

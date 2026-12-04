@@ -9,7 +9,7 @@ pub struct InitialSourceObservation {
     pub original: StoreOperationObservation,
 }
 pub struct ObservedInitialSources {
-    recipe: ProjectInitializationFileRecipe,
+    recipe: Box<ProjectInitializationFileRecipe>,
     binding_revision: c::Revision,
     files: Vec<InitialSourceObservation>,
 }

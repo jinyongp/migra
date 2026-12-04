@@ -41,7 +41,12 @@ pub(crate) fn mutation_digest(value: &wire::Digest) -> core::Digest {
 pub(crate) fn fixed_digest(value: &wire::Digest, domain: &str) -> core::Digest {
     // Only called on the digest returned by the fixed canonical SHA-256 backend.
     let mut bytes = [0; 32];
-    for (index, pair) in value.0.as_bytes()[7..].chunks_exact(2).enumerate() {
+    for (index, pair) in value.0.as_bytes()[7..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
         bytes[index] = digit(pair[0]) * 16 + digit(pair[1]);
     }

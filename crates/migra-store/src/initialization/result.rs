@@ -98,7 +98,7 @@ impl InitialResultBinding {
                 match original {
                     CatalogCommitOutcome::Committed { value, .. }
                     | CatalogCommitOutcome::Unchanged { value, .. }
-                        if matches!(&value.store_result,
+                        if matches!(value.store_result.as_deref(),
                             Some(StoreOperationResult::RequestReserved { request })
                                 if matches!(request.as_ref(), StorageRequestDocument::ProjectInitializationResult { receipt }
                                     if receipt == candidate)) =>
@@ -150,7 +150,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                 },
                 CatalogOperationObservation::Committed { commit, .. } => {
                     let Some(StoreOperationResult::RequestReserved { request }) =
-                        commit.store_result
+                        commit.store_result.map(|result| *result)
                     else {
                         return Err(F::Port(self.corrupt(call, &operation)));
                     };
@@ -158,7 +158,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                     else {
                         return Err(F::Port(self.corrupt(call, &operation)));
                     };
-                    if receipt.reservation != mapping
+                    if receipt.reservation != *mapping
                         || receipt.reservation_revision.0 != revision.as_str()
                     {
                         return Err(F::Port(self.corrupt(call, &operation)));

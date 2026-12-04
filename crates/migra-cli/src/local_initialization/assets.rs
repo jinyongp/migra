@@ -230,7 +230,7 @@ where
             InitializationFileRecipeObservation::NotRecorded { .. } => {}
             InitializationFileRecipeObservation::Bound {
                 original: recipe, ..
-            } if recipe.reservation == original
+            } if recipe.reservation == *original
                 && recipe.reservation_revision.0 == original_revision.as_str()
                 && recipe.files == files => {}
             original => return Err(F::RecipeUnconfirmed(Box::new(original))),

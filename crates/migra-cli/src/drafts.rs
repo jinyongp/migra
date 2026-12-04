@@ -24,10 +24,7 @@ use migra_store::management::LocalManagementStore;
 const ENTRY_LIMIT: u64 = 1_048_576;
 
 pub async fn lookup<E: Fn(w::codec::CodecFailure) -> w::commands::CodecError>(
-    project: &dyn migra_app::storage::ProjectStorePort,
-    artifacts: &dyn migra_app::storage::ArtifactStorePort,
-    authorization: &dyn migra_app::execution::AuthorizationPort,
-    registry: &w::registry::BuiltinRegistry<E>,
+    reader: &migra_app::management::environment_read::EnvironmentReader<'_, E>,
     context: &migra_app::foundation::UseCaseContext,
     project_id: &c::ProjectId,
     worktree: &c::WorktreeId,
@@ -35,18 +32,9 @@ pub async fn lookup<E: Fn(w::codec::CodecFailure) -> w::commands::CodecError>(
     publications: &Publications,
 ) -> Result<(Box<DraftRecord>, w::Revision), PortError> {
     use migra_app::management::drafts::{DraftLookup, lookup};
-    match lookup(
-        project,
-        artifacts,
-        authorization,
-        registry,
-        context,
-        project_id,
-        worktree,
-        id,
-    )
-    .await
-    .map_err(|failure| crate::environment_command::read_failure(publications, failure))?
+    match lookup(reader, context, project_id, worktree, id)
+        .await
+        .map_err(|failure| crate::environment_command::read_failure(publications, failure))?
     {
         DraftLookup::Active(draft, revision) => Ok((draft, revision)),
         DraftLookup::Missing => Err(publications.error(c::ErrorCode::NotFound, "draft.id")),

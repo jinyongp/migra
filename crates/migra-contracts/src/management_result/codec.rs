@@ -55,6 +55,9 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'a, E> {
             meaning_domain,
         })
     }
+    pub fn registry(&self) -> &'a BuiltinRegistry<E> {
+        self.registry
+    }
     pub(super) fn document<T: Serialize>(
         &self,
         kind: &str,

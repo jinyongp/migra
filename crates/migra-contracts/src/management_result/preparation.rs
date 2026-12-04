@@ -38,6 +38,9 @@ impl RecoveredManagementPreparation {
 /// Validated frozen bytes, still requiring current native authority and a
 /// confirmed first-selection journal before any publication or business CAS.
 pub struct FrozenManagementPreparation {
+    data: Box<ManagementPreparationData>,
+}
+struct ManagementPreparationData {
     value: ManagementPreparation,
     result: FrozenManagementResult,
     documents: Vec<FrozenEnvironmentRecord>,
@@ -45,16 +48,16 @@ pub struct FrozenManagementPreparation {
 }
 impl FrozenManagementPreparation {
     pub fn value(&self) -> &ManagementPreparation {
-        &self.value
+        &self.data.value
     }
     pub fn result(&self) -> &FrozenManagementResult {
-        &self.result
+        &self.data.result
     }
     pub fn documents(&self) -> &[FrozenEnvironmentRecord] {
-        &self.documents
+        &self.data.documents
     }
     pub fn completion(&self) -> &FrozenManagementCompletion {
-        &self.completion
+        &self.data.completion
     }
 }
 impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
@@ -403,10 +406,12 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             .map_err(|_| invalid())?;
         let completion = self.completion(&result, expected, &completed_at)?;
         Ok(FrozenManagementPreparation {
-            value: value.clone(),
-            result,
-            documents,
-            completion,
+            data: Box::new(ManagementPreparationData {
+                value: value.clone(),
+                result,
+                documents,
+                completion,
+            }),
         })
     }
 }

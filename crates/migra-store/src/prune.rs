@@ -104,15 +104,17 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             .lookup(bridge::child(operation, "intent"), call)?
         {
             CatalogOperationObservation::NotRecorded {} => Ok(None),
-            CatalogOperationObservation::Committed { commit, .. } => match commit.store_result {
-                Some(StoreOperationResult::RequestReserved { request }) => Ok(Some(*request)),
-                _ => Err(self.invalid(
-                    CatalogErrorCode::Corrupt,
-                    "The original prune intent has the wrong record type.",
-                    Some(operation.clone()),
-                    call,
-                )),
-            },
+            CatalogOperationObservation::Committed { commit, .. } => {
+                match commit.store_result.map(|result| *result) {
+                    Some(StoreOperationResult::RequestReserved { request }) => Ok(Some(*request)),
+                    _ => Err(self.invalid(
+                        CatalogErrorCode::Corrupt,
+                        "The original prune intent has the wrong record type.",
+                        Some(operation.clone()),
+                        call,
+                    )),
+                }
+            }
             _ => Err(self.invalid(
                 CatalogErrorCode::StorageUnavailable,
                 "The original prune intent requires reconciliation.",

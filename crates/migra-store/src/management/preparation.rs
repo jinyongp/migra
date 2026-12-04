@@ -72,7 +72,7 @@ pub enum PreparationRecovery {
         operation_id: c::OperationId,
     },
     Prepared {
-        original: RecoveredManagementPreparation,
+        original: Box<RecoveredManagementPreparation>,
         revision: c::Revision,
     },
     Rejected {
@@ -86,7 +86,7 @@ pub enum PreparationBinding {
     Original(PreparationObservation),
     Submitted {
         proposed: FrozenManagementPreparation,
-        original: CatalogCommitOutcome<CatalogCommit>,
+        original: Box<CatalogCommitOutcome<CatalogCommit>>,
         observed: Option<Result<PreparationObservation, PreparationFailure>>,
     },
 }
@@ -97,7 +97,7 @@ fn selected_commit(commit: &CatalogCommit, prepared: &FrozenManagementPreparatio
         && matches!(&commit.observed[..], [row] if row.key == (CatalogKey::Project { key: ProjectRecordKey::RequestReceipt { id: result.request_id.clone() } })
             && row.revision == result.request_revision
             && matches!(&row.body, CatalogBody::Content { schema, payload, .. } if schema.id == "migra.project_request" && schema.revision == 1 && payload.kind == "migra.project_request" && payload.format_revision == 1))
-        && matches!(&commit.store_result, Some(StoreOperationResult::RequestReserved { request }) if matches!(request.as_ref(), StorageRequestDocument::ManagementPrepared { preparation } if preparation == prepared.value()))
+        && matches!(commit.store_result.as_deref(), Some(StoreOperationResult::RequestReserved { request }) if matches!(request.as_ref(), StorageRequestDocument::ManagementPrepared { preparation } if preparation == prepared.value()))
 }
 impl PreparationBinding {
     /// Exact confirmed first selection; not a publication, retention or final
@@ -109,7 +109,7 @@ impl PreparationBinding {
                 proposed,
                 original,
                 observed,
-            } => match original {
+            } => match original.as_ref() {
                 CatalogCommitOutcome::Committed { value, .. }
                 | CatalogCommitOutcome::Unchanged { value, .. }
                     if selected_commit(value, proposed) =>
@@ -196,7 +196,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
                 },
                 CatalogOperationObservation::Committed { commit, .. } => {
                     let Some(StoreOperationResult::RequestReserved { request }) =
-                        &commit.store_result
+                        commit.store_result.as_deref()
                     else {
                         return Err(F::Port(self.corrupt(&operation, call)));
                     };
@@ -272,7 +272,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
                         return Err(F::Port(self.corrupt(&operation, call)));
                     };
                     let Some(StoreOperationResult::RequestReserved { request }) =
-                        &commit.store_result
+                        commit.store_result.as_deref()
                     else {
                         return Err(F::Port(self.corrupt(&operation, call)));
                     };
@@ -301,7 +301,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
                         return Err(F::Port(self.corrupt(&operation, call)));
                     }
                     O::Prepared {
-                        original,
+                        original: Box::new(original),
                         revision: w::raw_core::revision(&commit.generation).map_err(F::Scalar)?,
                     }
                 }
@@ -440,7 +440,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         };
         Ok(PreparationBinding::Submitted {
             proposed,
-            original,
+            original: Box::new(original),
             observed,
         })
     }

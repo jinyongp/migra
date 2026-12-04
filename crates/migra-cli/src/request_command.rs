@@ -17,7 +17,7 @@ use migra_core as c;
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_platform::input::ExplicitInputs;
 use migra_store::{
-    diagnostics::{PublishedStoreDiagnostics, StoreDiagnosticRequest},
+    diagnostics::{PublishedStoreDiagnostics, StoreDiagnosticOrigin, StoreDiagnosticRequest},
     initialization::{
         InitializationReservationObservation, completion::InitialCompletionObservation,
         supersession::InitializationRequestObservation,
@@ -140,21 +140,22 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
             facts
         };
-        let diagnostics=Arc::new(PublishedStoreDiagnostics::new(catalog.clone(),publications.archive.clone(),call.correlation_id.clone(),
-            vec!["request".into(),"show".into()],authority,memory_facts,fallback.fallback.clone(),128)
+        let diagnostics=Arc::new(PublishedStoreDiagnostics::new(catalog.clone(),publications.archive.clone(),StoreDiagnosticOrigin {
+            invocation:call.correlation_id.clone(),command:vec!["request".into(),"show".into()],authority,
+        },memory_facts,fallback.fallback.clone(),128)
             .map_err(|_|publications.fallback.clone())?);
         let _reporting=StoreReporting {publisher:diagnostics.as_ref(),failed:publications.failed.as_ref()};
         let journal=host.history(diagnostics.clone()).await.map_err(|_|publications.error(c::ErrorCode::Unavailable,"local.history-journal"))?;
         let observed=journal.find_request(&target,&call);
         if diagnostics.publication_failed() {publications.failed.store(true,Ordering::Release);}
         let original=match observed? {
-            InitializationRequestObservation::Recorded {original,..}=>original,
+            InitializationRequestObservation::Recorded {original,..}=>*original,
             InitializationRequestObservation::NotRecorded=>return Ok(None),
             InitializationRequestObservation::Unresolved {..}=>return Err(publications.error(c::ErrorCode::Unavailable,"request.initialization-history")),
         };
         let mut resources=vec![format!("project:{}",original.project_id.0),format!("source:{}",original.source_root.0),format!("operation:{}",original.operation_id.0)];
         let current=journal.observe(&call)?;
-        let is_current=matches!(&current,InitializationReservationObservation::Reserved {original:head,..} if head==&original);
+        let is_current=matches!(&current,InitializationReservationObservation::Reserved {original:head,..} if head.as_ref()==&original);
         let (disposition,receipt)=if is_current {
             match journal.observe_completion(&call).map_err(|_|publications.error(c::ErrorCode::Unavailable,"request.initialization-completion"))? {
                 InitialCompletionObservation::Completed {receipt,..}=>{

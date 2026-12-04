@@ -126,7 +126,9 @@ fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposi
                 submitted += 1;
                 (value, revision)
             }
-            Outcome::Original(Observation::Reserved { original, revision }) => (original, revision),
+            Outcome::Original(Observation::Reserved { original, revision }) => {
+                (*original, revision)
+            }
             _ => panic!("original reservation or selected original expected"),
         };
         if let Some((expected, expected_revision)) = &selected {
@@ -141,12 +143,12 @@ fn initialization_slot_selects_one_original_mapping_and_survives_owner_recomposi
     let reopened = InitializationJournal::new(runtime, source_root).unwrap();
     let (original, revision) = selected.unwrap();
     assert!(
-        matches!(reopened.observe(&call()).unwrap(),Observation::Reserved{original:observed,revision:observed_revision} if observed==original && observed_revision==revision)
+        matches!(reopened.observe(&call()).unwrap(),Observation::Reserved{original:observed,revision:observed_revision} if *observed==original && observed_revision==revision)
     );
     let mut different = proposed;
     different.request_id = wire::OpaqueId("different-request".into());
     assert!(
-        matches!(reopened.reserve(different,&call()).unwrap(),Outcome::Conflict{original:observed,revision:observed_revision} if observed==original && observed_revision==revision)
+        matches!(reopened.reserve(different,&call()).unwrap(),Outcome::Conflict{original:observed,revision:observed_revision} if *observed==original && observed_revision==revision)
     );
 }
 
@@ -1806,7 +1808,12 @@ impl Drop for Fixture {
 fn blob(bytes: &[u8]) -> core::BlobRef {
     let digest = codec::sha256(bytes);
     let mut raw = [0; 32];
-    for (index, pair) in digest.0.as_bytes()[7..].chunks_exact(2).enumerate() {
+    for (index, pair) in digest.0.as_bytes()[7..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+    {
         raw[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
     }
     core::BlobRef {
@@ -2067,7 +2074,9 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
     let (backing, _) = finish(upload);
     let mut raw = [0; 32];
     for (index, pair) in document.digest.0.as_bytes()[7..]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .enumerate()
     {
         raw[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
@@ -2161,10 +2170,12 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
         &call(),
     );
     let pending = match acquired {
-        CatalogCommitOutcome::Committed { value, .. } => match value.store_result {
-            Some(StoreOperationResult::PinChanged { pin }) => pin,
-            _ => panic!("pin receipt"),
-        },
+        CatalogCommitOutcome::Committed { value, .. } => {
+            match value.store_result.map(|result| *result) {
+                Some(StoreOperationResult::PinChanged { pin }) => pin,
+                _ => panic!("pin receipt"),
+            }
+        }
         _ => panic!("acquire project pin"),
     };
     let activated = fixture.session.execute(
@@ -2187,10 +2198,12 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
         &call(),
     );
     let active = match activated {
-        CatalogCommitOutcome::Committed { value, .. } => match value.store_result {
-            Some(StoreOperationResult::PinChanged { pin }) => pin,
-            _ => panic!("active receipt"),
-        },
+        CatalogCommitOutcome::Committed { value, .. } => {
+            match value.store_result.map(|result| *result) {
+                Some(StoreOperationResult::PinChanged { pin }) => pin,
+                _ => panic!("active receipt"),
+            }
+        }
         _ => panic!("activate project pin"),
     };
     let write = |id: &str| ProjectRecordWrite {
@@ -2307,10 +2320,12 @@ fn canonical_artifact_publish_read_replay_and_changed_expected_revision() {
         &call(),
     );
     let pin = match pin {
-        CatalogCommitOutcome::Committed { value, .. } => match value.store_result {
-            Some(StoreOperationResult::PinChanged { pin }) => pin,
-            _ => panic!("request pin receipt"),
-        },
+        CatalogCommitOutcome::Committed { value, .. } => {
+            match value.store_result.map(|result| *result) {
+                Some(StoreOperationResult::PinChanged { pin }) => pin,
+                _ => panic!("request pin receipt"),
+            }
+        }
         _ => panic!("request retention acquisition"),
     };
     assert!(matches!(

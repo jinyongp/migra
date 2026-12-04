@@ -300,7 +300,7 @@ where
             },
             &call,
         ) {
-            NativeCatalogOutcome::Opened(runtime) => runtime,
+            NativeCatalogOutcome::Opened(runtime) => *runtime,
             original => return Err(failed(C::Catalog(Box::new(original)))),
         };
         Ok(Self {

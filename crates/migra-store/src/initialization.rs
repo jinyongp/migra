@@ -32,7 +32,7 @@ pub mod supersession;
 pub enum InitializationReservationObservation {
     NotRecorded,
     Reserved {
-        original: ProjectInitializationReservation,
+        original: Box<ProjectInitializationReservation>,
         revision: c::Revision,
     },
     Rejected {
@@ -45,7 +45,7 @@ pub enum InitializationReservationObservation {
 pub enum InitializationReservationOutcome {
     Original(InitializationReservationObservation),
     Conflict {
-        original: ProjectInitializationReservation,
+        original: Box<ProjectInitializationReservation>,
         revision: c::Revision,
     },
     Submitted(MutationOutcome<ProjectInitializationReservation>),
@@ -62,7 +62,7 @@ pub enum InitializationFileRecipeObservation {
         operation_id: c::OperationId,
     },
     Bound {
-        original: ProjectInitializationFileRecipe,
+        original: Box<ProjectInitializationFileRecipe>,
         revision: c::Revision,
     },
     Rejected {
@@ -152,14 +152,15 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                 operation_id: operation,
             },
             CatalogOperationObservation::Committed { commit, .. } => {
-                let Some(StoreOperationResult::RequestReserved { request }) = commit.store_result
+                let Some(StoreOperationResult::RequestReserved { request }) =
+                    commit.store_result.map(|result| *result)
                 else {
                     return Err(self.corrupt(call, &operation));
                 };
                 let StorageRequestDocument::ProjectInitializationFiles { recipe } = *request else {
                     return Err(self.corrupt(call, &operation));
                 };
-                if recipe.reservation != mapping
+                if recipe.reservation != *mapping
                     || recipe.reservation_revision.0 != revision.as_str()
                     || rules::files_meaning(
                         &recipe.reservation,
@@ -172,7 +173,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                     return Err(self.corrupt(call, &operation));
                 }
                 O::Bound {
-                    original: recipe,
+                    original: Box::new(recipe),
                     revision: StandardScalars
                         .revision(commit.generation.0)
                         .map_err(|_| self.corrupt(call, &operation))?,
@@ -224,7 +225,8 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
         Ok(match self.runtime.lookup(self.slot.clone(), call)? {
             CatalogOperationObservation::NotRecorded {} => O::NotRecorded,
             CatalogOperationObservation::Committed { commit, .. } => {
-                let Some(StoreOperationResult::RequestReserved { request }) = commit.store_result
+                let Some(StoreOperationResult::RequestReserved { request }) =
+                    commit.store_result.map(|result| *result)
                 else {
                     return Err(self.corrupt(call, &self.slot));
                 };
@@ -240,7 +242,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                     .revision(commit.generation.0)
                     .map_err(|_| self.corrupt(call, &self.slot))?;
                 O::Reserved {
-                    original: reservation,
+                    original: Box::new(reservation),
                     revision,
                 }
             }

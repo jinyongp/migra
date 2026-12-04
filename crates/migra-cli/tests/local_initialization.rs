@@ -218,7 +218,7 @@ fn history_factory_reads_original_without_creation_authority_or_new_state() {
     let journal = ready(history.history(Arc::new(UnexpectedDiagnostics)))
         .unwrap_or_else(|_| panic!("authorized readonly journal"));
     assert!(
-        matches!(journal.observe(&call("history-read")).unwrap(),InitializationReservationObservation::Reserved {original:observed,..} if observed==original)
+        matches!(journal.observe(&call("history-read")).unwrap(),InitializationReservationObservation::Reserved {original:observed,..} if *observed==original)
     );
     let refused = ready(history.reserve(
         intent(),
@@ -611,7 +611,7 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
     assert!(
         matches!(replayed.original(), InitializationReservationOutcome::Original(
         InitializationReservationObservation::Reserved { original: value, revision })
-        if value == &original && revision == &original_revision)
+        if value.as_ref() == &original && revision == &original_revision)
     );
     let conflict = ready(host.reserve(
         intent("different-request"),
@@ -622,7 +622,7 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
     .unwrap_or_else(|_| panic!("original conflict preserved"));
     assert!(
         matches!(conflict.original(), InitializationReservationOutcome::Conflict { original: value, revision }
-        if value == &original && revision == &original_revision)
+        if value.as_ref() == &original && revision == &original_revision)
     );
     assert!(matches!(
         ready(host.prepare_project(&conflict, &template, "local")),

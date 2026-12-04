@@ -342,7 +342,7 @@ impl<
         match self.blobs.coordinator.lookup(operation.clone(), call) {
             Ok(CatalogOperationObservation::Committed { commit, .. }) => {
                 if let (Some(StoreOperationResult::SourceWritten { report }), Ok(revision)) = (
-                    commit.store_result,
+                    commit.store_result.map(|result| *result),
                     StandardScalars.revision(commit.generation.0),
                 ) {
                     return MutationOutcome::Unchanged {
@@ -518,8 +518,7 @@ impl<
                 .prepare(
                     file,
                     child.clone(),
-                    &binding.directory,
-                    &request.root_locator,
+                    (&request.root_locator, binding),
                     before
                         .as_ref()
                         .map(|before| before.entries.as_slice())
@@ -766,14 +765,16 @@ impl<
             .lookup(bridge::child(operation, stage), call)?
         {
             CatalogOperationObservation::NotRecorded {} => Ok(None),
-            CatalogOperationObservation::Committed { commit, .. } => match commit.store_result {
-                Some(StoreOperationResult::RequestReserved { request }) => Ok(Some(*request)),
-                _ => Err(self.invalid(
-                    SourceValidationError::PreparedManifestMismatch,
-                    operation,
-                    call,
-                )),
-            },
+            CatalogOperationObservation::Committed { commit, .. } => {
+                match commit.store_result.map(|result| *result) {
+                    Some(StoreOperationResult::RequestReserved { request }) => Ok(Some(*request)),
+                    _ => Err(self.invalid(
+                        SourceValidationError::PreparedManifestMismatch,
+                        operation,
+                        call,
+                    )),
+                }
+            }
             _ => Err(self.blobs.coordinator.invalid(
                 CatalogErrorCode::StorageUnavailable,
                 "The original source phase requires reconciliation.",
@@ -886,12 +887,13 @@ impl<
         &self,
         file: &SourceFileWrite,
         operation: core::OperationId,
-        root: &SourceDirectory,
-        root_id: &core::SourceRootId,
+        binding: (&core::SourceRootId, &SourceRootBinding),
         before: &[SourceEntry],
         meaning: &wire::Digest,
         call: &CallContext,
     ) -> Result<Prepared, PortError> {
+        let (root_id, binding) = binding;
+        let root = &binding.directory;
         if let Some(document) = self.document(&operation, "prepared", call)? {
             let StorageRequestDocument::SourceFilePrepared {
                 operation_id,

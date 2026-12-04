@@ -266,7 +266,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
         match self.coordinator.lookup(operation.clone(), &call)? {
             CatalogOperationObservation::Committed { commit, .. } => {
                 if let Some(StoreOperationResult::BlobPublished { publication }) =
-                    commit.store_result
+                    commit.store_result.map(|result| *result)
                 {
                     let revision = StandardScalars
                         .revision(commit.generation.0)
@@ -388,7 +388,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
             {
                 CatalogOperationObservation::Committed { commit, .. } => {
                     let Some(StoreOperationResult::BlobPublished { publication }) =
-                        commit.store_result
+                        commit.store_result.map(|result| *result)
                     else {
                         return Err(self.fail(
                             CatalogErrorCode::Conflict,

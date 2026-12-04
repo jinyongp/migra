@@ -497,9 +497,9 @@ fn original_artifact_precedes_new_write_budgets_and_original_blob_is_not_resent(
     assert!(matches!(
         result,
         RecordPublicationOutcome::ArtifactSubmitted {
-            blob: BlobMaterialization::Observed(_),
+            blob,
             ..
-        }
+        } if matches!(*blob, BlobMaterialization::Observed(_))
     ));
     assert_eq!(
         *store.log.lock().unwrap(),
@@ -541,7 +541,7 @@ fn artifact_uncertainty_preserves_the_already_completed_blob_and_original_recove
     let store = MemoryArtifacts::new(Scenario::UnknownArtifact, &plan);
     let result = ready(plan.execute(&store, &call()));
     let RecordPublicationOutcome::ArtifactSubmitted {
-        blob: BlobMaterialization::Finished(MutationOutcome::Committed { value, .. }),
+        blob,
         original:
             MutationOutcome::Unknown {
                 operation_id,
@@ -551,6 +551,9 @@ fn artifact_uncertainty_preserves_the_already_completed_blob_and_original_recove
     } = result
     else {
         panic!("completed blob or original uncertainty was erased")
+    };
+    let BlobMaterialization::Finished(MutationOutcome::Committed { value, .. }) = *blob else {
+        panic!("completed blob was erased")
     };
     assert_eq!(value.blob, store.blob());
     assert_eq!(operation_id.as_str(), "artifact-op");
@@ -617,9 +620,9 @@ fn original_accepted_prefixes_resume_without_resending_and_still_require_finish(
             assert!(matches!(
                 result,
                 RecordPublicationOutcome::ArtifactSubmitted {
-                    blob: BlobMaterialization::Finished(MutationOutcome::Unchanged { .. }),
+                    blob,
                     ..
-                }
+                } if matches!(*blob, BlobMaterialization::Finished(MutationOutcome::Unchanged { .. }))
             ));
         } else {
             assert!(matches!(

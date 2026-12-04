@@ -411,7 +411,7 @@ fn original_unknown_denial_and_changed_request_each_stop_without_another_batch()
         );
         match case {
             0 => assert!(
-                matches!(output, Ok(ManagementCommitOutcome::Original(crate::storage::StoreOperationObservation::Unknown { operation_id, .. })) if operation_id.as_str() == "original-commit")
+                matches!(output, Ok(ManagementCommitOutcome::Original(original)) if matches!(original.as_ref(), crate::storage::StoreOperationObservation::Unknown { operation_id, .. } if operation_id.as_str() == "original-commit"))
             ),
             1 => assert!(matches!(
                 output,

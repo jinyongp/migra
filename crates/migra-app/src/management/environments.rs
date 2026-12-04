@@ -234,12 +234,12 @@ pub fn remove(
     limits: &EnvironmentLimits,
 ) -> Result<EnvironmentChange, EnvironmentChangeFailure> {
     limits.admit(&observed, &expected)?;
-    if let EnvironmentState::Active { binding_ids, .. } = &observed.record.state {
-        if !binding_ids.is_empty() {
-            return Err(EnvironmentChangeFailure::ActiveBindings {
-                binding_ids: binding_ids.clone(),
-            });
-        }
+    if let EnvironmentState::Active { binding_ids, .. } = &observed.record.state
+        && !binding_ids.is_empty()
+    {
+        return Err(EnvironmentChangeFailure::ActiveBindings {
+            binding_ids: binding_ids.clone(),
+        });
     }
     if removal.previous != observed.payload
         || removal.request_id.0 != context.request_id.as_str()

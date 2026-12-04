@@ -50,11 +50,11 @@ pub enum InitialCompletionOutcome {
     Submitted {
         expected: ProjectInitializationCompletion,
         original: CatalogCommitOutcome<CatalogCommit>,
-        observed: Option<Result<InitialCompletionObservation, InitialCompletionFailure>>,
+        observed: Option<Box<Result<InitialCompletionObservation, InitialCompletionFailure>>>,
     },
 }
 fn completed(commit: &CatalogCommit) -> Option<&ProjectInitializationCompletion> {
-    let StoreOperationResult::RequestReserved { request } = commit.store_result.as_ref()? else {
+    let StoreOperationResult::RequestReserved { request } = commit.store_result.as_deref()? else {
         return None;
     };
     let StorageRequestDocument::ProjectInitializationCompleted { completion } = request.as_ref()
@@ -102,102 +102,16 @@ impl InitialCompletionOutcome {
             } => completed(value) == Some(expected),
             Self::Submitted {
                 expected,
-                observed: Some(Ok(InitialCompletionObservation::Completed { original, .. })),
+                observed: Some(observed),
                 ..
-            } => original == expected,
+            } => matches!(observed.as_ref(),
+                Ok(InitialCompletionObservation::Completed { original, .. }) if original == expected
+            ),
             _ => false,
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn reference(kind: &str) -> w::ArtifactRef {
-        w::ArtifactRef {
-            kind: kind.into(),
-            format_revision: 1,
-            digest: w::codec::sha256(kind.as_bytes()),
-            byte_length: w::UInt64Decimal("16".into()),
-        }
-    }
-    #[test]
-    fn project_batch_requires_exact_named_payloads_with_independent_authority_issued_row_revisions()
-    {
-        let lock = reference("migra.lock");
-        let catalog = reference("migra.project_catalog");
-        let receipt = reference("migra.project_creation");
-        let records = [
-            (rules::LOCK_REFERENCE, &lock),
-            (rules::CATALOG_REFERENCE, &catalog),
-            (rules::CREATION_REFERENCE, &receipt),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (name, payload))| ProjectRecord {
-            key: ProjectRecordKey::ArtifactNamedRef { name: name.into() },
-            schema: w::SchemaRef {
-                id: payload.kind.clone(),
-                revision: 1,
-                digest: w::codec::sha256(b"fixed schema"),
-            },
-            payload: payload.clone(),
-            references: vec![],
-            revision: w::Revision(format!("actual-row-{i}")),
-        })
-        .collect();
-        let original = ProjectBatchResult {
-            records,
-            revision: w::Revision("actual-catalog-generation".into()),
-        };
-        assert!(project_batch_matches(&original, &lock, &catalog, &receipt));
-        let mut wrong = original.clone();
-        wrong.records.pop();
-        assert!(!project_batch_matches(&wrong, &lock, &catalog, &receipt));
-        let mut wrong = original;
-        wrong.records[0].payload.digest = w::codec::sha256(b"another payload");
-        assert!(!project_batch_matches(&wrong, &lock, &catalog, &receipt));
-    }
-    #[test]
-    fn unknown_or_mismatching_completion_never_advances_the_workflow() {
-        let expected = ProjectInitializationCompletion {
-            receipt: reference("migra.project_creation"),
-            adoption_operation: w::OpaqueId("original-adoption".into()),
-            project_operation: w::OpaqueId("original-project".into()),
-            project_revision: w::Revision("original-revision".into()),
-        };
-        let unknown = InitialCompletionOutcome::Submitted {
-            expected: expected.clone(),
-            original: CatalogCommitOutcome::Unknown {
-                operation_id: w::OpaqueId("original-completion".into()),
-                reconcile_key: "original-completion".into(),
-            },
-            observed: None,
-        };
-        assert!(!unknown.is_confirmed());
-        let mut wrong = expected.clone();
-        wrong.project_revision = w::Revision("different".into());
-        let wrong = InitialCompletionOutcome::Submitted {
-            expected,
-            original: CatalogCommitOutcome::Committed {
-                revision: w::Revision("runtime-generation".into()),
-                value: CatalogCommit {
-                    generation: w::Revision("runtime-generation".into()),
-                    changed: vec![],
-                    observed: vec![],
-                    result_ref: None,
-                    store_result: Some(StoreOperationResult::RequestReserved {
-                        request: Box::new(StorageRequestDocument::ProjectInitializationCompleted {
-                            completion: wrong,
-                        }),
-                    }),
-                },
-            },
-            observed: None,
-        };
-        assert!(!wrong.is_confirmed());
-    }
-}
 /// Restore original result data only; it grants no current execution eligibility
 /// or live availability beyond what that historical receipt states.
 pub fn restore_project(
@@ -337,7 +251,8 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             .map_err(F::Port)?;
         let adoption = match &adopted {
             CatalogOperationObservation::Committed { commit, .. } => {
-                let Some(StoreOperationResult::RequestReserved { request }) = &commit.store_result
+                let Some(StoreOperationResult::RequestReserved { request }) =
+                    commit.store_result.as_deref()
                 else {
                     return Err(F::SelectionMismatch);
                 };
@@ -381,7 +296,8 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             .map_err(F::Port)?;
         let (batch, project_revision) = match project_observed {
             CatalogOperationObservation::Committed { commit, .. } => {
-                let Some(StoreOperationResult::ProjectBatchWritten { batch }) = commit.store_result
+                let Some(StoreOperationResult::ProjectBatchWritten { batch }) =
+                    commit.store_result.map(|result| *result)
                 else {
                     return Err(F::SelectionMismatch);
                 };
@@ -488,7 +404,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             &original,
             CatalogCommitOutcome::Rejected { .. } | CatalogCommitOutcome::Unknown { .. }
         ) {
-            Some(self.observe_completion(&context.call))
+            Some(Box::new(self.observe_completion(&context.call)))
         } else {
             None
         };
@@ -497,5 +413,94 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             original,
             observed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn reference(kind: &str) -> w::ArtifactRef {
+        w::ArtifactRef {
+            kind: kind.into(),
+            format_revision: 1,
+            digest: w::codec::sha256(kind.as_bytes()),
+            byte_length: w::UInt64Decimal("16".into()),
+        }
+    }
+    #[test]
+    fn project_batch_requires_exact_named_payloads_with_independent_authority_issued_row_revisions()
+    {
+        let lock = reference("migra.lock");
+        let catalog = reference("migra.project_catalog");
+        let receipt = reference("migra.project_creation");
+        let records = [
+            (rules::LOCK_REFERENCE, &lock),
+            (rules::CATALOG_REFERENCE, &catalog),
+            (rules::CREATION_REFERENCE, &receipt),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, payload))| ProjectRecord {
+            key: ProjectRecordKey::ArtifactNamedRef { name: name.into() },
+            schema: w::SchemaRef {
+                id: payload.kind.clone(),
+                revision: 1,
+                digest: w::codec::sha256(b"fixed schema"),
+            },
+            payload: payload.clone(),
+            references: vec![],
+            revision: w::Revision(format!("actual-row-{i}")),
+        })
+        .collect();
+        let original = ProjectBatchResult {
+            records,
+            revision: w::Revision("actual-catalog-generation".into()),
+        };
+        assert!(project_batch_matches(&original, &lock, &catalog, &receipt));
+        let mut wrong = original.clone();
+        wrong.records.pop();
+        assert!(!project_batch_matches(&wrong, &lock, &catalog, &receipt));
+        let mut wrong = original;
+        wrong.records[0].payload.digest = w::codec::sha256(b"another payload");
+        assert!(!project_batch_matches(&wrong, &lock, &catalog, &receipt));
+    }
+    #[test]
+    fn unknown_or_mismatching_completion_never_advances_the_workflow() {
+        let expected = ProjectInitializationCompletion {
+            receipt: reference("migra.project_creation"),
+            adoption_operation: w::OpaqueId("original-adoption".into()),
+            project_operation: w::OpaqueId("original-project".into()),
+            project_revision: w::Revision("original-revision".into()),
+        };
+        let unknown = InitialCompletionOutcome::Submitted {
+            expected: expected.clone(),
+            original: CatalogCommitOutcome::Unknown {
+                operation_id: w::OpaqueId("original-completion".into()),
+                reconcile_key: "original-completion".into(),
+            },
+            observed: None,
+        };
+        assert!(!unknown.is_confirmed());
+        let mut wrong = expected.clone();
+        wrong.project_revision = w::Revision("different".into());
+        let wrong = InitialCompletionOutcome::Submitted {
+            expected,
+            original: CatalogCommitOutcome::Committed {
+                revision: w::Revision("runtime-generation".into()),
+                value: CatalogCommit {
+                    generation: w::Revision("runtime-generation".into()),
+                    changed: vec![],
+                    observed: vec![],
+                    result_ref: None,
+                    store_result: Some(Box::new(StoreOperationResult::RequestReserved {
+                        request: Box::new(StorageRequestDocument::ProjectInitializationCompleted {
+                            completion: wrong,
+                        }),
+                    })),
+                },
+            },
+            observed: None,
+        };
+        assert!(!wrong.is_confirmed());
     }
 }

@@ -11,7 +11,9 @@ use crate::{
 use serde::Serialize;
 use std::io::Write;
 
-pub struct FrozenProjectCreation {
+pub struct FrozenProjectCreation(Box<ProjectCreationData>);
+
+struct ProjectCreationData {
     schema: SchemaRef,
     artifact: ArtifactRef,
     bytes: Vec<u8>,
@@ -19,16 +21,16 @@ pub struct FrozenProjectCreation {
 }
 impl FrozenProjectCreation {
     pub fn schema(&self) -> &SchemaRef {
-        &self.schema
+        &self.0.schema
     }
     pub fn artifact(&self) -> &ArtifactRef {
-        &self.artifact
+        &self.0.artifact
     }
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.0.bytes
     }
     pub fn document(&self) -> &ArtifactDocument {
-        &self.document
+        &self.0.document
     }
 }
 pub struct ProjectCreationCodec<'a, E> {
@@ -127,12 +129,12 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> ProjectCreationCodec<'a, E> {
         {
             return Err(self.invalid(CodecErrorCode::InvalidValue));
         }
-        Ok(FrozenProjectCreation {
+        Ok(FrozenProjectCreation(Box::new(ProjectCreationData {
             schema: decoded.contract,
             artifact,
             bytes: canonical.bytes,
             document: decoded.value,
-        })
+        })))
     }
     pub fn catalog(
         &self,

@@ -18,7 +18,7 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 pub(super) fn unhex(raw: &str) -> Option<Vec<u8>> {
-    if raw.len() % 2 != 0
+    if !raw.len().is_multiple_of(2)
         || !raw
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -26,7 +26,9 @@ pub(super) fn unhex(raw: &str) -> Option<Vec<u8>> {
         return None;
     }
     raw.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let digit = |b| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
             Some(digit(pair[0]) * 16 + digit(pair[1]))
@@ -158,22 +160,20 @@ fn validate(record: &CatalogRecord, view: &CatalogViewKind) -> Result<(), Catalo
             "The catalog key, body and revision disagree.",
         ));
     }
-    if let CatalogBody::Pin { value } = &record.body {
-        if let (
+    if let CatalogBody::Pin { value } = &record.body
+        && let (
             CatalogViewKind::Project { project_id },
             migra_contracts::storage::PinOwner::ProjectLock {
                 project_id: owner, ..
             },
         ) = (view, &value.owner)
-        {
-            if project_id != owner {
-                return Err(failure(
-                    CatalogErrorCode::Invalid,
-                    CatalogPhase::TransactionOpen,
-                    "The pin owner is outside this project.",
-                ));
-            }
-        }
+        && project_id != owner
+    {
+        return Err(failure(
+            CatalogErrorCode::Invalid,
+            CatalogPhase::TransactionOpen,
+            "The pin owner is outside this project.",
+        ));
     }
     Ok(())
 }

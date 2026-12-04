@@ -1348,10 +1348,12 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if let CommandInput::ChangeShow(request) = &invocation.request {
             let (draft, revision) = crate::drafts::lookup(
-                stores.projects.as_ref(),
-                stores.artifacts.as_ref(),
-                host.authorization(),
-                registry,
+                &migra_app::management::environment_read::EnvironmentReader {
+                    project: stores.projects.as_ref(),
+                    artifacts: stores.artifacts.as_ref(),
+                    authorization: host.authorization(),
+                    registry,
+                },
                 &context,
                 host.project_id(),
                 &host.roots().worktree_id(),

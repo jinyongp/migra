@@ -3,10 +3,9 @@ use super::{
     record_read::{self, RecordReadFailure},
 };
 use crate::{
-    execution::AuthorizationPort,
     foundation::{CallContext, UseCaseContext},
     planning::{ProjectRequestState, ProjectRequestWorkflow},
-    storage::{ArtifactStorePort, ProjectRecordRead, ProjectRequestEntry, ProjectStorePort},
+    storage::{ProjectRecordRead, ProjectRequestEntry},
 };
 use migra_contracts::{
     self as w,
@@ -28,10 +27,7 @@ pub enum DraftLookup {
 }
 
 pub async fn lookup<E: Fn(CodecFailure) -> CodecError>(
-    project: &dyn ProjectStorePort,
-    artifacts: &dyn ArtifactStorePort,
-    authorization: &dyn AuthorizationPort,
-    registry: &BuiltinRegistry<E>,
+    reader: &super::environment_read::EnvironmentReader<'_, E>,
     context: &UseCaseContext,
     project_id: &migra_core::ProjectId,
     worktree_id: &migra_core::WorktreeId,
@@ -39,9 +35,10 @@ pub async fn lookup<E: Fn(CodecFailure) -> CodecError>(
 ) -> Result<DraftLookup, RecordReadFailure> {
     w::raw_core::identity::<migra_core::identity::Draft>(id)
         .map_err(|_| RecordReadFailure::InvalidSelector)?;
-    record_read::authorize(authorization, context, project_id).await?;
+    record_read::authorize(reader.authorization, context, project_id).await?;
     let key = ProjectRecordKey::Draft { id: id.clone() };
-    let found = project
+    let found = reader
+        .project
         .read(ProjectRecordRead {
             project_id: project_id.clone(),
             key: key.clone(),
@@ -56,8 +53,14 @@ pub async fn lookup<E: Fn(CodecFailure) -> CodecError>(
         return Err(RecordReadFailure::InvalidObservation);
     }
     let mut remaining = record_read::budget(&context.call, "store.read_bytes");
-    let ArtifactDocument::DraftRecord(record) =
-        record_read::document(artifacts, registry, &context.call, &row, &mut remaining).await?
+    let ArtifactDocument::DraftRecord(record) = record_read::document(
+        reader.artifacts,
+        reader.registry,
+        &context.call,
+        &row,
+        &mut remaining,
+    )
+    .await?
     else {
         return Err(RecordReadFailure::InvalidObservation);
     };
@@ -88,51 +91,6 @@ fn classify(
     match record.status {
         DraftStatus::Active => Ok(DraftLookup::Active(record, revision)),
         DraftStatus::Removed => Ok(DraftLookup::Missing),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use migra_core::{ScalarSemantics, StandardScalars};
-
-    #[test]
-    fn draft_is_visible_only_to_its_owning_worktree() {
-        let digest = w::codec::sha256(b"fixture");
-        let record = DraftRecord {
-            kind: w::domain::DraftKind::MigraDraft,
-            format_version: 1,
-            draft_id: w::OpaqueId("draft".into()),
-            project_id: w::OpaqueId("project".into()),
-            name: "Add label".into(),
-            original_source_digest: digest.clone(),
-            graphs: vec![],
-            working_source: w::domain::WorkingSource {
-                root_ref: w::ArtifactRef {
-                    kind: "migra.source_snapshot".into(),
-                    format_revision: 1,
-                    digest,
-                    byte_length: w::UInt64Decimal("7".into()),
-                },
-                entry: w::domain::VirtualPath("change.toml".into()),
-            },
-            status: DraftStatus::Active,
-            owning_worktree: Some(w::OpaqueId("first-worktree".into())),
-            base_candidate: None,
-        };
-        let id = record.draft_id.clone();
-        let project = StandardScalars.identity("project".into()).unwrap();
-        let first = StandardScalars.identity("first-worktree".into()).unwrap();
-        let second = StandardScalars.identity("second-worktree".into()).unwrap();
-        let revision = w::Revision("catalog-revision".into());
-        assert!(matches!(
-            classify(Box::new(record.clone()), revision.clone(), &id, &project, &first),
-            Ok(DraftLookup::Active(_, observed)) if observed == revision
-        ));
-        assert!(matches!(
-            classify(Box::new(record), revision, &id, &project, &second),
-            Ok(DraftLookup::ForeignWorktree)
-        ));
     }
 }
 
@@ -228,4 +186,49 @@ pub fn prepare<E: Fn(CodecFailure) -> CodecError>(
         documents: vec![document],
         result,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use migra_core::{ScalarSemantics, StandardScalars};
+
+    #[test]
+    fn draft_is_visible_only_to_its_owning_worktree() {
+        let digest = w::codec::sha256(b"fixture");
+        let record = DraftRecord {
+            kind: w::domain::DraftKind::MigraDraft,
+            format_version: 1,
+            draft_id: w::OpaqueId("draft".into()),
+            project_id: w::OpaqueId("project".into()),
+            name: "Add label".into(),
+            original_source_digest: digest.clone(),
+            graphs: vec![],
+            working_source: w::domain::WorkingSource {
+                root_ref: w::ArtifactRef {
+                    kind: "migra.source_snapshot".into(),
+                    format_revision: 1,
+                    digest,
+                    byte_length: w::UInt64Decimal("7".into()),
+                },
+                entry: w::domain::VirtualPath("change.toml".into()),
+            },
+            status: DraftStatus::Active,
+            owning_worktree: Some(w::OpaqueId("first-worktree".into())),
+            base_candidate: None,
+        };
+        let id = record.draft_id.clone();
+        let project = StandardScalars.identity("project".into()).unwrap();
+        let first = StandardScalars.identity("first-worktree".into()).unwrap();
+        let second = StandardScalars.identity("second-worktree".into()).unwrap();
+        let revision = w::Revision("catalog-revision".into());
+        assert!(matches!(
+            classify(Box::new(record.clone()), revision.clone(), &id, &project, &first),
+            Ok(DraftLookup::Active(_, observed)) if observed == revision
+        ));
+        assert!(matches!(
+            classify(Box::new(record), revision, &id, &project, &second),
+            Ok(DraftLookup::ForeignWorktree)
+        ));
+    }
 }

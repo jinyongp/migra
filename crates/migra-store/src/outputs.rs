@@ -130,15 +130,17 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
             .lookup(bridge::child(operation, phase), call)?
         {
             CatalogOperationObservation::NotRecorded {} => Ok(None),
-            CatalogOperationObservation::Committed { commit, .. } => match commit.store_result {
-                Some(StoreOperationResult::RequestReserved { request }) => Ok(Some(*request)),
-                _ => Err(self.blobs.coordinator.invalid(
-                    CatalogErrorCode::Corrupt,
-                    "The original output phase has the wrong record type.",
-                    Some(operation.clone()),
-                    call,
-                )),
-            },
+            CatalogOperationObservation::Committed { commit, .. } => {
+                match commit.store_result.map(|result| *result) {
+                    Some(StoreOperationResult::RequestReserved { request }) => Ok(Some(*request)),
+                    _ => Err(self.blobs.coordinator.invalid(
+                        CatalogErrorCode::Corrupt,
+                        "The original output phase has the wrong record type.",
+                        Some(operation.clone()),
+                        call,
+                    )),
+                }
+            }
             _ => Err(self.blobs.coordinator.invalid(
                 CatalogErrorCode::StorageUnavailable,
                 "The original output phase requires reconciliation.",
@@ -263,14 +265,13 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
         match self.blobs.coordinator.lookup(operation.clone(), call) {
             Ok(CatalogOperationObservation::Committed { commit, .. }) => {
                 if let Some(StoreOperationResult::ExplicitOutputWritten { report }) =
-                    commit.store_result
+                    commit.store_result.map(|result| *result)
+                    && let Ok(revision) = StandardScalars.revision(commit.generation.0)
                 {
-                    if let Ok(revision) = StandardScalars.revision(commit.generation.0) {
-                        return MutationOutcome::Unchanged {
-                            value: report,
-                            revision,
-                        };
-                    }
+                    return MutationOutcome::Unchanged {
+                        value: report,
+                        revision,
+                    };
                 }
                 return unknown();
             }

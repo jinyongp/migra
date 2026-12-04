@@ -103,7 +103,7 @@ where
             ) => (value, revision),
             InitializationReservationOutcome::Original(
                 InitializationReservationObservation::Reserved { original, revision },
-            ) => (original, revision),
+            ) => (original.as_ref(), revision),
             _ => return Err(F::ReservationNotConfirmed),
         };
         let mapping = restore_mapping(original, revision).map_err(F::Scalar)?;

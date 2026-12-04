@@ -118,7 +118,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
         {
             Ok(CatalogOperationObservation::Committed { commit, .. }) => {
                 let Some(StoreOperationResult::ArtifactPublished { publication }) =
-                    commit.store_result
+                    commit.store_result.map(|result| *result)
                 else {
                     return MutationOutcome::Rejected {
                         error: self.blobs.coordinator.invalid(

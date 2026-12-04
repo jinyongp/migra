@@ -263,7 +263,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationReservationServic
         };
         if let Some((previous, revision)) = replacement_of {
             self.journal
-                .supersede(previous, revision, proposed, &request.call)
+                .supersede(*previous, revision, proposed, &request.call)
                 .map_err(F::Port)
         } else {
             self.journal

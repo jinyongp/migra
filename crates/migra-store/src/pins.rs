@@ -192,10 +192,11 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> RuntimePinPort for CatalogPins<
                 let row = snapshot.records.into_iter().next().expect("one row");
                 if let (CatalogKey::Pin { id }, CatalogBody::Pin { value }) =
                     (row.key.clone(), row.body)
+                    && row.key == key
+                    && id == value.id
+                    && row.revision == value.revision
                 {
-                    if row.key == key && id == value.id && row.revision == value.revision {
-                        return Ok(Some(value));
-                    }
+                    return Ok(Some(value));
                 }
             }
             Err(self.error(

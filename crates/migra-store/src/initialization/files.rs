@@ -270,7 +270,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
         let result = StoreOperationResult::RequestReserved {
             request: Box::new(StorageRequestDocument::ProjectInitializationFiles {
                 recipe: ProjectInitializationFileRecipe {
-                    reservation,
+                    reservation: *reservation,
                     reservation_revision: w::Revision(mapping.revision.as_str().into()),
                     bound_meaning_digest: meaning.digest.clone(),
                     files: recipe.clone(),
@@ -302,7 +302,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
         );
         let proceed = matches!(
             &bound,
-            CatalogCommitOutcome::Committed { value,.. } | CatalogCommitOutcome::Unchanged { value,.. } if value.store_result.as_ref()==Some(&result)
+            CatalogCommitOutcome::Committed { value,.. } | CatalogCommitOutcome::Unchanged { value,.. } if value.store_result.as_deref()==Some(&result)
         );
         let mut report = InitialFilesPublication {
             operation_id: mapping.operation_id.clone(),

@@ -23,7 +23,7 @@ use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAu
 use migra_platform::{NativePath, input::ExplicitInputs};
 use migra_store::{
     coordinator::StoreCoordinator,
-    diagnostics::{PublishedStoreDiagnostics, StoreDiagnosticRequest},
+    diagnostics::{PublishedStoreDiagnostics, StoreDiagnosticOrigin, StoreDiagnosticRequest},
     initialization::{InitializationJournal, InitializationReservationObservation},
 };
 use std::{
@@ -355,19 +355,22 @@ impl Publications {
         let publisher = PublishedStoreDiagnostics::new(
             self.catalog.clone(),
             self.archive.clone(),
-            call.correlation_id.clone(),
-            self.facts
-                .context_slots
-                .get(&w::catalog::ContextSlot::Command)
-                .and_then(|slot| match slot {
-                    ContextSlotValue::Observed { value } => match value.as_ref() {
-                        ContextObservedValue::Command { path, .. } => Some(path.clone()),
+            StoreDiagnosticOrigin {
+                invocation: call.correlation_id.clone(),
+                command: self
+                    .facts
+                    .context_slots
+                    .get(&w::catalog::ContextSlot::Command)
+                    .and_then(|slot| match slot {
+                        ContextSlotValue::Observed { value } => match value.as_ref() {
+                            ContextObservedValue::Command { path, .. } => Some(path.clone()),
+                            _ => None,
+                        },
                         _ => None,
-                    },
-                    _ => None,
-                })
-                .ok_or_else(|| self.fallback.clone())?,
-            authority,
+                    })
+                    .ok_or_else(|| self.fallback.clone())?,
+                authority,
+            },
             memory,
             fallback.fallback,
             128,
@@ -655,9 +658,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             PublishedStoreDiagnostics::new(
                 catalog.clone(),
                 publications.archive.clone(),
-                call.correlation_id.clone(),
-                vec!["init".into()],
-                authority,
+                StoreDiagnosticOrigin {
+                    invocation: call.correlation_id.clone(),
+                    command: vec!["init".into()],
+                    authority,
+                },
                 diagnostic_facts,
                 store_publications.fallback.clone(),
                 128,
@@ -687,14 +692,14 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .map_err(|_| {
                 publications.error(c::ErrorCode::Unavailable, "local.initialization-journal")
             })?;
-            request.request_id = Some(match journal.observe(&call).map_err(|error| error)? {
+            request.request_id = Some(match journal.observe(&call)? {
                 InitializationReservationObservation::Reserved { original, .. }
                     if original.requested_project_id == request.body.project_id
                         && original.name == request.body.name =>
                 {
                     original.request_id
                 }
-                InitializationReservationObservation::NotRecorded { .. } => {
+                InitializationReservationObservation::NotRecorded => {
                     match identities.allocate(&call, IdentityPurpose::Request)? {
                         AllocatedIdentity::Request(id) => OpaqueId(id.as_str().into()),
                         _ => {
@@ -752,7 +757,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     use migra_app::foundation::MutationOutcome;
                     use migra_store::initialization::{InitializationReservationOutcome as O,InitializationReservationObservation as Q};
                     let selected=match reserved.original() {
-                        O::Original(Q::Reserved {original,revision})|O::Conflict {original,revision} =>Some((original,revision)),
+                        O::Original(Q::Reserved {original,revision})|O::Conflict {original,revision} =>Some((original.as_ref(),revision)),
                         O::Submitted(MutationOutcome::Committed {value,revision}|MutationOutcome::Unchanged {value,revision})=>Some((value,revision)),
                         _=>None,
                     };

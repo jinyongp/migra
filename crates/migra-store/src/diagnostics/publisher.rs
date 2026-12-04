@@ -34,7 +34,7 @@ pub enum StorePublicationReason {
 /// Debug/Display. The root reports a secondary failure without redispatch.
 pub enum StorePublicationFailure {
     Issue {
-        original: StoreDiagnosticRequest,
+        original: Box<StoreDiagnosticRequest>,
         reason: StorePublicationReason,
     },
     Export {
@@ -47,6 +47,11 @@ pub struct UnpublishedStoreDiagnostics {
     pub failures: Vec<StorePublicationFailure>,
     pub omitted: u64,
     pub inaccessible: bool,
+}
+pub struct StoreDiagnosticOrigin {
+    pub invocation: c::InvocationId,
+    pub command: Vec<String>,
+    pub authority: ArtifactRef,
 }
 pub struct PublishedStoreDiagnostics<F> {
     catalog: Arc<DiagnosticCatalog>,
@@ -295,13 +300,16 @@ impl<F: Fn(&StoreDiagnosticRequest) -> DiagnosticFactsDto + Send + Sync>
     pub fn new(
         catalog: Arc<DiagnosticCatalog>,
         archive: Arc<DiagnosticArchive>,
-        invocation: c::InvocationId,
-        command: Vec<String>,
-        authority: ArtifactRef,
+        origin: StoreDiagnosticOrigin,
         facts: F,
         fallback: PortError,
         max_unpublished: usize,
     ) -> Result<Self, DiagnosticPublicationError> {
+        let StoreDiagnosticOrigin {
+            invocation,
+            command,
+            authority,
+        } = origin;
         if !(1..=4096).contains(&max_unpublished)
             || command.is_empty()
             || command
@@ -382,7 +390,7 @@ impl<F: Fn(&StoreDiagnosticRequest) -> DiagnosticFactsDto + Send + Sync>
         code: ErrorCode,
     ) -> PortError {
         self.retain_failure(StorePublicationFailure::Issue {
-            original: request,
+            original: Box::new(request),
             reason,
         });
         PortError {

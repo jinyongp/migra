@@ -369,12 +369,11 @@ fn acquire_pin(
             operation_id: owner,
         },
     ) = (&target.state, &request.owner)
+        && reserved != owner
     {
-        if reserved != owner {
-            return Err(conflict(
-                "A publication pin belongs to its original reservation operation.",
-            ));
-        }
+        return Err(conflict(
+            "A publication pin belongs to its original reservation operation.",
+        ));
     }
     fresh(&next_revision, current.as_ref())?;
     let value = PinRecord {

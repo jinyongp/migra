@@ -36,9 +36,9 @@ pub struct ManagementCommit<'a> {
 }
 pub enum ManagementCommitOutcome {
     /// Resolve output only from this original observation, never current rows.
-    Original(StoreOperationObservation),
+    Original(Box<StoreOperationObservation>),
     Submitted(MutationOutcome<ProjectBatchResult>),
-    RequestChanged(Option<ProjectRequestEntry>),
+    RequestChanged(Option<Box<ProjectRequestEntry>>),
 }
 pub enum ManagementCommitFailure {
     Codec(CodecError),
@@ -143,7 +143,7 @@ impl ManagementCommit<'_> {
             .await
             .map_err(F::Port)?;
         if !matches!(observation, StoreOperationObservation::NotRecorded) {
-            return Ok(ManagementCommitOutcome::Original(observation));
+            return Ok(ManagementCommitOutcome::Original(Box::new(observation)));
         }
         live(&context.call)?;
         let current = self
@@ -166,7 +166,9 @@ impl ManagementCommit<'_> {
                     if operation_id == original.operation_id && closure == original.input_closure && compile_attempt.is_none())
         });
         if !matches {
-            return Ok(ManagementCommitOutcome::RequestChanged(current));
+            return Ok(ManagementCommitOutcome::RequestChanged(
+                current.map(Box::new),
+            ));
         }
         let mut pin_sets = pins.into_iter();
         let mut writes = Vec::with_capacity(record.writes.len() + 1);

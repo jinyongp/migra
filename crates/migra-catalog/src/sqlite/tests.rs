@@ -155,7 +155,7 @@ fn unchanged_receipt_keeps_original_row_after_a_later_write() {
     };
     assert!(receipt.changed.is_empty());
     assert_eq!(receipt.observed, vec![original.clone()]);
-    assert!(matches!(&receipt.store_result,
+    assert!(matches!(receipt.store_result.as_deref(),
         Some(migra_contracts::storage::StoreOperationResult::ProjectWritten { record })
             if record.revision == original.revision));
     let mut replacement = put("record");

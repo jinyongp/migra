@@ -9,8 +9,8 @@ use migra_platform::PlatformError;
 
 mod publisher;
 pub use publisher::{
-    PublishedStoreDiagnostics, StorePublicationFailure, StorePublicationReason,
-    UnpublishedStoreDiagnostics,
+    PublishedStoreDiagnostics, StoreDiagnosticOrigin, StorePublicationFailure,
+    StorePublicationReason, UnpublishedStoreDiagnostics,
 };
 
 pub enum StoreFailureSource {

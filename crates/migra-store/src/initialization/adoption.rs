@@ -18,89 +18,6 @@ pub enum InitialAdoptionFailure {
     PinNotLive { original: Option<Box<PinRecord>> },
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn expected() -> ProjectInitializationAdoption {
-        ProjectInitializationAdoption {
-            receipt: w::ArtifactRef {
-                kind: "migra.project_creation".into(),
-                format_revision: 1,
-                digest: w::codec::sha256(b"original receipt"),
-                byte_length: w::UInt64Decimal("16".into()),
-            },
-            lock_pin: w::OpaqueId("original-lock-pin".into()),
-            receipt_pin: w::OpaqueId("original-receipt-pin".into()),
-            owner: PinOwner::ProjectLock {
-                project_id: w::OpaqueId("original-project".into()),
-                worktree_id: w::OpaqueId("registered-worktree".into()),
-                lock_digest: w::codec::sha256(b"lock"),
-            },
-        }
-    }
-    fn commit(adoption: ProjectInitializationAdoption) -> CatalogCommit {
-        CatalogCommit {
-            generation: w::Revision("native-original".into()),
-            changed: vec![],
-            observed: vec![],
-            result_ref: None,
-            store_result: Some(StoreOperationResult::RequestReserved {
-                request: Box::new(StorageRequestDocument::ProjectInitializationAdoption {
-                    adoption,
-                }),
-            }),
-        }
-    }
-    #[test]
-    fn selected_adoption_requires_exact_original_receipt_pins_and_owner() {
-        let expected = expected();
-        let operation = StandardScalars
-            .identity("original-adoption".into())
-            .unwrap();
-        let original = InitialAdoptionOutcome::Original {
-            operation_id: operation.clone(),
-            expected: expected.clone(),
-            observed: CatalogOperationObservation::Committed {
-                commit: Box::new(commit(expected.clone())),
-                payload_digest: w::codec::sha256(b"original meaning"),
-            },
-        };
-        assert_eq!(original.selected(), Some(&expected));
-        let mut changed = expected.clone();
-        changed.receipt_pin = w::OpaqueId("another-pin".into());
-        let wrong = InitialAdoptionOutcome::Submitted {
-            operation_id: operation,
-            expected: expected.clone(),
-            original: CatalogCommitOutcome::Unknown {
-                operation_id: w::OpaqueId("original-adoption".into()),
-                reconcile_key: "original-adoption".into(),
-            },
-            observed: Some(Ok(CatalogOperationObservation::Committed {
-                commit: Box::new(commit(changed)),
-                payload_digest: w::codec::sha256(b"other meaning"),
-            })),
-        };
-        assert!(wrong.selected().is_none());
-        assert!(matches!(
-            &wrong,
-            InitialAdoptionOutcome::Submitted {
-                observed: Some(Ok(_)),
-                ..
-            }
-        ));
-    }
-    #[test]
-    fn unresolved_adoption_cannot_become_a_selected_binding() {
-        let outcome = InitialAdoptionOutcome::Original {
-            operation_id: StandardScalars.identity("original".into()).unwrap(),
-            expected: expected(),
-            observed: CatalogOperationObservation::Unknown {
-                operation_id: w::OpaqueId("original".into()),
-            },
-        };
-        assert!(outcome.selected().is_none());
-    }
-}
 pub enum InitialAdoptionOutcome {
     Original {
         operation_id: c::OperationId,
@@ -115,7 +32,7 @@ pub enum InitialAdoptionOutcome {
     },
 }
 fn adoption(commit: &CatalogCommit) -> Option<&ProjectInitializationAdoption> {
-    let StoreOperationResult::RequestReserved { request } = commit.store_result.as_ref()? else {
+    let StoreOperationResult::RequestReserved { request } = commit.store_result.as_deref()? else {
         return None;
     };
     let StorageRequestDocument::ProjectInitializationAdoption { adoption } = request.as_ref()
@@ -309,5 +226,89 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
             original,
             observed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn expected() -> ProjectInitializationAdoption {
+        ProjectInitializationAdoption {
+            receipt: w::ArtifactRef {
+                kind: "migra.project_creation".into(),
+                format_revision: 1,
+                digest: w::codec::sha256(b"original receipt"),
+                byte_length: w::UInt64Decimal("16".into()),
+            },
+            lock_pin: w::OpaqueId("original-lock-pin".into()),
+            receipt_pin: w::OpaqueId("original-receipt-pin".into()),
+            owner: PinOwner::ProjectLock {
+                project_id: w::OpaqueId("original-project".into()),
+                worktree_id: w::OpaqueId("registered-worktree".into()),
+                lock_digest: w::codec::sha256(b"lock"),
+            },
+        }
+    }
+    fn commit(adoption: ProjectInitializationAdoption) -> CatalogCommit {
+        CatalogCommit {
+            generation: w::Revision("native-original".into()),
+            changed: vec![],
+            observed: vec![],
+            result_ref: None,
+            store_result: Some(Box::new(StoreOperationResult::RequestReserved {
+                request: Box::new(StorageRequestDocument::ProjectInitializationAdoption {
+                    adoption,
+                }),
+            })),
+        }
+    }
+    #[test]
+    fn selected_adoption_requires_exact_original_receipt_pins_and_owner() {
+        let expected = expected();
+        let operation = StandardScalars
+            .identity("original-adoption".into())
+            .unwrap();
+        let original = InitialAdoptionOutcome::Original {
+            operation_id: operation.clone(),
+            expected: expected.clone(),
+            observed: CatalogOperationObservation::Committed {
+                commit: Box::new(commit(expected.clone())),
+                payload_digest: w::codec::sha256(b"original meaning"),
+            },
+        };
+        assert_eq!(original.selected(), Some(&expected));
+        let mut changed = expected.clone();
+        changed.receipt_pin = w::OpaqueId("another-pin".into());
+        let wrong = InitialAdoptionOutcome::Submitted {
+            operation_id: operation,
+            expected: expected.clone(),
+            original: CatalogCommitOutcome::Unknown {
+                operation_id: w::OpaqueId("original-adoption".into()),
+                reconcile_key: "original-adoption".into(),
+            },
+            observed: Some(Ok(CatalogOperationObservation::Committed {
+                commit: Box::new(commit(changed)),
+                payload_digest: w::codec::sha256(b"other meaning"),
+            })),
+        };
+        assert!(wrong.selected().is_none());
+        assert!(matches!(
+            &wrong,
+            InitialAdoptionOutcome::Submitted {
+                observed: Some(Ok(_)),
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn unresolved_adoption_cannot_become_a_selected_binding() {
+        let outcome = InitialAdoptionOutcome::Original {
+            operation_id: StandardScalars.identity("original".into()).unwrap(),
+            expected: expected(),
+            observed: CatalogOperationObservation::Unknown {
+                operation_id: w::OpaqueId("original".into()),
+            },
+        };
+        assert!(outcome.selected().is_none());
     }
 }

@@ -16,7 +16,6 @@ use w::{
         ManagementRevisionSource,
     },
     protocol::ProtocolCodec,
-    registry::BuiltinRegistry,
 };
 
 pub enum ManagementExecution {
@@ -62,16 +61,19 @@ impl ManagementExecutionReport {
                 value,
                 revision,
             }))) if value.revision.0 == revision.as_str() => (value, true),
-            Some(Ok(ManagementCommitOutcome::Original(StoreOperationObservation::Committed {
-                result: StoreOperationResult::ProjectBatchWritten { batch },
-                revision,
-            }))) if batch.revision.0 == revision.as_str() => (batch, true),
+            Some(Ok(ManagementCommitOutcome::Original(original))) => match original.as_ref() {
+                StoreOperationObservation::Committed {
+                    result: StoreOperationResult::ProjectBatchWritten { batch },
+                    revision,
+                } if batch.revision.0 == revision.as_str() => (batch, true),
+                StoreOperationObservation::Committed { .. } => {
+                    return Err(ManagementOutputFailure::InconsistentOutcome);
+                }
+                _ => return Ok(None),
+            },
             Some(Ok(ManagementCommitOutcome::Submitted(
                 MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. },
-            )))
-            | Some(Ok(ManagementCommitOutcome::Original(StoreOperationObservation::Committed {
-                ..
-            }))) => {
+            ))) => {
                 return Err(ManagementOutputFailure::InconsistentOutcome);
             }
             _ => return Ok(None),
@@ -194,7 +196,6 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         authorization: &dyn AuthorizationPort,
         expected: &ExpectedManagementResult<'_>,
         codec: &ManagementResultCodec<'_, F>,
-        registry: &BuiltinRegistry<F>,
         stores: &super::super::LocalManagementStore,
         limits: CodecLimits,
     ) -> Result<ManagementExecution, PreparationFailure> {
@@ -244,7 +245,9 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
                     acquisition: None,
                     activation: None,
                     observed_pin: None,
-                    commit: Some(Ok(ManagementCommitOutcome::Original(original_commit))),
+                    commit: Some(Ok(ManagementCommitOutcome::Original(Box::new(
+                        original_commit,
+                    )))),
                     stop: if confirmed {
                         None
                     } else {
@@ -263,6 +266,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
         let result_evidence =
             w::raw_core::artifact(prepared.result().artifact()).map_err(F::Scalar)?;
         let completion_evidence = w::raw_core::artifact(&artifact).map_err(F::Scalar)?;
+        let registry = codec.registry();
         let protocol = ProtocolCodec::new(registry);
         // Admit the complete bounded publication plan before any new upload.
         let mut plans = vec![];
@@ -539,17 +543,20 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> ManagementPreparationJournal<V,
             pins,
         )
         .await;
-        report.stop = if matches!(
-            &outcome,
+        let committed = match &outcome {
             Ok(ManagementCommitOutcome::Submitted(
-                MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. }
-            )) | Ok(ManagementCommitOutcome::Original(
+                MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. },
+            )) => true,
+            Ok(ManagementCommitOutcome::Original(original)) => matches!(
+                original.as_ref(),
                 StoreOperationObservation::Committed {
                     result: StoreOperationResult::ProjectBatchWritten { .. },
                     ..
                 }
-            ))
-        ) {
+            ),
+            _ => false,
+        };
+        report.stop = if committed {
             None
         } else {
             Some(ManagementExecutionStop::Commit)

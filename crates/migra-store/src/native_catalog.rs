@@ -95,7 +95,7 @@ pub struct OpenedNativeCatalog {
     creation: Option<NativeCatalogCreation>,
 }
 pub enum NativeCatalogOutcome {
-    Opened(OpenedNativeCatalog),
+    Opened(Box<OpenedNativeCatalog>),
     Rejected {
         error: CatalogError,
     },
@@ -223,11 +223,11 @@ impl NativeCatalogRegistration {
                 }
             }
         };
-        O::Opened(OpenedNativeCatalog {
+        O::Opened(Box::new(OpenedNativeCatalog {
             session: Arc::new(CatalogSession::new(view, self.scope)),
             location: self.location,
             profile: self.profile,
             creation,
-        })
+        }))
     }
 }

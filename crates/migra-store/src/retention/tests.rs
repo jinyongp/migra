@@ -353,14 +353,15 @@ fn call() -> CallContext {
         },
     }
 }
+type ScanPage<'a> = (
+    CatalogNamespace,
+    Option<&'a str>,
+    &'a str,
+    Vec<CatalogRecord>,
+    Option<&'a str>,
+);
 fn scan(
-    pages: Vec<(
-        CatalogNamespace,
-        Option<&str>,
-        &str,
-        Vec<CatalogRecord>,
-        Option<&str>,
-    )>,
+    pages: Vec<ScanPage<'_>>,
     limits: RetentionLimits,
 ) -> Result<RetentionSnapshot, CatalogError> {
     let view = ScanView(Mutex::new(

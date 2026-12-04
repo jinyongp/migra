@@ -8,7 +8,7 @@ const MAX_SUCCESSORS: usize = 64;
 /// or grant permission to resume it. Absence is limited to this source ancestry.
 pub enum InitializationRequestObservation {
     Recorded {
-        original: ProjectInitializationReservation,
+        original: Box<ProjectInitializationReservation>,
         revision: c::Revision,
     },
     NotRecorded,
@@ -20,7 +20,7 @@ fn successor(operation: &c::OperationId) -> c::OperationId {
     crate::bridge::child(operation, "initialization-superseded")
 }
 fn selected(commit: &CatalogCommit) -> Option<&ProjectInitializationSupersession> {
-    match commit.store_result.as_ref()? {
+    match commit.store_result.as_deref()? {
         StoreOperationResult::RequestReserved { request } => match request.as_ref() {
             StorageRequestDocument::ProjectInitializationSuperseded { supersession } => {
                 Some(supersession)
@@ -105,7 +105,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
                         return Err(self.corrupt(call, &operation));
                     }
                     current = O::Reserved {
-                        original: value.replacement.clone(),
+                        original: Box::new(value.replacement.clone()),
                         revision: StandardScalars
                             .revision(commit.generation.0)
                             .map_err(|_| self.corrupt(call, &operation))?,
@@ -157,7 +157,7 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> InitializationJournal<V, E> {
         let observed = self.observe(call)?;
         match &observed {
             InitializationReservationObservation::Reserved { original, revision }
-                if original == &previous && revision == &previous_revision => {}
+                if original.as_ref() == &previous && revision == &previous_revision => {}
             _ => return Ok(self.original(observed, &replacement)),
         }
         let request = w::raw_core::identity(&replacement.request_id)

@@ -442,7 +442,7 @@ impl CatalogTransaction for SqliteTransaction<'_> {
         };
         if let Some(template) = self.store_result.take() {
             commit.store_result = match crate::results::bind(template, &commit) {
-                Ok(result) => Some(result),
+                Ok(result) => Some(Box::new(result)),
                 Err(error) => return self.reject(error, operation),
             };
         }

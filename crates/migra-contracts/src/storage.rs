@@ -631,7 +631,7 @@ record!(CatalogCommit {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     observed: Vec<CatalogRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    store_result: Option<StoreOperationResult>,
+    store_result: Option<Box<StoreOperationResult>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result_ref: Option<ArtifactRef>
 });

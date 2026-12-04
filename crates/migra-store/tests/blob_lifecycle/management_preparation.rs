@@ -244,10 +244,8 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
     assert!(rejected.selected().is_none());
     assert!(matches!(
         rejected,
-        PreparationBinding::Submitted {
-            original: CatalogCommitOutcome::Rejected { .. },
-            ..
-        }
+        PreparationBinding::Submitted { original, .. }
+            if matches!(original.as_ref(), CatalogCommitOutcome::Rejected { .. })
     ));
     assert!(matches!(
         journal
@@ -322,7 +320,6 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
         &authorization,
         &expected,
         &codec,
-        registry,
         stores,
         limits(),
     ))
@@ -441,7 +438,6 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
         &authorization,
         &expected,
         &codec,
-        registry,
         stores,
         limits(),
     ))
@@ -475,12 +471,9 @@ pub(super) fn verify_original_preparation<E: Fn(wire::codec::CodecFailure) -> Co
     assert!(matches!(
         replay.commit,
         Some(Ok(
-            migra_app::management::commit::ManagementCommitOutcome::Original(
-                StoreOperationObservation::Committed {
-                    result: StoreOperationResult::ProjectBatchWritten { .. },
-                    ..
-                }
-            )
-        ))
+            migra_app::management::commit::ManagementCommitOutcome::Original(original)
+        )) if matches!(original.as_ref(), StoreOperationObservation::Committed {
+            result: StoreOperationResult::ProjectBatchWritten { .. }, ..
+        })
     ));
 }

@@ -400,7 +400,6 @@ where
                     host.authorization(),
                     &expected,
                     &codec,
-                    registry,
                     stores,
                     bounds(),
                 )
@@ -896,10 +895,10 @@ where
                 return Err(error.clone());
             }
             PreparationBinding::Submitted {
-                original: CatalogCommitOutcome::Rejected { error },
+                original,
                 observed: Some(Ok(PreparationObservation::NotRecorded { operation_id })),
                 ..
-            } => {
+            } if let CatalogCommitOutcome::Rejected { error } = original.as_ref() => {
                 // Native rollback plus the scoped original lookup confirmed
                 // no preparation commit; retain the actual catalog error.
                 progress.effect = before_binding;
@@ -937,7 +936,6 @@ where
             host.authorization(),
             &expected,
             &codec,
-            registry,
             stores,
             bounds(),
         )
@@ -1185,10 +1183,7 @@ async fn draft_removal<E: Fn(CodecFailure) -> CodecError>(
     publications: &Publications,
 ) -> Result<(Box<w::domain::DraftRecord>, w::Revision), PortError> {
     let (draft, record_revision) = crate::drafts::lookup(
-        reader.project,
-        reader.artifacts,
-        reader.authorization,
-        reader.registry,
+        reader,
         context,
         project,
         &roots.worktree_id(),

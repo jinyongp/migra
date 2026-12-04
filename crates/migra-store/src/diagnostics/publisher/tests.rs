@@ -117,9 +117,11 @@ fn publisher(
     PublishedStoreDiagnostics::new(
         catalog,
         archive,
-        id("inv-original"),
-        vec!["env".into(), "create".into()],
-        authority(),
+        StoreDiagnosticOrigin {
+            invocation: id("inv-original"),
+            command: vec!["env".into(), "create".into()],
+            authority: authority(),
+        },
         move |_| base.clone(),
         fallback,
         max_unpublished,
@@ -273,7 +275,7 @@ fn exhausted_archive_preserves_reserved_reporting_record_native_category_and_bou
     assert_eq!(missing.omitted, 2);
     assert!(!missing.inaccessible);
     assert!(
-        matches!(&missing.failures[0],StorePublicationFailure::Issue {original:StoreDiagnosticRequest {source:StoreFailureSource::Catalog(original),..},reason:StorePublicationReason::Archive(_)} if original.code==CatalogErrorCode::Busy && original.message=="private-native-message-with-secret")
+        matches!(&missing.failures[0],StorePublicationFailure::Issue {original,reason:StorePublicationReason::Archive(_)} if matches!(&original.source, StoreFailureSource::Catalog(error) if error.code==CatalogErrorCode::Busy && error.message=="private-native-message-with-secret"))
     );
     assert!(
         publisher.publication_failed(),

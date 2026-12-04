@@ -78,7 +78,7 @@ pub enum RecordPublicationOutcome {
     },
     BlobStopped(BlobMaterialization),
     ArtifactSubmitted {
-        blob: BlobMaterialization,
+        blob: Box<BlobMaterialization>,
         original: MutationOutcome<ArtifactPublication>,
     },
 }
@@ -272,7 +272,10 @@ impl RecordPublicationPlan<'_> {
                 ctx: call.clone(),
             })
             .await;
-        R::ArtifactSubmitted { blob, original }
+        R::ArtifactSubmitted {
+            blob: Box::new(blob),
+            original,
+        }
     }
     fn closure_budget(&self, call: &CallContext) -> bool {
         let mut left = limit(call, "store.artifact_bytes").min(1_048_576) as usize;

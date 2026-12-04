@@ -1,7 +1,7 @@
 //! Pure predicates and stable replay addressing; no native authority is attested.
 use super::*;
 use migra_core::{ScalarSemantics, StandardScalars};
-use w::{cli::*, environment_records::EnvironmentRecordCodec};
+use w::{cli::*, environment_records::EnvironmentRecordCodec, registry::BuiltinRegistry};
 fn id<T>(value: &str) -> c::Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }

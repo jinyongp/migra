@@ -397,7 +397,7 @@ where
             },
             &call,
         ) {
-            NativeCatalogOutcome::Opened(project) => project,
+            NativeCatalogOutcome::Opened(project) => *project,
             original => return Err(F::Catalog(Box::new(original))),
         };
         let w::storage::CatalogOperationObservation::Committed { commit, .. } = project
