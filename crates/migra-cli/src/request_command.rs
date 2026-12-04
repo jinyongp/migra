@@ -2,7 +2,7 @@
 //! original project management journals. Observation resumes no work.
 use crate::{
     ParsedInvocation,
-    initialization_command::{Publications, StoreReporting, absolute, call, native},
+    initialization_command::{Publications, StoreReporting, call, native},
     local_initialization::LocalInitializationHost,
     pipeline,
     project_config::ProjectConfig,
@@ -26,7 +26,7 @@ use migra_store::{
 };
 use std::{
     io::Read,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -56,9 +56,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .as_ref()
                 .map(|path| path.0.as_str()),
         )?;
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(absolute)
+        let home = crate::initialization_command::home()
             .ok_or_else(|| CodecFailure::from(CodecErrorCode::InvalidValue))?;
         let state = home.join(".migra");
         if source.starts_with(&state) || state.starts_with(&source) {

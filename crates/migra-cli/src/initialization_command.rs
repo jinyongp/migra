@@ -393,6 +393,15 @@ pub(crate) fn absolute(path: PathBuf) -> Option<PathBuf> {
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {
+            #[cfg(windows)]
+            Component::Prefix(prefix)
+                if matches!(
+                    prefix.kind(),
+                    std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                ) =>
+            {
+                result.push(component)
+            }
             Component::RootDir | Component::Normal(_) => result.push(component),
             Component::CurDir => {}
             _ => return None,
@@ -400,6 +409,15 @@ pub(crate) fn absolute(path: PathBuf) -> Option<PathBuf> {
     }
     Some(result)
 }
+
+pub(crate) fn home() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let configured = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(windows)]
+    let configured = std::env::home_dir();
+    configured.and_then(absolute)
+}
+
 pub(crate) fn native(path: &Path) -> NativePath {
     native_path(path.as_os_str())
 }
@@ -520,10 +538,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .ok_or_else(|| registry.rejection(CodecErrorCode::InvalidValue))?;
         // One private leaf under the existing home avoids recursive ambient
         // mkdir/chmod. The authoritative state is outside the checkout.
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(absolute)
-            .ok_or_else(|| registry.rejection(CodecErrorCode::InvalidValue))?;
+        let home = home().ok_or_else(|| registry.rejection(CodecErrorCode::InvalidValue))?;
         let state = home.join(".migra");
         if directory.to_str().is_none()
             || state.starts_with(&directory)

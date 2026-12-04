@@ -28,7 +28,7 @@ use migra_core as c;
 use migra_platform::input::ExplicitInputs;
 use std::{
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -228,9 +228,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .as_ref()
                 .map(|path| path.0.as_str()),
         )?;
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(absolute)
+        let home = crate::initialization_command::home()
             .ok_or_else(|| CodecFailure::from(CodecErrorCode::InvalidValue))?;
         let state = home.join(".migra");
         if source.starts_with(&state) || state.starts_with(&source) {
