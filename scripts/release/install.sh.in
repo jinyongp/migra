@@ -40,7 +40,8 @@ case "$(uname -s)" in
   *) fail "This release has no POSIX installer for this OS." ;;
 esac
 umask 077
-work=$(mktemp -d "${TMPDIR:-/tmp}/migra.XXXXXXXX") || fail "Could not create a private staging directory."
+staging_root=$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P) || fail "Could not locate the staging directory."
+work=$(mktemp -d "$staging_root/migra.XXXXXXXX") || fail "Could not create a private staging directory."
 trap 'rm -rf -- "$work"' 0
 trap 'exit 130' INT
 trap 'exit 143' TERM

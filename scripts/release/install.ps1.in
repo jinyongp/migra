@@ -30,7 +30,10 @@ $windows = -not ($IsLinux -or $IsMacOS)
 $stagingRoot = if ($windows) {
     [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
 } else {
-    [IO.Path]::GetTempPath()
+    $temp = [IO.Path]::GetTempPath()
+    $physical = & sh -c 'CDPATH= cd -P -- "$1" && pwd -P' migra-staging $temp
+    if ($LASTEXITCODE) { throw 'Could not locate the staging directory.' }
+    $physical
 }
 if (-not $stagingRoot) { throw 'Could not locate a private staging directory.' }
 $work = Join-Path $stagingRoot ('migra-stage-' + [Guid]::NewGuid().ToString('N'))

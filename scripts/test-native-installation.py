@@ -62,6 +62,10 @@ def packaging(home, files, version, executable, target):
     subprocess.run(["sh", "-n", shell], check=True)
     fresh = home / "fresh"
     fresh.mkdir(mode=0o700)
+    physical_staging = home / "staging"
+    physical_staging.mkdir(mode=0o700)
+    staging_alias = home / "staging-link"
+    staging_alias.symlink_to(physical_staging, target_is_directory=True)
     tools = home / "fixture-tools"
     tools.mkdir()
     curl = tools / "curl"
@@ -76,7 +80,7 @@ case "$3" in
 esac
 """, encoding="utf-8")
     curl.chmod(0o700)
-    env = {**os.environ, "HOME": str(fresh), "PATH": f"{tools}:{os.environ['PATH']}",
+    env = {**os.environ, "HOME": str(fresh), "PATH": f"{tools}:{os.environ['PATH']}", "TMPDIR": str(staging_alias),
            "FIXTURE_ASSETS": str(files), "FIXTURE_TAG": f"v{version}"}
     installed = subprocess.run(["sh"], input=shell.read_bytes(), env=env, capture_output=True)
     assert installed.returncode == 0, (installed.stdout, installed.stderr)
