@@ -746,7 +746,7 @@ fn content_changed_after_hash_cannot_be_blessed_by_a_later_sync() {
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "migra-native-{}-{}-{}",
             std::process::id(),
             migra_platform::unix::monotonic_ns(),
