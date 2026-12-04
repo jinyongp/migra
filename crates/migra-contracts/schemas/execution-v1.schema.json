@@ -313,6 +313,9 @@
           "$ref": "#/$defs/CompileRpcRequest"
         },
         {
+          "$ref": "#/$defs/InspectRpcRequest"
+        },
+        {
           "$ref": "#/$defs/InvokeRpcRequest"
         },
         {
@@ -324,6 +327,26 @@
       ]
     },
     "AdapterRpcSuccess": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpcVersion"
+        },
+        "result": {
+          "$ref": "#/$defs/InspectResult"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "type": "object"
+    },
+    "AdapterRpcSuccess2": {
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -3230,6 +3253,88 @@
         }
       ]
     },
+    "ConnectionEndpoint": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "database": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "host": {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            "kind": {
+              "const": "tcp_database",
+              "type": "string"
+            },
+            "port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tls": {
+              "$ref": "#/$defs/TlsPolicy"
+            },
+            "user": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "host",
+            "port",
+            "database",
+            "user",
+            "tls"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "local_database",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/VirtualPath"
+            },
+            "profile_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "profile_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "registered",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SourcePayload"
+            },
+            "profile_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "profile_ref",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ContextObservedValue": {
       "description": "The catalog associates each slot with its exact allowed value variant.",
       "oneOf": [
@@ -4711,6 +4816,12 @@
       ],
       "type": "object"
     },
+    "DslVersionOne": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
     "EffectKnowledge": {
       "oneOf": [
         {
@@ -6085,6 +6196,79 @@
         "plan"
       ],
       "type": "string"
+    },
+    "InspectMethod": {
+      "enum": [
+        "migra.inspect"
+      ],
+      "type": "string"
+    },
+    "InspectParams": {
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/ConnectionEndpoint"
+        },
+        "include_scope": {
+          "type": "boolean"
+        },
+        "requested_facts": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array"
+        },
+        "selector": {
+          "$ref": "#/$defs/SourceSelector"
+        },
+        "target": {
+          "$ref": "#/$defs/InspectionTarget"
+        }
+      },
+      "required": [
+        "target",
+        "endpoint",
+        "selector",
+        "requested_facts",
+        "include_scope"
+      ],
+      "type": "object"
+    },
+    "InspectResult": {
+      "additionalProperties": false,
+      "properties": {
+        "inspection": {
+          "$ref": "#/$defs/Inspection"
+        }
+      },
+      "required": [
+        "inspection"
+      ],
+      "type": "object"
+    },
+    "InspectRpcRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpcVersion"
+        },
+        "method": {
+          "$ref": "#/$defs/InspectMethod"
+        },
+        "params": {
+          "$ref": "#/$defs/InspectParams"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
     },
     "Inspection": {
       "additionalProperties": false,
@@ -7531,6 +7715,36 @@
       "minimum": 1,
       "type": "integer"
     },
+    "PostgresqlSchemasSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "$ref": "#/$defs/PostgresqlSelectorKind"
+        },
+        "version": {
+          "$ref": "#/$defs/DslVersionOne"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "names"
+      ],
+      "type": "object"
+    },
+    "PostgresqlSelectorKind": {
+      "enum": [
+        "postgresql.schemas"
+      ],
+      "type": "string"
+    },
     "Precondition": {
       "additionalProperties": false,
       "properties": {
@@ -7936,6 +8150,28 @@
         "request_id",
         "meaning_digest",
         "plan"
+      ],
+      "type": "object"
+    },
+    "RegisteredSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/SourcePayload"
+        },
+        "type": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "payload"
       ],
       "type": "object"
     },
@@ -8703,6 +8939,29 @@
       ],
       "type": "object"
     },
+    "SourcePayload": {
+      "additionalProperties": false,
+      "description": "Asset bytes and registered schema define the body. Bindings are declared typed slots.",
+      "properties": {
+        "bindings": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(?:/(?:[^~/]|~[01])*)*$": {
+              "$ref": "#/$defs/ValueExpr"
+            }
+          },
+          "type": "object"
+        },
+        "file": {
+          "$ref": "#/$defs/VirtualPath"
+        }
+      },
+      "required": [
+        "file",
+        "bindings"
+      ],
+      "type": "object"
+    },
     "SourceRole": {
       "enum": [
         "document",
@@ -8710,6 +8969,16 @@
         "dataset"
       ],
       "type": "string"
+    },
+    "SourceSelector": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PostgresqlSchemasSelector"
+        },
+        {
+          "$ref": "#/$defs/RegisteredSelector"
+        }
+      ]
     },
     "SourceSnapshot": {
       "additionalProperties": false,
@@ -8870,6 +9139,61 @@
       "format": "date-time",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z$",
       "type": "string"
+    },
+    "TlsPolicy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verify_full",
+              "type": "string"
+            },
+            "trust_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "trust_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "verify_ca",
+              "type": "string"
+            },
+            "trust_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "trust_ref"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "disabled",
+              "type": "string"
+            },
+            "policy_ref": {
+              "$ref": "#/$defs/OpaqueId"
+            }
+          },
+          "required": [
+            "kind",
+            "policy_ref"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TransactionRequirement": {
       "enum": [
@@ -9513,6 +9837,12 @@
       "$ref": "#/$defs/CompileResult"
     },
     {
+      "$ref": "#/$defs/InspectParams"
+    },
+    {
+      "$ref": "#/$defs/InspectResult"
+    },
+    {
       "$ref": "#/$defs/InvokeParams"
     },
     {
@@ -9538,6 +9868,9 @@
     },
     {
       "$ref": "#/$defs/AdapterRpcSuccess"
+    },
+    {
+      "$ref": "#/$defs/AdapterRpcSuccess2"
     }
   ],
   "title": "Execution"

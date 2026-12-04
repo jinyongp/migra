@@ -338,6 +338,49 @@ pub fn compilation(
             .transpose()?,
     })
 }
+/// Carry the complete frozen input for an explicitly authorized writer.
+pub fn lowering_snapshot(
+    snapshot: &c::CompilationSnapshot,
+    writer: crate::domain::WriterBinding,
+    input_ir: &c::RecipeIr,
+) -> Result<crate::domain::LoweringSnapshot, SemanticBridgeError> {
+    let projected = compilation(snapshot)?;
+    let fixed = lock(&snapshot.lock)?;
+    Ok(crate::domain::LoweringSnapshot {
+        snapshot: crate::domain::CompilationSnapshot {
+            source: projected.source,
+            lock: crate::domain::LockSnapshot {
+                artifact: projected.lock,
+                bytes: crate::domain::Base64Bytes(crate::registry::base64(&snapshot.lock.bytes)),
+                revision: crate::Revision(snapshot.lock.revision.as_str().into()),
+                project_id: fixed.project_id,
+                project_config: crate::domain::ProjectConfigProfile {
+                    schema: fixed.project_config.schema_ref,
+                    normalizer: fixed.project_config.normalizer_ref,
+                    defaults: artifact_ref(&snapshot.lock.project_config.defaults)?,
+                },
+                document_profiles: fixed.document_profiles,
+                compiler: fixed.compiler,
+                writers: fixed.writers,
+                profiles: fixed.profiles,
+                schemas: fixed.schemas,
+                operations: fixed.operations,
+            },
+            project_id: projected.project_id,
+            graph_id: projected.graph_id,
+            build_inputs: projected.build_inputs,
+            snapshot_digest: digest(
+                &snapshot.snapshot_digest,
+                "migra/compilation/1/jcs-rfc8785-v1",
+            )?,
+            base_candidate: projected.base_candidate,
+        },
+        writer,
+        input_ir: recipe(input_ir)?,
+        facts: None,
+    })
+}
+
 pub fn metadata_input(
     value: &c::MetadataCandidateInput,
 ) -> Result<crate::domain::MetadataCandidateInput, SemanticBridgeError> {

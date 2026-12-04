@@ -191,6 +191,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 e::InitializeResult,
                 e::CompileParams,
                 e::CompileResult,
+                e::InspectParams,
+                e::InspectResult,
                 e::InvokeParams,
                 e::InvokeResult,
                 e::ObserveParams,
@@ -199,6 +201,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 e::CancelResult,
                 e::AdapterRpcRequest,
                 e::AdapterRpcError,
+                e::AdapterRpcSuccess<e::InspectResult>,
                 e::AdapterRpcSuccess<e::InvokeResult>
             ),
         ),

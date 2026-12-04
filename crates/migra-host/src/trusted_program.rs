@@ -37,7 +37,7 @@ mod journal;
 #[cfg(test)]
 mod tests;
 pub use adapter_probe::AdapterProbeOutcome;
-pub use adapter_session::AdapterObserveOutcome;
+pub use adapter_session::{AdapterCompileOutcome, AdapterInspectOutcome, AdapterObserveOutcome};
 pub use authorization::ProgramAuthorization;
 pub use journal::LocalProgramJournal;
 

@@ -1,18 +1,24 @@
-//! One authorized, negotiated read on the same exact foreground child.
+//! One authorized, negotiated exchange on the same exact foreground child.
 use super::*;
 use wire::{
     execution::{
-        AdapterRpcSuccess, EffectObservation, ObserveResult, ObserveRpcRequest, Role,
-        STDIO_MAX_FRAME_BYTES,
+        AdapterRpcSuccess, CompileResult, CompileRpcRequest, EffectObservation, InspectResult,
+        InspectRpcRequest, Inspection, ObserveResult, ObserveRpcRequest, Role, STDIO_INSPECT_MINOR,
+        STDIO_MAX_FRAME_BYTES, WriterReport,
         stdio::{decode_frame, decode_initialize_response},
     },
     protocol::FrozenProtocolArtifact,
 };
 
-pub enum AdapterObserveOutcome {
-    Observed {
-        observation: Box<EffectObservation>,
+pub type AdapterObserveOutcome = AdapterExchangeOutcome<Box<EffectObservation>>;
+pub type AdapterCompileOutcome = AdapterExchangeOutcome<Box<WriterReport>>;
+pub type AdapterInspectOutcome = AdapterExchangeOutcome<Box<Inspection>>;
+
+pub enum AdapterExchangeOutcome<R> {
+    Completed {
+        response: R,
         process: ProcessObservation,
+        stderr_bytes: u64,
     },
     Rejected {
         error: PortError,
@@ -23,6 +29,13 @@ pub enum AdapterObserveOutcome {
     },
 }
 
+struct Method<'a, M> {
+    role: Role,
+    min_minor: u64,
+    id: &'a wire::OpaqueId,
+    request: &'a M,
+}
+
 impl RegisteredProgram {
     pub async fn observe_adapter(
         &self,
@@ -31,7 +44,95 @@ impl RegisteredProgram {
         observe: &ObserveRpcRequest,
         issue: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
     ) -> AdapterObserveOutcome {
-        use AdapterObserveOutcome as Outcome;
+        self.exchange(
+            request,
+            descriptor,
+            Method {
+                role: Role::Inspect,
+                min_minor: 0,
+                id: &observe.id,
+                request: observe,
+            },
+            issue,
+            |result: ObserveResult| {
+                (result.observation.attempt == observe.params.attempt)
+                    .then(|| Box::new(result.observation))
+            },
+        )
+        .await
+    }
+
+    pub async fn compile_adapter(
+        &self,
+        request: ProgramLaunch<'_>,
+        descriptor: &FrozenProtocolArtifact,
+        compile: &CompileRpcRequest,
+        issue: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
+    ) -> AdapterCompileOutcome {
+        self.exchange(
+            request,
+            descriptor,
+            Method {
+                role: Role::Writer,
+                min_minor: 0,
+                id: &compile.id,
+                request: compile,
+            },
+            issue,
+            |result: CompileResult| {
+                let attempt = match &result.result {
+                    WriterReport::Complete { result } => &result.compile_attempt,
+                    WriterReport::Running {
+                        compile_attempt, ..
+                    }
+                    | WriterReport::Failed {
+                        compile_attempt, ..
+                    }
+                    | WriterReport::Unknown {
+                        compile_attempt, ..
+                    } => compile_attempt,
+                    WriterReport::Rejected { .. } => &compile.params.compile_attempt,
+                };
+                (attempt == &compile.params.compile_attempt).then(|| Box::new(result.result))
+            },
+        )
+        .await
+    }
+
+    pub async fn inspect_adapter(
+        &self,
+        request: ProgramLaunch<'_>,
+        descriptor: &FrozenProtocolArtifact,
+        inspect: &InspectRpcRequest,
+        issue: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
+    ) -> AdapterInspectOutcome {
+        self.exchange(
+            request,
+            descriptor,
+            Method {
+                role: Role::Inspect,
+                min_minor: STDIO_INSPECT_MINOR,
+                id: &inspect.id,
+                request: inspect,
+            },
+            issue,
+            |result: InspectResult| {
+                (result.inspection.target == inspect.params.target)
+                    .then(|| Box::new(result.inspection))
+            },
+        )
+        .await
+    }
+
+    async fn exchange<M: serde::Serialize + Sync, R: serde::de::DeserializeOwned, T>(
+        &self,
+        request: ProgramLaunch<'_>,
+        descriptor: &FrozenProtocolArtifact,
+        method: Method<'_, M>,
+        issue: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
+        validate: impl FnOnce(R) -> Option<T>,
+    ) -> AdapterExchangeOutcome<T> {
+        use AdapterExchangeOutcome as Outcome;
         let reject = |code| Outcome::Rejected {
             error: issue(code, request.call),
         };
@@ -43,13 +144,13 @@ impl RegisteredProgram {
             Ok(parameters) => parameters,
             Err(code) => return reject(code),
         };
-        if initialize.params.role != Role::Inspect {
+        if initialize.params.role != method.role {
             return reject(ErrorCode::Unsupported);
         }
-        if observe.id.0.is_empty() || observe.id == initialize.id {
+        if method.id.0.is_empty() || *method.id == initialize.id {
             return reject(ErrorCode::InvalidInput);
         }
-        let mut message = match serde_json::to_vec(observe) {
+        let mut message = match serde_json::to_vec(method.request) {
             Ok(bytes) => bytes,
             Err(_) => return reject(ErrorCode::InvalidInput),
         };
@@ -98,30 +199,33 @@ impl RegisteredProgram {
             let write_ctx = io_context(self.io.input);
             let mut stdin = child.take_stdin(&write_ctx).map_err(super::platform)?;
             read.send(&mut stdin, request.message, &write_ctx)?;
-            decode_initialize_response(&read.frame()?, &initialize, &operations)
+            let negotiated = decode_initialize_response(&read.frame()?, &initialize, &operations)
                 .map_err(|_| ErrorCode::IntegrityFailed)?;
+            if negotiated.protocol_minor.0 < method.min_minor {
+                return Err(ErrorCode::Unsupported);
+            }
             self.authorize(permit, issue)
                 .await
                 .map_err(|error| error.code)?;
             read.send(&mut stdin, &message, &write_ctx)?;
             drop(stdin);
-            let response: AdapterRpcSuccess<ObserveResult> = serde_json::from_value(
+            let response: AdapterRpcSuccess<R> = serde_json::from_value(
                 decode_frame(&read.frame()?).map_err(|_| ErrorCode::IntegrityFailed)?,
             )
             .map_err(|_| ErrorCode::IntegrityFailed)?;
-            if response.id != observe.id
-                || response.result.observation.attempt != observe.params.attempt
-            {
+            if response.id != *method.id {
                 return Err(ErrorCode::IntegrityFailed);
             }
+            let response = validate(response.result).ok_or(ErrorCode::IntegrityFailed)?;
             read.finish(&mut child)?;
-            Ok(response.result.observation)
+            Ok((response, read.stderr_bytes))
         }
         .await;
         match result {
-            Ok(observation) => Outcome::Observed {
-                observation: Box::new(observation),
+            Ok((response, stderr_bytes)) => Outcome::Completed {
+                response,
                 process,
+                stderr_bytes,
             },
             Err(code) => {
                 let cleanup = || PlatformContext {
@@ -145,6 +249,7 @@ struct Output {
     stderr: Option<PipeReader>,
     limit: u64,
     bytes: u64,
+    stderr_bytes: u64,
 }
 
 impl Output {
@@ -157,6 +262,7 @@ impl Output {
             stderr: Some(stderr),
             limit,
             bytes: 0,
+            stderr_bytes: 0,
         })
     }
 
@@ -166,6 +272,7 @@ impl Output {
         self.bytes += stdout.len() as u64;
         if let Some(chunk) = drain(&mut self.stderr, self.bytes, self.limit, &self.ctx)? {
             self.bytes += chunk.bytes.len() as u64;
+            self.stderr_bytes += chunk.bytes.len() as u64;
         }
         Ok(stdout)
     }

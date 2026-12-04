@@ -664,6 +664,16 @@ record!(CompileParams {
 record!(CompileResult {
     result: WriterReport
 });
+record!(InspectParams {
+    target: InspectionTarget,
+    endpoint: crate::documents::ConnectionEndpoint,
+    selector: crate::documents::SourceSelector,
+    requested_facts: Vec<Name>,
+    include_scope: bool
+});
+record!(InspectResult {
+    inspection: Inspection
+});
 record!(InvokeParams {
     ticket: EffectTicket,
     unit: ExecutionUnit,
@@ -689,14 +699,16 @@ record!(CancelResult {
 
 /// Inventory of the existing v1 methods; unsupported guard/admission mapping is
 /// absent. Presence of `invoke` metadata is not a guarded execution capability.
-pub const STDIO_METHODS: [&str; 5] = [
+pub const STDIO_METHODS: [&str; 6] = [
     "migra.initialize",
     "migra.compile",
+    "migra.inspect",
     "migra.invoke",
     "migra.observe",
     "migra.cancel",
 ];
 pub const STDIO_PROTOCOL_MAJOR: u32 = 1;
+pub const STDIO_INSPECT_MINOR: u64 = 1;
 pub const STDIO_MAX_FRAME_BYTES: u32 = 1_048_576;
 pub const STDIO_MAX_JSON_DEPTH: u32 = 64;
 pub const STDIO_GUARDED_EXECUTION_SUPPORTED: bool = false;
@@ -739,6 +751,12 @@ rpc_request!(
 );
 rpc_request!(InvokeRpcRequest, InvokeMethod, "migra.invoke", InvokeParams);
 rpc_request!(
+    InspectRpcRequest,
+    InspectMethod,
+    "migra.inspect",
+    InspectParams
+);
+rpc_request!(
     ObserveRpcRequest,
     ObserveMethod,
     "migra.observe",
@@ -752,6 +770,7 @@ rpc_request!(CancelRpcRequest, CancelMethod, "migra.cancel", CancelParams);
 pub enum AdapterRpcRequest {
     Initialize(Box<InitializeRpcRequest>),
     Compile(Box<CompileRpcRequest>),
+    Inspect(Box<InspectRpcRequest>),
     Invoke(Box<InvokeRpcRequest>),
     Observe(Box<ObserveRpcRequest>),
     Cancel(Box<CancelRpcRequest>),

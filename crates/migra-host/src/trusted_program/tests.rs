@@ -636,7 +636,7 @@ fn check_pinned_adapter(conversation: bool) {
         };
         assert!(matches!(
             run(&initialize, &observe, "native-observe-exact"),
-            AdapterObserveOutcome::Observed { observation, .. } if observation.attempt == observe.params.attempt
+            AdapterObserveOutcome::Completed { response, .. } if response.attempt == observe.params.attempt
         ));
         assert!(matches!(
             run(&initialize, &observe, "native-observe-exact"),

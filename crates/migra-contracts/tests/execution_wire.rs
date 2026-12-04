@@ -324,6 +324,7 @@ fn planned_stdio_has_no_guarded_execution_claim_or_unbounded_framing() {
         [
             "migra.initialize",
             "migra.compile",
+            "migra.inspect",
             "migra.invoke",
             "migra.observe",
             "migra.cancel"
