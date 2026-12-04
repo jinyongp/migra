@@ -11,6 +11,10 @@ on:
         description: Exercise native project initialization in a disposable checkout
         type: boolean
         default: false
+      macos-postgres:
+        description: Run the macOS ARM64 PostgreSQL journey independently
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ env:
 jobs:
   check:
     name: Type-check ${{ matrix.target }}
+    if: ${{ !inputs.macos-postgres }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -76,3 +81,17 @@ jobs:
           cargo build --locked -p migra-cli -p migra-installer \
             --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
           python scripts/check-native-entrypoints.py --project-init
+
+  macos-postgres:
+    name: PostgreSQL journey on macOS ARM64
+    if: inputs.macos-postgres
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-postgres-macos.sh

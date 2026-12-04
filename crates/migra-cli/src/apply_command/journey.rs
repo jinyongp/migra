@@ -1085,7 +1085,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     })).unwrap()).unwrap();
     let planned = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
     let plan_id = planned["data"]["plan"]["id"].as_str().unwrap();
-    let worker = WorkerProcess(
+    let mut worker = WorkerProcess(
         Command::new(&binary)
             .args(["worker", "serve", "--runner", runner, "--output", "json"])
             .current_dir(&source)
@@ -1096,8 +1096,12 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
     loop {
+        if worker.0.try_wait().unwrap().is_some() {
+            let final_state = worker.finish();
+            panic!("worker stopped before serving: {final_state}");
+        }
         let state = cli.invoke(&["worker", "show", runner, "--live"]);
         if state["data"]["state"] == "serving" {
             break;
