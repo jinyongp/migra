@@ -145,13 +145,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify offline installation, selection and external adapters
+      - name: Verify offline installation and selection
         run: |
           SDKROOT=$(xcrun --show-sdk-path)
           export SDKROOT
           python3 scripts/test-native-installation.py --packaging
+      - name: Exercise the registered external adapter
+        if: ${{ !cancelled() }}
+        run: |
+          SDKROOT=$(xcrun --show-sdk-path)
+          export SDKROOT
           python3 scripts/test-postgres-first-migration.py --adapter-cli
       - name: Run the CLI migration journey with native PostgreSQL 18
+        if: ${{ !cancelled() }}
         run: |
           SDKROOT=$(xcrun --show-sdk-path)
           export SDKROOT
@@ -178,12 +184,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify offline installation, selection and external adapters
-        run: |
-          python scripts/test-native-installation.py --packaging
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/test-postgres-first-migration.py --adapter-cli
+      - name: Verify offline installation and selection
+        run: python scripts/test-native-installation.py --packaging
+      - name: Exercise the registered external adapter
+        if: ${{ !cancelled() }}
+        run: python scripts/test-postgres-first-migration.py --adapter-cli
       - name: Run the native CLI migration journey with PostgreSQL 18
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'postgresql-18.7-3-windows-x64-binaries.zip'
