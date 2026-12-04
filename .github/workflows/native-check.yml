@@ -19,6 +19,10 @@ jobs:
             target: x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,8 +33,10 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           rustc -vV | grep -Fx "host: $TARGET"
-          SDKROOT=$(xcrun --show-sdk-path)
-          export SDKROOT
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            SDKROOT=$(xcrun --show-sdk-path)
+            export SDKROOT
+          fi
           cargo check --locked -p migra-cli -p migra-installer \
             --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
-          cargo test --locked -p migra-platform --lib --test private_input
+          cargo test --locked -p migra-platform --lib --test private_input --test explicit_input

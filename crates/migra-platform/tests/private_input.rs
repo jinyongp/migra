@@ -33,7 +33,7 @@ impl Scratch {
             mode: RootMode::ExistingReadOnly,
             ctx: ctx(5),
         })
-        .unwrap_or_else(|_| panic!("open fixture root"))
+        .unwrap_or_else(|cause| panic!("open fixture root: {:?}", cause.code))
     }
 }
 
@@ -75,7 +75,7 @@ fn ctx(maximum: u64) -> PlatformContext {
         deadline_monotonic_ns: None,
         max_read_bytes: maximum,
         max_write_bytes: 0,
-        max_entries: 4,
+        max_entries: 32,
         max_processes: 0,
     }
 }
