@@ -304,13 +304,9 @@ def main():
             run_ignored_test(
                 command, test,
                 env=env,
-                timeout=(
-                    # Hosted runners reached 358s for the full journey and 116s for
-                    # a short pinned journey. The scope test hit its 150s deadline.
-                    450 if options.cli_journey else
-                    210 if options.scope_cli or options.scope_removal_cli or options.atomic_cli else
-                    180 if options.squash_cli or options.scenario_cli else 60
-                ),
+                # The pinned fixture allows 360 seconds for storage and independently
+                # bounded CLI processes. Include setup and teardown on hosted runners.
+                timeout=450 if pinned else 60,
             )
 
 

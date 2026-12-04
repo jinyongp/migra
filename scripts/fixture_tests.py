@@ -4,10 +4,15 @@ import subprocess
 
 
 def run_ignored_test(command, test, *, env, timeout):
-    result = subprocess.run(
-        [*command, test, "--", "--ignored", "--exact", "--format", "pretty", "--color", "never"],
-        env=env, timeout=timeout, stdout=subprocess.PIPE, text=True,
-    )
+    try:
+        result = subprocess.run(
+            [*command, test, "--", "--ignored", "--exact", "--format", "pretty", "--color", "never"],
+            env=env, timeout=timeout, stdout=subprocess.PIPE, text=True,
+        )
+    except subprocess.TimeoutExpired as failure:
+        if failure.stdout:
+            print(failure.stdout.decode(errors="replace"), end="", flush=True)
+        raise
     print(result.stdout, end="", flush=True)
     result.check_returncode()
     if result.stdout.splitlines().count(f"test {test} ... ok") != 1:
