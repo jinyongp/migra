@@ -161,6 +161,7 @@ artifacts! {
     PlanSet,"migra.plan_set",crate::domain::PlanSetIndex;
     Lock,"migra.lock",LockDocument;
     Adapter,"migra.adapter",crate::execution::AdapterDescriptor;
+    StdioAdapterPackage,"migra.stdio_adapter_package",crate::execution::StdioAdapterPackage;
     Squash,"migra.squash",crate::domain::SquashManifest;
     SquashRecord,"migra.squash_record",crate::cli::SquashPackageRecord;
     Release,"migra.release",crate::release::ReleaseManifest;

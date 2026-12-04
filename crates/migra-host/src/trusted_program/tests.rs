@@ -409,6 +409,15 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
 
 #[test]
 fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
+    check_pinned_adapter(false);
+}
+
+#[test]
+fn negotiated_native_adapter_observes_exact_attempt_on_the_same_child() {
+    check_pinned_adapter(true);
+}
+
+fn check_pinned_adapter(conversation: bool) {
     use serde_json::json;
     use wire::{
         commands::{CodecError, CodecLimits},
@@ -465,10 +474,50 @@ fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
         "protocol_major":1,"protocol_minor":0,"descriptor":reference,"profile":profile,
         "supported_operations":[key],"evidence":[],
     }});
-    let image = fs::read("/usr/bin/printf").unwrap();
+    let attempt = json!({
+        "run_id":"run-fixture","activation_id":"act-fixture","effect_id":"effect-fixture",
+        "attempt_id":"attempt-fixture","session_generation":"session-fixture",
+    });
+    let observe: wire::execution::ObserveRpcRequest = serde_json::from_value(json!({
+        "jsonrpc":"2.0","id":"observe:fixture","method":"migra.observe",
+        "params":{"attempt":attempt,"expected_authority_revision":"revision-1","requested":[]},
+    }))
+    .unwrap();
+    let observed = json!({
+        "jsonrpc":"2.0","id":"observe:fixture","result":{"observation":{
+            "attempt":attempt,"effect":{"kind":"not_started","evidence":[]},"changes":"none",
+            "output":{"kind":"not_required"},"guard":{"kind":"unknown","evidence":[]},
+            "coverage":{"requested":[],"checked":[],"excluded":[],"unsupported":[]},
+            "stamp":{"observed_at":"2026-11-01T00:00:00Z","evidence":[]},"diagnostics":[],
+        }},
+    });
+    let (image, arguments) = if conversation {
+        // The fixture replies to initialize and waits for the matching next frame.
+        // The owner pins the interpreter bytes and every argument.
+        (
+            fs::read("/bin/sh").unwrap(),
+            json!([
+                "-c",
+                r#"IFS= read -r first || exit 10
+                printf '%s\n' "$1"
+                IFS= read -r second || exit 11
+                test "$second" = "$2" || exit 12
+                printf '%s\n' "$3""#,
+                "migra-observe-fixture",
+                reply.to_string(),
+                serde_json::to_string(&observe).unwrap(),
+                observed.to_string()
+            ]),
+        )
+    } else {
+        (
+            fs::read("/usr/bin/printf").unwrap(),
+            json!(["%s\n", reply.to_string()]),
+        )
+    };
     let mut document = json!({
         "program":{"executable":executable,"runtime":runtime,"cwd_snapshot":artifact("probe fixture cwd"),
-            "arguments":["%s\n", reply.to_string()],"environment_names":[],"public_environment":{},
+            "arguments":arguments,"environment_names":[],"public_environment":{},
             "policy":artifact("unbound policy")},
         "role":"adapter","binary":{"digest":wire::codec::sha256(&image),"byte_length":image.len().to_string()},
         "input_limit":"8192","output_limit":"8192",
@@ -563,6 +612,49 @@ fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
     else {
         panic!("registered owner adapter permission");
     };
+    if conversation {
+        let run = |initialize: &serde_json::Value,
+                   observe: &wire::execution::ObserveRpcRequest,
+                   operation| {
+            let bytes = format!("{initialize}\n");
+            let journal = LocalProgramJournal::new(Arc::clone(&state), error);
+            poll(host.observe_adapter(
+                ProgramLaunch {
+                    call: &call,
+                    operation: &id(operation),
+                    actor: &snapshot.actor,
+                    authorization: &authority,
+                    auth: &handle,
+                    journal: &journal,
+                    working_directory: open(&fixture.0, &call, RootMode::ExistingReadOnly),
+                    message: bytes.as_bytes(),
+                },
+                &descriptor,
+                observe,
+                &error,
+            ))
+        };
+        assert!(matches!(
+            run(&initialize, &observe, "native-observe-exact"),
+            AdapterObserveOutcome::Observed { observation, .. } if observation.attempt == observe.params.attempt
+        ));
+        assert!(matches!(
+            run(&initialize, &observe, "native-observe-exact"),
+            AdapterObserveOutcome::Unknown {
+                code: ErrorCode::Conflict,
+                ..
+            }
+        ));
+        initialize["id"] = json!("unrelated");
+        assert!(matches!(
+            run(&initialize, &observe, "native-observe-wrong-init"),
+            AdapterObserveOutcome::Unknown {
+                code: ErrorCode::IntegrityFailed,
+                ..
+            }
+        ));
+        return;
+    }
     let probe = |message: &serde_json::Value, operation| {
         let bytes = format!("{message}\n");
         let journal = LocalProgramJournal::new(Arc::clone(&state), error);

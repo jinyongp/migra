@@ -18,7 +18,10 @@ use migra_contracts::{
     storage::{ProjectRecordKey, ResourceState, ResourceSubject},
 };
 use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
-use migra_host::{cached_release::verify_cached_release, local_roots::RegisteredLocalRoots};
+use migra_host::{
+    cached_release::verify_cached_release, local_roots::RegisteredLocalRoots,
+    trusted_program::RegisteredProgram,
+};
 use migra_store::management::LocalManagementStore;
 use std::collections::BTreeMap;
 
@@ -33,6 +36,7 @@ impl Inventory {
     pub(crate) fn admits_reader(&self, profile: &w::domain::FixedRuntimeProfileRef) -> bool {
         self.adapters.iter().any(|(adapter, _)| {
             adapter.installed
+                && adapter.packaging == Packaging::Builtin
                 && adapter.id == profile.adapter_id.0
                 && adapter.descriptor_ref == profile.descriptor
                 && adapter.runtime_profile.id == profile.profile_id
@@ -159,13 +163,8 @@ where
         .iter()
         .filter(|profile| &profile.descriptor == root)
         .collect::<Vec<_>>();
-    if root.kind != "migra.adapter"
-        || profiles.is_empty()
-        || profiles.iter().any(|profile| {
-            profile.adapter_id.0 != migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id
-        })
-    {
-        return Err(publications.error(ErrorCode::Unsupported, "adapter.verified-builtin-bundle"));
+    if root.kind != "migra.adapter" || profiles.is_empty() {
+        return Err(publications.error(ErrorCode::Unsupported, "adapter.locked-bundle"));
     }
     let operation =
         crate::artifact_command::operation(stores, "adapter-install", request, call, publications)?;
@@ -274,22 +273,47 @@ where
     else {
         return Err(bad());
     };
+    let mut external_package = None;
+    if descriptor.adapter_id.0 != migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id {
+        let package = bundle
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.artifact() == &descriptor.package)
+            .ok_or_else(|| publications.error(ErrorCode::NotFound, "adapter.stdio-package"))?;
+        let ArtifactDocument::StdioAdapterPackage(package) =
+            w::protocol::ProtocolCodec::new(registry)
+                .verify_artifact(package.artifact(), package.bytes(), objects::limits())
+                .map_err(|_| bad())?
+                .value
+        else {
+            return Err(bad());
+        };
+        if !bundle.blobs.iter().any(|(blob, _)| blob == &package.binary) {
+            return Err(publications.error(ErrorCode::NotFound, "adapter.stdio-image"));
+        }
+        external_package = Some(package);
+    }
     for profile in profiles {
         if descriptor.adapter_id != profile.adapter_id
             || !descriptor.profiles.iter().any(|declared| {
                 declared.profile_id == profile.profile_id
                     && declared.runtime_manifest == profile.runtime_manifest
             })
-            || !release
-                .manifest()
-                .profiles
-                .reader_profiles
-                .iter()
-                .any(|registered| {
-                    registered.id == profile.profile_id
-                        && registered.revision == profile.runtime_manifest.format_revision
-                        && registered.digest == profile.runtime_manifest.digest
-                })
+        {
+            return Err(publications.error(ErrorCode::Denied, "adapter.bundle-profile"));
+        }
+        if let Some(package) = &external_package {
+            admit_stdio(roots, &descriptor, profile, package, call, publications)?;
+        } else if !release
+            .manifest()
+            .profiles
+            .reader_profiles
+            .iter()
+            .any(|registered| {
+                registered.id == profile.profile_id
+                    && registered.revision == profile.runtime_manifest.format_revision
+                    && registered.digest == profile.runtime_manifest.digest
+            })
         {
             return Err(publications.error(ErrorCode::Denied, "adapter.bundle-profile"));
         }
@@ -484,10 +508,24 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
         let builtin =
             profile.adapter_id.0 == migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id;
         if !builtin {
-            inventory.omitted.push(OmittedScope {
-                scope_ref: profile.adapter_id.0.clone(),
-                reason: "The locked adapter has no admitted local provider.".into(),
-            });
+            if let Some(verified) = inspect_stdio(
+                registry,
+                stores,
+                roots,
+                profile,
+                runtime_admitted,
+                call,
+                publications,
+            )
+            .await?
+            {
+                inventory.adapters.push(verified);
+            } else {
+                inventory.omitted.push(OmittedScope {
+                    scope_ref: profile.adapter_id.0.clone(),
+                    reason: "The exact locked adapter package is missing.".into(),
+                });
+            }
             continue;
         }
         let mut trust = if release.is_some() {
@@ -572,6 +610,105 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
     Ok(inventory)
 }
 
+fn admit_stdio(
+    roots: &RegisteredLocalRoots,
+    descriptor: &w::execution::AdapterDescriptor,
+    profile: &w::domain::FixedRuntimeProfileRef,
+    package: &w::execution::StdioAdapterPackage,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    use w::execution::Role;
+    if descriptor.adapter_id != profile.adapter_id
+        || descriptor.roles.is_empty()
+        || !descriptor
+            .roles
+            .iter()
+            .all(|role| matches!(role, Role::Inspect | Role::Writer))
+        || !descriptor.profiles.iter().any(|entry| {
+            entry.profile_id == profile.profile_id
+                && entry.runtime_manifest == profile.runtime_manifest
+        })
+        || package.program.runtime != profile.runtime_manifest
+    {
+        return Err(publications.error(ErrorCode::Unsupported, "adapter.stdio-profile"));
+    }
+    RegisteredProgram::admit_adapter_package(roots.state(), package, call)
+        .map(|_| ())
+        .map_err(|code| publications.error(code, "adapter.stdio-program"))
+}
+
+async fn inspect_stdio<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    roots: &RegisteredLocalRoots,
+    profile: &w::domain::FixedRuntimeProfileRef,
+    runtime_admitted: bool,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<(AdapterView, Option<ArtifactRef>)>, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "adapter.stdio-package");
+    let descriptor =
+        match objects::document(stores, registry, &profile.descriptor, call, publications).await {
+            Ok(ArtifactDocument::Adapter(descriptor)) => descriptor,
+            Ok(_) => return Err(invalid()),
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    let package =
+        match objects::document(stores, registry, &descriptor.package, call, publications).await {
+            Ok(ArtifactDocument::StdioAdapterPackage(package)) => package,
+            Ok(_) => return Err(invalid()),
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    let trust = if runtime_admitted {
+        match admit_stdio(roots, &descriptor, profile, &package, call, publications) {
+            Ok(()) => ConditionStatus::Satisfied,
+            Err(error)
+                if matches!(
+                    error.code,
+                    ErrorCode::Denied
+                        | ErrorCode::Unsupported
+                        | ErrorCode::NotFound
+                        | ErrorCode::Conflict
+                ) =>
+            {
+                ConditionStatus::Unsatisfied
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        ConditionStatus::Unknown
+    };
+    let available = stores
+        .observe_resource(
+            &ResourceSubject::Blob {
+                blob: package.binary.clone(),
+            },
+            call,
+        )?
+        .is_some_and(|record| matches!(record.state, ResourceState::Available {}));
+    Ok(Some((
+        AdapterView {
+            id: profile.adapter_id.0.clone(),
+            version: package.version,
+            descriptor_ref: profile.descriptor.clone(),
+            packaging: Packaging::Stdio,
+            runtime_profile: ProfileRef {
+                id: profile.profile_id.clone(),
+                revision: profile.runtime_manifest.format_revision,
+                digest: profile.runtime_manifest.digest.clone(),
+            },
+            installed: trust == ConditionStatus::Satisfied && available,
+            installation_ref: Nullable::Null,
+            locked: true,
+            trust,
+        },
+        Some(descriptor.package),
+    )))
+}
+
 impl Inventory {
     pub(crate) fn check_native_lock(
         &self,
@@ -635,6 +772,16 @@ impl Inventory {
                         crate::archive_file::blob_ref(&bytes),
                     );
                 }
+            }
+            if adapter.packaging == Packaging::Stdio {
+                let ArtifactDocument::StdioAdapterPackage(document) =
+                    objects::document(stores, registry, &package, call, publications).await?
+                else {
+                    return Err(
+                        publications.error(ErrorCode::IntegrityFailed, "adapter.stdio-package")
+                    );
+                };
+                reused.insert(document.binary.digest.0.clone(), document.binary);
             }
             adapters.push(adapter);
         }

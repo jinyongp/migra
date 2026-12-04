@@ -65,7 +65,7 @@ impl RegisteredProgram {
         }
     }
 
-    fn probe_parameters(
+    pub(super) fn probe_parameters(
         &self,
         request: &ProgramLaunch<'_>,
         descriptor: &FrozenProtocolArtifact,

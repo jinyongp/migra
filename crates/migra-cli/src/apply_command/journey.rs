@@ -323,6 +323,21 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .clone(),
     );
     lock.profiles.push(profile.clone());
+    let external = if mode == Journey::LocalStore {
+        let external = fixture_external_adapter(
+            &state,
+            &registry,
+            &stores,
+            call,
+            &publications,
+            &mut progress,
+        )
+        .await;
+        lock.profiles.push(external.0.clone());
+        Some(external)
+    } else {
+        None
+    };
     for (schema, object) in [&payload_schema, &operation_schema, &receipt_schema] {
         lock.schemas.roots.push(schema.clone());
         lock.schemas.documents.push(d::ArtifactEntry {
@@ -431,6 +446,39 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let adapter_lock = cli.invoke(&["lock", "check", "--adapter", "migra.postgres"]);
     assert_eq!(adapter_lock["condition_status"], "satisfied");
     if mode == Journey::LocalStore {
+        let (external, registration) = external.expect("locked stdio fixture");
+        fs::write(source.join("export-stdio.json"), serde_json::to_vec(&json!({
+            "api_version": 1, "command": ["artifact", "export"],
+            "body": {"artifact": {"type":"exact", "artifact": external.descriptor}, "out": "stdio.migra"},
+        })).unwrap()).unwrap();
+        cli.invoke(&["artifact", "export", "--input", "export-stdio.json"]);
+        let install = [
+            "adapter",
+            "install",
+            "--bundle",
+            "stdio.migra",
+            "--request-id",
+            "journey-stdio-adapter",
+        ];
+        let installed = cli.invoke(&install);
+        assert_eq!(installed["data"]["adapters"][0]["packaging"], "stdio");
+        assert_eq!(installed["data"]["adapters"][0]["installed"], true);
+        assert_eq!(
+            cli.invoke(&install)["data"]["receipt_ref"],
+            installed["data"]["receipt_ref"]
+        );
+        let saved = fs::read(&registration).unwrap();
+        fs::write(&registration, b"{}").unwrap();
+        let rejected = [
+            "adapter",
+            "install",
+            "--bundle",
+            "stdio.migra",
+            "--request-id",
+            "journey-stdio-revoked",
+        ];
+        assert_eq!(cli.invoke_status(&rejected, 8)["effect_status"], "none");
+        fs::write(&registration, saved).unwrap();
         let deletion = freeze(
             "migra.data",
             json!({"fixture":"explicit local prune target"}),
@@ -1527,6 +1575,112 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         }
         draft = cli.invoke(&["change", "show", draft_id]);
     }
+}
+
+async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
+    state: &Path,
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> (d::FixedRuntimeProfileRef, std::path::PathBuf) {
+    let freeze = |kind, value| {
+        must(
+            objects::freeze(registry, kind, value, publications),
+            publications,
+        )
+    };
+    let image = fs::read("/usr/bin/printf").unwrap();
+    let binary = crate::archive_file::blob_ref(&image);
+    let executable = freeze("migra.data", json!({"fixture":"stdio image metadata"}));
+    let runtime = freeze("migra.data", json!({"fixture":"stdio runtime"}));
+    let cwd = freeze("migra.data", json!({"fixture":"stdio cwd"}));
+    let limits = "8192";
+    let policy = freeze(
+        "migra.data",
+        json!({
+            "kind": "migra.native_program_policy", "role": "adapter", "binary": binary,
+            "input_limit": limits, "output_limit": limits, "executable": executable.artifact(),
+            "runtime": runtime.artifact(), "cwd_snapshot": cwd.artifact(), "arguments": [],
+            "environment_names": [], "public_environment": {},
+        }),
+    );
+    let program = json!({
+        "executable": executable.artifact(), "runtime":runtime.artifact(),
+        "cwd_snapshot":cwd.artifact(), "arguments":[], "environment_names":[],
+        "public_environment":{}, "policy":policy.artifact(),
+    });
+    let package = freeze(
+        "migra.stdio_adapter_package",
+        json!({
+            "kind":"migra.stdio_adapter_package","version":"2.0.0","program":program,"binary":binary,
+        }),
+    );
+    let descriptor = freeze(
+        "migra.adapter",
+        json!({
+            "adapter_id":"zz.fixture","provider_id":"fixture","package":package.artifact(),
+            "roles":["inspect"], "operations":[],
+            "profiles":[{"profile_id":"stdio-fixture","runtime_manifest":runtime.artifact(),
+                "operations":[],"capabilities":[],"requirements":runtime.artifact()}],
+        }),
+    );
+    let path = w::codec::canonical_json(
+        "migra/program-registration-path/1/jcs-rfc8785-v1",
+        &json!({"program":executable.artifact()}),
+    )
+    .unwrap()
+    .digest;
+    let programs = state.join("trusted-programs");
+    let registration = programs.join(&path.0[7..]);
+    let bin = registration.join("image");
+    for directory in [&programs, &registration, &bin] {
+        private_dir(directory);
+    }
+    private_file(&bin.join("program"), &image);
+    let policy_file = registration.join("policy.json");
+    private_file(&policy_file, &serde_json::to_vec(&json!({
+        "program":program,"binary":binary,"role":"adapter","input_limit":limits,"output_limit":limits,
+    })).unwrap());
+    let operation = id("fixture-stdio-adapter");
+    must(
+        crate::documents::mutation::upload(
+            stores,
+            &operation,
+            &binary,
+            &image,
+            call,
+            publications,
+            progress,
+        )
+        .await,
+        publications,
+    );
+    for record in [&executable, &runtime, &cwd, &policy, &package, &descriptor] {
+        must(
+            objects::publish(
+                stores,
+                registry,
+                &operation,
+                record,
+                call,
+                publications,
+                progress,
+            )
+            .await,
+            publications,
+        );
+    }
+    (
+        d::FixedRuntimeProfileRef {
+            adapter_id: OpaqueId("zz.fixture".into()),
+            descriptor: descriptor.artifact().clone(),
+            profile_id: OpaqueId("stdio-fixture".into()),
+            runtime_manifest: runtime.artifact().clone(),
+        },
+        policy_file,
+    )
 }
 
 struct WorkerProcess(std::process::Child);

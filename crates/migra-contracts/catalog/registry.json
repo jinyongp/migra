@@ -3530,6 +3530,16 @@
       "source": "artifact"
     },
     {
+      "definition": "StdioAdapterPackage",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:a7d66a2caeaa956a4080a5fc756bc3f50415309ce710aaee233924dc8ee48fe8",
+        "id": "migra.stdio_adapter_package",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "SquashManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

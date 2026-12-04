@@ -31,11 +31,13 @@ const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_POLICY_BYTES: u64 = 65_536;
 
 mod adapter_probe;
+mod adapter_session;
 mod authorization;
 mod journal;
 #[cfg(test)]
 mod tests;
 pub use adapter_probe::AdapterProbeOutcome;
+pub use adapter_session::AdapterObserveOutcome;
 pub use authorization::ProgramAuthorization;
 pub use journal::LocalProgramJournal;
 
@@ -108,6 +110,27 @@ pub struct ProgramLaunch<'a> {
     /// Materialized by the caller from the authorized retained source snapshot.
     pub working_directory: Directory,
     pub message: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+struct ProgramPermit<'a> {
+    call: &'a CallContext,
+    operation: &'a OperationId,
+    actor: &'a ActorScope,
+    authorization: &'a dyn AuthorizationPort,
+    auth: &'a AuthHandle,
+}
+
+impl<'a> ProgramLaunch<'a> {
+    fn permit(&self) -> ProgramPermit<'a> {
+        ProgramPermit {
+            call: self.call,
+            operation: self.operation,
+            actor: self.actor,
+            authorization: self.authorization,
+            auth: self.auth,
+        }
+    }
 }
 
 pub enum ProgramOutcome {
@@ -193,7 +216,7 @@ impl RegisteredProgram {
         request: ProgramLaunch<'_>,
         error: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
     ) -> ProgramOutcome {
-        match self.prepare(&request, error).await {
+        match self.prepare(&request, request.message, error).await {
             Ok((LaunchClaim::First, executable)) => {
                 let ctx = context(
                     request.call,
@@ -237,15 +260,76 @@ impl RegisteredProgram {
         }
     }
 
+    pub fn admit_adapter_package(
+        state: &ManagedDirectory,
+        package: &wire::execution::StdioAdapterPackage,
+        call: &CallContext,
+    ) -> Result<Self, ErrorCode> {
+        let program = wire::raw_core::trusted_program(&package.program)
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let native = Self::load(state, &program, ProgramRole::Adapter, call)?;
+        let blob = wire::raw_core::blob(&package.binary).map_err(|_| ErrorCode::IntegrityFailed)?;
+        if blob.byte_length != native.length || blob.digest.bytes() != &native.executable {
+            return Err(ErrorCode::Denied);
+        }
+        native.seal_image(call, call.correlation_id.as_str())?;
+        Ok(native)
+    }
+
+    fn seal_image(
+        &self,
+        call: &CallContext,
+        operation: &str,
+    ) -> Result<unix::executable::SealedExecutable, ErrorCode> {
+        let ctx = context(call, operation, self.length, self.length);
+        let dir = self
+            .root
+            .open_directory(relative("image"), &ctx)
+            .map_err(platform)?;
+        dir.seal_executable(ExecutableOpen {
+            relative: relative("program"),
+            expected_sha256: self.executable,
+            expected_length: self.length,
+            ctx,
+        })
+        .map_err(platform)
+    }
+
     async fn prepare(
         &self,
         request: &ProgramLaunch<'_>,
+        input: &[u8],
         error: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
     ) -> Result<(LaunchClaim, unix::executable::SealedExecutable), PortError> {
         let fail = |code| error(code, request.call);
-        if request.message.len() as u64 > self.io.input || request.call.deadline.is_none() {
+        if input.len() as u64 > self.io.input || request.call.deadline.is_none() {
             return Err(fail(ErrorCode::BudgetExceeded));
         }
+        self.authorize(request.permit(), error).await?;
+        let executable = self
+            .seal_image(request.call, request.operation.as_str())
+            .map_err(fail)?;
+        let claim = request
+            .journal
+            .claim(
+                request.operation,
+                &self.program,
+                &wire::codec::sha256(input),
+                request.call,
+            )
+            .await?;
+        if matches!(claim, LaunchClaim::First) {
+            self.authorize(request.permit(), error).await?;
+        }
+        Ok((claim, executable))
+    }
+
+    async fn authorize(
+        &self,
+        request: ProgramPermit<'_>,
+        issue: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
+    ) -> Result<(), PortError> {
+        let fail = |code| issue(code, request.call);
         let ctx = || {
             context(
                 request.call,
@@ -254,72 +338,38 @@ impl RegisteredProgram {
                 0,
             )
         };
-        let permission = || async {
-            if policy(&self.root, ctx()).map_err(fail)? != self.bytes {
-                return Err(fail(ErrorCode::Conflict));
-            }
-            let action = self.role.launch_action();
-            let scope = AuthorizationScope::Program {
-                program: self.program.clone(),
-            };
-            let decision = request
-                .authorization
-                .revalidate(AuthorizationRecheck {
-                    ctx: request.call,
-                    handle: request.auth,
-                    scope: scope.clone(),
-                    actions: vec![action],
-                })
-                .await?;
-            match decision {
-                AuthorizationDecision::Allowed {
-                    snapshot, verdict, ..
-                } if &snapshot.actor == request.actor
-                    && snapshot.scope == scope
-                    && verdict.scope == scope
-                    && verdict.actions == [action] =>
-                {
-                    Ok(())
-                }
-                AuthorizationDecision::Denied {
-                    verdict: DeniedVerdict::Unknown { .. },
-                    ..
-                } => Err(fail(ErrorCode::Unavailable)),
-                _ => Err(fail(ErrorCode::Denied)),
-            }
-        };
-        permission().await?;
-        let root_ctx = context(
-            request.call,
-            request.operation.as_str(),
-            self.length,
-            self.length,
-        );
-        let dir = self
-            .root
-            .open_directory(relative("image"), &root_ctx)
-            .map_err(|failure| fail(platform(failure)))?;
-        let executable = dir
-            .seal_executable(ExecutableOpen {
-                relative: relative("program"),
-                expected_sha256: self.executable,
-                expected_length: self.length,
-                ctx: root_ctx,
-            })
-            .map_err(|failure| fail(platform(failure)))?;
-        let claim = request
-            .journal
-            .claim(
-                request.operation,
-                &self.program,
-                &wire::codec::sha256(request.message),
-                request.call,
-            )
-            .await?;
-        if matches!(claim, LaunchClaim::First) {
-            permission().await?;
+        if policy(&self.root, ctx()).map_err(fail)? != self.bytes {
+            return Err(fail(ErrorCode::Conflict));
         }
-        Ok((claim, executable))
+        let action = self.role.launch_action();
+        let scope = AuthorizationScope::Program {
+            program: self.program.clone(),
+        };
+        let decision = request
+            .authorization
+            .revalidate(AuthorizationRecheck {
+                ctx: request.call,
+                handle: request.auth,
+                scope: scope.clone(),
+                actions: vec![action],
+            })
+            .await?;
+        match decision {
+            AuthorizationDecision::Allowed {
+                snapshot, verdict, ..
+            } if &snapshot.actor == request.actor
+                && snapshot.scope == scope
+                && verdict.scope == scope
+                && verdict.actions == [action] =>
+            {
+                Ok(())
+            }
+            AuthorizationDecision::Denied {
+                verdict: DeniedVerdict::Unknown { .. },
+                ..
+            } => Err(fail(ErrorCode::Unavailable)),
+            _ => Err(fail(ErrorCode::Denied)),
+        }
     }
 }
 

@@ -500,6 +500,18 @@ record!(TrustedProgram { executable: ArtifactRef, runtime: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(inner(regex(pattern = r"^[^\x00]*$"))))] arguments: Vec<String>, cwd_snapshot: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] environment_names: Vec<EnvironmentVariableName>,
     #[cfg_attr(feature = "schema", schemars(extend("propertyNames" = {"type":"string", "minLength":1, "pattern":r"^[^\x00=]+$"})))] public_environment: BTreeMap<EnvironmentVariableName, PublicEnvironmentValue>, policy: ArtifactRef });
+record!(StdioAdapterPackage {
+    kind: StdioAdapterPackageKind,
+    version: crate::release::ExactVersion,
+    program: TrustedProgram,
+    binary: BlobRef
+});
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum StdioAdapterPackageKind {
+    #[serde(rename = "migra.stdio_adapter_package")]
+    Package,
+}
 record!(WriterResult { compile_attempt: OpaqueId, output: LoweredOperations, output_receipt: ArtifactRef, attempt_revision: Revision, observations: Vec<ArtifactRef> });
 union!(WriterReport { Complete { result: Box<WriterResult> }, Running { compile_attempt: OpaqueId, locator: ArtifactRef, revision: Revision }, Rejected { error: ErrorDto }, Failed { compile_attempt: OpaqueId, receipt: ArtifactRef, diagnostics: Vec<CommandDiagnostic>, revision: Revision }, Unknown { compile_attempt: OpaqueId, evidence: Vec<ArtifactRef>, expected_attempt_revision: ExpectedRevision } });
 union!(WriterStopOutcome { ConfirmedStopped { receipt: ArtifactRef, revision: Revision }, Requested { receipt: ArtifactRef, revision: Revision }, Rejected { error: ErrorDto }, Unknown { compile_attempt: OpaqueId, evidence: Vec<ArtifactRef> } });

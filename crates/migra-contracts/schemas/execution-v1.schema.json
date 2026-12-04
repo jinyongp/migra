@@ -5222,6 +5222,10 @@
         }
       ]
     },
+    "ExactVersion": {
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "type": "string"
+    },
     "ExecutionBinding": {
       "additionalProperties": false,
       "properties": {
@@ -8754,6 +8758,36 @@
       ],
       "type": "object"
     },
+    "StdioAdapterPackage": {
+      "additionalProperties": false,
+      "properties": {
+        "binary": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "kind": {
+          "$ref": "#/$defs/StdioAdapterPackageKind"
+        },
+        "program": {
+          "$ref": "#/$defs/TrustedProgram"
+        },
+        "version": {
+          "$ref": "#/$defs/ExactVersion"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "program",
+        "binary"
+      ],
+      "type": "object"
+    },
+    "StdioAdapterPackageKind": {
+      "enum": [
+        "migra.stdio_adapter_package"
+      ],
+      "type": "string"
+    },
     "Step": {
       "anyOf": [
         {
@@ -9417,6 +9451,9 @@
     },
     {
       "$ref": "#/$defs/AdapterDescriptor"
+    },
+    {
+      "$ref": "#/$defs/StdioAdapterPackage"
     },
     {
       "$ref": "#/$defs/AuthorizationSnapshot"

@@ -171,6 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "Execution",
                 e::ExecutionManifest,
                 e::AdapterDescriptor,
+                e::StdioAdapterPackage,
                 e::AuthorizationSnapshot,
                 e::Inspection,
                 e::AuthorityObservation,

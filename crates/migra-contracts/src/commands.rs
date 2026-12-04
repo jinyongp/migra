@@ -467,6 +467,7 @@ pub enum ArtifactDocument {
     PlanSet(Box<crate::domain::PlanSetIndex>),
     Lock(Box<LockDocument>),
     Adapter(Box<crate::execution::AdapterDescriptor>),
+    StdioAdapterPackage(Box<crate::execution::StdioAdapterPackage>),
     Squash(Box<crate::domain::SquashManifest>),
     SquashRecord(Box<crate::cli::SquashPackageRecord>),
     Release(Box<crate::release::ReleaseManifest>),

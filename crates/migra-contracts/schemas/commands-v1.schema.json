@@ -418,6 +418,9 @@
           "$ref": "#/$defs/AdapterDescriptor"
         },
         {
+          "$ref": "#/$defs/StdioAdapterPackage"
+        },
+        {
           "$ref": "#/$defs/SquashManifest"
         },
         {
@@ -10629,6 +10632,10 @@
         }
       ]
     },
+    "EnvironmentVariableName": {
+      "pattern": "^[^\\x00=]+$",
+      "type": "string"
+    },
     "Evidence": {
       "additionalProperties": false,
       "properties": {
@@ -16848,6 +16855,10 @@
         }
       ]
     },
+    "PublicEnvironmentValue": {
+      "pattern": "^[^\\x00]*$",
+      "type": "string"
+    },
     "PublicValue": {
       "anyOf": [
         {
@@ -20709,6 +20720,36 @@
       ],
       "type": "string"
     },
+    "StdioAdapterPackage": {
+      "additionalProperties": false,
+      "properties": {
+        "binary": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "kind": {
+          "$ref": "#/$defs/StdioAdapterPackageKind"
+        },
+        "program": {
+          "$ref": "#/$defs/TrustedProgram"
+        },
+        "version": {
+          "$ref": "#/$defs/ExactVersion"
+        }
+      },
+      "required": [
+        "kind",
+        "version",
+        "program",
+        "binary"
+      ],
+      "type": "object"
+    },
+    "StdioAdapterPackageKind": {
+      "enum": [
+        "migra.stdio_adapter_package"
+      ],
+      "type": "string"
+    },
     "Step": {
       "anyOf": [
         {
@@ -21320,6 +21361,61 @@
         "executor_defined"
       ],
       "type": "string"
+    },
+    "TrustedProgram": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "items": {
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd_snapshot": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "environment_names": {
+          "items": {
+            "$ref": "#/$defs/EnvironmentVariableName"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "executable": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "policy": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "public_environment": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\x00=]+$": {
+              "$ref": "#/$defs/PublicEnvironmentValue"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1,
+            "pattern": "^[^\\x00=]+$",
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "runtime": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "executable",
+        "runtime",
+        "arguments",
+        "cwd_snapshot",
+        "environment_names",
+        "public_environment",
+        "policy"
+      ],
+      "type": "object"
     },
     "TypeRef": {
       "additionalProperties": false,
