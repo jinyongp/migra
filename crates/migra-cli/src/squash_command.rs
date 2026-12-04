@@ -210,7 +210,7 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     publications: &Publications,
 ) -> Result<GateResult, PortError> {
     let saved = require(registry, stores, id, call, publications).await?;
-    validate(registry, stores, &saved, call, publications).await?;
+    let range = validate(registry, stores, &saved, call, publications).await?;
     let mut layers = vec!["squash.original_lineage".to_owned()];
     let mut unchecked_layers = vec![w::cli::UncheckedLayer {
         layer: "target_eligibility".into(),
@@ -226,12 +226,25 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
         layers.push("squash.archive".into());
     }
     if let Some(review) = bootstrap_review(registry, stores, &saved, call, publications).await? {
-        unchecked_layers.push(w::cli::UncheckedLayer {
-            layer: "squash.bootstrap_rewrite".into(),
-            reason: review["reason"]
+        let reason = if review["atomic_source"].is_object()
+            && !squash_package::is_initial_atomic_source(
+                registry,
+                stores,
+                &range,
+                call,
+                publications,
+            )
+            .await?
+        {
+            "Bootstrap requires the first authority transaction and a candidate with no base or declared external effects."
+        } else {
+            review["reason"]
                 .as_str()
                 .ok_or_else(|| invalid(publications))?
-                .into(),
+        };
+        unchecked_layers.push(w::cli::UncheckedLayer {
+            layer: "squash.bootstrap_rewrite".into(),
+            reason: reason.into(),
         });
     }
     Ok(GateResult {

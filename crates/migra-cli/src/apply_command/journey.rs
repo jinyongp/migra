@@ -1688,6 +1688,40 @@ fn check_atomic_table_pair(cli: &FixtureCli<'_>, selection: &SelectionInput) {
         reverse["data"]["plan"]["id"].as_str().unwrap(),
     ]);
     assert_eq!(reversed["data"]["run"]["status"], "succeeded");
+
+    fs::write(
+        &input,
+        serde_json::to_vec(&json!({
+            "api_version":1,"command":["plan","create"],"request_id":"journey-atomic-later-plan",
+            "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate}},
+                "selection":{"type":"scalar","selection":selection}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let later = cli.invoke(&plan_args);
+    let later_id = later["data"]["plan"]["id"].as_str().unwrap();
+    assert_eq!(
+        cli.invoke(&["apply", "--plan", later_id])["data"]["run"]["status"],
+        "succeeded"
+    );
+    let later = cli.invoke(&[
+        "squash", "create", "--mode", "optimize", "--from", later_id, "--to", later_id,
+    ]);
+    let check = cli.invoke(&["squash", "check", later["data"]["id"].as_str().unwrap()]);
+    assert!(
+        check["data"]["unchecked_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| {
+                layer["layer"] == "squash.bootstrap_rewrite"
+                    && layer["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("first authority transaction")
+            })
+    );
 }
 
 fn check_scenario(

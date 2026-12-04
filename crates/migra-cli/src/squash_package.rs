@@ -13,7 +13,7 @@ use migra_contracts::{
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     domain as d,
-    protocol::FrozenProtocolArtifact,
+    protocol::{FrozenProtocolArtifact, ProtocolCodec},
     registry::BuiltinRegistry,
 };
 use migra_core::{self as c, ErrorCode, ScalarSemantics, SquashSemantics, StandardScalars};
@@ -499,15 +499,16 @@ async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(
             return Ok(evidence("original_obligation_or_boundary"));
         }
         let template = &step.operation.payload.template;
-        let ArtifactDocument::Data(_) =
-            objects::document(stores, registry, template, call, publications).await?
-        else {
+        let bytes = objects::read(stores, template, call, publications).await?;
+        let fixed = ProtocolCodec::new(registry)
+            .verify_artifact(template, &bytes, objects::limits())
+            .map_err(|_| {
+                publications.error(ErrorCode::IntegrityFailed, "squash.bootstrap-payload")
+            })?;
+        if !matches!(fixed.value, ArtifactDocument::Data(_)) {
             return Ok(evidence("requires_fixed_typed_payload"));
-        };
-        inputs.push((
-            template,
-            objects::read(stores, template, call, publications).await?,
-        ));
+        }
+        inputs.push((template, bytes));
     }
     let replacement = PayloadCodec
         .fold_bootstrap_table(
@@ -537,6 +538,45 @@ async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(
         });
     }
     Ok(review)
+}
+
+pub(crate) async fn is_initial_atomic_source<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    range: &Range,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<bool, PortError> {
+    let [original] = range.originals.as_slice() else {
+        return Ok(false);
+    };
+    let Some(steps) = atomic_pair(original) else {
+        return Ok(false);
+    };
+    // Revision one is the authority initialization, so revision two is the
+    // only original effect that did not depend on a preceding writer.
+    if original
+        .record
+        .authority_revision
+        .as_ref()
+        .map(|value| value.0.as_str())
+        != Some("2")
+        || steps.iter().any(|step| !step.operation.effects.is_empty())
+    {
+        return Ok(false);
+    }
+    let ArtifactDocument::Candidate(candidate) = objects::document(
+        stores,
+        registry,
+        &original.manifest.candidate,
+        call,
+        publications,
+    )
+    .await?
+    else {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "squash.original-closure"));
+    };
+    Ok(candidate.base_candidate.is_none())
 }
 
 fn atomic_pair(original: &crate::squash_history::Original) -> Option<[&d::InvokeStep; 2]> {
