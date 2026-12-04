@@ -682,11 +682,10 @@ where
         let captured = crate::target_registration::capture(
             stores,
             host.roots(),
-            &management.use_case.call,
+            &host.config,
             operation_id,
             &request.body,
-            publications,
-            progress,
+            progress.reporting(&management.use_case.call, publications),
         )
         .await?;
         migra_app::management::target_plan::prepare(
@@ -751,6 +750,7 @@ where
                 crate::target_registration::update(
                     stores,
                     host.roots(),
+                    &host.config,
                     operation_id,
                     &observed,
                     &request.body,

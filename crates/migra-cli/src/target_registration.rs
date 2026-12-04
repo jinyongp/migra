@@ -1,8 +1,5 @@
 //! Capture the selected project's declarations under the original registration.
-use crate::{
-    environment_outcome::{OperationContext, Progress},
-    initialization_command::Publications,
-};
+use crate::{environment_outcome::OperationContext, initialization_command::Publications};
 use migra_app::{
     foundation::{CallContext, MutationOutcome, PortError, UseCaseContext},
     management::{
@@ -17,7 +14,7 @@ use migra_contracts::{
     cli::{TargetRegisterInput, TargetState, TargetUpdateInput},
     codec::CodecFailure,
     commands::CodecError,
-    documents::{AuthoredDocument, PROJECT_FILENAME, ProjectDocument},
+    documents::{AuthoredDocument, ProjectDocument},
     management_result::ManagementExpectedRevision,
     storage::*,
 };
@@ -50,6 +47,7 @@ pub async fn current_target<E: Fn(CodecFailure) -> CodecError>(
 pub(crate) async fn update(
     stores: &LocalManagementStore,
     roots: &migra_host::local_roots::RegisteredLocalRoots,
+    config: &crate::project_config::ProjectConfig,
     operation: &c::OperationId,
     observed: &TargetObservation,
     input: &TargetUpdateInput,
@@ -104,7 +102,7 @@ pub(crate) async fn update(
         let mut declared = capture(
             stores,
             roots,
-            call,
+            config,
             operation,
             &TargetRegisterInput {
                 name: updated_name.clone(),
@@ -120,8 +118,7 @@ pub(crate) async fn update(
                         .collect()
                 }),
             },
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         for current in &mut declared.scope_snapshots {
@@ -179,12 +176,16 @@ pub async fn check_name(
 pub async fn capture(
     stores: &LocalManagementStore,
     roots: &migra_host::local_roots::RegisteredLocalRoots,
-    call: &CallContext,
+    config: &crate::project_config::ProjectConfig,
     operation: &c::OperationId,
     input: &TargetRegisterInput,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: OperationContext<'_>,
 ) -> Result<TargetRegistration, PortError> {
+    let OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let snapshots = stores
         .sources
         .as_ref()
@@ -196,9 +197,6 @@ pub async fn capture(
     let short = &key.digest.0[7..];
     let snapshot_operation = w::raw_core::identity(&w::OpaqueId(format!("target-capture:{short}")))
         .map_err(|_| publications.error(c::ErrorCode::Internal, "target.registration-identity"))?;
-    let path = SourcePath {
-        segments: vec![PROJECT_FILENAME.into()],
-    };
     const MAXIMUM: u64 = 1_048_576;
     let original = match snapshots
         .capture(SourceSnapshotRequest {
@@ -207,9 +205,9 @@ pub async fn capture(
             worktree_id: roots.worktree_id(),
             root_locator: roots.source_id().clone(),
             entries: vec![SourceEntryRequest {
-                path: path.clone(),
+                path: config.path.clone(),
                 role: SourceRole::ProjectConfig,
-                expected_digest: None,
+                expected_digest: config.digest.clone(),
                 max_bytes: w::UInt64Decimal(MAXIMUM.to_string()),
             }],
             ctx: call.clone(),
@@ -269,7 +267,7 @@ pub(crate) async fn read_declarations(
     let [entry] = snapshot.entries.as_slice() else {
         return Err(invalid());
     };
-    if entry.path.segments != [PROJECT_FILENAME] || entry.role != SourceRole::ProjectConfig {
+    if entry.role != SourceRole::ProjectConfig {
         return Err(invalid());
     }
     let bytes = crate::drafts::read_entry(stores, entry, call, publications).await?;

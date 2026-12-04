@@ -215,20 +215,19 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::ChangeBuild(_) => (0, None, None),
             _ => return Err(CodecErrorCode::InvalidValue.into()),
         };
-        if invocation.options.config.is_some() {
-            return Err(CodecErrorCode::UnsupportedContract.into());
-        }
-        let source = inputs
-            .path(Path::new(
-                invocation
-                    .options
-                    .project
-                    .as_ref()
-                    .map_or(".", |path| path.0.as_str()),
-            ))
-            .ok()
-            .and_then(absolute)
-            .ok_or_else(|| CodecFailure::from(CodecErrorCode::InvalidValue))?;
+        let (source, config) = crate::project_config::ProjectConfig::resolve(
+            inputs,
+            invocation
+                .options
+                .project
+                .as_ref()
+                .map(|path| path.0.as_str()),
+            invocation
+                .options
+                .config
+                .as_ref()
+                .map(|path| path.0.as_str()),
+        )?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .and_then(absolute)
@@ -237,9 +236,17 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         if source.starts_with(&state) || state.starts_with(&source) {
             return Err(CodecErrorCode::InvalidValue.into());
         }
-        Ok((source, state, size, cursor, name, call(&invocation_id)?))
+        Ok((
+            source,
+            config,
+            state,
+            size,
+            cursor,
+            name,
+            call(&invocation_id)?,
+        ))
     };
-    let (source, state, size, cursor, name, call) = match prepare() {
+    let (source, config, state, size, cursor, name, call) = match prepare() {
         Ok(value) => value,
         Err(cause) => {
             return Err(admission(
@@ -393,7 +400,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     let result = async {
         use crate::local_project_session::{Access, ProjectCommand, Session};
         let Session {
-            owner: host,
+            owner: mut host,
             context,
             stores,
         } = crate::local_project_session::open(
@@ -453,6 +460,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             },
         )
         .await?;
+        config.verify(host.project_id(), &publications)?;
+        host.config = config;
         let command_project = ProjectCommand {
             registry,
             stores: &stores,

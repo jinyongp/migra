@@ -152,6 +152,7 @@ where
         let (snapshot, observed) = drafts::freeze_for_build(
             stores,
             roots,
+            &host.config,
             &operation,
             &draft.working_source.entry,
             None,

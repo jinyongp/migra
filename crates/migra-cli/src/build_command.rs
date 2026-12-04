@@ -136,6 +136,7 @@ where
             let (snapshot, fingerprint) = drafts::freeze_for_build(
                 stores,
                 host.roots(),
+                &host.config,
                 &operation,
                 &working.working_source.entry,
                 values,

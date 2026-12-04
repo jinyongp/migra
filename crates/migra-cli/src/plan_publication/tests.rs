@@ -1342,6 +1342,11 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             4,
         );
         let primary_config = fs::read_to_string(cli.source.join("migra.toml")).unwrap();
+        fs::write(cli.source.join("release-config.toml"), &primary_config).unwrap();
+        cli.invoke_status(
+            &["--config", "missing.toml", "run", "show", &run.run_id.0],
+            2,
+        );
         fs::write(cli.source.join("migra.toml"), b"# later source edit\n").unwrap();
         let shown = cli.invoke(&["run", "show", &run.run_id.0]);
         assert_eq!(shown["data"]["run"]["status"], "succeeded");
@@ -1380,6 +1385,14 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         assert_eq!(rebound["data"]["receipt_ref"], exact);
         assert_eq!(cli.invoke(&aliases)["data"]["replayed"], true);
         let alias = cli.invoke(&["request", "show", "fixture-run-alias"]);
+        let selected = cli.invoke(&[
+            "--config",
+            "release-config.toml",
+            "request",
+            "show",
+            "fixture-run-alias",
+        ]);
+        assert_eq!(selected["data"]["receipt_ref"], exact);
         assert_eq!(alias["data"]["run_id"], run.run_id.0);
         assert_eq!(alias["data"]["receipt_ref"], exact);
         let first_default = cli.invoke(&["apply", "--plan", &plan.id.0]);
@@ -1590,6 +1603,7 @@ sources = [{id = "orders", file = "orders.toml"}, {id = "second", file = "second
         let linked_source = cli.source.with_file_name("parallel-checkout");
         fs::create_dir(&linked_source).unwrap();
         fs::write(linked_source.join("migra.toml"), &primary_config).unwrap();
+        fs::write(linked_source.join("parallel.toml"), &primary_config).unwrap();
         let linked_cli = FixtureCli {
             source: &linked_source,
             home: cli.home,
@@ -1622,6 +1636,14 @@ sources = [{id = "orders", file = "orders.toml"}, {id = "second", file = "second
         let original_primary = cli.invoke(&["context", "show"]);
         let original_linked = linked_cli.invoke(&["context", "show"]);
         assert_ne!(original_primary["data"], original_linked["data"]);
+        let linked_config = linked_source.join("parallel.toml");
+        let selected = cli.invoke(&[
+            "--config",
+            linked_config.to_str().unwrap(),
+            "context",
+            "show",
+        ]);
+        assert_eq!(selected["data"], original_linked["data"]);
         let clear = [
             "context",
             "clear",

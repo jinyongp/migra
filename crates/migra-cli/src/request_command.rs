@@ -5,6 +5,7 @@ use crate::{
     initialization_command::{Publications, StoreReporting, absolute, call, native},
     local_initialization::LocalInitializationHost,
     pipeline,
+    project_config::ProjectConfig,
     session::RuntimeFailure,
     text,
 };
@@ -42,20 +43,19 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         let CommandInput::RequestShow(request) = &invocation.request else {
             return Err(CodecErrorCode::InvalidValue.into());
         };
-        if invocation.options.config.is_some() {
-            return Err(CodecErrorCode::UnsupportedContract.into());
-        }
-        let source = inputs
-            .path(Path::new(
-                invocation
-                    .options
-                    .project
-                    .as_ref()
-                    .map_or(".", |path| path.0.as_str()),
-            ))
-            .ok()
-            .and_then(absolute)
-            .ok_or_else(|| CodecFailure::from(CodecErrorCode::InvalidValue))?;
+        let (source, config) = ProjectConfig::resolve(
+            inputs,
+            invocation
+                .options
+                .project
+                .as_ref()
+                .map(|path| path.0.as_str()),
+            invocation
+                .options
+                .config
+                .as_ref()
+                .map(|path| path.0.as_str()),
+        )?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .and_then(absolute)
@@ -65,9 +65,9 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             return Err(CodecErrorCode::InvalidValue.into());
         }
         let target: c::RequestId = w::raw_core::identity(&request.body.request_id)?;
-        Ok((source, state, target, call(&invocation_id)?))
+        Ok((source, config, state, target, call(&invocation_id)?))
     };
-    let (source, state, target, call) = match preparation() {
+    let (source, config, state, target, call) = match preparation() {
         Ok(value) => value,
         Err(cause) => {
             return Err(admission(
@@ -153,6 +153,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             InitializationRequestObservation::NotRecorded=>return Ok(None),
             InitializationRequestObservation::Unresolved {..}=>return Err(publications.error(c::ErrorCode::Unavailable,"request.initialization-history")),
         };
+        config.verify_id(&original.project_id.0, &publications)?;
         let mut resources=vec![format!("project:{}",original.project_id.0),format!("source:{}",original.source_root.0),format!("operation:{}",original.operation_id.0)];
         let current=journal.observe(&call)?;
         let is_current=matches!(&current,InitializationReservationObservation::Reserved {original:head,..} if head.as_ref()==&original);
@@ -188,7 +189,18 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     // while a process-local native owner is still live (POSIX lock semantics).
     let result = match result {
         Ok(Some(data)) => Ok(data),
-        Ok(None) => project_request(registry, &source, &state, &target, &call, &publications).await,
+        Ok(None) => {
+            project_request(
+                registry,
+                &source,
+                &config,
+                &state,
+                &target,
+                &call,
+                &publications,
+            )
+            .await
+        }
         Err(error) => Err(error),
     };
     let failure = result.as_ref().err().map(|error| error.code);
@@ -320,6 +332,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
 async fn project_request<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     source: &Path,
+    config: &ProjectConfig,
     state: &Path,
     target: &c::RequestId,
     call: &CallContext,
@@ -348,6 +361,7 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
         Access::Read,
     )
     .await?;
+    config.verify(owner.project_id(), publications)?;
     let codec = ManagementResultCodec::new(
         registry,
         StandardScalars.name(DOMAIN.into()).expect("fixed domain"),

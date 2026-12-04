@@ -61,6 +61,7 @@ pub struct LocalProjectOwner<S, P> {
     call: CallContext,
     access: ProjectAccess,
     worktree: Option<crate::worktree_links::RoutedSource>,
+    pub(crate) config: crate::project_config::ProjectConfig,
 }
 /// Existing read frontend name; `open` always selects physical read-only owners.
 pub type LocalProjectReader<S, P> = LocalProjectOwner<S, P>;
@@ -458,6 +459,7 @@ where
             call,
             access,
             worktree,
+            config: Default::default(),
         })
     }
     pub fn project_id(&self) -> &ProjectId {

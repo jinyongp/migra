@@ -361,6 +361,7 @@ pub(crate) async fn read_entry(
 pub(crate) async fn freeze_for_build(
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
+    config: &crate::project_config::ProjectConfig,
     operation: &c::OperationId,
     source_path: &VirtualPath,
     values_path: Option<&str>,
@@ -393,15 +394,16 @@ pub(crate) async fn freeze_for_build(
     let assets = asset_paths(&entry, &bytes, publications)?;
     let entry_digest = w::codec::domain_digest(SourceRole::Change.digest_domain(), &bytes)
         .expect("fixed change digest domain");
-    let config = SourcePath {
-        segments: vec!["migra.toml".into()],
-    };
     let lock = SourcePath {
         segments: vec!["migra.lock.json".into()],
     };
     let mut requests = vec![
         request(entry, SourceRole::Change, Some(entry_digest)),
-        request(config, SourceRole::ProjectConfig, None),
+        request(
+            config.path.clone(),
+            SourceRole::ProjectConfig,
+            config.digest.clone(),
+        ),
         request(lock, SourceRole::Lock, None),
     ];
     requests.extend(
