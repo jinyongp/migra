@@ -98,10 +98,17 @@ fn start() -> Result<u8, ()> {
             })
         };
         let error = || publish().unwrap_or_else(|cause| cause);
+        // Debug images are substantially larger and run unoptimized hashing.
+        // Allow native debug verification the same byte limit with more time.
+        let image_budget_ns = if cfg!(debug_assertions) {
+            20_000_000_000
+        } else {
+            5_000_000_000
+        };
         let digest = startup::local_image_digest(&context(
             b"observe-running-image",
             512 * 1024 * 1024,
-            5_000_000_000,
+            image_budget_ns,
         ))
         .map_err(|_| error())?;
         migra_cli::version::build_identity(digest).map_err(|_| error())

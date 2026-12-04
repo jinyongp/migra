@@ -1,11 +1,11 @@
 """Exercise binaries built for the runner, including their machine output."""
 
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -137,14 +137,24 @@ def check_project_initialization(binary):
 
 
 def main():
-    target, = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", nargs="?", help="Expected native Rust target")
+    parser.add_argument("--project-init", action="store_true", help="Check project initialization only")
+    options = parser.parse_args()
     directory = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug").resolve()
     suffix = ".exe" if os.name == "nt" else ""
     migra = directory / f"migra{suffix}"
     installer = directory / f"migra-install{suffix}"
-    if target == "--project-init":
+    if options.project_init:
         check_project_initialization(migra)
         return
+    repository = Path(__file__).resolve().parent.parent
+    target = options.target or subprocess.check_output(
+        ["rustc", "--print", "host-tuple"], cwd=repository, text=True, timeout=30,
+    ).strip()
+    source = os.environ.get("GITHUB_SHA") or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True, timeout=30,
+    ).strip()
     check_help(migra, installer)
     if os.name == "posix":
         check_terminal_help(migra, installer)
@@ -152,12 +162,12 @@ def main():
     assert result["outcome"] == "succeeded", result
     identity = result["data"]
     assert identity["target"] == target, identity
-    assert identity["source_commit"] == os.environ["GITHUB_SHA"], identity
+    assert identity["source_commit"] == source, identity
     assert identity["executable_digest"] == "sha256:" + hashlib.sha256(migra.read_bytes()).hexdigest(), identity
     assert invoke(installer, "--version").startswith(b"migra-install ")
     check_rejection(migra, "migra", "migra.input.invalid_command")
     check_rejection(installer, "migra-install", "migra.input.invalid_argument")
-    config = (Path(__file__).resolve().parent.parent / "crates/migra-authoring/fixtures/project.toml").resolve()
+    config = (repository / "crates/migra-authoring/fixtures/project.toml").resolve()
     document = json.loads(invoke(migra, "document", "check", "--source-file", config, "--output", "json"))
     assert document["data"]["kind"] == "migra.project", document
     assert document["data"]["gate"]["checked_layers"] == ["toml.syntax", "document.schema", "document.normalization"], document
