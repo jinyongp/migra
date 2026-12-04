@@ -77,6 +77,8 @@ jobs:
             printf 'SDKROOT=%s\n' "$sdk" >> "$GITHUB_ENV"
           fi
       - name: Test platform contracts
+        env:
+          MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY: "1"
         run: cargo test --locked -p migra-platform --all-features
       - name: Build both native entry points
         run: cargo build --locked -p migra-cli -p migra-installer --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
