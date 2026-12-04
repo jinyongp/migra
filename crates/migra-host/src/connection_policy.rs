@@ -170,7 +170,12 @@ fn native(call: &CallContext, bytes: u64) -> PlatformContext {
         }),
         max_read_bytes: bytes,
         max_write_bytes: 0,
-        max_entries: 16,
+        max_entries: call
+            .budget
+            .limits
+            .iter()
+            .find(|(name, _)| name.as_str() == "source.path_segments")
+            .map_or(16, |(_, limit)| (*limit).min(4096)),
         max_processes: 0,
     }
 }
@@ -600,22 +605,33 @@ mod tests {
         let unique = crate::clock::observe()
             .unwrap_or_else(|_| panic!("native clock"))
             .utc;
-        let fixture = Fixture(std::env::temp_dir().join(format!(
+        let fixture = Fixture(std::env::temp_dir().canonicalize().unwrap().join(format!(
             "migra-connection-policy-{}-{}",
             std::process::id(),
             unique.as_str()
         )));
-        directory_at(&fixture.0);
+        let state = fixture
+            .0
+            .join(std::iter::repeat_n("nested", 17).collect::<PathBuf>());
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&state)
+            .unwrap();
         let call = CallContext {
             correlation_id: id("connection-policy-test"),
             deadline: None,
             budget: ResourceBudget {
-                limits: Default::default(),
+                limits: [(
+                    StandardScalars.name("source.path_segments".into()).unwrap(),
+                    32,
+                )]
+                .into(),
             },
         };
         let root = p::unix::Directory::open(p::RootOpen {
             path: NativePath::Unix {
-                bytes: fixture.0.as_os_str().as_bytes().to_vec(),
+                bytes: state.as_os_str().as_bytes().to_vec(),
             },
             mode: RootMode::ExistingReadWrite,
             ctx: native(&call, 65_536),
@@ -650,7 +666,7 @@ mod tests {
         .unwrap()
         .digest
         .0;
-        let policies = fixture.0.join("connection-policies");
+        let policies = state.join("connection-policies");
         let directory = policies.join(&name[7..]);
         directory_at(&policies);
         directory_at(&directory);
