@@ -236,16 +236,24 @@ impl Worker {
         call: &CallContext,
         publications: &Publications,
     ) -> Result<Presence, PortError> {
-        let error =
-            |native: PlatformError| publications.error(native_code(&native), "worker.control");
+        let report = |operation: &'static str| {
+            move |native: PlatformError| {
+                trace_control_fault(operation, &native);
+                publications.error(native_code(&native), operation)
+            }
+        };
         let native = crate::local_initialization::native(call);
         let context = transport(native.max_entries, native.deadline_monotonic_ns);
-        let mut channel =
-            ControlChannel::connect(roots.state(), &self.address, &context).map_err(error)?;
+        let mut channel = ControlChannel::connect(roots.state(), &self.address, &context)
+            .map_err(report("worker.control.connect"))?;
         let message = serde_json::to_vec(&self.probe)
             .map_err(|_| problem(publications, ErrorCode::IntegrityFailed))?;
-        channel.write_frame(&message, &context).map_err(error)?;
-        let bytes = channel.read_frame(&context).map_err(error)?;
+        channel
+            .write_frame(&message, &context)
+            .map_err(report("worker.control.write"))?;
+        let bytes = channel
+            .read_frame(&context)
+            .map_err(report("worker.control.read"))?;
         let presence: Presence = parse(&bytes)
             .and_then(|value| serde_json::from_value(value).ok())
             .ok_or_else(|| problem(publications, ErrorCode::IntegrityFailed))?;
@@ -870,12 +878,22 @@ impl ControlService {
             .spawn(move || {
                 while !signal.load(Ordering::Acquire) {
                     let context = transport(0, None);
-                    let Ok(Some(mut channel)) = listener.accept(&context) else {
-                        std::thread::sleep(Duration::from_millis(20));
-                        continue;
+                    let mut channel = match listener.accept(&context) {
+                        Ok(Some(channel)) => channel,
+                        result => {
+                            if let Err(error) = result {
+                                trace_control_fault("listener.accept", &error);
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
                     };
-                    let Ok(frame) = channel.read_frame(&context) else {
-                        continue;
+                    let frame = match channel.read_frame(&context) {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            trace_control_fault("listener.read", &error);
+                            continue;
+                        }
                     };
                     let Some(request) =
                         parse(&frame).and_then(|value| serde_json::from_value::<Probe>(value).ok())
@@ -893,8 +911,10 @@ impl ControlService {
                         generation: generation.clone(),
                         observed_at: Timestamp(time.utc.as_str().into()),
                     };
-                    if let Ok(bytes) = serde_json::to_vec(&presence) {
-                        let _ = channel.write_frame(&bytes, &context);
+                    if let Ok(bytes) = serde_json::to_vec(&presence)
+                        && let Err(error) = channel.write_frame(&bytes, &context)
+                    {
+                        trace_control_fault("listener.write", &error);
                     }
                 }
             })?;
@@ -916,6 +936,15 @@ impl Drop for ControlService {
 
 fn native_code(error: &PlatformError) -> ErrorCode {
     crate::local_errors::native(&error.code)
+}
+
+fn trace_control_fault(operation: &str, native: &PlatformError) {
+    if cfg!(debug_assertions) && std::env::var_os("MIGRA_TEST_WORKER_CONTROL").is_some() {
+        eprintln!(
+            "fixture worker control: {operation} {:?} {:?} {:?}",
+            native.code, native.phase, native.os_code
+        );
+    }
 }
 
 fn transport(max_entries: u64, deadline: Option<u64>) -> PlatformContext {

@@ -1861,6 +1861,9 @@ impl WorkerProcess {
             .unwrap()
             .read_to_string(&mut stderr)
             .unwrap();
+        if std::env::var_os("MIGRA_TEST_WORKER_CONTROL").is_some() {
+            eprint!("{stderr}");
+        }
         let mut stdout = String::new();
         self.0
             .stdout
