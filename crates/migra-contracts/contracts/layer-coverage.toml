@@ -410,7 +410,8 @@ methods = ["peer", "read", "write", "close"]
 [[shape]]
 source = "crates/migra-contracts/src/commands.rs"
 item = "ContractCodec"
-methods = ["decode_request", "decode_artifact", "decode_installer", "encode_result", "encode_unselected_result", "encode_installer", "canonicalize", "schema"]
+methods = ["decode_request", "decode_artifact", "decode_installer", "encode_result", "validate_result", "encode_unselected_result", "encode_installer", "canonicalize", "schema"]
+default_methods = ["validate_result"]
 
 [[shape]]
 source = "crates/migra-contracts/src/commands.rs"

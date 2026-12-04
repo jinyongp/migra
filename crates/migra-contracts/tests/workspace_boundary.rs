@@ -185,7 +185,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "sha2",
             "serde_json_canonicalizer",
         ],
-        "migra-platform" => &["serde", "schemars", "sha2", "rustix"],
+        "migra-platform" => &["serde", "schemars", "sha2", "rustix", "getrandom"],
         "migra-release" => &[
             "serde",
             "serde_json",
@@ -351,6 +351,16 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
             } else {
                 if !allowed_external(name, dev).contains(&dependency_name) {
                     errors.push(format!("unreviewed external dependency: {edge}"));
+                }
+                if name == "migra-platform"
+                    && dependency_name == "getrandom"
+                    && (dependency["target"] != r#"cfg(any(target_os = "macos", windows))"#
+                        || dependency["uses_default_features"] != false
+                        || dependency["features"] != json!([]))
+                {
+                    errors.push(format!(
+                        "platform entropy dependency exceeds its reviewed scope: {edge}"
+                    ));
                 }
                 if dependency["source"].as_str()
                     != Some("registry+https://github.com/rust-lang/crates.io-index")
