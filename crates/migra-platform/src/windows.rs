@@ -9,6 +9,7 @@ use std::{
 };
 
 pub mod catalog;
+pub mod executable;
 
 pub struct Directory {
     handle: File,

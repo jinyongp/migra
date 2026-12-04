@@ -5,6 +5,10 @@ use migra_contracts::release::{
 use migra_contracts::storage::RuntimeRequirement;
 use migra_contracts::{ArtifactRef, Revision};
 use migra_platform::PlatformTypes;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use migra_platform::unix::executable::RunningImage;
+#[cfg(windows)]
+use migra_platform::windows::executable::RunningImage;
 
 use crate::VerifiedReleaseToken;
 
@@ -30,12 +34,12 @@ pub struct RuntimeReleaseIdentity {
 
 /// Runtime evidence for the current invocation, backed by a verified release,
 /// the kernel's executing image and the exact project lock.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct AdmittedCliRuntime<'a> {
     release: &'a RuntimeReleaseIdentity,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl AdmittedCliRuntime<'_> {
     pub fn release(&self) -> &RuntimeReleaseIdentity {
         self.release
@@ -172,33 +176,26 @@ impl RuntimeReleaseIdentity {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn verify_running_image(
-        &self,
-        image: &migra_platform::unix::executable::RunningImage,
-    ) -> Result<(), RuntimePinError> {
-        let target = if cfg!(target_arch = "x86_64") && cfg!(target_env = "gnu") {
-            NativeTarget::X86_64UnknownLinuxGnu
-        } else if cfg!(target_arch = "aarch64") && cfg!(target_env = "gnu") {
-            NativeTarget::Aarch64UnknownLinuxGnu
-        } else {
-            return Err(RuntimePinError::UnsupportedTarget);
-        };
-        self.check_image(target, image.sha256())
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn verify_running_image(&self, image: &RunningImage) -> Result<(), RuntimePinError> {
+        self.check_image(
+            host_target().ok_or(RuntimePinError::UnsupportedTarget)?,
+            image.sha256(),
+        )
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn admit_running_image(
         &self,
         lock: &LockDocument,
-        image: &migra_platform::unix::executable::RunningImage,
+        image: &RunningImage,
     ) -> Result<AdmittedCliRuntime<'_>, RuntimePinError> {
         self.verify_lock(lock)?;
         self.verify_running_image(image)?;
         Ok(AdmittedCliRuntime { release: self })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn check_image(&self, target: NativeTarget, sha256: &[u8; 32]) -> Result<(), RuntimePinError> {
         if target != self.version.target {
             return Err(RuntimePinError::UnsupportedTarget);
@@ -212,6 +209,26 @@ impl RuntimeReleaseIdentity {
             return Err(RuntimePinError::ExecutableMismatch);
         }
         Ok(())
+    }
+}
+
+pub fn host_target() -> Option<NativeTarget> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") if cfg!(target_env = "gnu") => {
+            Some(NativeTarget::X86_64UnknownLinuxGnu)
+        }
+        ("linux", "aarch64") if cfg!(target_env = "gnu") => {
+            Some(NativeTarget::Aarch64UnknownLinuxGnu)
+        }
+        ("macos", "x86_64") => Some(NativeTarget::X86_64AppleDarwin),
+        ("macos", "aarch64") => Some(NativeTarget::Aarch64AppleDarwin),
+        ("windows", "x86_64") if cfg!(target_env = "msvc") => {
+            Some(NativeTarget::X86_64PcWindowsMsvc)
+        }
+        ("windows", "aarch64") if cfg!(target_env = "msvc") => {
+            Some(NativeTarget::Aarch64PcWindowsMsvc)
+        }
+        _ => None,
     }
 }
 

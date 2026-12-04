@@ -31,8 +31,10 @@ use windows_sys::Win32::{
     },
     System::IO::IO_STATUS_BLOCK,
 };
+mod image;
 mod process;
 mod security;
+pub use image::matches_running_module;
 pub use process::{ChildProcess, spawn};
 pub use security::private_owner;
 

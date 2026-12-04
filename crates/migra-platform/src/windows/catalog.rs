@@ -508,7 +508,7 @@ impl CatalogStage {
     }
 }
 
-fn copy_context(ctx: &PlatformContext) -> PlatformContext {
+pub(super) fn copy_context(ctx: &PlatformContext) -> PlatformContext {
     PlatformContext {
         operation_id: NativeOperationId(ctx.operation_id.0.clone()),
         deadline_monotonic_ns: ctx.deadline_monotonic_ns,

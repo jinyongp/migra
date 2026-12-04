@@ -11,6 +11,7 @@ use migra_platform::{
 use migra_release::{
     CachedReleaseError, InstallerIdentity, LocalReleaseSource, NativeMaterializationError,
     OfflineBundleError, OfflineReleaseError, ReleaseAssetError, ReleaseContext, bundle_version,
+    host_target,
     native_installation::{ActivationRequest, InstallCatalog, InstallCatalogError},
     retain_verified_bundle, verify_bootstrap_release, verify_release_for_install,
 };
@@ -365,20 +366,6 @@ fn native(id: &OpaqueId) -> PlatformContext {
         max_read_bytes: PACKAGE_BUDGET,
         max_write_bytes: PACKAGE_BUDGET,
         max_processes: 0,
-    }
-}
-
-fn host_target() -> Option<NativeTarget> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") if cfg!(target_env = "gnu") => {
-            Some(NativeTarget::X86_64UnknownLinuxGnu)
-        }
-        ("linux", "aarch64") if cfg!(target_env = "gnu") => {
-            Some(NativeTarget::Aarch64UnknownLinuxGnu)
-        }
-        ("macos", "x86_64") => Some(NativeTarget::X86_64AppleDarwin),
-        ("macos", "aarch64") => Some(NativeTarget::Aarch64AppleDarwin),
-        _ => None,
     }
 }
 
