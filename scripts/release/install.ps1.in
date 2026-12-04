@@ -55,6 +55,17 @@ if ($windows) {
 }
 try {
     if ($IsLinux -or $IsMacOS) { & chmod 700 $work; if ($LASTEXITCODE) { throw 'Could not restrict staging permissions.' } }
+    function Get-Sha256([string] $Path) {
+        $algorithm = [Security.Cryptography.SHA256]::Create()
+        $inputStream = $null
+        try {
+            $inputStream = [IO.File]::OpenRead($Path)
+            [BitConverter]::ToString($algorithm.ComputeHash($inputStream)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            if ($inputStream) { $inputStream.Dispose() }
+            $algorithm.Dispose()
+        }
+    }
     function Get-Asset([string] $Upload, [string] $Name, [string] $Expected, [long] $Limit) {
         $file = Join-Path $work $Name
         if ($AssetsDir) {
@@ -69,7 +80,7 @@ try {
             if ($LASTEXITCODE) { throw "Download failed for $Upload." }
         }
         if ((Get-Item -LiteralPath $file).Length -ne $Limit -or
-            (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -cne $Expected) {
+            (Get-Sha256 $file) -cne $Expected) {
             throw 'A release asset failed its length or digest check.'
         }
     }
