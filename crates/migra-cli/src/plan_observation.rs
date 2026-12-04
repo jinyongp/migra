@@ -135,18 +135,28 @@ impl PreparedPostgres {
     }
 }
 
+pub(crate) struct TargetBoundary<'a> {
+    pub project: &'a ProjectId,
+    pub registration: &'a RegisteredSelection,
+    pub scope: &'a w::ArtifactRef,
+    pub profile: &'a w::domain::FixedRuntimeProfileRef,
+}
+
 pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
-    project: &ProjectId,
-    registration: &RegisteredSelection,
-    scope: &w::ArtifactRef,
-    profile: &w::domain::FixedRuntimeProfileRef,
+    target: TargetBoundary<'_>,
     absent_relations: Vec<(String, String)>,
     access: Access<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(PreparedPostgres, Box<dyn SecretLease>), PortError> {
+    let TargetBoundary {
+        project,
+        registration,
+        scope,
+        profile,
+    } = target;
     let failure = |code| publications.error(code, "plan.connection-policy");
     let corrupt = || failure(ErrorCode::IntegrityFailed);
     let target_id = w::raw_core::identity(&registration.selected.target).map_err(|_| corrupt())?;
@@ -457,10 +467,7 @@ fn database_expectation(
 pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
-    project: &ProjectId,
-    registration: &RegisteredSelection,
-    scope: &w::ArtifactRef,
-    profile: &w::domain::FixedRuntimeProfileRef,
+    target: TargetBoundary<'_>,
     operation: Option<&crate::plan_lowering::TableOperation>,
     extent: ObservationExtent,
     call: &CallContext,
@@ -491,10 +498,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     ) = prepare(
         policy,
         identity,
-        project,
-        registration,
-        scope,
-        profile,
+        target,
         absent,
         Access::Observe,
         call,
@@ -552,10 +556,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
 pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
-    project: &ProjectId,
-    registration: &RegisteredSelection,
-    scope: &w::ArtifactRef,
-    profile: &w::domain::FixedRuntimeProfileRef,
+    target: TargetBoundary<'_>,
     operation: &crate::plan_lowering::TableOperation,
     observed: &TargetObservation,
     call: &CallContext,
@@ -583,10 +584,7 @@ pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(
     let (admitted, lease) = prepare(
         policy,
         identity,
-        project,
-        registration,
-        scope,
-        profile,
+        target,
         vec![],
         Access::Observe,
         call,

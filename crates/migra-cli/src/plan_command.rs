@@ -581,10 +581,12 @@ where
     let observed = crate::plan_observation::observe(
         target_policy.clone(),
         host.shared_policy_source(),
-        stores.project_id(),
-        &admitted,
-        scope.artifact(),
-        profile,
+        crate::plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &admitted,
+            scope: scope.artifact(),
+            profile,
+        },
         operation
             .as_ref()
             .filter(|_| original.is_none() && adoption.is_none()),
@@ -674,10 +676,12 @@ where
         let witness = crate::plan_observation::observe_absent_column(
             target_policy,
             host.shared_policy_source(),
-            stores.project_id(),
-            &admitted,
-            scope.artifact(),
-            profile,
+            crate::plan_observation::TargetBoundary {
+                project: stores.project_id(),
+                registration: &admitted,
+                scope: scope.artifact(),
+                profile,
+            },
             operation,
             &observed,
             call,

@@ -369,10 +369,12 @@ where
     let (prepared, lease) = plan_observation::prepare(
         policy,
         identity,
-        stores.project_id(),
-        registration,
-        scope,
-        profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration,
+            scope,
+            profile,
+        },
         vec![],
         plan_observation::Access::Observe,
         call,

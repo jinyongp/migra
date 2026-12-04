@@ -164,10 +164,12 @@ where
             let (mut prepared, lease) = plan_observation::prepare(
                 Arc::new(policy),
                 host.shared_policy_source(),
-                stores.project_id(),
-                &current,
-                &observed.management_scope,
-                &observed.target.profile,
+                plan_observation::TargetBoundary {
+                    project: stores.project_id(),
+                    registration: &current,
+                    scope: &observed.management_scope,
+                    profile: &observed.target.profile,
+                },
                 vec![],
                 plan_observation::Access::Observe,
                 call,

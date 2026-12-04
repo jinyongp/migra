@@ -680,10 +680,12 @@ where
     let (prepared, credentials) = plan_observation::prepare(
         policy,
         host.shared_policy_source(),
-        stores.project_id(),
-        &registered,
-        extent.artifact(),
-        &profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &registered,
+            scope: extent.artifact(),
+            profile: &profile,
+        },
         vec![],
         plan_observation::Access::Observe,
         call,

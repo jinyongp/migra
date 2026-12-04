@@ -129,10 +129,12 @@ where
     let observed = plan_observation::observe(
         runtime.policy,
         host.shared_policy_source(),
-        stores.project_id(),
-        selected,
-        runtime.scope.artifact(),
-        &runtime.profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: selected,
+            scope: runtime.scope.artifact(),
+            profile: &runtime.profile,
+        },
         None,
         plan_observation::ObservationExtent::AbsentRelation {
             schema: relation.schema.clone(),

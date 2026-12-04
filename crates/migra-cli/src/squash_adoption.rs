@@ -215,10 +215,12 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     let (prepared, lease) = plan_observation::prepare(
         policy,
         identity,
-        store.project_id(),
-        selected,
-        extent,
-        profile,
+        plan_observation::TargetBoundary {
+            project: store.project_id(),
+            registration: selected,
+            scope: extent,
+            profile,
+        },
         vec![],
         plan_observation::Access::Observe,
         call,

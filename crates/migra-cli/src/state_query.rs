@@ -296,10 +296,12 @@ where
     let observation = plan_observation::observe(
         Arc::new(policy),
         host.shared_policy_source(),
-        stores.project_id(),
-        &registration,
-        scope.artifact(),
-        &profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &registration,
+            scope: scope.artifact(),
+            profile: &profile,
+        },
         None,
         if capture_relation_columns {
             plan_observation::ObservationExtent::RelationColumns

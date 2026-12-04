@@ -275,10 +275,12 @@ where
     let (prepared, lease) = plan_observation::prepare(
         admitted.policy,
         host.shared_policy_source(),
-        stores.project_id(),
-        &current,
-        &manifest.management_scope,
-        &admitted.profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &current,
+            scope: &manifest.management_scope,
+            profile: &admitted.profile,
+        },
         vec![],
         plan_observation::Access::Bootstrap(&binding),
         call,
@@ -645,10 +647,12 @@ where
     let observed = plan_observation::observe(
         admitted.policy.clone(),
         host.shared_policy_source(),
-        stores.project_id(),
-        selected,
-        management_scope,
-        &admitted.profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: selected,
+            scope: management_scope,
+            profile: &admitted.profile,
+        },
         None,
         if initialize {
             plan_observation::ObservationExtent::RegisteredScope

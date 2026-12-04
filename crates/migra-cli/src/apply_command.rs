@@ -857,10 +857,12 @@ where
         let (mut prepared, lease) = plan_observation::prepare(
             Arc::new(policy),
             host.shared_policy_source(),
-            stores.project_id(),
-            &current,
-            &observed.management_scope,
-            profile,
+            plan_observation::TargetBoundary {
+                project: stores.project_id(),
+                registration: &current,
+                scope: &observed.management_scope,
+                profile,
+            },
             observed
                 .absent_relation
                 .into_iter()

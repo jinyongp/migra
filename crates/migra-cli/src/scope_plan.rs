@@ -182,10 +182,12 @@ where
     let observed = plan_observation::observe(
         admitted.policy.clone(),
         host.shared_policy_source(),
-        stores.project_id(),
-        &selected,
-        admitted.scope.artifact(),
-        &admitted.profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &selected,
+            scope: admitted.scope.artifact(),
+            profile: &admitted.profile,
+        },
         None,
         plan_observation::ObservationExtent::Authority,
         call,
@@ -231,10 +233,12 @@ where
     let (mut probe, lease) = plan_observation::prepare(
         admitted.policy.clone(),
         host.shared_policy_source(),
-        stores.project_id(),
-        &selected,
-        admitted.scope.artifact(),
-        &admitted.profile,
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &selected,
+            scope: admitted.scope.artifact(),
+            profile: &admitted.profile,
+        },
         vec![],
         plan_observation::Access::Observe,
         call,

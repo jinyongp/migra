@@ -417,10 +417,12 @@ async fn foreground() {
         plan_observation::prepare(
             Arc::new(policy),
             Arc::clone(&policy_source),
-            &context.project_id,
-            &selected,
-            &wire_scope,
-            &runtime_profile,
+            plan_observation::TargetBoundary {
+                project: &context.project_id,
+                registration: &selected,
+                scope: &wire_scope,
+                profile: &runtime_profile,
+            },
             vec![("public".into(), "foreground_planned_table".into())],
             if dispatching {
                 plan_observation::Access::Execute(&binding)
