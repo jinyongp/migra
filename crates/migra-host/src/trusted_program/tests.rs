@@ -143,6 +143,28 @@ fn open(path: &Path, call: &CallContext, mode: RootMode) -> Directory {
     .unwrap_or_else(|_| panic!("fixture directory"))
 }
 
+fn owner_source(
+    state: &Arc<ManagedDirectory>,
+    call: &CallContext,
+) -> Arc<impl crate::authorization::AuthorizationSource> {
+    Arc::new(
+        crate::local_authorization::LocalAuthorizationSource::new(
+            crate::local_authorization::LocalAuthorizationRegistration {
+                scope: AuthorizationScope::Project {
+                    project_id: id("fixture-project"),
+                },
+                root: state.clone(),
+                management: vec![],
+                max_observations: 8,
+                max_path_segments: 128,
+            },
+            call.clone(),
+            |_, ctx| error(ErrorCode::Denied, ctx),
+        )
+        .unwrap_or_else(|_| panic!("native subject source")),
+    )
+}
+
 #[test]
 fn child_entry() {
     let Ok(literal) = std::env::var("MIGRA_PROGRAM_FIXTURE") else {
@@ -309,25 +331,14 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
             ..
         }
     ));
-    let base = Arc::new(
-        crate::local_authorization::LocalAuthorizationSource::new(
-            crate::local_authorization::LocalAuthorizationRegistration {
-                scope: AuthorizationScope::Project {
-                    project_id: id("fixture-project"),
-                },
-                root: state.clone(),
-                management: vec![],
-                max_observations: 8,
-                max_path_segments: 128,
-            },
-            call.clone(),
-            |_, ctx| error(ErrorCode::Denied, ctx),
-        )
-        .unwrap_or_else(|_| panic!("native subject source")),
-    );
     let writer_source = Arc::new(
-        ProgramAuthorization::writer(base, host.clone(), call.clone(), error)
-            .unwrap_or_else(|cause| panic!("{cause:?}")),
+        ProgramAuthorization::writer(
+            owner_source(&state, &call),
+            host.clone(),
+            call.clone(),
+            error,
+        )
+        .unwrap_or_else(|cause| panic!("{cause:?}")),
     );
     let writer_policy = crate::authorization::PolicyAuthorization::new(
         writer_source,
@@ -504,22 +515,54 @@ fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
         )
         .unwrap_or_else(|_| panic!("admit adapter fixture")),
     );
-    let host = RegisteredProgram::load(&state, &program, ProgramRole::Adapter, &call)
-        .unwrap_or_else(|code| panic!("load adapter: {code:?}"));
-    let authority = Authority {
-        issuer: HandleIssuer::create(),
-        actor: ActorScope {
-            actor: id("fixture-actor"),
-            principal: id("fixture-principal"),
-            issuer: id("fixture-issuer"),
-            audience: "fixture-audience".into(),
-            policy: program.policy.clone(),
-            policy_revision: StandardScalars.revision("fixture-1".into()).unwrap(),
+    let host = Arc::new(
+        RegisteredProgram::load(&state, &program, ProgramRole::Adapter, &call)
+            .unwrap_or_else(|code| panic!("load adapter: {code:?}")),
+    );
+    let source = ProgramAuthorization::adapter(
+        owner_source(&state, &call),
+        host.clone(),
+        call.clone(),
+        error,
+    )
+    .unwrap_or_else(|code| panic!("adapter's owner source: {code:?}"));
+    let authority = crate::authorization::PolicyAuthorization::new(
+        Arc::new(source),
+        migra_core::AuthorizationLimits {
+            max_rules: 4,
+            max_actions: 2,
+            max_evidence: 8,
         },
-        program,
-        action: AuthorizationAction::Dispatch,
+        |fault: crate::authorization::AuthorizationFault, ctx: &CallContext| error(fault.code, ctx),
+    );
+    let identity =
+        poll(authority.authenticate_current(&call)).unwrap_or_else(|_| panic!("native subject"));
+    let scope = AuthorizationScope::Program { program };
+    for action in [
+        AuthorizationAction::CompileWriter,
+        AuthorizationAction::Observe,
+    ] {
+        assert!(matches!(
+            poll(authority.authorize(AuthorizationQuery {
+                ctx: &call,
+                identity: &identity,
+                scope: scope.clone(),
+                actions: vec![action],
+            })),
+            Ok(AuthorizationDecision::Denied { .. }),
+        ));
+    }
+    let Ok(AuthorizationDecision::Allowed {
+        handle, snapshot, ..
+    }) = poll(authority.authorize(AuthorizationQuery {
+        ctx: &call,
+        identity: &identity,
+        scope,
+        actions: vec![AuthorizationAction::Dispatch],
+    }))
+    else {
+        panic!("registered owner adapter permission");
     };
-    let permit = authority.issuer.issue_authorization(());
     let probe = |message: &serde_json::Value, operation| {
         let bytes = format!("{message}\n");
         let journal = LocalProgramJournal::new(Arc::clone(&state), error);
@@ -527,9 +570,9 @@ fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
             ProgramLaunch {
                 call: &call,
                 operation: &id(operation),
-                actor: &authority.actor,
+                actor: &snapshot.actor,
                 authorization: &authority,
-                auth: &permit,
+                auth: &handle,
                 journal: &journal,
                 working_directory: open(&fixture.0, &call, RootMode::ExistingReadOnly),
                 message: bytes.as_bytes(),
@@ -550,5 +593,12 @@ fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
     initialize["params"]["role"] = json!("execute");
     assert!(matches!(probe(&initialize, "fixture-rejected-probe"),
         AdapterProbeOutcome::Rejected { error } if error.code == ErrorCode::Unsupported
+    ));
+    initialize["id"] = json!("probe:wired");
+    initialize["params"]["role"] = json!("inspect");
+    fs::write(root.join("policy.json"), b"{}").unwrap();
+    assert!(matches!(
+        probe(&initialize, "fixture-withdrawn-probe"),
+        AdapterProbeOutcome::Rejected { error } if error.code == ErrorCode::Conflict
     ));
 }

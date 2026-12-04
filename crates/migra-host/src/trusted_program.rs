@@ -46,6 +46,15 @@ pub enum ProgramRole {
     Adapter,
 }
 
+impl ProgramRole {
+    fn launch_action(self) -> AuthorizationAction {
+        match self {
+            Self::Writer => AuthorizationAction::CompileWriter,
+            Self::Adapter => AuthorizationAction::Dispatch,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
@@ -249,10 +258,7 @@ impl RegisteredProgram {
             if policy(&self.root, ctx()).map_err(fail)? != self.bytes {
                 return Err(fail(ErrorCode::Conflict));
             }
-            let action = match self.role {
-                ProgramRole::Writer => AuthorizationAction::CompileWriter,
-                ProgramRole::Adapter => AuthorizationAction::Dispatch,
-            };
+            let action = self.role.launch_action();
             let scope = AuthorizationScope::Program {
                 program: self.program.clone(),
             };

@@ -1,4 +1,4 @@
-//! Current writer permission derives from the exact owner-registered program.
+//! Current launch permission derives from the exact owner-registered program.
 use super::*;
 use crate::authorization::{AuthenticatedSubject, AuthorizationSource};
 use migra_core::{
@@ -26,7 +26,26 @@ impl<S, F> ProgramAuthorization<S, F> {
         call: CallContext,
         errors: F,
     ) -> Result<Self, ErrorCode> {
-        if program.role != ProgramRole::Writer {
+        Self::for_role(base, program, ProgramRole::Writer, call, errors)
+    }
+
+    pub fn adapter(
+        base: Arc<S>,
+        program: Arc<RegisteredProgram>,
+        call: CallContext,
+        errors: F,
+    ) -> Result<Self, ErrorCode> {
+        Self::for_role(base, program, ProgramRole::Adapter, call, errors)
+    }
+
+    fn for_role(
+        base: Arc<S>,
+        program: Arc<RegisteredProgram>,
+        role: ProgramRole,
+        call: CallContext,
+        errors: F,
+    ) -> Result<Self, ErrorCode> {
+        if program.role != role {
             return Err(ErrorCode::Denied);
         }
         let policy = wire::semantic_json::artifact_ref(&program.program.policy)
@@ -107,7 +126,7 @@ impl<S: AuthorizationSource, F: Fn(ErrorCode, &CallContext) -> PortError + Send 
             let exact = AuthorizationScope::Program {
                 program: self.program.program.clone(),
             };
-            let rules = (scope == exact && actions == [AuthorizationAction::CompileWriter])
+            let rules = (scope == exact && actions == [self.program.role.launch_action()])
                 .then(|| AuthorizationRule {
                     effect: RuleEffect::Permit,
                     principal: identity.principal.clone(),
