@@ -210,9 +210,11 @@ def main():
                 [*command, test, "--", "--ignored", "--exact"],
                 env=env,
                 timeout=(
-                    360 if options.cli_journey else
-                    150 if options.scope_cli or options.scope_removal_cli or options.atomic_cli else
-                    120 if options.squash_cli or options.scenario_cli else 60
+                    # Hosted runners reached 358s for the full journey and 116s for
+                    # a short signed journey. The scope test hit its 150s deadline.
+                    450 if options.cli_journey else
+                    210 if options.scope_cli or options.scope_removal_cli or options.atomic_cli else
+                    180 if options.squash_cli or options.scenario_cli else 60
                 ),
                 check=True,
             )
