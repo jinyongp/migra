@@ -1,7 +1,85 @@
 //! Hash the retained file backing the running Windows image. The filename
 //! only locates a candidate, and the kernel compares the two mappings.
 use super::*;
-use std::{ffi::OsString, process::Command};
+use std::{ffi::OsString, os::windows::ffi::OsStringExt, process::Command};
+
+pub struct SealedExecutable {
+    _pins: Vec<File>,
+    pub(super) file: OpenFile,
+    pub(super) path: PathBuf,
+    digest: Sha256Bytes,
+}
+
+impl ExecutableHandle for SealedExecutable {}
+
+impl SealedExecutable {
+    pub fn sha256(&self) -> &Sha256Bytes {
+        &self.digest
+    }
+
+    pub fn byte_length(&self) -> u64 {
+        self.file.initial.length
+    }
+}
+
+impl Directory {
+    pub fn seal_executable(
+        &self,
+        request: ExecutableOpen,
+    ) -> Result<SealedExecutable, PlatformError> {
+        let ctx = request.ctx;
+        let phase = PlatformPhase::BeforeOpen;
+        if request.expected_length < 2 {
+            return Err(failure(&ctx, phase, PlatformErrorCode::Unsupported));
+        }
+        if request.expected_length > ctx.max_read_bytes.min(ctx.max_write_bytes) {
+            return Err(failure(&ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let mut pins = self.pin_path(&ctx)?;
+        paths::validate_relative(&request.relative, paths::Encoding::Windows)
+            .map_err(|_| failure(&ctx, phase, PlatformErrorCode::InvalidPath))?;
+        if request.relative.segments.len() as u64 > ctx.max_entries {
+            return Err(failure(&ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let io = |cause| io_failure(&ctx, phase, cause);
+        let mut path = self.path.clone();
+        for segment in &request.relative.segments[..request.relative.segments.len() - 1] {
+            let NativePath::Windows { utf16 } = segment else {
+                return Err(failure(&ctx, phase, PlatformErrorCode::InvalidPath));
+            };
+            let next = migra_platform_sys::windows::pin_directory(
+                pins.last().expect("the executable root is present"),
+                utf16,
+            )
+            .map_err(io)?;
+            attribute_check(&next).map_err(io)?;
+            pins.push(next);
+            path.push(OsString::from_wide(utf16));
+        }
+        let Some(NativePath::Windows { utf16 }) = request.relative.segments.last() else {
+            return Err(failure(&ctx, phase, PlatformErrorCode::InvalidPath));
+        };
+        path.push(OsString::from_wide(utf16));
+        let file = self.read(ReadOpen {
+            relative: request.relative,
+            expected_identity: None,
+            max_bytes: request.expected_length,
+            ctx: catalog::copy_context(&ctx),
+        })?;
+        file.require_private_mode(true)?;
+        if file.initial.length != request.expected_length
+            || file.digest()? != request.expected_sha256
+        {
+            return Err(failure(&ctx, phase, PlatformErrorCode::IdentityChanged));
+        }
+        Ok(SealedExecutable {
+            _pins: pins,
+            file,
+            path,
+            digest: request.expected_sha256,
+        })
+    }
+}
 
 pub struct AdmittedProgram {
     _directory: catalog::ManagedDirectory,

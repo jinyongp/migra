@@ -11,14 +11,15 @@ use migra_core::{
     execution::{ActorScope, AuthorizationAction, AuthorizationScope, TrustedProgram},
 };
 use migra_platform::{
-    ExecutableOpen, NativeOperationId, NativePath, PipeName, PlatformContext, PlatformError,
-    PlatformErrorCode, ProcessObservation, ReadOpen, RelativePath, RootMode, SpawnResult, StopKind,
-    StopRequest, WaitResult,
-    unix::{
+    ExecutableOpen, NativeOperationId, PipeName, PlatformContext, PlatformError, PlatformErrorCode,
+    ProcessObservation, ReadOpen, RelativePath, RootMode, SpawnResult, StopKind, StopRequest,
+    WaitResult,
+    local::{
         self, Directory,
         catalog::ManagedDirectory,
         process::{self, Child, LaunchRequest, PipeReader},
     },
+    paths::native_path,
 };
 use serde::Deserialize;
 use std::{
@@ -34,7 +35,7 @@ mod adapter_probe;
 mod adapter_session;
 mod authorization;
 mod journal;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 pub use adapter_probe::AdapterProbeOutcome;
 pub use adapter_session::{AdapterCompileOutcome, AdapterInspectOutcome, AdapterObserveOutcome};
@@ -280,14 +281,19 @@ impl RegisteredProgram {
         &self,
         call: &CallContext,
         operation: &str,
-    ) -> Result<unix::executable::SealedExecutable, ErrorCode> {
+    ) -> Result<local::executable::SealedExecutable, ErrorCode> {
         let ctx = context(call, operation, self.length, self.length);
         let dir = self
             .root
             .open_directory(relative("image"), &ctx)
             .map_err(platform)?;
+        let filename = if cfg!(windows) {
+            "program.exe"
+        } else {
+            "program"
+        };
         dir.seal_executable(ExecutableOpen {
-            relative: relative("program"),
+            relative: relative(filename),
             expected_sha256: self.executable,
             expected_length: self.length,
             ctx,
@@ -300,7 +306,7 @@ impl RegisteredProgram {
         request: &ProgramLaunch<'_>,
         input: &[u8],
         error: &(impl Fn(ErrorCode, &CallContext) -> PortError + Sync),
-    ) -> Result<(LaunchClaim, unix::executable::SealedExecutable), PortError> {
+    ) -> Result<(LaunchClaim, local::executable::SealedExecutable), PortError> {
         let fail = |code| error(code, request.call);
         if input.len() as u64 > self.io.input || request.call.deadline.is_none() {
             return Err(fail(ErrorCode::BudgetExceeded));
@@ -473,9 +479,7 @@ fn read_private(
 
 fn relative(name: &str) -> RelativePath {
     RelativePath {
-        segments: vec![NativePath::Unix {
-            bytes: name.as_bytes().to_vec(),
-        }],
+        segments: vec![native_path(name.as_ref())],
     }
 }
 
@@ -483,7 +487,7 @@ fn context(call: &CallContext, operation: &str, read: u64, write: u64) -> Platfo
     PlatformContext {
         operation_id: NativeOperationId(operation.as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|end| {
-            unix::monotonic_ns().saturating_add(
+            local::monotonic_ns().saturating_add(
                 end.saturating_duration_since(Instant::now())
                     .as_nanos()
                     .min(u128::from(u64::MAX)) as u64,
@@ -569,7 +573,7 @@ fn collect(
         Ok(outcome) => outcome,
         Err(code) => {
             let cleanup = || PlatformContext {
-                deadline_monotonic_ns: Some(unix::monotonic_ns().saturating_add(250_000_000)),
+                deadline_monotonic_ns: Some(local::monotonic_ns().saturating_add(250_000_000)),
                 ..context(call, operation.as_str(), 0, 0)
             };
             let _ = child.request_stop(StopRequest {

@@ -17,6 +17,7 @@ use windows_sys::Win32::{
         WAIT_TIMEOUT,
     },
     Globalization::CompareStringOrdinal,
+    Storage::FileSystem::FILE_GENERIC_READ,
     System::Threading::{
         CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -80,6 +81,24 @@ fn inherit(handle: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
             DUPLICATE_SAME_ACCESS,
         ))?;
         Ok(OwnedHandle::from_raw_handle(child_handle))
+    }
+}
+
+pub fn read_only_handle(handle: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    let mut reader = ptr::null_mut();
+    // SAFETY: The source handle is live and the output slot is writable.
+    unsafe {
+        let process = GetCurrentProcess();
+        checked(DuplicateHandle(
+            process,
+            handle.as_raw_handle(),
+            process,
+            &mut reader,
+            FILE_GENERIC_READ,
+            0,
+            0,
+        ))?;
+        Ok(OwnedHandle::from_raw_handle(reader))
     }
 }
 

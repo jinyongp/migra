@@ -21,7 +21,7 @@ pub mod local_authorization;
 pub mod local_roots;
 pub mod protected;
 pub mod secrets;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod trusted_program;
 
 use migra_app::execution::{

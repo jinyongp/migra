@@ -4,6 +4,7 @@ use migra_core::{
     Id, ResourceBudget, ScalarSemantics, StandardScalars,
     execution::{AuthorizationSnapshot, CheckResult, ObservationStamp},
 };
+use migra_platform::NativePath;
 use migra_platform::RootOpen;
 use std::{
     fs,
@@ -187,7 +188,7 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "migra-program-{}-{}",
         std::process::id(),
-        unix::monotonic_ns()
+        local::monotonic_ns()
     )));
     let private_dir = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     private_dir(&fixture.0);
@@ -427,7 +428,7 @@ fn check_pinned_adapter(conversation: bool) {
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "migra-adapter-probe-{}-{}",
         std::process::id(),
-        unix::monotonic_ns(),
+        local::monotonic_ns(),
     )));
     let private = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     private(&fixture.0);

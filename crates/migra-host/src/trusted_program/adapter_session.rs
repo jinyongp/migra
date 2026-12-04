@@ -229,7 +229,7 @@ impl RegisteredProgram {
             },
             Err(code) => {
                 let cleanup = || PlatformContext {
-                    deadline_monotonic_ns: Some(unix::monotonic_ns().saturating_add(250_000_000)),
+                    deadline_monotonic_ns: Some(local::monotonic_ns().saturating_add(250_000_000)),
                     ..context(request.call, request.operation.as_str(), 0, 0)
                 };
                 let _ = child.request_stop(StopRequest {

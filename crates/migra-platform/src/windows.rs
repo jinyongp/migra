@@ -11,7 +11,9 @@ use std::{
 pub mod catalog;
 pub mod executable;
 pub mod flat_removal;
+pub mod ipc;
 pub mod private_input;
+pub mod process;
 pub mod source;
 pub use crate::startup::{monotonic_ns, random_bytes};
 pub use catalog::StagedDirectory;
@@ -232,6 +234,27 @@ pub(crate) fn open_input(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 impl Directory {
+    fn pin_path(&self, ctx: &PlatformContext) -> Result<Vec<File>, PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
+        let io = |cause| io_failure(ctx, phase, cause);
+        let (drive, names) = absolute_components(&self.path, ctx.max_entries).map_err(io)?;
+        let mut pins = vec![open_drive(&drive, false).map_err(io)?];
+        for name in names {
+            live(ctx, phase)?;
+            let next = migra_platform_sys::windows::pin_directory(
+                pins.last().expect("the drive root is present"),
+                &name,
+            )
+            .map_err(io)?;
+            attribute_check(&next).map_err(io)?;
+            pins.push(next);
+        }
+        if identity(pins.last().expect("the drive root is present"), ctx)? != self.key {
+            return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+        }
+        Ok(pins)
+    }
+
     pub fn open(request: RootOpen) -> Result<Self, PlatformError> {
         let phase = PlatformPhase::BeforeOpen;
         live(&request.ctx, phase)?;

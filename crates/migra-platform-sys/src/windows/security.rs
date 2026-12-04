@@ -16,7 +16,10 @@ use windows_sys::Win32::{
         SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
         WinLocalSystemSid,
     },
-    System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
+    System::Threading::{
+        GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    },
 };
 use windows_sys::Win32::{
     Security::{
@@ -62,6 +65,10 @@ fn process_token() -> io::Result<OwnedHandle> {
 
 fn current_user() -> io::Result<Vec<usize>> {
     let token = process_token()?;
+    token_user(&token)
+}
+
+fn token_user(token: &OwnedHandle) -> io::Result<Vec<usize>> {
     let mut size = 0;
     // SAFETY: A size-only query uses a null data pointer and writable size.
     unsafe {
@@ -95,6 +102,33 @@ fn current_user() -> io::Result<Vec<usize>> {
         return Err(io::Error::last_os_error());
     }
     Ok(record)
+}
+
+pub fn process_user(id: u32) -> io::Result<(OwnedHandle, Vec<u8>)> {
+    // SAFETY: OpenProcess does not borrow Rust memory and returns an owned handle.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Ownership transfers from a successful open.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut handle = ptr::null_mut();
+    // SAFETY: The process remains live and the token output is writable.
+    if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut handle) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Ownership transfers from a successful open.
+    let token = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let record = token_user(&token)?;
+    // SAFETY: The SID points into the live, aligned kernel token record.
+    let sid = unsafe {
+        let sid = (*record.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        if IsValidSid(sid) == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec()
+    };
+    Ok((process, sid))
 }
 
 /// Observe a private object without reopening its name. Only the current user,

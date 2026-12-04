@@ -10,11 +10,12 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_INFORMATION, FILE_MODE_INFORMATION,
-        FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
-        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, FileDispositionInformation,
-        FileFsDeviceInformation, FileModeInformation, FileRenameInformation, NtCreateFile,
-        NtOpenFile, NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetInformationFile,
+        FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_INFORMATION,
+        FILE_MODE_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
+        FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
+        FileDispositionInformation, FileFsDeviceInformation, FileModeInformation,
+        FileRenameInformation, NtCreateFile, NtOpenFile, NtQueryInformationFile,
+        NtQueryVolumeInformationFile, NtSetInformationFile,
     },
     System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
 };
@@ -34,11 +35,12 @@ use windows_sys::Win32::{
     System::IO::IO_STATUS_BLOCK,
 };
 mod image;
+pub mod pipes;
 mod process;
 mod security;
 pub use image::matches_running_module;
-pub use process::{ChildProcess, spawn};
-pub use security::private_owner;
+pub use process::{ChildProcess, read_only_handle, spawn};
+pub use security::{private_owner, process_user};
 
 #[derive(Clone, Copy)]
 enum Access {
@@ -52,6 +54,7 @@ enum Access {
     Stage,
     Guard,
     Remove,
+    ProcessInput,
 }
 
 /// Open exactly one segment relative to an already opened directory. No NT
@@ -101,6 +104,13 @@ pub fn create_private_directory(root: &File, name: &[u16]) -> io::Result<(File, 
 pub fn create_private_file(root: &File, name: &[u16]) -> io::Result<File> {
     security::with_private_descriptor(|descriptor| {
         open_at(root, name, false, Access::Stage, Some(descriptor))
+    })
+    .map(|(file, _)| file)
+}
+
+pub fn create_process_input(root: &File, name: &[u16]) -> io::Result<File> {
+    security::with_private_descriptor(|descriptor| {
+        open_at(root, name, false, Access::ProcessInput, Some(descriptor))
     })
     .map(|(file, _)| file)
 }
@@ -194,7 +204,9 @@ fn open_at(
         }
         Access::DirectoryPin => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::DirectoryWrite | Access::FileWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-        Access::Stage | Access::DirectoryStage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        Access::Stage | Access::DirectoryStage | Access::ProcessInput => {
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE
+        }
         Access::Guard if create.is_some() => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         Access::Guard => FILE_GENERIC_READ,
         Access::Remove => DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
@@ -216,7 +228,13 @@ fn open_at(
                 } else {
                     FILE_CREATE
                 },
-                kind | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH,
+                kind | FILE_OPEN_REPARSE_POINT
+                    | FILE_SYNCHRONOUS_IO_NONALERT
+                    | if matches!(mode, Access::ProcessInput) {
+                        FILE_DELETE_ON_CLOSE
+                    } else {
+                        FILE_WRITE_THROUGH
+                    },
                 ptr::null(),
                 0,
             )
