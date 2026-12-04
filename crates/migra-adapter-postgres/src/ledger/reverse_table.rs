@@ -305,11 +305,11 @@ impl PgSession {
         expected: ScopedLedgerTarget<'_>,
         authority: &AuthorityIdentity,
         revision: i64,
-        schema: &str,
-        table: &str,
+        relation: (&str, &str),
         column: &str,
         deadline: Instant,
     ) -> Result<Option<AbsentColumnWitness>, DriverFailure> {
+        let (schema, table) = relation;
         if !expected.schemas.iter().any(|scope| scope == schema)
             || !expected.absent_relations.is_empty()
         {

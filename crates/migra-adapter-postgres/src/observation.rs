@@ -271,19 +271,29 @@ pub(crate) fn authority_scope_matches(
         && record.binding.target.requested_scope.as_ref() == Some(extent)
 }
 
+pub(crate) struct ScopeObservation<'a> {
+    pub(crate) schemas: Option<&'a [String]>,
+    pub(crate) authority_context: Option<(
+        &'a migra_app::execution::BootstrapContext,
+        &'a migra_app::execution::ArtifactRef,
+    )>,
+    pub(crate) absent_relations: &'a [(String, String)],
+    pub(crate) capture_relation_columns: bool,
+}
+
 pub(crate) async fn read(
     session: &mut PgSession,
     endpoint: &Endpoint,
-    scope: Option<&[String]>,
-    authority_context: Option<(
-        &migra_app::execution::BootstrapContext,
-        &migra_app::execution::ArtifactRef,
-    )>,
-    absent_relations: &[(String, String)],
-    capture_relation_columns: bool,
+    selected: ScopeObservation<'_>,
     codec: &PostgresRecordCodec,
     deadline: Instant,
 ) -> Result<ObservedDatabase, DriverFailure> {
+    let ScopeObservation {
+        schemas: scope,
+        authority_context,
+        absent_relations,
+        capture_relation_columns,
+    } = selected;
     let original_pid = session.facts().backend_pid;
     let mut transaction = session
         .transaction(

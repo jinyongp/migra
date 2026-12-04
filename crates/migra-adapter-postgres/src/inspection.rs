@@ -406,18 +406,20 @@ impl<'a> PostgresInspector<'a> {
         let observation = observation::read(
             &mut connection.session,
             &registered.endpoint,
-            inspected_schemas,
-            registered.scope.as_ref().and_then(|scope| {
-                scope
-                    .authority_context
+            observation::ScopeObservation {
+                schemas: inspected_schemas,
+                authority_context: registered.scope.as_ref().and_then(|scope| {
+                    scope
+                        .authority_context
+                        .as_ref()
+                        .map(|context| (context, &scope.reference))
+                }),
+                absent_relations: registered
+                    .scope
                     .as_ref()
-                    .map(|context| (context, &scope.reference))
-            }),
-            registered
-                .scope
-                .as_ref()
-                .map_or(&[], |scope| scope.absent_relations.as_slice()),
-            capture_relation_columns,
+                    .map_or(&[], |scope| scope.absent_relations.as_slice()),
+                capture_relation_columns,
+            },
             self.records,
             deadline,
         )

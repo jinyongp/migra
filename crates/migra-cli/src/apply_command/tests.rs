@@ -700,8 +700,7 @@ async fn foreground() {
             scoped_target(&observer).unwrap(),
             &authority,
             4,
-            "public",
-            "column_fixture",
+            ("public", "column_fixture"),
             "label",
             deadline,
         )

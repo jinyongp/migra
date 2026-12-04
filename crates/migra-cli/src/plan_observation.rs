@@ -606,8 +606,7 @@ pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(
             target,
             &authority,
             revision,
-            &operation.schema,
-            &operation.name,
+            (&operation.schema, &operation.name),
             column,
             deadline,
         )
