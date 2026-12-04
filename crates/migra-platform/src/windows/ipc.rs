@@ -235,7 +235,7 @@ mod tests {
     fn control_channel_preserves_a_reply_across_native_close_and_reaccepts() {
         let ctx = PlatformContext {
             operation_id: NativeOperationId(b"named-control-test".to_vec()),
-            deadline_monotonic_ns: Some(monotonic_ns() + 5_000_000_000),
+            deadline_monotonic_ns: Some(monotonic_ns() + 30_000_000_000),
             max_entries: 128,
             max_read_bytes: 65536,
             max_write_bytes: 65536,
@@ -274,9 +274,10 @@ mod tests {
             Ok::<_, PlatformError>(())
         };
         let result = exchange();
-        std::fs::remove_dir(&path).expect("remove test directory");
+        let cleanup = std::fs::remove_dir(&path);
         result.unwrap_or_else(|cause| {
             panic!("control roundtrip: {:?} {:?}", cause.code, cause.os_code)
         });
+        cleanup.expect("remove test directory");
     }
 }

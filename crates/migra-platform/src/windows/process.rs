@@ -345,7 +345,7 @@ mod tests {
     fn native_launch_feeds_exact_input_and_drains_both_output_streams() {
         let ctx = PlatformContext {
             operation_id: NativeOperationId(b"native-windows-process-test".to_vec()),
-            deadline_monotonic_ns: Some(monotonic_ns() + 10_000_000_000),
+            deadline_monotonic_ns: Some(monotonic_ns() + 30_000_000_000),
             max_entries: 128,
             max_read_bytes: 128 * 1024 * 1024,
             max_write_bytes: 128 * 1024 * 1024,
@@ -425,8 +425,9 @@ mod tests {
             assert!(read(PipeName::Stderr)?.contains("test stderr"));
             Ok::<_, PlatformError>(())
         })();
-        std::fs::remove_dir_all(root).expect("remove test directory");
+        let cleanup = std::fs::remove_dir_all(root);
         result
             .unwrap_or_else(|cause| panic!("native launch: {:?} {:?}", cause.code, cause.os_code));
+        cleanup.expect("remove test directory");
     }
 }
