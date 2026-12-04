@@ -12,8 +12,12 @@ use std::{
 };
 
 const VERSION: &str = "1.2.3";
+#[cfg(target_arch = "x86_64")]
 const TARGET: &str = "x86_64-unknown-linux-gnu";
+#[cfg(target_arch = "aarch64")]
+const TARGET: &str = "aarch64-unknown-linux-gnu";
 
+pub(crate) const NATIVE_TARGET: &str = TARGET;
 fn blob(bytes: &[u8]) -> w::BlobRef {
     w::BlobRef {
         digest: sha256(bytes),
@@ -78,7 +82,7 @@ pub(crate) fn cache(state: &Path, fixture: &Value) -> RuntimeRequirement {
             "roots":[root_reference], "accepted_verifier":profile,
             "revocation":{"type":"offline_snapshot","as_of":clock,"evidence":{"kind":"migra.revocation","format_revision":1,"digest":revocation.digest,"byte_length":revocation.bytes.len().to_string()}}
         },
-        "target":TARGET, "support_policy":fixture["manifest"]["support_policy"], "native_results":[platform["native_conformance"]],
+        "target":NATIVE_TARGET, "support_policy":fixture["manifest"]["support_policy"], "native_results":[platform["native_conformance"]],
         "installer_digest":platform["installer"]["blob"]["digest"], "builder":fixture["build"]["builder"],
         "build_type":fixture["build"]["build_type"], "external_parameters":fixture["build"]["external_parameters"]
     })).unwrap());

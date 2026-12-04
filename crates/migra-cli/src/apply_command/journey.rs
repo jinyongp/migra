@@ -35,6 +35,16 @@ fn signed_fixture_admits_locked_builtin_adapter_bundle() {
 }
 
 #[test]
+#[ignore = "devtools run test:adapter-install provisions a signed local fixture"]
+fn signed_fixture_inspects_and_compiles_with_a_locked_stdio_adapter() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::ExternalAdapter));
+}
+
+#[test]
 #[ignore = "devtools run test:postgres-scope-cli provisions a signed disposable database"]
 fn signed_cli_registers_a_disjoint_scope() {
     tokio::runtime::Builder::new_current_thread()
@@ -87,6 +97,7 @@ fn signed_cli_runs_an_owned_forward_scenario() {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Journey {
     LocalStore,
+    ExternalAdapter,
     Scope,
     ScopeRemoval,
     AtomicPair,
@@ -311,7 +322,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let release = migra_host::cached_release::verify_cached_release(
         owner.roots().state(),
         &w::release::ExactVersion("1.2.3".into()),
-        w::release::NativeTarget::X86_64UnknownLinuxGnu,
+        serde_json::from_value(json!(offline_cache::NATIVE_TARGET)).unwrap(),
         call,
     )
     .unwrap_or_else(|_| panic!("synthetic signature fixture"));
@@ -323,7 +334,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .clone(),
     );
     lock.profiles.push(profile.clone());
-    let external = if mode == Journey::LocalStore {
+    let external = if matches!(mode, Journey::LocalStore | Journey::ExternalAdapter) {
         let external = fixture_external_adapter(
             &state,
             &registry,
@@ -334,6 +345,47 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         )
         .await;
         lock.profiles.push(external.0.clone());
+        let reference = registry
+            .contract(&w::commands::ContractId {
+                kind: "migra.data".into(),
+                revision: 1,
+            })
+            .unwrap()
+            .clone();
+        let schema = freeze("migra.schema", registry.schema_value(&reference).unwrap());
+        must(
+            objects::publish(
+                &stores,
+                &registry,
+                &operation,
+                &schema,
+                call,
+                &publications,
+                &mut progress,
+            )
+            .await,
+            &publications,
+        );
+        if mode == Journey::ExternalAdapter {
+            lock.schemas.roots.push(reference.clone());
+            lock.schemas.documents.push(d::ArtifactEntry {
+                name: d::Name(reference.id.clone()),
+                artifact: schema.artifact().clone(),
+            });
+            lock.writers.push(d::WriterBinding {
+                id: OpaqueId("fixture-stdio-writer".into()),
+                kind: d::WriterKind::External,
+                component: d::PinnedComponent {
+                    id: d::Name(external.0.adapter_id.0.clone()),
+                    version: "2.0.0".into(),
+                    manifest: external.0.descriptor.clone(),
+                    assets: external.2.clone(),
+                },
+                input_schema: reference.clone(),
+                output_schema: reference,
+                allowed_effects: vec![],
+            });
+        }
         Some(external)
     } else {
         None
@@ -445,8 +497,8 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     );
     let adapter_lock = cli.invoke(&["lock", "check", "--adapter", "migra.postgres"]);
     assert_eq!(adapter_lock["condition_status"], "satisfied");
-    if mode == Journey::LocalStore {
-        let (external, registration) = external.expect("locked stdio fixture");
+    if matches!(mode, Journey::LocalStore | Journey::ExternalAdapter) {
+        let (external, registration, _) = external.expect("locked stdio fixture");
         fs::write(source.join("export-stdio.json"), serde_json::to_vec(&json!({
             "api_version": 1, "command": ["artifact", "export"],
             "body": {"artifact": {"type":"exact", "artifact": external.descriptor}, "out": "stdio.migra"},
@@ -467,6 +519,11 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             cli.invoke(&install)["data"]["receipt_ref"],
             installed["data"]["receipt_ref"]
         );
+        if mode == Journey::ExternalAdapter {
+            check_external_inspection(&cli, &source);
+            check_external_writer(&cli, &source);
+            return;
+        }
         let saved = fs::read(&registration).unwrap();
         fs::write(&registration, b"{}").unwrap();
         let rejected = [
@@ -1594,31 +1651,44 @@ async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
     progress: &mut Progress,
-) -> (d::FixedRuntimeProfileRef, std::path::PathBuf) {
+) -> (
+    d::FixedRuntimeProfileRef,
+    std::path::PathBuf,
+    Vec<d::ArtifactEntry>,
+) {
     let freeze = |kind, value| {
         must(
             objects::freeze(registry, kind, value, publications),
             publications,
         )
     };
-    let image = fs::read("/usr/bin/printf").unwrap();
+    let image = fs::read("/bin/sh").unwrap();
     let binary = crate::archive_file::blob_ref(&image);
     let executable = freeze("migra.data", json!({"fixture":"stdio image metadata"}));
     let runtime = freeze("migra.data", json!({"fixture":"stdio runtime"}));
-    let cwd = freeze("migra.data", json!({"fixture":"stdio cwd"}));
-    let limits = "8192";
+    let cwd = must(
+        crate::adapter_command::empty_working_directory(registry, publications),
+        publications,
+    );
+    let limits = "1048576";
+    let arguments = json!([
+        "-c",
+        "exec /usr/bin/python3 -I -c \"$1\"",
+        "stdio-fixture",
+        include_str!("../../../../scripts/fixtures/stdio-adapter.py")
+    ]);
     let policy = freeze(
         "migra.data",
         json!({
             "kind": "migra.native_program_policy", "role": "adapter", "binary": binary,
             "input_limit": limits, "output_limit": limits, "executable": executable.artifact(),
-            "runtime": runtime.artifact(), "cwd_snapshot": cwd.artifact(), "arguments": [],
+            "runtime": runtime.artifact(), "cwd_snapshot": cwd.artifact(), "arguments": arguments,
             "environment_names": [], "public_environment": {},
         }),
     );
     let program = json!({
         "executable": executable.artifact(), "runtime":runtime.artifact(),
-        "cwd_snapshot":cwd.artifact(), "arguments":[], "environment_names":[],
+        "cwd_snapshot":cwd.artifact(), "arguments":arguments, "environment_names":[],
         "public_environment":{}, "policy":policy.artifact(),
     });
     let package = freeze(
@@ -1631,7 +1701,7 @@ async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
         "migra.adapter",
         json!({
             "adapter_id":"zz.fixture","provider_id":"fixture","package":package.artifact(),
-            "roles":["inspect"], "operations":[],
+            "roles":["inspect", "writer"], "operations":[],
             "profiles":[{"profile_id":"stdio-fixture","runtime_manifest":runtime.artifact(),
                 "operations":[],"capabilities":[],"requirements":runtime.artifact()}],
         }),
@@ -1690,7 +1760,96 @@ async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
             runtime_manifest: runtime.artifact().clone(),
         },
         policy_file,
+        vec![
+            d::ArtifactEntry {
+                name: d::Name("executable".into()),
+                artifact: executable.artifact().clone(),
+            },
+            d::ArtifactEntry {
+                name: d::Name("runtime".into()),
+                artifact: runtime.artifact().clone(),
+            },
+        ],
     )
+}
+
+fn check_external_inspection(cli: &FixtureCli<'_>, source: &Path) {
+    let config = source.join("migra.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{original}{}", r#"
+[[scopes]]
+id = "external-scope"
+adapter = "zz.fixture"
+selector = { type = "fixture.scope", version = 1, payload = { file = "fixture.json", bindings = {} } }
+[[connections]]
+id = "external-target"
+adapter = "zz.fixture"
+endpoint = { kind = "local_database", path = "fixture.db", profile_ref = "stdio-fixture" }
+credential = { kind = "none" }
+"#)).unwrap();
+    let target = cli.invoke(&[
+        "target",
+        "register",
+        "External fixture",
+        "--adapter",
+        "zz.fixture",
+        "--connection-ref",
+        "external-target",
+        "--scope-ref",
+        "external-scope",
+    ]);
+    let id = target["data"]["resource"]["id"].as_str().unwrap();
+    let arguments = [
+        "inspect",
+        "--target",
+        id,
+        "--scope",
+        "external-scope",
+        "--graph",
+        "fixture-graph",
+    ];
+    let inspected = cli.invoke(&arguments);
+    assert_eq!(
+        inspected["data"]["selection"]["selection"]["physical_target_id"], "external-fixture-db",
+        "{inspected}"
+    );
+    assert_eq!(
+        inspected["data"]["gate"]["checks"][0]["status"],
+        "satisfied"
+    );
+    fs::write(&config, original).unwrap();
+}
+
+fn check_external_writer(cli: &FixtureCli<'_>, source: &Path) {
+    fs::write(source.join("change.toml"), EDIT).unwrap();
+    fs::write(source.join("payload.json"), PAYLOAD).unwrap();
+    let draft = cli.invoke(&[
+        "change",
+        "new",
+        "--name",
+        "External writer draft",
+        "--source-file",
+        "change.toml",
+    ]);
+    let draft_id = draft["data"]["resource"]["id"].as_str().unwrap();
+    let revision = draft["data"]["resource"]["revision"].as_str().unwrap();
+    let arguments = [
+        "change",
+        "build",
+        draft_id,
+        "--if-revision",
+        revision,
+        "--execute-writer",
+        "fixture-stdio-writer",
+        "--request-id",
+        "journey-external-build",
+    ];
+    let built = cli.invoke(&arguments);
+    assert_eq!(built["outcome"], "succeeded");
+    assert_eq!(
+        cli.invoke(&arguments)["data"]["candidate"],
+        built["data"]["candidate"]
+    );
 }
 
 struct WorkerProcess(std::process::Child);

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
+import platform as system_platform
 import re
 import tarfile
 
@@ -119,7 +120,7 @@ def log_trust(key, host):
 
 
 trusted_root = dict(mediaType='application/vnd.dev.sigstore.trustedroot.v0.1+json', tlogs=[log_trust(log, 'log.example.invalid')], ctlogs=[log_trust(ct, 'ct.example.invalid')], timestampAuthorities=[], certificateAuthorities=[dict(subject={'organization': 'Migra test', 'commonName': 'Offline release fixture'}, uri='https://ca.example.invalid', certChain={'certificates': [{'rawBytes': b64(root.public_bytes(serialization.Encoding.DER))}]}, validFor={'start': '2025-01-01T00:00:00Z'})])
-platform = 'x86_64-unknown-linux-gnu'
+platform = {'x86_64': 'x86_64-unknown-linux-gnu', 'aarch64': 'aarch64-unknown-linux-gnu'}[system_platform.machine()]
 archive, installer, sbom = b'fixture archive', b'fixture installer', b'{"sbom":"migra fixture"}'
 
 

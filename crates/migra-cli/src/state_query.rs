@@ -29,6 +29,7 @@ use migra_host::{
 use migra_store::management::LocalManagementStore;
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
+mod stdio;
 
 const OBSERVATION: &str = "migra.target_observation";
 pub(crate) const RELATION_COLUMNS: &str = "relations_and_columns";
@@ -242,8 +243,6 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
-    let call = &context.call;
-    let invalid = || publications.error(ErrorCode::IntegrityFailed, "inspect.scope");
     let registration = plan_selection::read(
         registry,
         stores,
@@ -253,6 +252,47 @@ where
         publications,
     )
     .await?;
+    observe_registered_postgres(
+        &crate::local_project_session::ProjectCommand {
+            registry,
+            stores,
+            context,
+            host,
+        },
+        registration,
+        capture_relation_columns,
+        publications,
+    )
+    .await
+}
+
+async fn observe_registered_postgres<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    registration: plan_selection::RegisteredSelection,
+    capture_relation_columns: bool,
+    publications: &Publications,
+) -> Result<
+    (
+        plan_selection::RegisteredSelection,
+        w::protocol::FrozenProtocolArtifact,
+        w::domain::FixedRuntimeProfileRef,
+        plan_observation::TargetObservation,
+    ),
+    PortError,
+>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *project;
+    let call = &context.call;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "inspect.scope");
     let roots = host.roots();
     let target = w::raw_core::identity(&registration.selected.target).map_err(|_| invalid())?;
     let scope = w::raw_core::identity(&registration.selected.scope).map_err(|_| invalid())?;
@@ -499,12 +539,30 @@ where
 {
     let call = &context.call;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "inspect.scope");
-    let (registration, scope, profile, observation) = observe_postgres(
+    let registration = plan_selection::read(
         registry,
-        host,
         stores,
         context,
+        host.authorization(),
         &input.selection,
+        publications,
+    )
+    .await?;
+    let project = crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    };
+    if !matches!(
+        registration.connection.adapter.0.as_str(),
+        "postgresql" | "migra.postgres"
+    ) {
+        return stdio::inspect(&project, registration, input, publications).await;
+    }
+    let (registration, scope, profile, observation) = observe_registered_postgres(
+        &project,
+        registration,
         input.coverage.iter().any(|layer| layer == RELATION_COLUMNS),
         publications,
     )

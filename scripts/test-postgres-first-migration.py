@@ -142,15 +142,17 @@ def main():
         cli = candidates[0]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
     if options.adapter_cli:
-        with tempfile.TemporaryDirectory(prefix="migra-builtin-adapter-") as tmp:
-            env = os.environ | {
-                "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:1",
-                "MIGRA_PG_FIXTURE_FILES": str(Path(tmp).resolve()),
-                "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
-                "MIGRA_JOURNEY_CLI": copy_signed_cli(cli, Path(tmp)),
-            }
-            subprocess.run([*command, test, "--", "--ignored", "--exact"],
-                           env=env, timeout=60, check=True)
+        external = "apply_command::tests::journey::signed_fixture_inspects_and_compiles_with_a_locked_stdio_adapter"
+        for journey in (test, external):
+            with tempfile.TemporaryDirectory(prefix="migra-adapter-fixture-") as tmp:
+                env = os.environ | {
+                    "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:1",
+                    "MIGRA_PG_FIXTURE_FILES": str(Path(tmp).resolve()),
+                    "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
+                    "MIGRA_JOURNEY_CLI": copy_signed_cli(cli, Path(tmp)),
+                }
+                subprocess.run([*command, journey, "--", "--ignored", "--exact"],
+                               env=env, timeout=120, check=True)
         return
     image = capture(
         ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]

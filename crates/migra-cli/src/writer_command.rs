@@ -27,8 +27,8 @@ use migra_host::{
     authorization::{AuthorizationFault, PolicyAuthorization},
     local_authorization::LocalAuthorizationFault,
     trusted_program::{
-        LocalProgramJournal, ProgramAuthorization, ProgramLaunch, ProgramOutcome, ProgramRole,
-        RegisteredProgram,
+        AdapterCompileOutcome, LocalProgramJournal, ProgramAuthorization, ProgramLaunch,
+        ProgramOutcome, ProgramRole, RegisteredProgram,
     },
 };
 use migra_platform::{
@@ -139,47 +139,116 @@ where
             _ => Err(unknown(publications, progress)),
         };
     }
-    let ArtifactDocument::Data(manifest) = objects::document(
+    let manifest = objects::document(
         stores,
         registry,
         &record.writer.component.manifest,
         call,
         publications,
     )
-    .await?
-    else {
-        return Err(invalid());
+    .await?;
+    let (wire_program, adapter) = match manifest {
+        ArtifactDocument::Data(manifest) => {
+            let manifest: NativeWriter =
+                serde_json::from_value(serde_json::to_value(manifest).map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?;
+            if manifest.version != 1 {
+                return Err(invalid());
+            }
+            (manifest.program, None)
+        }
+        ArtifactDocument::Adapter(descriptor) => {
+            let ArtifactDocument::StdioAdapterPackage(package) =
+                objects::document(stores, registry, &descriptor.package, call, publications)
+                    .await?
+            else {
+                return Err(invalid());
+            };
+            let lock =
+                crate::lock_command::read_lock(registry, host.roots(), stores, call, publications)
+                    .await?;
+            let snapshot_lock = w::semantic_json::artifact_ref(&candidate.snapshot.lock.artifact)
+                .map_err(|_| invalid())?;
+            if lock.record.payload != snapshot_lock {
+                return Err(publications.error(ErrorCode::Conflict, "writer.adapter-lock"));
+            }
+            let mut profiles = lock.document.profiles.iter().filter(|profile| {
+                profile.descriptor == record.writer.component.manifest
+                    && profile.runtime_manifest == package.program.runtime
+            });
+            let Some(profile) = profiles.next() else {
+                return Err(publications.error(ErrorCode::Unsupported, "writer.adapter-profile"));
+            };
+            if profiles.next().is_some()
+                || !descriptor.roles.contains(&w::execution::Role::Writer)
+                || descriptor.adapter_id.0 != record.writer.component.id.0
+                || package.version.0 != record.writer.component.version
+            {
+                return Err(publications.error(ErrorCode::Conflict, "writer.adapter-profile"));
+            }
+            let inventory = crate::adapter_command::inspect(
+                registry,
+                stores,
+                host.roots(),
+                None,
+                call,
+                publications,
+            )
+            .await?;
+            inventory.check_native_lock(host.roots(), call, publications)?;
+            if !inventory.admits_stdio(profile) {
+                return Err(publications.error(ErrorCode::Denied, "writer.signed-adapter-profile"));
+            }
+            let descriptor_ref = &record.writer.component.manifest;
+            let bytes = objects::read(stores, descriptor_ref, call, publications).await?;
+            let descriptor = freeze_bytes(registry, descriptor_ref, &bytes, publications)?;
+            (
+                package.program.clone(),
+                Some((descriptor, profile.clone(), package)),
+            )
+        }
+        _ => return Err(invalid()),
     };
-    let manifest: NativeWriter =
-        serde_json::from_value(serde_json::to_value(manifest).map_err(|_| invalid())?)
-            .map_err(|_| invalid())?;
     let source =
         w::semantic_json::artifact_ref(&candidate.bundle.manifest.source).map_err(|_| invalid())?;
-    if manifest.version != 1
-        || manifest.program.cwd_snapshot != source
+    let empty = crate::adapter_command::empty_working_directory(registry, publications)?;
+    let use_source = wire_program.cwd_snapshot == source;
+    if (!use_source && (adapter.is_none() || &wire_program.cwd_snapshot != empty.artifact()))
         || !record
             .writer
             .component
             .assets
             .iter()
-            .any(|entry| entry.artifact == manifest.program.executable)
+            .any(|entry| entry.artifact == wire_program.executable)
         || !record
             .writer
             .component
             .assets
             .iter()
-            .any(|entry| entry.artifact == manifest.program.runtime)
+            .any(|entry| entry.artifact == wire_program.runtime)
     {
         return Err(publications.error(ErrorCode::Conflict, "writer.program-closure"));
     }
-    let program = w::raw_core::trusted_program(&manifest.program).map_err(|_| invalid())?;
+    let program = w::raw_core::trusted_program(&wire_program).map_err(|_| invalid())?;
     let registered = Arc::new(
-        RegisteredProgram::load(host.roots().state(), &program, ProgramRole::Writer, call)
-            .map_err(|code| publications.error(code, "writer.host-registration"))?,
+        match &adapter {
+            Some((_, _, package)) => {
+                RegisteredProgram::admit_adapter_package(host.roots().state(), package, call)
+            }
+            None => {
+                RegisteredProgram::load(host.roots().state(), &program, ProgramRole::Writer, call)
+            }
+        }
+        .map_err(|code| publications.error(code, "writer.host-registration"))?,
     );
     let errors = |code, _: &CallContext| publications.error(code, "writer.host-program");
+    let authority = if adapter.is_some() {
+        ProgramAuthorization::adapter
+    } else {
+        ProgramAuthorization::writer
+    };
     let authority = Arc::new(
-        ProgramAuthorization::writer(
+        authority(
             host.shared_policy_source(),
             registered.clone(),
             call.clone(),
@@ -206,25 +275,41 @@ where
             ctx: call,
             identity: &identity,
             scope: c::AuthorizationScope::Program { program },
-            actions: vec![c::AuthorizationAction::CompileWriter],
+            actions: vec![if adapter.is_some() {
+                c::AuthorizationAction::Dispatch
+            } else {
+                c::AuthorizationAction::CompileWriter
+            }],
         })
         .await?
     else {
         return Err(publications.error(ErrorCode::Denied, "writer.host-policy"));
     };
-    let message = Input {
-        attempt: attempt_id.clone(),
-        request: request.clone(),
-        compilation: compilation.clone(),
-        snapshot: w::semantic_json::compilation(&candidate.snapshot).map_err(|_| invalid())?,
-        input_ir: w::semantic_json::recipe(&candidate.bundle.ir).map_err(|_| invalid())?,
-    };
+    let lowering = adapter
+        .as_ref()
+        .map(|_| {
+            w::semantic_json::lowering_snapshot(
+                &candidate.snapshot,
+                record.writer.clone(),
+                &candidate.bundle.ir,
+            )
+            .map_err(|_| invalid())
+        })
+        .transpose()?;
+    let value = match &lowering {
+        Some(lowering) => serde_json::to_value(lowering),
+        None => serde_json::to_value(Input {
+            attempt: attempt_id.clone(),
+            request: request.clone(),
+            compilation: compilation.clone(),
+            snapshot: w::semantic_json::compilation(&candidate.snapshot).map_err(|_| invalid())?,
+            input_ir: w::semantic_json::recipe(&candidate.bundle.ir).map_err(|_| invalid())?,
+        }),
+    }
+    .map_err(|_| invalid())?;
     let schema = w::raw_core::schema(&record.writer.input_schema).map_err(|_| invalid())?;
     let input = candidate
-        .writer_input(
-            &schema,
-            serde_json::to_value(message).map_err(|_| invalid())?,
-        )
+        .writer_input(&schema, value)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "writer.input-schema"))?;
     let input_ref = w::semantic_json::artifact_ref(&input.reference).map_err(|_| invalid())?;
     let input_document = freeze_bytes(registry, &input_ref, &input.bytes, publications)?;
@@ -247,7 +332,36 @@ where
         progress,
     )
     .await?;
-    let cwd = materialize(host.roots(), &candidate.snapshot.source, call, publications)?;
+    let cwd = materialize(
+        host.roots(),
+        use_source.then_some(&candidate.snapshot.source),
+        call,
+        publications,
+    )?;
+    let stdio = adapter
+        .map(|(descriptor, profile, _)| {
+            use w::execution::*;
+            let initialize =
+                crate::adapter_command::initialize_message(profile, Role::Writer, 0, call)
+                    .map_err(|_| invalid())?;
+            let params = CompileParams {
+                compile_attempt: attempt_id.clone(),
+                meaning_digest: meaning.clone(),
+                input: lowering.ok_or_else(invalid)?,
+                staging_manifest: input_ref.clone(),
+            };
+            Ok::<_, PortError>((
+                descriptor,
+                initialize,
+                CompileRpcRequest {
+                    jsonrpc: JsonRpcVersion::V2,
+                    id: OpaqueId("compile".into()),
+                    method: CompileMethod::Method,
+                    params,
+                },
+            ))
+        })
+        .transpose()?;
     record.state = State::Running { locator: input_ref };
     let started = put(
         registry,
@@ -261,21 +375,53 @@ where
     .await?;
     let launch = objects::address(operation, "external-writer", &record.attempt_id.0);
     let journal = LocalProgramJournal::new(host.roots().state().clone(), errors);
-    let outcome = registered
-        .launch(
-            ProgramLaunch {
-                call,
-                operation: &launch,
-                actor: &snapshot.actor,
-                authorization: &policy,
-                auth: &handle,
-                journal: &journal,
-                working_directory: cwd,
-                message: &input.bytes,
+    let launch = ProgramLaunch {
+        call,
+        operation: &launch,
+        actor: &snapshot.actor,
+        authorization: &policy,
+        auth: &handle,
+        journal: &journal,
+        working_directory: cwd,
+        message: stdio
+            .as_ref()
+            .map_or(input.bytes.as_slice(), |(_, initialize, _)| {
+                initialize.as_slice()
+            }),
+    };
+    let outcome = if let Some((descriptor, _, compile)) = &stdio {
+        match registered
+            .compile_adapter(launch, descriptor, compile, &errors)
+            .await
+        {
+            AdapterCompileOutcome::Completed {
+                response,
+                process,
+                stderr_bytes,
+            } => match *response {
+                w::execution::WriterReport::Complete { result } => ProgramOutcome::Exited {
+                    status: WaitResult::Exited { code: 0 },
+                    stdout: serde_json::to_vec(&Reply {
+                        attempt: result.compile_attempt,
+                        snapshot: compilation.digest.clone(),
+                        output: result.output,
+                    })
+                    .map_err(|_| invalid())?,
+                    observation: process,
+                    stderr_bytes,
+                },
+                w::execution::WriterReport::Rejected { .. }
+                | w::execution::WriterReport::Failed { .. } => ProgramOutcome::Rejected {
+                    error: publications.error(ErrorCode::InvalidInput, "writer.adapter-failed"),
+                },
+                _ => return Err(unknown(publications, progress)),
             },
-            &errors,
-        )
-        .await;
+            AdapterCompileOutcome::Rejected { error } => ProgramOutcome::Rejected { error },
+            AdapterCompileOutcome::Unknown { .. } => return Err(unknown(publications, progress)),
+        }
+    } else {
+        registered.launch(launch, &errors).await
+    };
     let (output, evidence) = match outcome {
         ProgramOutcome::Exited {
             status: WaitResult::Exited { code: 0 },
@@ -636,9 +782,9 @@ fn unknown(publications: &Publications, progress: &mut Progress) -> PortError {
     error
 }
 
-fn materialize(
+pub(crate) fn materialize(
     roots: &migra_host::local_roots::RegisteredLocalRoots,
-    snapshot: &c::SourceSnapshot,
+    snapshot: Option<&c::SourceSnapshot>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Directory, PortError> {
@@ -667,7 +813,7 @@ fn materialize(
             })
             .collect(),
     };
-    for file in &snapshot.files {
+    for file in snapshot.into_iter().flat_map(|snapshot| &snapshot.files) {
         let segments = file.path.as_str().split('/').collect::<Vec<_>>();
         for end in 1..segments.len() {
             if directories.insert(segments[..end].to_vec()) {

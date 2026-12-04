@@ -33,10 +33,18 @@ pub(crate) struct Inventory {
 }
 
 impl Inventory {
+    pub(crate) fn admits_stdio(&self, profile: &w::domain::FixedRuntimeProfileRef) -> bool {
+        self.admits(profile, Packaging::Stdio)
+    }
+
     pub(crate) fn admits_reader(&self, profile: &w::domain::FixedRuntimeProfileRef) -> bool {
+        self.admits(profile, Packaging::Builtin)
+    }
+
+    fn admits(&self, profile: &w::domain::FixedRuntimeProfileRef, packaging: Packaging) -> bool {
         self.adapters.iter().any(|(adapter, _)| {
             adapter.installed
-                && adapter.packaging == Packaging::Builtin
+                && adapter.packaging == packaging
                 && adapter.id == profile.adapter_id.0
                 && adapter.descriptor_ref == profile.descriptor
                 && adapter.runtime_profile.id == profile.profile_id
@@ -44,6 +52,42 @@ impl Inventory {
                 && adapter.runtime_profile.digest == profile.runtime_manifest.digest
         })
     }
+}
+
+pub(crate) fn initialize_message(
+    profile: w::domain::FixedRuntimeProfileRef,
+    role: w::execution::Role,
+    minor: u64,
+    call: &CallContext,
+) -> Result<Vec<u8>, serde_json::Error> {
+    use w::execution::*;
+    let mut bytes = serde_json::to_vec(&InitializeRpcRequest {
+        jsonrpc: JsonRpcVersion::V2,
+        id: OpaqueId("initialize".into()),
+        method: InitializeMethod::Method,
+        params: InitializeParams {
+            protocol_major: ProtocolMajor(STDIO_PROTOCOL_MAJOR),
+            protocol_minor: ProtocolMinor(minor),
+            role,
+            descriptor: profile.descriptor.clone(),
+            profile,
+            request_context: OpaqueId(call.correlation_id.as_str().into()),
+        },
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn empty_working_directory<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    publications: &Publications,
+) -> Result<w::protocol::FrozenProtocolArtifact, PortError> {
+    objects::freeze(
+        registry,
+        "migra.data",
+        serde_json::json!({ "kind": "migra.empty_adapter_working_directory" }),
+        publications,
+    )
 }
 
 const INSTALL: &str = "adapter_install";
