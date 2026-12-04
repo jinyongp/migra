@@ -6,15 +6,96 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 
 
-def invoke(binary, *arguments):
-    result = subprocess.run([binary, *arguments], capture_output=True, timeout=30)
-    assert result.returncode == 0, (arguments, result.returncode, result.stdout, result.stderr)
+def invoke(binary, *arguments, cwd=None):
+    result = subprocess.run([binary, *arguments], cwd=cwd, capture_output=True, timeout=30)
+    assert result.returncode == 0 and not result.stderr, result
     return result.stdout
 
 
-def check_rejection(binary, command_name):
+def check_help(migra, installer):
+    with tempfile.TemporaryDirectory(prefix="migra-native-help-") as directory:
+        root = invoke(migra, "--help", cwd=directory)
+        assert invoke(migra, cwd=directory) == root
+        assert b"Migration workflow" in root and b"More help" in root, root
+        assert b"\x1b" not in root, root
+        group = invoke(migra, "plan", "--help", "--color", "never", cwd=directory)
+        assert b"migra plan <command>" in group and b"\x1b" not in group, group
+        structured = invoke(migra, "plan", "--help", "--output", "json", "--color", "always", cwd=directory)
+        assert b"\x1b" not in structured and len(structured.splitlines()) == 1, structured
+        data = json.loads(structured)["data"]
+        assert data["path"] == ["plan"] and data["specs"], data
+        assert data["text"].splitlines() == group.decode("utf-8").splitlines(), data
+        install = invoke(installer, "--help", cwd=directory)
+        assert invoke(installer, cwd=directory) == install == invoke(installer, "-h", cwd=directory)
+        assert b"--bundle <file>" in install and b"--if-revision <revision>" in install, install
+        assert b"\x1b" not in install and not any(Path(directory).iterdir()), install
+
+
+def terminal_help(binary, columns, environment):
+    import errno
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+
+    master, slave = pty.openpty()
+    deadline = time.monotonic() + 30
+    output = bytearray()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, columns, 0, 0))
+        with subprocess.Popen(
+            [binary, "--help"], stdout=slave, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL, env=environment,
+        ) as process:
+            os.close(slave)
+            slave = None
+            try:
+                while True:
+                    remaining = max(0, deadline - time.monotonic())
+                    ready, _, _ = select.select([master], [], [], remaining)
+                    if not ready:
+                        raise TimeoutError(f"Timed out reading {binary.name} help from a terminal")
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break  # Linux signals end of the slave with EIO.
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                _, error = process.communicate(timeout=max(0.1, deadline - time.monotonic()))
+                assert process.returncode == 0 and not error, (process.returncode, error)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(master)
+        if slave is not None:
+            os.close(slave)
+    return bytes(output).replace(b"\r\n", b"\n")
+
+
+def check_terminal_help(migra, installer):
+    color = os.environ | {"TERM": "xterm-256color"}
+    color.pop("NO_COLOR", None)
+    quiet = color | {"NO_COLOR": "1"}
+    for binary in (migra, installer):
+        wide = terminal_help(binary, 80, color)
+        assert b"\x1b[1mUsage\x1b[0m" in wide and b"\x1b[36m" in wide, wide
+        plain = terminal_help(binary, 80, quiet)
+        assert b"\x1b" not in plain and b"Usage\n" in plain, plain
+        assert terminal_help(binary, 80, color | {"TERM": "dumb"}) == plain
+        narrow = terminal_help(binary, 40, quiet)
+        assert narrow != plain and max(map(len, narrow.splitlines())) <= 39, narrow
+
+
+def check_rejection(binary, command_name, code):
     for color in ("never", "always"):
         result = subprocess.run([binary, "no-such-command", "--color", color], capture_output=True, timeout=30)
         assert result.returncode == 2, result
@@ -29,25 +110,27 @@ def check_rejection(binary, command_name):
     assert b"\x1b" not in structured.stdout and len(structured.stdout.splitlines()) == 1, structured
     result = json.loads(structured.stdout)
     assert result["outcome"] == "rejected" and result["effect_status"] == "none", result
+    assert result["diagnostics"][0]["code"] == code, result
 
 
 def main():
     target, = sys.argv[1:]
-    directory = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+    directory = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug").resolve()
     suffix = ".exe" if os.name == "nt" else ""
     migra = directory / f"migra{suffix}"
     installer = directory / f"migra-install{suffix}"
-    assert b"migra" in invoke(migra, "--help")
+    check_help(migra, installer)
+    if os.name == "posix":
+        check_terminal_help(migra, installer)
     result = json.loads(invoke(migra, "version", "--output", "json"))
     assert result["outcome"] == "succeeded", result
     identity = result["data"]
     assert identity["target"] == target, identity
     assert identity["source_commit"] == os.environ["GITHUB_SHA"], identity
     assert identity["executable_digest"] == "sha256:" + hashlib.sha256(migra.read_bytes()).hexdigest(), identity
-    assert b"migra-install" in invoke(installer, "--help")
     assert invoke(installer, "--version").startswith(b"migra-install ")
-    check_rejection(migra, "migra")
-    check_rejection(installer, "migra-install")
+    check_rejection(migra, "migra", "migra.input.invalid_command")
+    check_rejection(installer, "migra-install", "migra.input.invalid_argument")
     config = (Path(__file__).resolve().parent.parent / "crates/migra-authoring/fixtures/project.toml").resolve()
     document = json.loads(invoke(migra, "document", "check", "--source-file", config, "--output", "json"))
     assert document["data"]["kind"] == "migra.project", document

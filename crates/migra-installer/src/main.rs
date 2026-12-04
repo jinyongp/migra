@@ -17,7 +17,7 @@ use migra_contracts::{
     text::{TextPresentationContext, TextProfile},
     *,
 };
-use migra_presentation::{self as text, Action, Detail, Row, Summary};
+use migra_presentation::{self as text, Action, Detail, Help, HelpSection, Row, Summary};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Write},
@@ -84,6 +84,68 @@ fn main() -> ExitCode {
     }
 }
 
+fn help_document() -> Help {
+    let section = |title, entries: &[(&str, &str)]| HelpSection {
+        title,
+        rows: entries
+            .iter()
+            .map(|&(name, detail)| Row {
+                name: name.into(),
+                detail: detail.into(),
+            })
+            .collect(),
+    };
+    Help {
+        title: "migra-install".into(),
+        summary: Some("Install and select Migra versions.".into()),
+        usage: "migra-install <command> [options]".into(),
+        sections: vec![
+            section(
+                "Commands",
+                &[
+                    ("install", "Install a release by version or bundle."),
+                    ("list", "List installed versions and the current selection."),
+                    ("activate", "Select a previously installed version."),
+                ],
+            ),
+            section(
+                "Install",
+                &[
+                    (
+                        "--version <version>",
+                        "Install an exact version. Choose one source.",
+                    ),
+                    (
+                        "--bundle <file>",
+                        "Install a local bundle. Choose one source.",
+                    ),
+                    ("--activate", "Select the version after installation."),
+                ],
+            ),
+            section(
+                "Activate",
+                &[
+                    ("--installation <id>", "Required. Select this installation."),
+                    (
+                        "--if-revision <revision>",
+                        "Required. Match the current selection revision.",
+                    ),
+                ],
+            ),
+            section(
+                "Output and automation",
+                &[
+                    ("--output <text|json>", ""),
+                    ("--color <auto|always|never>", ""),
+                    ("--no-input", ""),
+                    ("--api-version 1", ""),
+                ],
+            ),
+        ],
+        next: None,
+    }
+}
+
 fn run() -> Result<u8, ()> {
     let argv = std::env::args_os().skip(1).collect::<Vec<_>>();
     let presentation = TextPresentationContext {
@@ -97,10 +159,7 @@ fn run() -> Result<u8, ()> {
         ),
     };
     if argv.is_empty() || argv == ["--help"] || argv == ["-h"] {
-        let help = text::help(
-            "migra-install\n\n  install (--version VERSION | --bundle FILE) [--activate]\n  list\n  activate --installation ID --if-revision REVISION\n\n  --output text|json  --no-input  --api-version 1\n  --color auto|always|never",
-            &presentation,
-        );
+        let help = text::help(&help_document(), ColorMode::Auto, &presentation);
         io::stdout()
             .lock()
             .write_all(help.as_bytes())
