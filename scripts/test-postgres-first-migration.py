@@ -68,7 +68,7 @@ def wait_for_postgres(container):
 
 
 def copy_pinned_cli(cli, directory):
-    native = directory / "fixture-migra"
+    native = directory / ("fixture-migra.exe" if os.name == "nt" else "fixture-migra")
     shutil.copyfile(cli, native)
     native.chmod(0o700)
     return str(native)
@@ -97,37 +97,31 @@ def hosted_postgres(directory, bin_dir, password):
         run([binary(name), *args], env=client)
 
     log = directory / "postgres.log"
-    with log.open("wb") as output:
-        process = subprocess.Popen([binary("postgres"), "-D", data, "-p", port,
-                                    "-c", "listen_addresses=127.0.0.1", "-c", "ssl=on",
-                                    "-c", "unix_socket_directories=",
-                                    "-c", f"ssl_cert_file={directory / 'server.pem'}",
-                                    "-c", f"ssl_key_file={directory / 'server.key'}"],
-                                   stdout=output, stderr=subprocess.STDOUT)
+    shutil.copyfile(directory / "server.pem", data / "server.crt")
+    key = data / "server.key"
+    shutil.copyfile(directory / "server.key", key)
+    key.chmod(0o600)
+    with (data / "postgresql.conf").open("a", encoding="ascii") as config:
+        config.write(f"\nport = {port}\nlisten_addresses = '127.0.0.1'\nssl = on\n")
+        if os.name != "nt":
+            config.write("unix_socket_directories = ''\n")
+    try:
         try:
-            deadline = time.monotonic() + 30
-            while process.poll() is None and time.monotonic() < deadline:
-                probe = subprocess.run([binary("pg_isready"), "-U", "migra_fixture", "-d", "postgres"],
-                                       env=client, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-                if probe.returncode == 0:
-                    identity = run([binary("psql"), "-XAt", "-U", "migra_fixture", "-d", "postgres",
-                                    "-c", "SHOW data_directory"], env=client, text=True, stdout=subprocess.PIPE)
-                    if Path(identity.stdout.strip()).resolve() != data.resolve():
-                        raise RuntimeError("The listening PostgreSQL is outside the disposable fixture")
-                    execute("createdb", "-U", "migra_fixture", "migra_fixture")
-                    yield f"127.0.0.1:{port}", execute
-                    return
-                time.sleep(0.2)
-            raise RuntimeError(f"Native PostgreSQL fixture did not become ready. {log.read_text(encoding='utf-8', errors='replace')[-4000:]}")
-        finally:
-            if process.poll() is None:
-                try:
-                    run([binary("pg_ctl"), "stop", "-D", data, "-m", "fast", "-w", "-t", "10"],
-                        stdout=subprocess.DEVNULL)
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-                    process.wait(timeout=10)
+            run([binary("pg_ctl"), "start", "-D", data, "-l", log, "-w", "-t", "25"],
+                stdout=subprocess.DEVNULL)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            details = log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else ""
+            raise RuntimeError(f"Native PostgreSQL fixture failed to start. {details}") from error
+        identity = run([binary("psql"), "-XAt", "-U", "migra_fixture", "-d", "postgres",
+                        "-c", "SHOW data_directory"], env=client, text=True, stdout=subprocess.PIPE)
+        if Path(identity.stdout.strip()).resolve() != data.resolve():
+            raise RuntimeError("The listening PostgreSQL is outside the disposable fixture")
+        execute("createdb", "-U", "migra_fixture", "migra_fixture")
+        yield f"127.0.0.1:{port}", execute
+    finally:
+        if (data / "postmaster.pid").exists():
+            run([binary("pg_ctl"), "stop", "-D", data, "-m", "fast", "-w", "-t", "10"],
+                stdout=subprocess.DEVNULL)
 
 
 @contextmanager

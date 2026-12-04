@@ -112,6 +112,7 @@ jobs:
           ref: ${{ needs.plan.outputs.source }}
           persist-credentials: false
       - name: Build and verify the native candidate for the exact plan
+        shell: bash
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
           RELEASE_SOURCE: ${{ needs.plan.outputs.source }}

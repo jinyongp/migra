@@ -163,6 +163,36 @@ jobs:
           python3 scripts/test-postgres-first-migration.py --native-bin "$mount/Postgres.app/Contents/Versions/18/bin" \
             --major 18 --cli-journey
 
+  windows-installation:
+    name: Windows installer and PostgreSQL integration (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify offline installation and selection
+        run: python scripts/test-native-installation.py --packaging
+      - name: Run the native CLI migration journey with PostgreSQL 18
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'postgresql-18.7-3-windows-x64-binaries.zip'
+          $expanded = Join-Path $env:RUNNER_TEMP 'migra-postgres-18'
+          $url = 'https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64-binaries.zip'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = '94467cc84fef454fd38706fe22596065bf3deab6e45e3514e8aeae5111db6523'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expected) {
+            throw 'The PostgreSQL fixture SHA-256 does not match the pinned EDB archive.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $expanded
+          $bin = Join-Path $expanded 'pgsql/bin'
+          python scripts/test-postgres-first-migration.py --native-bin $bin --major 18 --cli-journey
+
   release-plan:
     name: Releaseway candidate plan
     if: github.event_name != 'pull_request'

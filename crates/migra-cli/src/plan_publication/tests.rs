@@ -42,6 +42,7 @@ impl Follower {
             .args(["run", "events", &run.0, "--follow", "--output", "jsonl"])
             .current_dir(cli.source)
             .env("HOME", cli.home)
+            .env("USERPROFILE", cli.home)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -129,7 +130,7 @@ fn fresh_process_restores_original_run_and_request() {
 }
 
 async fn scenario(cli: Option<&Path>) {
-    let unique = migra_platform::unix::monotonic_ns();
+    let unique = migra_platform::startup::monotonic_ns();
     let fixture = Fixture(
         std::env::temp_dir().join(format!("migra-plan-record-{}-{unique}", std::process::id())),
     );
@@ -739,6 +740,7 @@ async fn exercise_artifact_archive<E: Fn(CodecFailure) -> CodecError>(
         ])
         .current_dir(target.source)
         .env("HOME", target.home)
+        .env("USERPROFILE", target.home)
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -820,6 +822,7 @@ impl FixtureCli<'_> {
             .args(["--output", "json"])
             .current_dir(self.source)
             .env("HOME", self.home)
+            .env("USERPROFILE", self.home)
             .output()
             .unwrap()
     }
@@ -1465,6 +1468,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             ])
             .current_dir(cli.source)
             .env("HOME", cli.home)
+            .env("USERPROFILE", cli.home)
             .output()
             .unwrap();
         assert_eq!(rejected_follow.status.code(), Some(4));
@@ -1482,6 +1486,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             ])
             .current_dir(cli.source)
             .env("HOME", cli.home)
+            .env("USERPROFILE", cli.home)
             .output()
             .unwrap();
         assert_eq!(jsonl.status.code(), Some(0));

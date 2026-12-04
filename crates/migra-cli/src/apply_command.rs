@@ -39,7 +39,7 @@ use std::{sync::Arc, time::Instant};
 
 const EFFECT_MEANING: &str = "migra/execution_request_meaning/1/jcs-rfc8785-v1";
 
-#[cfg(all(test, unix, feature = "bundled-sqlite"))]
+#[cfg(all(test, feature = "bundled-sqlite"))]
 mod tests;
 
 #[path = "apply_command/control.rs"]

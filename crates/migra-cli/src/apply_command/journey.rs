@@ -1093,6 +1093,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .args(["worker", "serve", "--runner", runner, "--output", "json"])
             .current_dir(&source)
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
