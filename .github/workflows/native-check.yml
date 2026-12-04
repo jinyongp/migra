@@ -42,3 +42,7 @@ jobs:
             --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
           cargo test --locked -p migra-platform-sys --lib
           cargo test --locked -p migra-platform --lib --test private_input --test explicit_input
+          if [[ "$TARGET" == *-windows-msvc ]]; then
+            cargo test --locked -p migra-catalog --features sqlite-bundled --lib \
+              sqlite::native::tests::native_creation_replay_and_readonly_namespace_are_preserved -- --exact
+          fi

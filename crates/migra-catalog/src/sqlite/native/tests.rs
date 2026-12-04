@@ -2,9 +2,12 @@
 //! final group. The child test is invoked explicitly by the parent fixture.
 use super::*;
 use migra_core::{ScalarSemantics, StandardScalars};
-use migra_platform::{NativePath, RootMode, RootOpen, unix::Directory};
+use migra_platform::{NativePath, RootMode, RootOpen, read_only::Directory};
+#[cfg(unix)]
+use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::{
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -20,19 +23,35 @@ impl Fixture {
         let path = std::env::temp_dir().join(format!(
             "migra-native-catalog-{}-{}-{}",
             std::process::id(),
-            unix::monotonic_ns(),
+            monotonic_ns(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        #[cfg(unix)]
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
             .unwrap();
         let ctx = native_context(&context("admit")).unwrap();
         let directory = Directory::open(RootOpen {
-            path: NativePath::Unix {
-                bytes: path.as_os_str().as_bytes().to_vec(),
+            path: {
+                #[cfg(unix)]
+                {
+                    NativePath::Unix {
+                        bytes: path.as_os_str().as_bytes().to_vec(),
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    NativePath::Windows {
+                        utf16: path.as_os_str().encode_wide().collect(),
+                    }
+                }
             },
-            mode: RootMode::ExistingReadWrite,
+            mode: if cfg!(windows) {
+                RootMode::CreatePrivateIfAbsent
+            } else {
+                RootMode::ExistingReadWrite
+            },
             ctx: native_context(&context("open-root")).unwrap(),
         })
         .unwrap_or_else(|_| panic!("open native fixture root"));

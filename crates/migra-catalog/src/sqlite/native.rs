@@ -1,15 +1,15 @@
-//! Unix native catalog composition. Only host-registered opened roots resolve
+//! Native catalog composition. Only host-registered opened roots resolve
 //! locators. Repository-controlled strings never create new root authority.
 use super::*;
 #[cfg(test)]
 mod tests;
+#[cfg(unix)]
+use migra_platform::unix::catalog::{CatalogDirectory, CatalogFile};
+#[cfg(windows)]
+use migra_platform::windows::catalog::{CatalogDirectory, CatalogFile};
 use migra_platform::{
     FsMutation, NativeDurability, NativeOperationId, PlatformContext, PlatformError,
-    PlatformErrorCode,
-    unix::{
-        self,
-        catalog::{CatalogDirectory, CatalogFile},
-    },
+    PlatformErrorCode, startup::monotonic_ns,
 };
 use std::sync::Arc;
 
@@ -23,9 +23,8 @@ fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError>
         .deadline
         .as_ref()
         .map(|deadline| deadline.0.saturating_duration_since(Instant::now()));
-    let deadline_monotonic_ns = remaining.map(|d| {
-        unix::monotonic_ns().saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-    });
+    let deadline_monotonic_ns = remaining
+        .map(|d| monotonic_ns().saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)));
     Ok(PlatformContext {
         operation_id: NativeOperationId(ctx.operation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns,
@@ -104,19 +103,22 @@ fn connect(
         ));
     }
     file.recheck(&native).map_err(platform_error)?;
-    let mut moved = 0;
-    connection
-        .file_control(
-            rusqlite::DEFAULT_NAME,
-            rusqlite::FileControl::HasMoved(&mut moved),
-        )
-        .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
-    if moved != 0 {
-        return Err(failure(
-            CatalogErrorCode::IdentityChanged,
-            CatalogPhase::Recovery,
-            "The native catalog identity changed during opening.",
-        ));
+    #[cfg(unix)]
+    {
+        let mut moved = 0;
+        connection
+            .file_control(
+                rusqlite::DEFAULT_NAME,
+                rusqlite::FileControl::HasMoved(&mut moved),
+            )
+            .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+        if moved != 0 {
+            return Err(failure(
+                CatalogErrorCode::IdentityChanged,
+                CatalogPhase::Recovery,
+                "The native catalog identity changed during opening.",
+            ));
+        }
     }
     Ok(connection)
 }
@@ -150,11 +152,10 @@ impl SqliteCatalog {
         Ok(Self { roots: registered })
     }
 
-    fn root(&self, request: &CatalogOpenRequest) -> Result<&CatalogDirectory, CatalogError> {
+    fn root(&self, request: &CatalogOpenRequest) -> Result<&Arc<CatalogDirectory>, CatalogError> {
         let root = self
             .roots
             .get(&request.location.root_locator)
-            .map(Arc::as_ref)
             .ok_or_else(|| {
                 failure(
                     CatalogErrorCode::Inaccessible,
@@ -429,6 +430,8 @@ impl CatalogOpen for SqliteCatalog {
             }
         };
         let staged = (|| {
+            #[cfg(windows)]
+            stage.recheck(&native).map_err(platform_error)?;
             let mut connection = Connection::open_with_flags(
                 stage.sqlite_path(),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -437,6 +440,8 @@ impl CatalogOpen for SqliteCatalog {
                     | rusqlite::OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
             )
             .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+            #[cfg(windows)]
+            stage.recheck(&native).map_err(platform_error)?;
             #[cfg(target_os = "macos")]
             connection
                 .pragma_update(None, "fullfsync", true)

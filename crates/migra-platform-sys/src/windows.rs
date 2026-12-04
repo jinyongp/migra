@@ -40,6 +40,7 @@ pub use security::private_owner;
 enum Access {
     Read,
     Metadata,
+    MetadataPin,
     DirectoryPin,
     DirectoryWrite,
     Stage,
@@ -60,6 +61,10 @@ pub fn open_writable_directory(root: &File, name: &[u16]) -> io::Result<File> {
 /// ordinary data access. The returned handle grants no access to file contents.
 pub fn open_metadata(root: &File, name: &[u16], directory: bool) -> io::Result<File> {
     open_at(root, name, directory, Access::Metadata, None).map(|(file, _)| file)
+}
+
+pub fn pin_file_identity(root: &File, name: &[u16]) -> io::Result<File> {
+    open_at(root, name, false, Access::MetadataPin, None).map(|(file, _)| file)
 }
 
 /// Keep a directory name in place while it serves a path-based native API.
@@ -146,7 +151,7 @@ fn open_at(
         (
             match mode {
                 Access::Metadata => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                Access::Guard => FILE_SHARE_READ | FILE_SHARE_WRITE,
+                Access::Guard | Access::MetadataPin => FILE_SHARE_READ | FILE_SHARE_WRITE,
                 _ => FILE_SHARE_READ,
             },
             FILE_NON_DIRECTORY_FILE,
@@ -155,7 +160,7 @@ fn open_at(
     let access = match mode {
         Access::Read if directory => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::Read => FILE_GENERIC_READ,
-        Access::Metadata => FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+        Access::Metadata | Access::MetadataPin => FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
         Access::DirectoryPin => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::DirectoryWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         Access::Stage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,

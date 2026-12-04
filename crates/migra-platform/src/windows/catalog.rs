@@ -1,7 +1,12 @@
 //! Local NTFS storage for user-owned runtime and project records.
 use super::*;
 use migra_platform_sys::windows as native;
+use std::sync::Arc;
+
 const PROFILE: &str = "windows-ntfs-write-through";
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+pub type CatalogDirectory = ManagedDirectory;
 
 pub struct ManagedDirectory {
     root: Directory,
@@ -15,6 +20,26 @@ pub struct OwnerObservation {
     pub owner_sid: Vec<u8>,
     pub writable_handle: bool,
     pub filesystem_profile: &'static str,
+}
+
+pub struct CatalogFile {
+    root: Arc<ManagedDirectory>,
+    _guard: ResourceGuard,
+    _main: File,
+    _readonly_sidecars: Vec<File>,
+    key: NativeObjectKey,
+    path: PathBuf,
+    name: String,
+}
+
+pub struct CatalogStage {
+    root: Arc<ManagedDirectory>,
+    _guard: ResourceGuard,
+    key: NativeObjectKey,
+    name: String,
+    path: PathBuf,
+    destination: String,
+    ctx: PlatformContext,
 }
 
 impl ManagedDirectory {
@@ -158,6 +183,288 @@ impl ManagedDirectory {
     ) -> Result<ResourceGuard, PlatformError> {
         self.observe_owner(ctx)?;
         self.root.acquire_resource_guard(subject_digest, false, ctx)
+    }
+
+    fn regular_key(
+        &self,
+        name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<NativeObjectKey, PlatformError> {
+        let units: Vec<_> = name.encode_utf16().collect();
+        let file = native::open_metadata(&self.root.handle, &units, false)
+            .map_err(|cause| io_failure(ctx, PlatformPhase::Opened, cause))?;
+        self.private_regular(&file, ctx)
+    }
+
+    fn private_regular(
+        &self,
+        file: &File,
+        ctx: &PlatformContext,
+    ) -> Result<NativeObjectKey, PlatformError> {
+        let phase = PlatformPhase::Opened;
+        let io = |cause| io_failure(ctx, phase, cause);
+        let metadata = attribute_check(file).map_err(io)?;
+        if !metadata.is_file()
+            || native::file_links(file).map_err(io)? != 1
+            || native::private_owner(file, false).map_err(io)? != self.sid
+        {
+            return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
+        }
+        identity(file, ctx)
+    }
+
+    pub fn open_existing(
+        self: &Arc<Self>,
+        relative_name: &str,
+        read_only: bool,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogFile, PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
+        let name = catalog_name(relative_name, ctx)?;
+        self.observe_owner(ctx)?;
+        if !read_only && !self.root.writable {
+            return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
+        }
+        // Check existence before looking up its coordination file. A missing
+        // catalog is a distinct result from a published catalog missing its guard.
+        let key = self.regular_key(name, ctx)?;
+        let guard = self
+            .root
+            .acquire_resource_guard(
+                &catalog_scope(name),
+                false,
+                &PlatformContext {
+                    max_write_bytes: 0,
+                    ..copy_context(ctx)
+                },
+            )
+            .map_err(|error| {
+                if error.code == PlatformErrorCode::Missing {
+                    failure(ctx, phase, PlatformErrorCode::Corrupt)
+                } else {
+                    error
+                }
+            })?;
+        let units: Vec<_> = name.encode_utf16().collect();
+        let main = native::pin_file_identity(&self.root.handle, &units)
+            .map_err(|cause| io_failure(ctx, phase, cause))?;
+        if self.private_regular(&main, ctx)? != key {
+            return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+        }
+        let mut readonly_sidecars = Vec::new();
+        if read_only {
+            for suffix in ["-wal", "-shm"] {
+                let units: Vec<_> = format!("{name}{suffix}").encode_utf16().collect();
+                let file =
+                    native::pin_file_identity(&self.root.handle, &units).map_err(|cause| {
+                        let error = io_failure(ctx, phase, cause);
+                        if error.code == PlatformErrorCode::Missing {
+                            failure(ctx, phase, PlatformErrorCode::Unsupported)
+                        } else {
+                            error
+                        }
+                    })?;
+                self.private_regular(&file, ctx)?;
+                readonly_sidecars.push(file);
+            }
+        }
+        let file = CatalogFile {
+            root: Arc::clone(self),
+            _guard: guard,
+            _main: main,
+            _readonly_sidecars: readonly_sidecars,
+            key,
+            path: self.root.path.join(name),
+            name: name.into(),
+        };
+        file.recheck(ctx)?;
+        Ok(file)
+    }
+
+    fn check_sidecars(&self, name: &str, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        for suffix in SIDECARS {
+            match self.regular_key(&format!("{name}{suffix}"), ctx) {
+                Ok(_) => {}
+                Err(error) if error.code == PlatformErrorCode::Missing => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn stage(
+        self: &Arc<Self>,
+        relative_name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogStage, PlatformError> {
+        let phase = PlatformPhase::Staged;
+        let destination = catalog_name(relative_name, ctx)?;
+        if ctx.max_entries < 4 {
+            return Err(failure(ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let guard = self.acquire_resource_writer(&catalog_scope(destination), ctx)?;
+        let mut random = [0u8; 16];
+        crate::startup::random_bytes(&mut random, ctx)?;
+        let name = format!(".migra-catalog-stage-{:032x}", u128::from_le_bytes(random));
+        let units: Vec<_> = name.encode_utf16().collect();
+        let file = native::create_private_file(&self.root.handle, &units)
+            .map_err(|cause| io_failure(ctx, phase, cause))?;
+        let key = self.private_regular(&file, ctx).map_err(mark_mutated)?;
+        // SQLite opens the stage with a sharing mode that excludes DELETE.
+        // Only the guard and file ID are retained across this handoff.
+        drop(file);
+        Ok(CatalogStage {
+            root: Arc::clone(self),
+            _guard: guard,
+            key,
+            path: self.root.path.join(&name),
+            name,
+            destination: destination.into(),
+            ctx: copy_context(ctx),
+        })
+    }
+}
+
+fn catalog_name<'a>(name: &'a str, ctx: &PlatformContext) -> Result<&'a str, PlatformError> {
+    let base = name.strip_suffix(".sqlite").unwrap_or_default();
+    if base.is_empty()
+        || base.len() > 120
+        || !base.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+        || paths::validate_relative(
+            &RelativePath {
+                segments: vec![NativePath::Windows {
+                    utf16: name.encode_utf16().collect(),
+                }],
+            },
+            paths::Encoding::Windows,
+        )
+        .is_err()
+    {
+        return Err(failure(
+            ctx,
+            PlatformPhase::BeforeOpen,
+            PlatformErrorCode::InvalidPath,
+        ));
+    }
+    Ok(name)
+}
+
+fn catalog_scope(name: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"migra/windows/sqlite/catalog\0");
+    hash.update(name);
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl CatalogFile {
+    pub fn sqlite_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn recheck(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        self.root.observe_owner(ctx)?;
+        if self.root.regular_key(&self.name, ctx)? != self.key {
+            return Err(failure(
+                ctx,
+                PlatformPhase::Opened,
+                PlatformErrorCode::IdentityChanged,
+            ));
+        }
+        self.root.check_sidecars(&self.name, ctx)
+    }
+
+    pub fn sync_namespace(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        self.recheck(ctx)?;
+        self.root.sync_metadata(ctx).map(|_| ())
+    }
+}
+
+impl CatalogStage {
+    pub fn sqlite_path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn recheck(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        self.root.observe_owner(ctx)?;
+        if self.root.regular_key(&self.name, ctx)? != self.key {
+            return Err(failure(
+                ctx,
+                PlatformPhase::Staged,
+                PlatformErrorCode::IdentityChanged,
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn publish(self, relative_name: &str, ctx: &PlatformContext) -> FsMutation<CatalogFile> {
+        let phase = PlatformPhase::Staged;
+        let unknown = || FsMutation::Unknown {
+            operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+            phase: PlatformPhase::NameChanged,
+        };
+        let prepare = || {
+            if self.destination != relative_name || self.ctx.operation_id.0 != ctx.operation_id.0 {
+                return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+            }
+            self.recheck(ctx)?;
+            for suffix in SIDECARS {
+                match self
+                    .root
+                    .regular_key(&format!("{}{suffix}", self.name), ctx)
+                {
+                    Err(error) if error.code == PlatformErrorCode::Missing => {}
+                    Err(error) => return Err(error),
+                    Ok(_) => return Err(failure(ctx, phase, PlatformErrorCode::AlreadyExists)),
+                }
+            }
+            let io = |cause| io_failure(ctx, phase, cause);
+            let units: Vec<_> = self.name.encode_utf16().collect();
+            let file = native::reopen_stage(&self.root.root.handle, &units).map_err(io)?;
+            if self.root.private_regular(&file, ctx)? != self.key {
+                return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+            }
+            let length = file.metadata().map_err(io)?.file_size();
+            if length == 0 || length > ctx.max_write_bytes.min(self.ctx.max_write_bytes) {
+                return Err(failure(ctx, phase, PlatformErrorCode::BudgetExceeded));
+            }
+            if !native::ntfs_write_through(&file).map_err(io)? {
+                return Err(failure(ctx, phase, PlatformErrorCode::Unsupported));
+            }
+            file.sync_all().map_err(io)?;
+            Ok(file)
+        };
+        let file = match prepare() {
+            Ok(file) => file,
+            Err(error) => return FsMutation::Rejected { error },
+        };
+        let units: Vec<_> = relative_name.encode_utf16().collect();
+        if let Err(cause) = native::rename_no_replace(&file, &self.root.root.handle, &units) {
+            let error = io_failure(ctx, phase, cause);
+            return match error.code {
+                PlatformErrorCode::AlreadyExists
+                | PlatformErrorCode::PermissionDenied
+                | PlatformErrorCode::Busy
+                | PlatformErrorCode::InvalidPath => FsMutation::Rejected { error },
+                _ => unknown(),
+            };
+        }
+        let root = Arc::clone(&self.root);
+        let key = self.key.clone();
+        drop((file, self));
+        match root.open_existing(relative_name, false, ctx) {
+            Ok(value) if value.key == key => FsMutation::Applied {
+                value,
+                durability: NativeDurability::Confirmed {
+                    profile_id: PROFILE.as_bytes().into(),
+                },
+            },
+            _ => unknown(),
+        }
     }
 }
 
