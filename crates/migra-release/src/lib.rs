@@ -22,7 +22,8 @@ mod unix_bundle;
 pub use archive::{ArchiveError, unpack_ustar};
 #[cfg(target_os = "linux")]
 pub use cached_policy::{
-    CachedReleaseError, LocalReleaseSource, verify_cached_release, verify_release_for_install,
+    CachedReleaseError, LocalReleaseSource, verify_bootstrap_release, verify_cached_release,
+    verify_release_for_install,
 };
 #[cfg(target_os = "linux")]
 pub use native_cache::retain_verified_bundle;

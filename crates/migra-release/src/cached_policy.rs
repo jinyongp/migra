@@ -1,26 +1,28 @@
 //! Load a retained release through the current host's owner-only trust files.
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 use crate::{
     InstallerIdentity, NativeReleaseTrust, OfflineBundleError, OfflineReleaseError,
     OfflineReleaseVerifier, OfflineSigningTrust, ReleaseContext, SignedReleaseError,
-    SlsaBuildExpectation, VerifiedReleaseToken, offline_verifier_profile,
+    SlsaBuildExpectation, VerifiedReleaseToken, native_materialization::NativeMaterializationError,
+    offline_verifier_profile,
 };
 use migra_contracts::{
     ArtifactRef, Digest, UInt64Decimal,
-    codec::parse_json,
+    codec::{parse_json, sha256},
     commands::CodecLimits,
     release::{ExactVersion, NativeTarget, TrustSnapshot},
 };
 use migra_platform::{
-    NativeOperationId, NativePath, PlatformContext, PlatformErrorCode, ReadOpen, RelativePath,
-    RootMode,
+    FsMutation, NativeOperationId, NativePath, NativeReadRange, PlatformContext, PlatformErrorCode,
+    ReadHandle, ReadOpen, RelativePath, RootMode, StageEntry, StageKind,
     unix::{Directory, catalog::ManagedDirectory, read_only::ReadOnlyTypes},
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 const MAX_POLICY_FILE: u64 = 1_048_576;
+const BOOTSTRAP_FILE: &str = "bootstrap-trust.json";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CachedReleaseError {
@@ -46,6 +48,130 @@ struct RetainedReleasePolicy {
     builder: String,
     build_type: String,
     external_parameters: Value,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct TrustFiles {
+    policy: String,
+    revocation: String,
+    roots: BTreeMap<String, String>,
+}
+
+pub struct VerifiedBootstrap {
+    bytes: Vec<u8>,
+    trust: TrustFiles,
+    release: VerifiedReleaseToken<ReadOnlyTypes>,
+}
+
+impl VerifiedBootstrap {
+    /// Record an approved trust snapshot using the same owner-only state as offline installs.
+    pub fn retain(
+        self,
+        state: &ManagedDirectory,
+        ctx: &PlatformContext,
+        call: &ReleaseContext,
+    ) -> Result<VerifiedReleaseToken<ReadOnlyTypes>, NativeMaterializationError> {
+        use NativeMaterializationError as Error;
+        let root =
+            state.open_private_child("release-trust", RootMode::CreatePrivateIfAbsent, ctx)?;
+        let version = &self.release.summary().version.0;
+        let lock = sha256(version.as_bytes());
+        let _writer = root.acquire_resource_writer(&lock.0[7..], ctx)?;
+        match root.open_private_child(version, RootMode::ExistingReadOnly, ctx) {
+            Ok(directory) => {
+                let existing =
+                    retained_trust(&root, &directory, call).map_err(|_| Error::TrustConflict)?;
+                if existing != self.trust {
+                    return Err(Error::TrustConflict);
+                }
+                crate::native_cache::durable(root.sync_metadata(ctx)?, version)?;
+            }
+            Err(error) if error.code == PlatformErrorCode::Missing => {
+                let mut stage =
+                    root.stage_directory(crate::native_materialization::context(ctx))?;
+                let file = relative([BOOTSTRAP_FILE]);
+                stage.create_entry(StageEntry {
+                    relative: relative([BOOTSTRAP_FILE]),
+                    kind: StageKind::RegularFile,
+                    private_executable: false,
+                })?;
+                if stage.append(&file, 0, &self.bytes)? != self.bytes.len() as u64 {
+                    return Err(Error::Integrity);
+                }
+                crate::native_cache::durable(stage.sync()?, version)?;
+                match root.publish_directory(stage, relative([version.as_str()])) {
+                    FsMutation::Applied { durability, .. } => {
+                        crate::native_cache::durable(durability, version)?;
+                    }
+                    FsMutation::Rejected { error } => return Err(error.into()),
+                    _ => {
+                        return Err(Error::Unknown {
+                            directory_name: version.clone(),
+                        });
+                    }
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(self.release)
+    }
+}
+
+pub fn verify_bootstrap_release(
+    root: &Directory,
+    descriptor: RelativePath,
+    approved_digest: &Digest,
+    version: &ExactVersion,
+    target: NativeTarget,
+    installer: InstallerIdentity,
+    call: &ReleaseContext,
+) -> Result<VerifiedBootstrap, CachedReleaseError> {
+    let mut file = root
+        .read(ReadOpen {
+            relative: relative([BOOTSTRAP_FILE]),
+            expected_identity: None,
+            max_bytes: MAX_POLICY_FILE,
+            ctx: context(call, MAX_POLICY_FILE)?,
+        })
+        .map_err(|failure| native_error(failure.code))?;
+    let mut bytes = Vec::new();
+    loop {
+        let offset = bytes.len() as u64;
+        let chunk = ReadHandle::read(
+            &mut file,
+            NativeReadRange {
+                offset,
+                max_bytes: 65_536,
+            },
+        )
+        .map_err(|failure| native_error(failure.code))?;
+        if chunk.offset != offset || (!chunk.end && chunk.bytes.is_empty()) {
+            return Err(CachedReleaseError::Changed);
+        }
+        bytes.extend_from_slice(&chunk.bytes);
+        if chunk.end {
+            break;
+        }
+    }
+    file.close().map_err(|failure| native_error(failure.code))?;
+    if sha256(&bytes) != *approved_digest {
+        return Err(CachedReleaseError::Denied);
+    }
+    let trust = decode(&bytes)?;
+    let release = verify_trusted_bundle(
+        &trust,
+        (root, descriptor),
+        version,
+        target,
+        Some(installer),
+        call,
+    )?;
+    Ok(VerifiedBootstrap {
+        bytes,
+        trust,
+        release,
+    })
 }
 
 /// Reverify a prepared local package without touching an installation, running
@@ -110,22 +236,99 @@ fn verify_local_release(
     let version_trust = trust_root
         .open_private_child(&version.0, RootMode::ExistingReadOnly, &context)
         .map_err(|failure| native_error(failure.code))?;
-    let bytes = read_private(&version_trust, "policy.json", call)?;
-    let policy: RetainedReleasePolicy = serde_json::from_value(
-        parse_json(
-            &bytes,
-            &CodecLimits {
-                max_bytes: UInt64Decimal(MAX_POLICY_FILE.to_string()),
-                max_depth: 40,
-                max_items: UInt64Decimal("4096".into()),
-            },
-        )
-        .map_err(|_| Error::InvalidPolicy)?,
+    let trust = retained_trust(&trust_root, &version_trust, call)?;
+    let cached;
+    let bundle = match source {
+        LocalReleaseSource::Cache => {
+            cached = state
+                .open_directory(relative(["release-cache", version.0.as_str()]), &context)
+                .map_err(|failure| native_error(failure.code))?;
+            (&cached, relative(["bundle.json"]))
+        }
+        LocalReleaseSource::Bundle { root, descriptor } => (root, descriptor),
+    };
+    verify_trusted_bundle(&trust, bundle, version, target, installer, call)
+}
+
+fn retained_trust(
+    root: &ManagedDirectory,
+    directory: &ManagedDirectory,
+    call: &ReleaseContext,
+) -> Result<TrustFiles, CachedReleaseError> {
+    let policy = match read_private(directory, "policy.json", call) {
+        Ok(bytes) => bytes,
+        Err(CachedReleaseError::Missing) => {
+            return decode(&read_private(directory, BOOTSTRAP_FILE, call)?);
+        }
+        Err(error) => return Err(error),
+    };
+    let parsed: RetainedReleasePolicy = decode(&policy)?;
+    let roots = root_names(&parsed)?
+        .into_iter()
+        .map(|name| Ok((name.clone(), utf8(read_private(root, &name, call)?)?)))
+        .collect::<Result<_, CachedReleaseError>>()?;
+    Ok(TrustFiles {
+        policy: utf8(policy)?,
+        revocation: utf8(read_private(directory, "revocation.json", call)?)?,
+        roots,
+    })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, CachedReleaseError> {
+    let value = parse_json(
+        bytes,
+        &CodecLimits {
+            max_bytes: UInt64Decimal(MAX_POLICY_FILE.to_string()),
+            max_depth: 40,
+            max_items: UInt64Decimal("4096".into()),
+        },
     )
-    .map_err(|_| Error::InvalidPolicy)?;
-    if policy.target != target || policy.trust.roots.len() > 8 {
+    .map_err(|_| CachedReleaseError::InvalidPolicy)?;
+    serde_json::from_value(value).map_err(|_| CachedReleaseError::InvalidPolicy)
+}
+
+fn utf8(bytes: Vec<u8>) -> Result<String, CachedReleaseError> {
+    String::from_utf8(bytes).map_err(|_| CachedReleaseError::InvalidPolicy)
+}
+
+fn root_names(policy: &RetainedReleasePolicy) -> Result<Vec<String>, CachedReleaseError> {
+    if policy.trust.roots.len() > 8 {
+        return Err(CachedReleaseError::InvalidPolicy);
+    }
+    policy
+        .trust
+        .roots
+        .iter()
+        .map(|reference| {
+            let key = reference
+                .digest
+                .0
+                .strip_prefix("sha256:")
+                .filter(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or(CachedReleaseError::InvalidPolicy)?;
+            Ok(format!("{key}.json"))
+        })
+        .collect()
+}
+
+fn verify_trusted_bundle(
+    trust: &TrustFiles,
+    (root, descriptor): (&Directory, RelativePath),
+    version: &ExactVersion,
+    target: NativeTarget,
+    installer: Option<InstallerIdentity>,
+    call: &ReleaseContext,
+) -> Result<VerifiedReleaseToken<ReadOnlyTypes>, CachedReleaseError> {
+    use CachedReleaseError as Error;
+    let policy: RetainedReleasePolicy = decode(trust.policy.as_bytes())?;
+    if policy.target != target {
         return Err(Error::InvalidPolicy);
     }
+    let roots = root_names(&policy)?;
     let installer = match installer {
         Some(installer) if installer.executable_digest == policy.installer_digest => installer,
         Some(_) => return Err(Error::Denied),
@@ -134,21 +337,19 @@ fn verify_local_release(
             executable_digest: policy.installer_digest,
         },
     };
-    let mut roots = Vec::new();
-    for reference in &policy.trust.roots {
-        let key = reference
-            .digest
-            .0
-            .strip_prefix("sha256:")
-            .filter(|s| {
-                s.len() == 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-            .ok_or(Error::InvalidPolicy)?;
-        roots.push(read_private(&trust_root, &format!("{key}.json"), call)?);
+    if roots.len() != trust.roots.len() {
+        return Err(Error::InvalidPolicy);
     }
-    let root_bytes = roots.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let root_bytes = roots
+        .iter()
+        .map(|key| {
+            trust
+                .roots
+                .get(key)
+                .map(String::as_bytes)
+                .ok_or(Error::InvalidPolicy)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let signing = OfflineSigningTrust::load(&offline_verifier_profile(), policy.trust, &root_bytes)
         .map_err(Error::Signing)?;
     let native = NativeReleaseTrust {
@@ -162,19 +363,9 @@ fn verify_local_release(
         build_type: policy.build_type,
         external_parameters: policy.external_parameters,
     };
-    let revocation = read_private(&version_trust, "revocation.json", call)?;
-    let verifier = OfflineReleaseVerifier::load(&signing, &build, &native, &revocation)
-        .map_err(Error::Revocation)?;
-    let cached;
-    let (root, descriptor) = match source {
-        LocalReleaseSource::Cache => {
-            cached = state
-                .open_directory(relative(["release-cache", version.0.as_str()]), &context)
-                .map_err(|failure| native_error(failure.code))?;
-            (&cached, relative(["bundle.json"]))
-        }
-        LocalReleaseSource::Bundle { root, descriptor } => (root, descriptor),
-    };
+    let verifier =
+        OfflineReleaseVerifier::load(&signing, &build, &native, trust.revocation.as_bytes())
+            .map_err(Error::Revocation)?;
     verifier
         .verify_bundle_directory(
             root,

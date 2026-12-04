@@ -119,7 +119,7 @@ fn verify(
     Ok(())
 }
 
-fn durable(durability: NativeDurability, version: &str) -> Result<(), Error> {
+pub(crate) fn durable(durability: NativeDurability, version: &str) -> Result<(), Error> {
     match durability {
         NativeDurability::Confirmed { .. } => Ok(()),
         _ => Err(Error::Unknown {

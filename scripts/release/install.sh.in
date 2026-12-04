@@ -1,4 +1,5 @@
 #!/bin/sh
+{
 set -eu
 
 version='@VERSION@'
@@ -52,7 +53,6 @@ fetch() {
     [ "$local_bytes" = "$limit" ] || fail "A local release asset has the wrong length."
     cp -- "$assets_dir/$upload" "$file"
   else
-    printf '%s\n' "Fetching migra $version for $target" >&2
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --max-time 180 --max-filesize "$limit" --output "$file" \
       "https://github.com/$repository/releases/download/v$version/$upload"
@@ -67,15 +67,17 @@ fetch() {
   [ "${digest%% *}" = "$expected" ] || fail "A release asset failed its digest check."
 }
 
+[ -n "$assets_dir" ] || printf '%s\n' "Fetching migra $version for $target" >&2
 case "$target" in
 @SH_CASES@
   *) fail "This release does not provide $target." ;;
 esac
 
 chmod 700 "$work/$installer"
-set -- install --bundle "$work/bundle.json" --no-input --api-version 1
+set -- install --bundle "$work/bundle.json" --bootstrap-trust-sha256 "sha256:$bootstrap_digest" --no-input --api-version 1
 [ "$activate" = false ] || set -- "$@" --activate
 [ -z "$revision" ] || set -- "$@" --if-revision "$revision"
 [ -z "$install_root" ] || set -- "$@" --install-root "$install_root"
 [ -z "$bin_dir" ] || set -- "$@" --bin-dir "$bin_dir"
 "$work/$installer" "$@"
+}

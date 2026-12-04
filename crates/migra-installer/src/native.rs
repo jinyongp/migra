@@ -12,7 +12,7 @@ use migra_release::{
     CachedReleaseError, InstallerIdentity, LocalReleaseSource, NativeMaterializationError,
     ReleaseContext, bundle_version,
     native_installation::{ActivationRequest, InstallCatalog, InstallCatalogError},
-    retain_verified_bundle, verify_release_for_install,
+    retain_verified_bundle, verify_bootstrap_release, verify_release_for_install,
 };
 use std::{
     fmt::Write,
@@ -34,7 +34,6 @@ pub(super) fn execute(request: InstallerRequest, id: &OpaqueId) -> CommandResult
 struct Runtime {
     home: PathBuf,
     state_path: PathBuf,
-    state: Arc<ManagedDirectory>,
     call: ReleaseContext,
     id: OpaqueId,
 }
@@ -45,20 +44,22 @@ impl Runtime {
             .filter(|path| path.is_absolute())
             .ok_or_else(|| Failure::unavailable("home-directory"))?;
         let state_path = home.join(".migra");
-        let context = native(id);
-        let directory = open(&state_path, RootMode::ExistingReadWrite, id)
-            .map_err(|_| Failure::unavailable("owner-runtime-root"))?;
-        let state = ManagedDirectory::admit(directory, &context)
-            .map_err(|_| Failure::unavailable("owner-runtime-root"))?;
         let call = ReleaseContext::installation(id)
             .map_err(|_| Failure::unavailable("release-context"))?;
         Ok(Self {
             home,
             state_path,
-            state: Arc::new(state),
             call,
             id: id.clone(),
         })
+    }
+
+    fn state(&self, mode: RootMode) -> Result<Arc<ManagedDirectory>, Failure> {
+        let directory = open(&self.state_path, mode, &self.id)
+            .map_err(|_| Failure::unavailable("owner-runtime-root"))?;
+        ManagedDirectory::admit(directory, &native(&self.id))
+            .map(Arc::new)
+            .map_err(|_| Failure::unavailable("owner-runtime-root"))
     }
 
     fn install(&self, input: InstallInput, request_id: &OpaqueId) -> CommandResult {
@@ -77,9 +78,12 @@ impl Runtime {
         };
         let external = matches!(&input.source, InstallSourceInput::Bundle { .. });
         let directory;
-        let (version, source) = match input.source {
-            InstallSourceInput::Version { version } => (version, LocalReleaseSource::Cache),
-            InstallSourceInput::Bundle { bundle } => {
+        let (version, source, bootstrap) = match input.source {
+            InstallSourceInput::Version { version } => (version, LocalReleaseSource::Cache, None),
+            InstallSourceInput::Bundle {
+                bundle,
+                bootstrap_trust_sha256,
+            } => {
                 let path = std::path::absolute(&bundle)
                     .map_err(|_| rejected(Failure::invalid("--bundle")))?;
                 let parent = path
@@ -103,18 +107,35 @@ impl Runtime {
                         root: &directory,
                         descriptor: descriptor(),
                     },
+                    bootstrap_trust_sha256,
                 )
             }
         };
-        let verified = verify_release_for_install(
-            &self.state,
-            &version,
-            target,
-            source,
-            installer,
-            &self.call,
-        )
-        .map_err(|error| rejected(release_failure(error)))?;
+        let (state, verified) = match (source, bootstrap) {
+            (LocalReleaseSource::Bundle { root, descriptor }, Some(digest)) => {
+                let admitted = verify_bootstrap_release(
+                    root, descriptor, &digest, &version, target, installer, &self.call,
+                )
+                .map_err(|error| rejected(release_failure(error)))?;
+                let state = self
+                    .state(RootMode::CreatePrivateIfAbsent)
+                    .map_err(rejected)?;
+                let verified = admitted
+                    .retain(&state, &context, &self.call)
+                    .map_err(|error| {
+                        publication_error(InstallCatalogError::Materialization(error), request_id)
+                    })?;
+                (state, verified)
+            }
+            (source, _) => {
+                let state = self.state(RootMode::ExistingReadWrite).map_err(rejected)?;
+                let verified = verify_release_for_install(
+                    &state, &version, target, source, installer, &self.call,
+                )
+                .map_err(|error| rejected(release_failure(error)))?;
+                (state, verified)
+            }
+        };
         let root_path = self.root(input.install_root.as_deref()).map_err(rejected)?;
         self.prepare_path(
             input.install_root.as_deref(),
@@ -128,11 +149,11 @@ impl Runtime {
             })
             .map_err(|_| rejected(Failure::unavailable("private-install-root")))?;
         if external {
-            retain_verified_bundle(&self.state, &verified, &context).map_err(|error| {
+            retain_verified_bundle(&state, &verified, &context).map_err(|error| {
                 publication_error(InstallCatalogError::Materialization(error), request_id)
             })?;
         }
-        let mut catalog = InstallCatalog::open(self.state.clone(), true, true, &context)
+        let mut catalog = InstallCatalog::open(state, true, true, &context)
             .map_err(|error| publication_error(error, request_id))?;
         let (installed, reused) = catalog
             .install(&root, &root_path, &verified, &context)
@@ -187,7 +208,8 @@ impl Runtime {
     fn list(&self, input: InstallListInput) -> CommandResult {
         let root = self.root(input.install_root.as_deref()).map_err(rejected)?;
         let context = native(&self.id);
-        let catalog = InstallCatalog::open(self.state.clone(), false, false, &context)
+        let state = self.state(RootMode::ExistingReadWrite).map_err(rejected)?;
+        let catalog = InstallCatalog::open(state, false, false, &context)
             .map_err(|error| rejected(catalog_failure(error)))?;
         let list = catalog
             .list(&self.state_path, &root, &context)
@@ -198,7 +220,8 @@ impl Runtime {
     fn activate(&self, input: ActivateInput, request_id: &OpaqueId) -> CommandResult {
         let root_path = self.root(input.install_root.as_deref()).map_err(rejected)?;
         let context = native(&self.id);
-        let mut catalog = InstallCatalog::open(self.state.clone(), true, false, &context)
+        let state = self.state(RootMode::ExistingReadWrite).map_err(rejected)?;
+        let mut catalog = InstallCatalog::open(state, true, false, &context)
             .map_err(|error| rejected(catalog_failure(error)))?;
         let bin_dir = self
             .activation_paths(input.bin_dir.as_deref())
@@ -382,6 +405,9 @@ fn release_failure(error: CachedReleaseError) -> Failure {
 
 fn catalog_failure(error: InstallCatalogError) -> Failure {
     match error {
+        InstallCatalogError::Materialization(NativeMaterializationError::TrustConflict) => {
+            trust_failure("migra.release.trust_denied")
+        }
         InstallCatalogError::Conflict
         | InstallCatalogError::Catalog(CatalogErrorCode::Conflict)
         | InstallCatalogError::Native(

@@ -35,7 +35,6 @@ try {
             if ((Get-Item -LiteralPath $source).Length -ne $Limit) { throw 'An exact local asset has the wrong length.' }
             Copy-Item -LiteralPath $source -Destination $file
         } else {
-            [Console]::Error.WriteLine("Fetching migra $fixedVersion for $target")
             $uri = "https://github.com/$repository/releases/download/v$fixedVersion/$Upload"
             $curl = if ($IsLinux -or $IsMacOS) { 'curl' } else { 'curl.exe' }
             & $curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize $Limit --output $file $uri
@@ -47,6 +46,7 @@ try {
         }
     }
 
+    if (-not $AssetsDir) { [Console]::Error.WriteLine("Fetching migra $fixedVersion for $target") }
     switch -CaseSensitive ($target) {
 @PS_CASES@
         default { throw "This release does not provide $target." }
@@ -58,7 +58,8 @@ try {
         $executable
     } else { Join-Path $work $installer }
     if ($IsLinux -or $IsMacOS) { & chmod 700 $binary; if ($LASTEXITCODE) { throw 'Could not make the installer executable.' } }
-    $arguments = @('install', '--bundle', (Join-Path $work 'bundle.json'), '--no-input', '--api-version', '1')
+    $arguments = @('install', '--bundle', (Join-Path $work 'bundle.json'),
+        '--bootstrap-trust-sha256', "sha256:$bootstrapDigest", '--no-input', '--api-version', '1')
     if ($chooseDefault) { $arguments += '--activate' }
     if ($IfRevision) { $arguments += @('--if-revision', $IfRevision) }
     if ($InstallRoot) { $arguments += @('--install-root', $InstallRoot) }

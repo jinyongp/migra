@@ -40,8 +40,17 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
                 continue;
             }
             "--activate" | "--no-input" | "--quiet" if joined.is_none() => (flag, ""),
-            "--version" | "--bundle" | "--install-root" | "--bin-dir" | "--if-revision"
-            | "--installation" | "--request-id" | "--output" | "--api-version" | "--color" => {
+            "--version"
+            | "--bundle"
+            | "--install-root"
+            | "--bin-dir"
+            | "--if-revision"
+            | "--installation"
+            | "--request-id"
+            | "--output"
+            | "--api-version"
+            | "--color"
+            | "--bootstrap-trust-sha256" => {
                 let value = joined
                     .or_else(|| arguments.next().and_then(|value| value.to_str()))
                     .filter(|value| {
@@ -79,6 +88,9 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
                 },
                 (None, Some(bundle)) => InstallSourceInput::Bundle {
                     bundle: bundle.into(),
+                    bootstrap_trust_sha256: fields
+                        .remove("--bootstrap-trust-sha256")
+                        .map(|digest| migra_contracts::Digest(digest.into())),
                 },
                 _ => return Err(Failure::invalid("/body/source")),
             };

@@ -13,6 +13,7 @@ fn independent_requests_preserve_command_body_binding_and_defaults() {
     for request in [
         json!({"api_version":1,"command":["install"],"request_id":"request_1","body":{"source":{"type":"version","version":"1.2.3"}}}),
         json!({"api_version":1,"command":["install"],"body":{"source":{"type":"bundle","bundle":"./bundle"},"activate":true,"expected_selection_revision":"selection_2"}}),
+        json!({"api_version":1,"command":["install"],"body":{"source":{"type":"bundle","bundle":"./bundle","bootstrap_trust_sha256":format!("sha256:{}", "1".repeat(64))}}}),
         json!({"api_version":1,"command":["list"],"body":{}}),
         json!({"api_version":1,"command":["activate"],"body":{"installation_id":"installation_1","if_revision":"selection_2"}}),
     ] {
@@ -36,6 +37,9 @@ fn rejects_ambiguous_sources_missing_cas_unknown_urls_and_target_overrides() {
         json!({"source":{"type":"version","version":"1.2.3"},"activate":false,"expected_selection_revision":"selection_2"}),
         json!({"source":{"type":"version","version":"1.2.3"},"target":"aarch64-apple-darwin"}),
         json!({"source":{"type":"version","version":"1.2.3"},"trust_roots":[]}),
+        json!({"source":{"type":"version","version":"1.2.3","bootstrap_trust_sha256":format!("sha256:{}", "1".repeat(64))}}),
+        json!({"source":{"type":"bundle","bundle":"./bundle","bootstrap_trust_sha256":"unsigned"}}),
+        json!({"source":{"type":"bundle","bundle":"./bundle","bootstrap_trust_sha256":null}}),
     ] {
         let mut request = base.clone();
         request["body"] = body;

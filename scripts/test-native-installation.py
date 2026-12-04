@@ -88,7 +88,7 @@ def packaging(home, bundle, installer_version, executable, profiles, source, che
     bootstrap = [
         *package, "bootstrap", "--version", installer_version, "--commit", source,
         "--repository", "example/migra", "--bundle", bundle / "bundle.json",
-        "--trust-policy", policy,
+        "--trust-policy", policy, "--approved-policy", sha256(policy.read_bytes()).hexdigest(),
     ]
     if "-" in installer_version:
         subprocess.run([*bootstrap, "--publication", "--out", files], check=True)
@@ -101,6 +101,63 @@ def packaging(home, bundle, installer_version, executable, profiles, source, che
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=files, check=True, capture_output=True)
     shell = files / "install.sh"
     subprocess.run(["sh", "-n", shell], check=True)
+    fresh = home / "fresh"
+    fresh.mkdir(mode=0o700)
+    tools = home / "fixture-tools"
+    tools.mkdir()
+    curl = tools / "curl"
+    curl.write_text("""#!/bin/sh
+set -eu
+while [ "$#" -gt 3 ]; do shift; done
+[ "$1" = --output ] || exit 2
+case "$3" in
+  https://github.com/example/migra/releases/download/"$FIXTURE_TAG"/*)
+    cp -- "$FIXTURE_ASSETS/${3##*/}" "$2" ;;
+  *) exit 2 ;;
+esac
+""", encoding="utf-8")
+    curl.chmod(0o700)
+    env = {**os.environ, "HOME": str(fresh), "PATH": f"{tools}:{os.environ['PATH']}",
+           "FIXTURE_ASSETS": str(files), "FIXTURE_TAG": f"v{installer_version}"}
+    installed = subprocess.run(["sh"], input=shell.read_bytes(), env=env, capture_output=True)
+    assert installed.returncode == 0, (installed.stdout, installed.stderr)
+    assert b"Installed" in installed.stdout and b"Selected" in installed.stdout
+    entry = fresh / ".local/bin/migra"
+    assert entry.resolve(strict=True).read_bytes() == executable.read_bytes()
+    if shutil.which("pwsh"):
+        powershell_home = home / "powershell-home"
+        powershell_home.mkdir(mode=0o700)
+        powershell = subprocess.run([
+            "pwsh", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-Content -Raw -LiteralPath $env:INSTALLER_SCRIPT | Invoke-Expression",
+        ], env={**env, "HOME": str(powershell_home), "INSTALLER_SCRIPT": str(files / "install.ps1")},
+           capture_output=True, timeout=180)
+        assert powershell.returncode == 0, (powershell.stdout, powershell.stderr)
+        assert (powershell_home / ".local/bin/migra").read_bytes() == executable.read_bytes()
+        print("PowerShell in-memory bootstrap passed on the Linux installer fixture.")
+    trust_asset = files / f"{target}-bootstrap-trust.json"
+    retained = fresh / ".migra/release-trust" / installer_version / "bootstrap-trust.json"
+    original = trust_asset.read_bytes()
+    assert retained.read_bytes() == original and retained.stat().st_mode & 0o777 == 0o600
+    installer = home / "migra-install"
+    assert check(installer, fresh, ["install", "--version", installer_version])["data"]["replayed"]
+    staged_trust = bundle / "bootstrap-trust.json"
+    staged_trust.write_bytes(original)
+    empty = home / "empty"
+    empty.mkdir(mode=0o700)
+    command = ["install", "--bundle", bundle / "bundle.json", "--bootstrap-trust-sha256"]
+    denied = check(installer, empty, [*command, "sha256:" + "0" * 64], 3)
+    assert denied["diagnostics"][0]["code"] == "migra.release.trust_denied"
+    assert not (empty / ".migra").exists() and not (empty / ".local").exists()
+    alternate = json.loads(original)
+    alternate["policy"] += "\n"
+    changed = json.dumps(alternate).encode()
+    staged_trust.write_bytes(changed)
+    denied = check(installer, fresh, [*command, "sha256:" + sha256(changed).hexdigest()], 3)
+    assert denied["diagnostics"][0]["code"] == "migra.release.trust_denied"
+    assert retained.read_bytes() == original
+    staged_trust.unlink()
+
     run = ["sh", shell, "--assets-dir", files]
     assert subprocess.run([*run, "--version", "9.9.9"], capture_output=True).returncode == 2
     installed = subprocess.run([*run, "--activate"], env={**os.environ, "HOME": str(home)}, capture_output=True)

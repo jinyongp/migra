@@ -23,6 +23,7 @@ TARGETS = {
 }
 MAX_ASSETS = 128
 MAX_BYTES = 512 * 1024 * 1024
+MAX_TRUST_BYTES = 1_048_576
 
 
 def require(condition, message):
@@ -146,17 +147,50 @@ def shell_text(text, replacements):
     return text
 
 
+def trust_input(path):
+    identity = artifact(path)
+    require(int(identity["byte_length"]) <= MAX_TRUST_BYTES, "Bootstrap trust file exceeds its byte budget")
+    payload = path.read_bytes()
+    require("sha256:" + sha256(payload).hexdigest() == identity["digest"], "Bootstrap trust file changed")
+    return payload, identity
+
+
+def bootstrap_trust(path):
+    policy_bytes, identity = trust_input(path)
+    policy = json.loads(policy_bytes, object_pairs_hook=unique_object)
+    references = policy["trust"]["roots"]
+    require(len(references) <= 8, "Trust root budget exceeded")
+    roots = {}
+    for reference in references:
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", reference["digest"]), "Invalid trust root reference")
+        name = reference["digest"][7:] + ".json"
+        payload, root = trust_input(path.parent.parent / name)
+        require(reference == root and name not in roots, "Independent trust root differs from approved bytes")
+        roots[name] = payload.decode("utf-8")
+    revocation, _ = trust_input(path.with_name("revocation.json"))
+    payload = json.dumps({
+        "policy": policy_bytes.decode("utf-8"),
+        "revocation": revocation.decode("utf-8"),
+        "roots": roots,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    require(len(payload) <= MAX_TRUST_BYTES, "Bootstrap trust package exceeds its byte budget")
+    return policy, identity["digest"][7:], payload
+
+
 def bootstrap(args):
     key = args.repository
     require(REPOSITORY.fullmatch(key) and all(part not in {".", ".."} for part in key.split("/")), "Expected a GitHub owner/repository")
     plans = {}
     assets = {}
+    trust_assets = {}
     roots = []
     approvals = {}
+    policy_digests = set()
     for path in args.trust_policy:
-        policy = document(path)
+        policy, digest, trust = bootstrap_trust(path)
         require(policy["target"] not in approvals, "Duplicate independent bootstrap policy")
-        approvals[policy["target"]] = policy
+        approvals[policy["target"]] = (policy, trust)
+        policy_digests.add(digest)
     for bundle_path in args.bundle:
         bundle = document(bundle_path)
         release = bundle["release_manifest"]
@@ -170,7 +204,7 @@ def bootstrap(args):
         require(0 < len(bundle["assets"]) <= MAX_ASSETS, "Bundle asset count exceeds limits")
         profiles = bundle["verifier_profile"]
         require(profiles["id"] == "migra.sigstore.offline" and profiles["revision"] == 1, "Unexpected offline verifier profile")
-        policy = approvals.get(target)
+        policy, trust = approvals.get(target, (None, None))
         require(policy and policy["trust"]["accepted_verifier"] == profiles, "An independent bootstrap policy must approve the exact verifier")
         advertised = next(platform for platform in release["platforms"] if platform["target"] == target)
         installer = advertised["installer"]["blob"]
@@ -182,7 +216,7 @@ def bootstrap(args):
         total = 0
         for entry in bundle["assets"]:
             filename = entry["path"]
-            require(NAME.fullmatch(filename) and filename not in names and filename not in {"bundle.json", "migra-install", "migra-install.exe"}, "Invalid or ambiguous bootstrap asset filename")
+            require(NAME.fullmatch(filename) and filename not in names and filename not in {"bundle.json", "bootstrap-trust.json", "migra-install", "migra-install.exe"}, "Invalid or ambiguous bootstrap asset filename")
             names.add(filename)
             path = bundle_path.parent / filename
             identity = artifact(path)
@@ -200,31 +234,42 @@ def bootstrap(args):
         require(descriptor not in assets, "Bundle descriptor name collides with a release asset")
         assets[descriptor] = (bundle_path, artifact(bundle_path))
         steps.append((descriptor, "bundle.json", assets[descriptor][1]))
+        trust_asset = f"{target}-bootstrap-trust.json"
+        trust_digest = sha256(trust).hexdigest()
+        trust_assets[trust_asset] = trust
+        steps.append((trust_asset, "bootstrap-trust.json", {
+            "digest": f"sha256:{trust_digest}", "byte_length": str(len(trust)),
+        }))
         root = bundle["release_evidence"]["manifest_ref"]
         signed = signed_subject(release)
         identity = {"kind": "migra.release", "format_revision": 1, "byte_length": str(len(signed)),
                     "digest": "sha256:" + sha256(b"migra/release/1/jcs-rfc8785-v1\0" + signed).hexdigest()}
         require(root == identity, "The bundle does not name the exact manifest bytes")
         roots.append(root)
-        plans[target] = (installer_paths[0], steps)
+        plans[target] = (installer_paths[0], trust_digest, steps)
     require(plans and all(root == roots[0] for root in roots), "All platform packages must describe the same signed manifest")
     if args.publication:
         preview = "-" in args.version and plans.keys() == {"x86_64-unknown-linux-gnu"}
         require(preview or plans.keys() == TARGETS, "The signed platform set differs from the planned publication profile")
         require(plans.keys() == {item["target"] for item in release["platforms"]},
                 "The signed manifest advertises a different platform set from the publishing bytes")
+        require(policy_digests == set(args.approved_policy) and policy_digests,
+                "Bootstrap requires the independently approved policy digest for each target")
+    require(not assets.keys() & trust_assets.keys(), "Bootstrap trust name collides with a release asset")
     args.out.mkdir(mode=0o700, parents=True, exist_ok=False)
     for filename, (path, identity) in sorted(assets.items()):
         destination = args.out / filename
         shutil.copyfile(path, destination)
         require(artifact(destination) == identity, "Source asset changed during packaging")
+    for filename, payload in sorted(trust_assets.items()):
+        (args.out / filename).write_bytes(payload)
     sh_cases = []
     ps_cases = []
-    for target, (executable, steps) in sorted(plans.items()):
-        sh_cases.append(f"  {target})\n    installer='{executable}'\n" + "".join(
+    for target, (executable, trust_digest, steps) in sorted(plans.items()):
+        sh_cases.append(f"  {target})\n    installer='{executable}'\n    bootstrap_digest='{trust_digest}'\n" + "".join(
             f"    fetch '{upload}' '{filename}' '{identity['digest'][7:]}' '{identity['byte_length']}'\n"
             for upload, filename, identity in steps) + "    ;;")
-        ps_cases.append(f"        '{target}' {{\n            $installer = '{executable}'\n" + "".join(
+        ps_cases.append(f"        '{target}' {{\n            $installer = '{executable}'\n            $bootstrapDigest = '{trust_digest}'\n" + "".join(
             f"            Get-Asset '{upload}' '{filename}' '{identity['digest'][7:]}' {identity['byte_length']}\n"
             for upload, filename, identity in steps) + "        }")
     substitutions = dict(VERSION=args.version, REPOSITORY=key, SH_CASES="\n".join(sh_cases), PS_CASES="\n".join(ps_cases))
@@ -233,7 +278,7 @@ def bootstrap(args):
         (args.out / name).write_text(shell_text(template, substitutions), encoding="utf-8")
     save_json(args.out / "distribution.json", dict(version=args.version, commit=args.commit,
                                                     targets=sorted(plans), manifest=roots[0],
-                                                    trust_revisions={target: approvals[target]["trust"]["revision"] for target in plans}))
+                                                    trust_revisions={target: approvals[target][0]["trust"]["revision"] for target in plans}))
     checksums = []
     for path in sorted(args.out.iterdir()):
         checksums.append(f"{artifact(path)['digest'][7:]}  {path.name}\n")
@@ -334,6 +379,7 @@ def main():
     scripts.add_argument("--out", type=Path, required=True)
     scripts.add_argument("--bundle", type=Path, action="append", required=True)
     scripts.add_argument("--trust-policy", type=Path, action="append", required=True)
+    scripts.add_argument("--approved-policy", action="append", default=[])
     scripts.add_argument("--publication", action="store_true", help="Require the published version's complete platform set")
     verify = modes.add_parser("verify")
     verify.set_defaults(run=verify_release)

@@ -89,6 +89,9 @@ pub enum InstallSourceInput {
     Bundle {
         #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
         bundle: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type": "null"})))]
+        bootstrap_trust_sha256: Option<Digest>,
     },
 }
 

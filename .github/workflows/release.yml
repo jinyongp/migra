@@ -106,12 +106,18 @@ jobs:
           APPROVED_POLICY: ${{ inputs.approved-policy-sha256 }}
         run: |
           assets="$RUNNER_TEMP/migra-signed"
-          python3 scripts/release-assets.py bootstrap --version "$RELEASE_VERSION" --commit "$RELEASE_SOURCE" \
-            --publication --repository "$GITHUB_REPOSITORY" --bundle "$assets/bundle/bundle.json" \
-            --trust-policy "$assets/release-trust/$RELEASE_VERSION/policy.json" --out "$RUNNER_TEMP/migra-release"
           python3 scripts/release-assets.py verify --version "$RELEASE_VERSION" --bundle "$assets/bundle/bundle.json" \
             --trust "$assets/release-trust" --approved-policy "$APPROVED_POLICY" --check-product
+          python3 scripts/release-assets.py bootstrap --version "$RELEASE_VERSION" --commit "$RELEASE_SOURCE" \
+            --publication --repository "$GITHUB_REPOSITORY" --bundle "$assets/bundle/bundle.json" \
+            --trust-policy "$assets/release-trust/$RELEASE_VERSION/policy.json" --approved-policy "$APPROVED_POLICY" \
+            --out "$RUNNER_TEMP/migra-release"
           (cd "$RUNNER_TEMP/migra-release" && sha256sum --check --strict SHA256SUMS)
+          fresh_home=$(mktemp -d)
+          trap 'rm -rf -- "$fresh_home"' EXIT
+          HOME="$fresh_home" sh "$RUNNER_TEMP/migra-release/install.sh" \
+            --assets-dir "$RUNNER_TEMP/migra-release" --activate
+          test -x "$fresh_home/.local/bin/migra"
       - id: archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

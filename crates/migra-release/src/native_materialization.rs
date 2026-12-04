@@ -38,6 +38,7 @@ pub enum NativeMaterializationError {
     Native(PlatformErrorCode),
     Archive(ArchiveError),
     Integrity,
+    TrustConflict,
     Budget,
     Unknown { directory_name: String },
 }
