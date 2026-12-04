@@ -2,6 +2,7 @@
 use crate::{ParsedInvocation, argv};
 use migra_contracts::{
     CommandDiagnostic, FormatSelection, Program,
+    cli::ColorMode,
     codec::{CodecFailure, parse_json},
     commands::*,
 };
@@ -88,6 +89,7 @@ pub struct Selection<'a> {
 pub struct AdmissionFailure<'a> {
     pub command: Option<&'a CommandSpec>,
     pub format: FormatSelection,
+    pub color: ColorMode,
     pub boundary: crate::diagnostics::AdmissionBoundary,
     pub error: Box<ParseFailure>,
 }
@@ -296,14 +298,17 @@ pub fn admit<'a>(
         return Err(Box::new(AdmissionFailure {
             command: None,
             format,
+            color: ColorMode::Never,
             boundary: Boundary::Arguments,
             error: Box::new(invalid(CodecErrorCode::ResourceLimit)),
         }));
     }
+    let color = crate::text::color_selection(arguments);
     if format == FormatSelection::Ambiguous {
         return Err(Box::new(AdmissionFailure {
             command: None,
             format,
+            color,
             boundary: Boundary::Arguments,
             error: Box::new(invalid(CodecErrorCode::InvalidValue)),
         }));
@@ -312,6 +317,7 @@ pub fn admit<'a>(
         Box::new(AdmissionFailure {
             command: None,
             format,
+            color,
             boundary: Boundary::CommandSelection,
             error: Box::new(error),
         })
@@ -322,6 +328,7 @@ pub fn admit<'a>(
         Box::new(AdmissionFailure {
             command: Some(command),
             format,
+            color,
             boundary,
             error: Box::new(error),
         })

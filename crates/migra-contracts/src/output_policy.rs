@@ -224,6 +224,7 @@ impl OutputPolicyEngine {
             },
         };
         let payload = match mode {
+            OutputMode::Text if value.assessed_exit != 0 => StdoutDisposition::Empty,
             OutputMode::Text => StdoutDisposition::TextResult,
             OutputMode::Json => StdoutDisposition::JsonEnvelopeDocument,
             OutputMode::Jsonl => StdoutDisposition::RunEventLines,

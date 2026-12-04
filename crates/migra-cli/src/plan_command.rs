@@ -1016,28 +1016,31 @@ fn intent(value: &PlanIntent) -> &'static str {
     }
 }
 
-pub fn text_lines(view: &PlanShowData) -> Vec<String> {
+pub fn text_lines(view: &PlanShowData) -> Vec<crate::text::Detail> {
     let Nullable::Value(summary) = &view.summary else {
         return Vec::new();
     };
     summary_lines(summary)
 }
 
-pub(crate) fn summary_lines(summary: &PlanSummary) -> Vec<String> {
-    let mut lines = vec![format!("Plan {} · {}", summary.id.0, summary.intent)];
+pub(crate) fn summary_lines(summary: &PlanSummary) -> Vec<crate::text::Detail> {
+    use crate::text::Detail;
+    let mut lines = Vec::new();
     if let BoundSelectionView::Database { selection } = &summary.selection {
         if let Some(environment) = &selection.requested.env {
-            lines.push(format!("Environment · {environment}"));
+            lines.push(Detail::exact("Environment", environment.clone()));
         }
-        lines.push(format!(
-            "Target {} · Scope {}",
-            selection.target_ref.0, selection.scope_id.0
-        ));
+        lines.push(Detail::exact("Target", selection.target_ref.0.clone()));
+        lines.push(Detail::exact("Scope", selection.scope_id.0.clone()));
     }
-    lines.push(match (summary.ready, summary.has_changes) {
-        (false, _) => "Blocked when planned".into(),
-        (true, true) => "Ready when planned · Changes pending".into(),
-        (true, false) => "Ready when planned · No changes".into(),
-    });
+    lines.push(Detail::exact("Plan", summary.id.0.clone()));
+    lines.push(Detail::Required(
+        match (summary.ready, summary.has_changes) {
+            (false, _) => "Blocked when planned",
+            (true, true) => "Ready when planned. Changes pending.",
+            (true, false) => "Ready when planned. No changes.",
+        }
+        .into(),
+    ));
     lines
 }

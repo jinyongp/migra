@@ -63,6 +63,7 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
         ("migra-core", [].as_slice()),
         ("migra-platform", [].as_slice()),
         ("migra-contracts", ["migra-core"].as_slice()),
+        ("migra-presentation", ["migra-contracts"].as_slice()),
         ("migra-app", ["migra-core", "migra-contracts"].as_slice()),
         (
             "migra-catalog",
@@ -119,6 +120,7 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
             [
                 "migra-core",
                 "migra-contracts",
+                "migra-presentation",
                 "migra-app",
                 "migra-authoring",
                 "migra-adapter-postgres",
@@ -131,7 +133,13 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
         ),
         (
             "migra-installer",
-            ["migra-contracts", "migra-release", "migra-platform"].as_slice(),
+            [
+                "migra-contracts",
+                "migra-presentation",
+                "migra-release",
+                "migra-platform",
+            ]
+            .as_slice(),
         ),
         (
             "migra-test-support",
@@ -212,14 +220,8 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
         "migra-store" => &["serde_json"],
         "migra-host" => &["zeroize", "serde", "serde_json"],
         "migra-authoring" => &["serde", "serde_json", "taplo", "jsonschema"],
-        "migra-cli" => &[
-            "serde_json",
-            "unicode-width",
-            "unicode-segmentation",
-            "clap",
-            "clap_complete",
-            "tokio",
-        ],
+        "migra-presentation" => &["serde_json", "unicode-width", "unicode-segmentation"],
+        "migra-cli" => &["serde_json", "clap", "clap_complete", "tokio"],
         "migra-test-support" => &["serde"],
         _ => &[],
     }

@@ -451,6 +451,7 @@ fn prepare_format<E: Fn(CodecFailure) -> CodecError>(
     } else {
         text::summary(
             &text::Summary {
+                profile: w::text::TextProfile::Summary,
                 status: if failed {
                     w::text::TextStatus::Failed
                 } else {
@@ -524,6 +525,7 @@ fn prepare<E: Fn(CodecFailure) -> CodecError>(
     };
     let transcript = text::summary(
         &text::Summary {
+            profile: w::text::TextProfile::Summary,
             status: w::text::TextStatus::Ok,
             headline: "Document checked",
             context: Some(&data.kind),

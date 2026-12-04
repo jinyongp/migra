@@ -157,7 +157,7 @@ pub enum TextDetailRule {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TextChannelRule {
-    StandaloneStdoutResultStderrDiagnosticsNoCrossStreamOrder,
+    SuccessOnStdoutFailureOnStderr,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

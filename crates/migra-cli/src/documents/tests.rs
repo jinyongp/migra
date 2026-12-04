@@ -170,7 +170,7 @@ fn checked_document_uses_the_existing_result_schema_and_bounded_human_layout() {
             assert!(
                 stdout
                     .lines()
-                    .all(|line| unicode_width::UnicodeWidthStr::width(line) <= 72)
+                    .all(|line| crate::text::display_width(line) <= 72)
             );
         }
     }

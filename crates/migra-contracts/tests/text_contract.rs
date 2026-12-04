@@ -100,8 +100,8 @@ fn marker(status: TextStatus) -> char {
     }
 }
 
-// Verification-only concatenation of already-authored pieces. No product data
-// projection, layout/wrapping engine, terminal I/O or renderer is implemented.
+// Verification-only concatenation of independently authored pieces. These
+// specimens do not use the product renderer as their source of expectations.
 fn transcript(blocks: &[TextBlock]) -> String {
     let mut text = String::new();
     for block in blocks {
@@ -206,6 +206,12 @@ fn check_screen(policy: &TextPolicy, sample: &TextScreenSample) -> Result<(), St
     }
     if content && (sample.stdout.len() != 1 || leading.section != TextSection::Result) {
         return Err("explicit source must retain its own syntax".into());
+    }
+    if framed
+        && !matches!(sample.status, TextStatus::Ok | TextStatus::Accepted)
+        && !sample.stdout.is_empty()
+    {
+        return Err("a failure is a single screen on stderr".into());
     }
     for (stream, blocks) in [
         (TextStream::Stdout, &sample.stdout),
@@ -344,12 +350,16 @@ fn check_screen(policy: &TextPolicy, sample: &TextScreenSample) -> Result<(), St
 fn independent_human_screens_obey_the_outcome_first_contract() {
     let policy = policy();
     check_policy(&policy).unwrap();
+    assert_eq!(policy, TextPolicy::builtin());
+    for (_, path) in migra_contracts::cli::COMMAND_PATHS {
+        assert!(policy.profile(path).is_some(), "{path:?}");
+    }
     let corpus = corpus();
     assert_eq!(corpus.kind, "migra.text_screens");
     assert_eq!(corpus.api_version, 1);
     assert!(
         !corpus.provider_verified,
-        "there is no implemented renderer"
+        "the expected screens are authored independently of the renderer"
     );
     let mut ids = BTreeSet::new();
     for sample in &corpus.samples {
@@ -466,7 +476,7 @@ fn mutations_reject_field_dumps_hidden_uncertainty_and_unsafe_or_unhelpful_advic
         .find(|sample| sample.id == "effect_unknown")
         .unwrap();
     let mut changed = original.clone();
-    changed.stdout[0].text = "✓ Migration completed.\n".into();
+    changed.stderr[0].text = "✓ Migration completed.\n".into();
     assert!(check_screen(&policy, &changed).is_err());
     for text in [
         "  Changes      unknown\n",
@@ -475,28 +485,28 @@ fn mutations_reject_field_dumps_hidden_uncertainty_and_unsafe_or_unhelpful_advic
         "\u{202e}completed\n",
     ] {
         changed = original.clone();
-        changed.stdout[1].text.push_str(text);
+        changed.stderr[1].text.push_str(text);
         assert!(check_screen(&policy, &changed).is_err());
     }
     changed = original.clone();
-    changed.stdout.reverse();
+    changed.stderr.reverse();
     assert!(check_screen(&policy, &changed).is_err());
     changed = original.clone();
-    changed.stdout[0]
+    changed.stderr[0]
         .text
         .push_str(&format!("{}\n", "wide output ".repeat(10)));
     assert!(check_screen(&policy, &changed).is_err());
     changed = original.clone();
-    changed.stdout.clear();
+    changed.stdout.push(changed.stderr.remove(0));
     assert!(check_screen(&policy, &changed).is_err());
     changed = original.clone();
-    changed.stderr[0]
+    changed.stderr[2]
         .text
         .push_str("\nA second unrelated failure.\n");
     assert!(check_screen(&policy, &changed).is_err());
     changed = original.clone();
     changed
-        .stdout
+        .stderr
         .last_mut()
         .unwrap()
         .text
@@ -504,7 +514,7 @@ fn mutations_reject_field_dumps_hidden_uncertainty_and_unsafe_or_unhelpful_advic
     assert!(check_screen(&policy, &changed).is_err());
     changed = original.clone();
     changed
-        .stdout
+        .stderr
         .last_mut()
         .unwrap()
         .text
@@ -543,7 +553,7 @@ fn list_preview_omission_counts_and_child_order_cannot_be_hidden() {
         .find(|sample| sample.id == "plan_set_mixed")
         .unwrap();
     changed = children.clone();
-    changed.stdout[2].text = "  All 3 target plans are ready.\n".into();
+    changed.stderr[2].text = "  All 3 target plans are ready.\n".into();
     assert!(check_screen(&policy, &changed).is_err());
 }
 
@@ -597,7 +607,8 @@ fn tiny_viewports_need_no_atomic_enum_word_and_recovery_tokens_remain_exact() {
                 no_color: true,
             },
             quiet: false,
-            stdout: vec![
+            stdout: vec![],
+            stderr: vec![
                 TextBlock {
                     section: TextSection::Headline,
                     text: headline.into(),
@@ -607,16 +618,15 @@ fn tiny_viewports_need_no_atomic_enum_word_and_recovery_tokens_remain_exact() {
                     text: "run_1\n".into(),
                 },
             ],
-            stderr: vec![],
             progress: vec![],
             required_facts: vec![TextRequiredFact {
-                stream: TextStream::Stdout,
+                stream: TextStream::Stderr,
                 text: "run_1".into(),
             }],
             forbidden_text: vec![],
             width_exceptions: if usable < 5 {
                 vec![TextWidthException {
-                    stream: TextStream::Stdout,
+                    stream: TextStream::Stderr,
                     token: "run_1".into(),
                 }]
             } else {
@@ -635,7 +645,7 @@ fn tiny_viewports_need_no_atomic_enum_word_and_recovery_tokens_remain_exact() {
     assert!(check_screen(&policy, &changed).is_err());
     changed = sample.clone();
     let token = &sample.width_exceptions[0].token;
-    for block in &mut changed.stdout {
+    for block in &mut changed.stderr {
         block.text = block.text.replace(token, "request_...");
     }
     assert!(check_screen(&policy, &changed).is_err());

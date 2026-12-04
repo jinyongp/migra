@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 migra-contracts = { path = "../migra-contracts" }
+migra-presentation = { path = "../migra-presentation" }
 migra-release = { path = "../migra-release" }
 migra-platform = { path = "../migra-platform" }
 

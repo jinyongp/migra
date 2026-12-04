@@ -891,10 +891,7 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         Knowledge::Unresolved
     };
     let facts = knowledge.facts(reporting_failed);
-    let messages = diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.clone())
-        .collect::<Vec<_>>();
+    let messages = text::diagnostic_messages(&diagnostics);
     let consequences = if success {
         vec![
             if replay {
@@ -902,37 +899,52 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             } else {
                 "migra.toml and migra.lock.json were created.".into()
             },
-            "Release pin is required before execution.".into(),
+            "Live execution requires a verified release pin in migra.lock.json.".into(),
         ]
     } else {
-        vec!["Inspect the original request before continuing.".into()]
+        vec![]
+    };
+    let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
+        .expect("fixed initialization assessment facts");
+    let assessed = outcome.assessment();
+    let action = if matches!(
+        assessed.effect_status,
+        EffectStatus::Partial | EffectStatus::Unknown
+    ) {
+        invocation.request.header().request_id.map(|id| {
+            crate::views::advice(
+                &invocation.options,
+                &["request", "show"],
+                &id.0,
+                "Read the original initialization request before retrying.",
+            )
+        })
+    } else {
+        None
     };
     let transcript = text::summary(
         &text::Summary {
-            status: if success {
-                w::text::TextStatus::Ok
-            } else {
-                w::text::TextStatus::Failed
-            },
+            profile: w::text::TextProfile::Summary,
+            status: text::status(assessed.outcome, assessed.effect_status),
             headline: if success {
                 if replay {
                     "Project already initialized"
                 } else {
                     "Project initialized"
                 }
+            } else if assessed.effect_status == EffectStatus::Unknown {
+                "Initialization outcome unknown"
             } else {
-                "Initialization needs attention"
+                "Project initialization failed"
             },
             context: None,
             consequences: &consequences,
             diagnostics: &messages,
-            action: None,
+            action: action.as_ref(),
         },
         &invocation.options,
         presentation,
     );
-    let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
-        .expect("fixed initialization assessment facts");
     pipeline::prepare_application(
         registry,
         codec,

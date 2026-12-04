@@ -499,22 +499,23 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
     Ok(StoredRun { row, run: retained })
 }
 
-pub(crate) fn text_lines(view: &RunData) -> Vec<String> {
+pub(crate) fn text_lines(view: &RunData) -> Vec<crate::text::Detail> {
+    use crate::text::Detail;
     let Nullable::Value(run) = &view.run else {
         return vec![];
     };
     let mut lines = vec![
-        format!("Run {}", run.id.0),
-        format!("Plan {}", run.plan_id.0),
+        Detail::exact("Run", run.id.0.clone()),
+        Detail::exact("Plan", run.plan_id.0.clone()),
     ];
     if view.replayed {
         lines.push("Original result restored.".into());
     }
-    lines.push(
+    lines.push(Detail::Required(
         match run.status {
             RunStatus::Succeeded if run.effect_status == EffectStatus::None => "No changes needed",
             RunStatus::Succeeded => "Changes committed",
-            RunStatus::Failed => "Execution rejected",
+            RunStatus::Failed => "Run failed",
             RunStatus::Unknown => "Original commit outcome unresolved",
             RunStatus::Cancelled => "Run cancelled",
             RunStatus::CancelRequested => {
@@ -524,6 +525,6 @@ pub(crate) fn text_lines(view: &RunData) -> Vec<String> {
             _ => "Execution pending",
         }
         .into(),
-    );
+    ));
     lines
 }

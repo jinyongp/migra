@@ -195,6 +195,7 @@ pub fn evaluate(policy: &OutputPolicy, facts: &OutputFacts) -> Result<OutputDire
         },
     };
     let payload = match mode {
+        OutputMode::Text if facts.assessed_exit != 0 => StdoutDisposition::Empty,
         OutputMode::Text => StdoutDisposition::TextResult,
         OutputMode::Json => StdoutDisposition::JsonEnvelopeDocument,
         OutputMode::Jsonl => StdoutDisposition::RunEventLines,

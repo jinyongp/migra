@@ -116,7 +116,7 @@ mod squash_package;
 mod state_query;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod target_registration;
-pub mod text;
+pub use migra_presentation as text;
 pub mod version;
 pub mod views;
 #[cfg(all(target_os = "linux", feature = "native-local"))]

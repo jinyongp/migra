@@ -62,16 +62,17 @@ command = "apply"
 status = "blocked"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "! This plan is out of date.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "! This plan is out of date.\n" },
   { section = "result", text = "  No changes were started.\n" },
+  { section = "diagnostics", text = "The expected plan revision no longer matches.\n" },
   { section = "next", text = "  Review the current plan before creating a new request.\n" },
 ]
-stderr = [{ section = "diagnostics", text = "The expected plan revision no longer matches.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "plan is out of date" },
-  { stream = "stdout", text = "No changes were started." },
+  { stream = "stderr", text = "plan is out of date" },
+  { stream = "stderr", text = "No changes were started." },
   { stream = "stderr", text = "expected plan revision no longer matches" },
 ]
 forbidden_text = ["revision_12", "revision_13", "request_03", "--force", "Automatically retrying"]
@@ -84,17 +85,18 @@ command = "apply"
 status = "failed"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "× Migration stopped after some changes were applied.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "× Migration stopped after some changes were applied.\n" },
   { section = "result", text = "  Checks haven't run.\n" },
+  { section = "diagnostics", text = "An operation in the original run failed.\n" },
   { section = "next", text = "  Inspect the original run before choosing recovery:\n    migra run show run_04\n" },
 ]
-stderr = [{ section = "diagnostics", text = "An operation in the original run failed.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "some changes were applied" },
-  { stream = "stdout", text = "Checks haven't run." },
-  { stream = "stdout", text = "migra run show run_04" },
+  { stream = "stderr", text = "some changes were applied" },
+  { stream = "stderr", text = "Checks haven't run." },
+  { stream = "stderr", text = "migra run show run_04" },
 ]
 forbidden_text = ["No changes", "rolled back", "request_04", "plan_04", "Retry apply"]
 width_exceptions = []
@@ -106,17 +108,18 @@ command = "apply"
 status = "unknown"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "? Couldn't confirm the migration outcome.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "? Couldn't confirm the migration outcome.\n" },
   { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "diagnostics", text = "The available evidence doesn't establish whether the operation finished.\n" },
   { section = "next", text = "  Check the original run before trying again:\n    migra run reconcile run_05\n" },
 ]
-stderr = [{ section = "diagnostics", text = "The available evidence doesn't establish whether the operation finished.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Couldn't confirm the migration outcome" },
-  { stream = "stdout", text = "Changes may already be in place." },
-  { stream = "stdout", text = "migra run reconcile run_05" },
+  { stream = "stderr", text = "Couldn't confirm the migration outcome" },
+  { stream = "stderr", text = "Changes may already be in place." },
+  { stream = "stderr", text = "migra run reconcile run_05" },
 ]
 forbidden_text = ["No changes", "rolled back", "not started", "Retry apply", "request_05", "plan_05"]
 width_exceptions = []
@@ -128,17 +131,18 @@ command = "run_wait"
 status = "incomplete"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "… Still running when the wait ended.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "… Still running when the wait ended.\n" },
   { section = "result", text = "  Some changes are already in place.\n" },
+  { section = "diagnostics", text = "The wait deadline was reached before the run completed.\n" },
   { section = "next", text = "  Continue waiting for the same run:\n    migra run wait run_06 --until completed\n" },
 ]
-stderr = [{ section = "diagnostics", text = "The wait deadline was reached before the run completed.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Still running when the wait ended." },
-  { stream = "stdout", text = "Some changes are already in place." },
-  { stream = "stdout", text = "migra run wait run_06 --until completed" },
+  { stream = "stderr", text = "Still running when the wait ended." },
+  { stream = "stderr", text = "Some changes are already in place." },
+  { stream = "stderr", text = "migra run wait run_06 --until completed" },
 ]
 forbidden_text = ["cancelled", "Migration completed", "rolled back", "Retry apply"]
 width_exceptions = []
@@ -147,12 +151,12 @@ width_exceptions = []
 id = "run_subject_unknown"
 justification = "The lookup succeeded but the user is asking about the run, whose uncertainty leads the screen."
 command = "run_show"
-status = "unknown"
+status = "ok"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
 stdout = [
-  { section = "headline", text = "? We still don't know how the run finished.\n" },
-  { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "headline", text = "✓ Run status read.\n" },
+  { section = "result", text = "  We still don't know how the run finished.\n  Changes may already be in place.\n" },
   { section = "next", text = "  Reconcile the original run:\n    migra run reconcile run_05\n" },
 ]
 stderr = []
@@ -209,19 +213,20 @@ command = "plan_create"
 status = "unknown"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "? Only 1 of 3 target plans is ready.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "? Only 1 of 3 target plans is ready.\n" },
   { section = "scope", text = "  release-candidate · planning only\n" },
   { section = "result", text = "  orders     ready\n  billing    blocked\n  analytics  couldn't verify\n  No changes were applied.\n" },
+  { section = "diagnostics", text = "analytics: the required planning condition couldn't be established.\n1 more planning problem is recorded in the original request.\n" },
   { section = "next", text = "  Inspect the original planning request before applying a child plan:\n    migra request show request_plan_01\n" },
 ]
-stderr = [{ section = "diagnostics", text = "analytics: the required planning condition couldn't be established.\n1 more planning problem is recorded in the original request.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Only 1 of 3 target plans is ready" },
-  { stream = "stdout", text = "orders     ready\n  billing    blocked\n  analytics  couldn't verify" },
-  { stream = "stdout", text = "No changes were applied." },
-  { stream = "stdout", text = "migra request show request_plan_01" },
+  { stream = "stderr", text = "Only 1 of 3 target plans is ready" },
+  { stream = "stderr", text = "orders     ready\n  billing    blocked\n  analytics  couldn't verify" },
+  { stream = "stderr", text = "No changes were applied." },
+  { stream = "stderr", text = "migra request show request_plan_01" },
   { stream = "stderr", text = "1 more planning problem" },
 ]
 forbidden_text = ["All plans ready", "Migration completed", "Applied 3 targets", "sha256:", "migra apply"]
@@ -256,16 +261,17 @@ command = "apply"
 status = "blocked"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = true
-stdout = [
-  { section = "headline", text = "! This plan is out of date.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "! This plan is out of date.\n" },
   { section = "result", text = "  No changes were started.\n" },
+  { section = "diagnostics", text = "The expected plan revision no longer matches.\n" },
   { section = "next", text = "  Review the current plan before creating a new request.\n" },
 ]
-stderr = [{ section = "diagnostics", text = "The expected plan revision no longer matches.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "plan is out of date" },
-  { stream = "stdout", text = "No changes were started." },
+  { stream = "stderr", text = "plan is out of date" },
+  { stream = "stderr", text = "No changes were started." },
   { stream = "stderr", text = "expected plan revision no longer matches" },
 ]
 forbidden_text = ["Checking the plan", "Submitting the request", "request_08", "plan_08"]
@@ -278,17 +284,18 @@ command = "apply"
 status = "unknown"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 41, stderr_columns = 41, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "? Couldn't confirm the outcome.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "? Couldn't confirm the outcome.\n" },
   { section = "result", text = "  Changes may already be in place.\n" },
+  { section = "diagnostics", text = "The operation's outcome is uncertain.\n" },
   { section = "next", text = "  Check the original run:\n    migra run reconcile run_09\n" },
 ]
-stderr = [{ section = "diagnostics", text = "The operation's outcome is uncertain.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Couldn't confirm the outcome" },
-  { stream = "stdout", text = "Changes may already be in place." },
-  { stream = "stdout", text = "migra run reconcile run_09" },
+  { stream = "stderr", text = "Couldn't confirm the outcome" },
+  { stream = "stderr", text = "Changes may already be in place." },
+  { stream = "stderr", text = "migra run reconcile run_09" },
 ]
 forbidden_text = ["No changes", "rolled back", "Retry apply", "request_09", "plan_09"]
 width_exceptions = []
@@ -300,16 +307,17 @@ command = "apply"
 status = "failed"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 49, stderr_columns = 49, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "× Migration stopped after partial changes.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "× Migration stopped after partial changes.\n" },
   { section = "result", text = "  Some changes were applied; checks haven't run.\n" },
+  { section = "diagnostics", text = "An operation in the original run failed.\n" },
   { section = "next", text = "  Inspect before choosing recovery:\n    migra run show run_10\n" },
 ]
-stderr = [{ section = "diagnostics", text = "An operation in the original run failed.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Some changes were applied; checks haven't run." },
-  { stream = "stdout", text = "migra run show run_10" },
+  { stream = "stderr", text = "Some changes were applied; checks haven't run." },
+  { stream = "stderr", text = "migra run show run_10" },
 ]
 forbidden_text = ["No changes", "rolled back", "Migration completed"]
 width_exceptions = []
@@ -360,14 +368,15 @@ justification = "A command failure needs a correction path without fabricated en
 status = "blocked"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "! Command not recognized.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "! Command not recognized.\n" },
+  { section = "diagnostics", text = "This command path isn't supported; nothing was dispatched.\n" },
   { section = "next", text = "  See available commands:\n    migra --help\n" },
 ]
-stderr = [{ section = "diagnostics", text = "This command path isn't supported; nothing was dispatched.\n" }]
 progress = []
 required_facts = [
-  { stream = "stdout", text = "migra --help" },
+  { stream = "stderr", text = "migra --help" },
   { stream = "stderr", text = "nothing was dispatched" },
 ]
 forbidden_text = ["Environment", "Target", "Request", "Did you mean", "Automatically"]
@@ -380,20 +389,20 @@ command = "apply"
 status = "unknown"
 context = { stdout_is_terminal = true, stderr_is_terminal = true, stdout_columns = 73, stderr_columns = 73, no_color = false }
 quiet = false
-stdout = [
-  { section = "headline", text = "? Couldn't confirm the original request's outcome.\n" },
+stdout = []
+stderr = [
+{ section = "headline", text = "? Couldn't confirm the original request's outcome.\n" },
   { section = "result", text = "  Changes may already be in place.\n" },
   { section = "next", text = "  Use migra request show with this exact original request ID:\n    request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact\n" },
 ]
-stderr = []
 progress = []
 required_facts = [
-  { stream = "stdout", text = "Couldn't confirm the original request's outcome" },
-  { stream = "stdout", text = "Changes may already be in place." },
-  { stream = "stdout", text = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" },
+  { stream = "stderr", text = "Couldn't confirm the original request's outcome" },
+  { stream = "stderr", text = "Changes may already be in place." },
+  { stream = "stderr", text = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" },
 ]
 forbidden_text = ["request_original_...", "Retry apply", "No changes", "migra apply"]
-width_exceptions = [{ stream = "stdout", token = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" }]
+width_exceptions = [{ stream = "stderr", token = "request_original_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_exact" }]
 
 [[samples]]
 id = "pipe_text"

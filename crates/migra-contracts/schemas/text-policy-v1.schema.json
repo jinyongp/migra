@@ -20,7 +20,7 @@
     },
     "TextChannelRule": {
       "enum": [
-        "standalone_stdout_result_stderr_diagnostics_no_cross_stream_order"
+        "success_on_stdout_failure_on_stderr"
       ],
       "type": "string"
     },

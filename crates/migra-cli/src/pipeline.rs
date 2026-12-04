@@ -23,6 +23,7 @@ pub struct StaticResult {
     facts: OutputFacts,
     policy: output_policy::OutputPolicyEngine,
     presentation: TextPresentationContext,
+    recovery: Option<crate::text::Action>,
 }
 impl StaticResult {
     /// Consume this invocation's prepared output once. Write success is not
@@ -32,12 +33,13 @@ impl StaticResult {
         stdout: &mut impl std::io::Write,
         stderr: &mut impl std::io::Write,
     ) -> Result<output::Delivery, classifier::AssessmentError> {
-        self.output.deliver(
+        self.output.deliver_with_recovery(
             &self.facts,
             &self.policy,
             &self.presentation,
             stdout,
             stderr,
+            self.recovery.as_ref(),
         )
     }
 }
@@ -199,6 +201,14 @@ pub fn prepare_application<E: Fn(CodecFailure) -> CodecError>(
             facts,
             policy,
             presentation: *context,
+            recovery: header.request_id.map(|id| {
+                crate::views::advice(
+                    &invocation.options,
+                    &["request", "show"],
+                    &id.0,
+                    "Recover the original request result before submitting another operation.",
+                )
+            }),
         })
     };
     match prepare() {
@@ -296,7 +306,7 @@ pub fn reject_admission<E: Fn(CodecFailure) -> CodecError>(
             FormatSelection::Jsonl => OutputMode::Jsonl,
             _ => OutputMode::Text,
         },
-        color: cli::ColorMode::Never,
+        color: failure.color,
         no_input: true,
         interactive: false,
         quiet: false,
@@ -447,19 +457,39 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
         diagnostics,
         next_actions: vec![],
     };
-    let messages: Vec<_> = result
-        .diagnostics
-        .iter()
-        .map(|d| d.message.clone())
-        .collect();
+    let messages = crate::text::diagnostic_messages(&result.diagnostics);
+    let action = (assessment.assessment.code == 2).then(|| {
+        let mut argv = vec!["migra".into()];
+        let message = if let Some(spec) = spec {
+            argv.extend(spec.key.path.iter().cloned());
+            "Check the accepted arguments for this command."
+        } else {
+            "List the available commands."
+        };
+        if argv.last().is_none_or(|word| word != "--help") {
+            argv.push("--help".into());
+        }
+        crate::text::Action {
+            message: message.into(),
+            argv,
+            original_reference: None,
+        }
+    });
     let transcript = crate::text::summary(
         &crate::text::Summary {
-            status: text::TextStatus::Failed,
-            headline: "Request could not be accepted.",
+            profile: text::TextProfile::Summary,
+            status: crate::text::status(assessment.outcome, assessment.effect_status),
+            headline: if spec.is_none()
+                && boundary == crate::diagnostics::AdmissionBoundary::CommandSelection
+            {
+                "Command not recognized"
+            } else {
+                "Request rejected before execution"
+            },
             context: None,
             consequences: &[],
             diagnostics: &messages,
-            action: None,
+            action: action.as_ref(),
         },
         options,
         context,
@@ -502,6 +532,7 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
         facts,
         policy,
         presentation: *context,
+        recovery: None,
     })
 }
 fn invalid(code: CodecErrorCode) -> ParseFailure {
@@ -606,5 +637,6 @@ pub fn execute_static<E: Fn(CodecFailure) -> CodecError>(
         facts,
         policy,
         presentation: *context,
+        recovery: None,
     })))
 }

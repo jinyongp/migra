@@ -1,0 +1,16 @@
+[package]
+name = "migra-presentation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Pure terminal presentation shared by the CLI and installer"
+
+[dependencies]
+migra-contracts = { path = "../migra-contracts" }
+serde_json.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

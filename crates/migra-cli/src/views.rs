@@ -1,88 +1,66 @@
 //! Typed result-to-human projections. No DTO/debug dump or implicit detail read.
-use crate::text::{self, Summary, Transcript};
+use crate::text::{self, Detail, Row, Summary, Transcript};
 use migra_contracts::{
     cli::{CommandData, InvocationOptions},
     commands::CommandSupport,
-    text::{TextPresentationContext, TextStatus, TextStream},
+    text::{TextPresentationContext, TextProfile, TextStatus, TextStream},
 };
-use unicode_width::UnicodeWidthStr;
 
-pub struct PreviewRow {
-    pub name: String,
-    pub detail: String,
+/// Carry the original project selection into a concrete follow-up command.
+pub(crate) fn advice(
+    options: &InvocationOptions,
+    arguments: &[&str],
+    reference: &str,
+    message: &str,
+) -> text::Action {
+    let mut argv = vec!["migra".into()];
+    for (flag, value) in [
+        ("--project", &options.project),
+        ("--config", &options.config),
+    ] {
+        if let Some(value) = value {
+            if value.0.starts_with('-') {
+                argv.push(format!("{flag}={}", value.0));
+            } else {
+                argv.push(flag.into());
+                argv.push(value.0.clone());
+            }
+        }
+    }
+    argv.extend(arguments.iter().map(|word| (*word).to_owned()));
+    if reference.starts_with('-') {
+        argv.push("--".into());
+    }
+    argv.push(reference.into());
+    text::Action {
+        message: message.into(),
+        argv,
+        original_reference: Some(reference.into()),
+    }
 }
 
-pub fn preview(
+fn preview(
     headline: &str,
-    rows: &[PreviewRow],
+    rows: Vec<Row>,
     options: &InvocationOptions,
     context: &TextPresentationContext,
 ) -> Transcript {
-    let mut output = text::summary(
+    text::summary(
         &Summary {
+            profile: TextProfile::List,
             status: TextStatus::Ok,
             headline,
             context: None,
-            consequences: &[],
+            consequences: &[Detail::Rows {
+                rows,
+                has_next: false,
+            }],
             diagnostics: &[],
             action: None,
         },
         options,
         context,
-    );
-    let columns = text::columns(context, TextStream::Stdout);
-    let rows_shown = rows.len().min(5);
-    let rows_safe: Vec<_> = rows[..rows_shown]
-        .iter()
-        .map(|row| (text::safe(&row.name), text::safe(&row.detail)))
-        .collect();
-    let first_width = rows_safe
-        .iter()
-        .map(|(name, _)| UnicodeWidthStr::width(name.as_str()))
-        .max()
-        .unwrap_or(0)
-        .clamp(1, 32);
-    if columns >= 48 {
-        let second_width = columns.saturating_sub(first_width + 4).max(1);
-        for (name, detail) in &rows_safe {
-            let first = text::wrap(name, first_width, 0, &[]);
-            let second = text::wrap(detail, second_width, 0, &[]);
-            let left: Vec<_> = first.lines().collect();
-            let right: Vec<_> = second.lines().collect();
-            for index in 0..left.len().max(right.len()) {
-                let left = left.get(index).copied().unwrap_or("");
-                let right = right.get(index).copied().unwrap_or("");
-                output.stdout.push_str("  ");
-                output.stdout.push_str(left);
-                if !right.is_empty() {
-                    output.stdout.push_str(
-                        &" ".repeat(first_width.saturating_sub(UnicodeWidthStr::width(left)) + 2),
-                    );
-                    output.stdout.push_str(right);
-                }
-                output.stdout.push('\n');
-            }
-        }
-    } else {
-        for (name, detail) in &rows_safe {
-            output.stdout.push_str(&text::wrap(name, columns, 2, &[]));
-            if !detail.is_empty() {
-                output.stdout.push_str(&text::wrap(detail, columns, 4, &[]));
-            }
-        }
-    }
-    if rows.len() > rows_shown {
-        output.stdout.push_str(&text::wrap(
-            &format!(
-                "{rows_shown} shown; {} more in this result.",
-                rows.len() - rows_shown
-            ),
-            columns,
-            2,
-            &[],
-        ));
-    }
-    output
+    )
 }
 
 /// Static query presentations; other data delegates to its owning use case's
@@ -99,6 +77,7 @@ pub fn discovery(
         },
         CommandData::Version(data) => text::summary(
             &Summary {
+                profile: TextProfile::Summary,
                 status: TextStatus::Ok,
                 headline: &format!("migra {}", data.version.0),
                 context: None,
@@ -117,14 +96,14 @@ pub fn discovery(
             let rows: Vec<_> = data
                 .entries
                 .iter()
-                .map(|entry| PreviewRow {
+                .map(|entry| Row {
                     name: entry.schema.id.clone(),
                     detail: format!("revision {}", entry.schema.revision),
                 })
                 .collect();
             let mut output = preview(
                 &format!("{} schemas available.", rows.len()),
-                &rows,
+                rows,
                 options,
                 context,
             );
@@ -140,7 +119,7 @@ pub fn discovery(
             let rows: Vec<_> = data
                 .r#static
                 .iter()
-                .map(|capability| PreviewRow {
+                .map(|capability| Row {
                     name: capability
                         .id
                         .strip_prefix("command:")
@@ -155,7 +134,7 @@ pub fn discovery(
                 .collect();
             let mut output = preview(
                 &format!("{} command capabilities declared.", rows.len()),
-                &rows,
+                rows,
                 options,
                 context,
             );
@@ -178,6 +157,7 @@ mod tests {
         OutputMode,
         cli::{AlwaysFalse, ColorMode, CompletionData, Shell},
     };
+    use migra_presentation::display_width;
     fn options() -> InvocationOptions {
         InvocationOptions {
             output: OutputMode::Text,
@@ -200,22 +180,55 @@ mod tests {
         }
     }
     #[test]
+    fn recovery_advice_preserves_option_like_configuration_paths() {
+        let mut options = options();
+        options.config = Some(migra_contracts::cli::PathInput("--team config.toml".into()));
+        let action = advice(
+            &options,
+            &["request", "show"],
+            "request_3",
+            "Read the original request.",
+        );
+        assert_eq!(
+            action.argv,
+            [
+                "migra",
+                "--config=--team config.toml",
+                "request",
+                "show",
+                "request_3"
+            ]
+        );
+        let rendered = text::advisory(&action, 72);
+        let arguments = rendered
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with('['))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(arguments).unwrap(),
+            action.argv
+        );
+    }
+    #[test]
     fn previews_are_bounded_and_unicode_columns_reflow_without_invented_totals() {
-        let rows: Vec<_> = (0..8)
-            .map(|index| PreviewRow {
-                name: format!("환경/서울-{index}"),
-                detail: "Specification available".into(),
-            })
-            .collect();
-        let wide = preview("8 declarations returned.", &rows, &options(), &context(73));
-        assert!(wide.stdout.contains("5 shown; 3 more in this result."));
+        let rows = || {
+            (0..8)
+                .map(|index| Row {
+                    name: format!("환경/서울-{index}"),
+                    detail: "Specification available".into(),
+                })
+                .collect()
+        };
+        let wide = preview("8 declarations returned.", rows(), &options(), &context(73));
+        assert!(wide.stdout.contains("5 shown. 3 more in this result."));
         assert!(!wide.stdout.contains("서울-5"));
         for line in wide.stdout.lines() {
-            assert!(UnicodeWidthStr::width(line) <= 72);
+            assert!(display_width(line) <= 72);
         }
-        let narrow = preview("8 declarations returned.", &rows, &options(), &context(30));
+        let narrow = preview("8 declarations returned.", rows(), &options(), &context(30));
         for line in narrow.stdout.lines() {
-            assert!(UnicodeWidthStr::width(line) <= 29);
+            assert!(display_width(line) <= 29);
         }
         assert!(narrow.stdout.contains("    Specification"));
     }

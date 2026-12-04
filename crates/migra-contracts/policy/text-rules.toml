@@ -17,7 +17,7 @@ budget = "compact_summary_preserve_safety_allow_narrow_wrap"
 omissions = "returned_page_counts_and_read_only_continuation_never_invent_total"
 safety = "preserve_partial_unknown_acceptance_and_observed_subject_state"
 details = "task_facts_and_recovery_only_no_dto_debug_secrets_or_implicit_fetch"
-channels = "standalone_stdout_result_stderr_diagnostics_no_cross_stream_order"
+channels = "success_on_stdout_failure_on_stderr"
 progress = "append_only_stage_changes_on_stderr_quiet_suppresses_progress_only"
 actions = "one_advisory_action_portable_tokens_otherwise_describe_never_rerun_for_output"
 

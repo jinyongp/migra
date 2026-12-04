@@ -1718,64 +1718,104 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
         }
     }
-    let messages = diagnostics
-        .iter()
-        .map(|error| error.message.clone())
-        .collect::<Vec<_>>();
-    let mut consequences = match &data {
+    let messages = text::diagnostic_messages(&diagnostics);
+    let profile = text::policy()
+        .profile(invocation.request.declared_path())
+        .expect("registered command has a text profile");
+    use text::{Detail, Row};
+    let list = |rows, has_next| vec![Detail::Rows { rows, has_next }];
+    let mut consequences: Vec<Detail> = match &data {
         Some(CommandData::PlanShow(view)) => crate::plan_command::text_lines(view),
-        Some(CommandData::WorkerServe(view) | CommandData::WorkerShow(view)) => {
-            let state = match view.state {
-                WorkerState::Declared => "Declared",
-                WorkerState::Ready => "Ready",
-                WorkerState::Serving => "Serving",
-                WorkerState::Stopped => "Stopped",
-                WorkerState::Unavailable => "Unavailable",
-                WorkerState::Unknown => "Unknown",
-            };
-            vec![format!("{}  {state}", view.runner.0)]
-        }
-        Some(CommandData::PlanList(view)) => view
-            .items
-            .iter()
-            .map(|plan| format!("{}  {}", plan.id.0, plan.intent))
+        Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view)
+            .into_iter()
+            .map(Detail::from)
             .collect(),
-        Some(CommandData::RunList(view)) => view
-            .items
-            .iter()
-            .map(|run| {
-                format!(
-                    "{}  {}",
-                    run.id.0,
-                    crate::run_store::status_label(run.status)
-                )
-            })
-            .collect(),
-        Some(CommandData::Status(view)) => view
-            .items
-            .iter()
-            .filter_map(|row| {
-                let BoundSelectionView::Database { selection } = &row.selection else {
-                    return None;
-                };
-                let graph = match &selection.graph_id {
-                    Nullable::Value(graph) => graph.0.as_str(),
-                    Nullable::Null => "unknown",
-                };
-                Some(format!(
-                    "{} / {} / {graph}  {}  {} unresolved effects",
-                    selection.target_ref.0,
-                    selection.scope_id.0,
-                    match row.authority_state {
-                        AuthorityState::Initialized => "Initialized",
-                        AuthorityState::Uninitialized => "Uninitialized",
-                        AuthorityState::Unavailable => "Unavailable",
+        Some(CommandData::WorkerServe(view) | CommandData::WorkerShow(view)) => vec![
+            Detail::exact("Runner", view.runner.0.clone()),
+            Detail::Required(
+                match view.state {
+                    WorkerState::Declared => "Worker declared",
+                    WorkerState::Ready => "Worker ready",
+                    WorkerState::Serving => "Worker serving",
+                    WorkerState::Stopped => "Worker stopped",
+                    WorkerState::Unavailable => "Worker unavailable",
+                    WorkerState::Unknown => "Worker state unknown",
+                }
+                .into(),
+            ),
+        ],
+        Some(CommandData::PlanList(page)) => list(
+            page.items
+                .iter()
+                .map(|plan| Row {
+                    name: plan.id.0.clone(),
+                    detail: format!(
+                        "{} ({})",
+                        plan.intent,
+                        if plan.ready {
+                            "ready when planned"
+                        } else {
+                            "blocked when planned"
+                        }
+                    ),
+                })
+                .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        Some(CommandData::RunList(page)) => list(
+            page.items
+                .iter()
+                .map(|run| Row {
+                    name: run.id.0.clone(),
+                    detail: crate::run_store::status_label(run.status).into(),
+                })
+                .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        Some(CommandData::Status(page)) => {
+            let rows = page
+                .items
+                .iter()
+                .filter_map(|row| {
+                    let BoundSelectionView::Database { selection } = &row.selection else {
+                        return None;
+                    };
+                    let graph = match &selection.graph_id {
+                        Nullable::Value(graph) => graph.0.as_str(),
+                        Nullable::Null => "unknown",
+                    };
+                    let authority = match row.authority_state {
+                        AuthorityState::Initialized => "Authority initialized",
+                        AuthorityState::Uninitialized => "Authority uninitialized",
+                        AuthorityState::Unavailable => "Authority unavailable",
                         AuthorityState::Unknown => "Authority unknown",
-                    },
-                    row.unresolved_effects.len()
-                ))
-            })
-            .collect(),
+                    };
+                    Some(Row {
+                        name: format!(
+                            "{} / {} / {graph}",
+                            selection.target_ref.0, selection.scope_id.0
+                        ),
+                        detail: format!(
+                            "{authority}. {} unresolved effects.",
+                            row.unresolved_effects.len()
+                        ),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let unresolved = page
+                .items
+                .iter()
+                .map(|row| row.unresolved_effects.len())
+                .sum::<usize>();
+            let mut details = Vec::new();
+            if unresolved > 0 {
+                details.push(Detail::Required(format!(
+                    "{unresolved} unresolved effects in this result."
+                )));
+            }
+            details.extend(list(rows, matches!(page.next_cursor, Nullable::Value(_))));
+            details
+        }
         Some(
             CommandData::Apply(view)
             | CommandData::RunShow(view)
@@ -1784,33 +1824,34 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandData::RunWait(view),
         ) => crate::run_store::text_lines(view),
         Some(CommandData::RunCancel(view)) => vec![
-            format!("Run {}", view.run.id.0),
-            if view.confirmed_terminal {
+            Detail::exact("Run", view.run.id.0.clone()),
+            Detail::Required(if view.confirmed_terminal {
                 "Run is terminal.".into()
             } else {
                 "Cancellation recorded. Original effect remains unresolved.".into()
-            },
+            }),
         ],
         Some(CommandData::RunEvents(view)) => {
             let mut lines = view
                 .events
                 .iter()
-                .map(|event| match &event.payload {
-                    RunEventPayload::StateEvent { status, .. } => {
-                        format!(
-                            "{}  {}",
-                            event.observed_at.0,
+                .map(|event| {
+                    let state = match &event.payload {
+                        RunEventPayload::StateEvent { status, .. } => {
                             crate::run_store::status_label(*status)
-                        )
-                    }
-                    _ => format!("{}  Run observation", event.observed_at.0),
+                        }
+                        _ => "Run observation",
+                    };
+                    Detail::from(format!("{}  {state}", event.observed_at.0))
                 })
                 .collect::<Vec<_>>();
             if lines.is_empty() {
                 lines.push("No further retained events.".into());
             }
             if !view.complete_for_requested_range {
-                lines.push("The requested range is incomplete.".into());
+                lines.push(Detail::Required(
+                    "The requested event range is incomplete.".into(),
+                ));
             }
             lines
         }
@@ -1818,160 +1859,142 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             PlanCreateData::Single { plan } => {
                 let mut lines = crate::plan_command::summary_lines(plan);
                 if progress.replayed {
-                    lines.insert(0, "Original plan restored.".into());
+                    lines.push("Original plan restored.".into());
                 }
                 lines
             }
             PlanCreateData::Set {
                 set_ref, children, ..
             } => vec![
-                format!(
+                Detail::Required(format!(
                     "{} of {} target plans available",
                     children
                         .iter()
                         .filter(|child| matches!(child.child, Nullable::Value(_)))
                         .count(),
-                    children.len()
-                ),
-                set_ref.digest.0.clone(),
+                    children.len(),
+                )),
+                Detail::exact("Plan set", set_ref.digest.0.clone()),
             ],
         },
-        Some(CommandData::LockCheck(view)) => crate::lock_command::text_lines(view),
-        Some(CommandData::SquashRetire(view)) => match &view.resource {
-            Nullable::Value(squash)
-                if squash.lifecycle == migra_contracts::cli::SquashLifecycle::Published =>
-            {
-                squash
-                    .retirement_eligible_at
-                    .iter()
-                    .map(|time| format!("Eligible to retire after {}", time.0))
-                    .collect()
-            }
-            _ => vec![],
-        },
-        Some(CommandData::AdapterList(view)) => view.items.iter().map(adapter_line).collect(),
-        Some(CommandData::AdapterShow(view)) => vec![
-            adapter_line(view),
-            format!("Profile {}", view.runtime_profile.id.0),
-        ],
-        Some(CommandData::AdapterInstall(view)) => {
-            let mut lines = view.adapters.iter().map(adapter_line).collect::<Vec<_>>();
-            lines.push(format!(
-                "{} files materialized, {} reused",
-                view.materialized.len(),
-                view.reused.len()
-            ));
-            lines
-        }
-        Some(CommandData::AdapterCheck(view)) => view
-            .checks
-            .iter()
-            .map(|check| {
-                let status = match check.status {
-                    ConditionStatus::Satisfied => "verified",
-                    ConditionStatus::Unsatisfied => "needs attention",
-                    ConditionStatus::Unknown | ConditionStatus::NotChecked => "unverified",
-                };
-                format!("{}  {status}", check.subject_ref)
-            })
-            .collect(),
-        Some(CommandData::TestRun(view)) => view
-            .cases
-            .iter()
-            .take(8)
-            .map(|case| {
-                let passed = case
-                    .assertion
-                    .checks
-                    .iter()
-                    .all(|check| check.status == ConditionStatus::Satisfied);
-                format!("{}  {}", case.id, if passed { "passed" } else { "failed" })
-            })
-            .chain(view.fixture_retained.then(|| "Fixture retained.".into()))
-            .collect(),
-        Some(CommandData::TestList(view)) => {
-            view.cases.iter().map(|case| case.id.clone()).collect()
-        }
-        Some(CommandData::TestShow(view)) => std::iter::once(view.case.id.clone())
-            .chain(view.case.assertions.clone())
-            .collect(),
-        Some(CommandData::Doctor(view)) => view
-            .gate
-            .checks
-            .iter()
-            .map(|check| {
-                let label = match check.status {
-                    ConditionStatus::Satisfied => "ready",
-                    ConditionStatus::Unsatisfied => "needs attention",
-                    ConditionStatus::Unknown | ConditionStatus::NotChecked => "unknown",
-                };
-                format!("{}  {label}", check.code)
-            })
-            .collect(),
-        Some(CommandData::PolicyCheck(view) | CommandData::PolicyShow(view)) => view
-            .gate
-            .checks
-            .iter()
-            .map(|check| {
-                let outcome = match check.status {
-                    ConditionStatus::Satisfied => "satisfied",
-                    ConditionStatus::Unsatisfied => "failed",
-                    ConditionStatus::Unknown => "unknown",
-                    ConditionStatus::NotChecked => "not checked",
-                };
-                format!("{}  {outcome}", check.code.replace('_', " "))
-            })
-            .collect(),
-        Some(CommandData::DocumentFormat(view)) => vec![if progress.replayed {
-            "Original formatting result restored.".into()
-        } else if view.changed {
-            "Formatting saved.".into()
-        } else {
-            "Document is already formatted.".into()
-        }],
-        Some(CommandData::DocumentUpgrade(view)) => match &view.output {
-            Nullable::Value(file) => vec![file.path.0.clone()],
-            Nullable::Null => vec![],
-        },
-        Some(CommandData::ReportCreate(view)) => vec![view.output.path.0.clone()],
-        Some(CommandData::ArtifactExport(file)) => vec![file.path.0.clone()],
-        Some(CommandData::PlanExport(file)) => vec![file.path.0.clone()],
-        Some(CommandData::ArtifactShow(view)) => {
-            vec![format!("{}  {}", view.r#ref.kind, view.r#ref.digest.0)]
-        }
-        Some(CommandData::ArtifactList(page)) => page
-            .items
-            .iter()
-            .map(|view| format!("{}  {}", view.r#ref.kind, view.r#ref.digest.0))
-            .collect(),
-        Some(CommandData::SquashCreate(view) | CommandData::SquashShow(view)) => vec![
-            format!("{} original migrations", view.originals.len()),
-            format!("{} entry routes", view.entries.len()),
-        ],
-        Some(CommandData::Inspect(view)) => vec![
-            format!("{} confirmed checks", view.gate.checked_layers.len()),
-            format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
-        ],
-        Some(CommandData::Capabilities(view)) => match &view.live {
-            Nullable::Value(live) => live
-                .checks
+        Some(CommandData::AdapterList(page)) => list(
+            page.items
                 .iter()
-                .map(|check| {
-                    let status = match check.status {
-                        ConditionStatus::Satisfied => "Confirmed",
-                        ConditionStatus::Unsatisfied => "Ineligible",
-                        ConditionStatus::Unknown | ConditionStatus::NotChecked => "Unconfirmed",
-                    };
-                    format!("{}  {status}", check.code.replace('_', " "))
+                .map(|adapter| Row {
+                    name: adapter.id.clone(),
+                    detail: format!(
+                        "{} ({})",
+                        adapter.version.0,
+                        if adapter.installed {
+                            "available"
+                        } else {
+                            "unavailable"
+                        }
+                    ),
                 })
                 .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        Some(CommandData::AdapterShow(view)) => vec![
+            adapter_line(view).into(),
+            Detail::exact("Profile", view.runtime_profile.id.0.clone()),
+        ],
+        Some(CommandData::TestRun(view)) => {
+            let rows: Vec<_> = view
+                .cases
+                .iter()
+                .map(|case| {
+                    let state = crate::state_query::condition(
+                        case.assertion.checks.iter().map(|check| check.status),
+                    );
+                    Row {
+                        name: case.id.clone(),
+                        detail: match state {
+                            ConditionStatus::Satisfied => "passed",
+                            ConditionStatus::Unsatisfied => "failed",
+                            _ => "not confirmed",
+                        }
+                        .into(),
+                    }
+                })
+                .collect();
+            let failed = rows.iter().filter(|row| row.detail == "failed").count();
+            let unconfirmed = rows
+                .iter()
+                .filter(|row| row.detail == "not confirmed")
+                .count();
+            let mut details = vec![Detail::Required(format!(
+                "{} passed, {failed} failed, {unconfirmed} not confirmed.",
+                rows.len() - failed - unconfirmed
+            ))];
+            details.extend(list(rows, false));
+            if view.fixture_retained {
+                details.push(Detail::Required("Fixture retained for inspection.".into()));
+            }
+            details
+        }
+        Some(CommandData::TestList(view)) => list(
+            view.cases
+                .iter()
+                .map(|case| Row {
+                    name: case.id.clone(),
+                    detail: case.description.clone(),
+                })
+                .collect(),
+            false,
+        ),
+        Some(CommandData::DocumentUpgrade(view)) => match &view.output {
+            Nullable::Value(file) => vec![Detail::exact("File", file.path.0.clone())],
             Nullable::Null => vec![],
         },
-        Some(CommandData::Diff(view)) => vec![format!("{} changed fields", view.changes.len())],
-        Some(CommandData::WorktreeList(view)) => view.worktrees.iter().map(worktree_line).collect(),
+        Some(CommandData::ReportCreate(view)) => {
+            vec![Detail::exact("File", view.output.path.0.clone())]
+        }
+        Some(CommandData::ArtifactExport(file) | CommandData::PlanExport(file)) => {
+            vec![Detail::exact("File", file.path.0.clone())]
+        }
+        Some(CommandData::ArtifactShow(view)) => vec![
+            format!("Kind {}", view.r#ref.kind).into(),
+            Detail::exact("Artifact", view.r#ref.digest.0.clone()),
+        ],
+        Some(CommandData::ArtifactList(page)) => list(
+            page.items
+                .iter()
+                .map(|view| Row {
+                    name: view.r#ref.digest.0.clone(),
+                    detail: view.r#ref.kind.clone(),
+                })
+                .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        Some(CommandData::SquashCreate(view) | CommandData::SquashShow(view)) => {
+            let mut lines = vec![
+                Detail::exact("Squash", view.id.0.clone()),
+                format!(
+                    "{} original migrations and {} entry routes",
+                    view.originals.len(),
+                    view.entries.len()
+                )
+                .into(),
+            ];
+            if let Nullable::Value(revision) = &view.catalog_revision {
+                lines.push(Detail::exact("Catalog revision", revision.0.clone()));
+            }
+            lines
+        }
+        Some(CommandData::WorktreeList(view)) => list(
+            view.worktrees
+                .iter()
+                .map(|worktree| Row {
+                    name: worktree.path.0.clone(),
+                    detail: worktree_state(worktree).into(),
+                })
+                .collect(),
+            false,
+        ),
         Some(CommandData::WorktreeLink(view) | CommandData::WorktreeUnlink(view)) => {
             match &view.resource {
-                Nullable::Value(member) => vec![worktree_line(member)],
+                Nullable::Value(member) => vec![Detail::exact("Worktree", member.path.0.clone())],
                 Nullable::Null => vec![],
             }
         }
@@ -1981,47 +2004,22 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandData::SourceShow(view),
         ) => {
             let mut lines = vec![
-                format!("{} fragments", view.fragments.len()),
-                format!("Source {}", view.normalized_manifest.digest.0),
+                format!("{} source fragments", view.fragments.len()).into(),
+                Detail::exact("Source", view.normalized_manifest.digest.0.clone()),
             ];
             lines.extend(
                 view.gate
                     .checks
                     .iter()
                     .filter(|check| check.status != ConditionStatus::Satisfied)
-                    .map(|check| format!("{}  {}", check.subject_ref, check.code)),
+                    .map(|check| Detail::exact("Unconfirmed", check.subject_ref.clone())),
             );
             lines
         }
-        Some(CommandData::Verify(view)) => view
-            .gate
-            .checks
-            .iter()
-            .map(|check| {
-                let state = match check.status {
-                    ConditionStatus::Satisfied => "satisfied",
-                    ConditionStatus::Unsatisfied => "unsatisfied",
-                    ConditionStatus::Unknown | ConditionStatus::NotChecked => "unknown",
-                };
-                format!("{}  {state}", check.code)
-            })
-            .collect(),
-        Some(CommandData::LockUpdate(view)) => {
-            let mut lines = Vec::new();
-            if view.mutation.replayed {
-                lines.push("Original lock result restored.".into());
-            }
-            if let Nullable::Value(lock) = &view.mutation.resource
-                && let Nullable::Value(pin) = &lock.cli
-            {
-                lines.push(format!("Pinned CLI {}", pin.version.0));
-            }
-            lines
-        }
         Some(CommandData::ChangeBuild(value)) => {
-            let mut lines = vec![format!("Graph {}", value.graph_id.0)];
+            let mut lines = vec![Detail::exact("Graph", value.graph_id.0.clone())];
             if let Nullable::Value(candidate) = &value.candidate {
-                lines.push(format!("Candidate {}", candidate.digest.0));
+                lines.push(Detail::exact("Candidate", candidate.digest.0.clone()));
             }
             lines
         }
@@ -2031,48 +2029,24 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandData::ChangeRebase(value),
         ) => match &value.resource {
             Nullable::Value(view) => {
-                let mut lines = draft_lines(view);
+                let mut lines = draft_lines(view, false);
                 if value.replayed {
-                    lines.insert(0, "Original draft result restored.".into());
+                    lines.push("Original draft result restored.".into());
                 }
                 lines
             }
             Nullable::Null => vec![],
         },
-        Some(CommandData::ChangeShow(view)) => draft_lines(view),
+        Some(CommandData::ChangeShow(view)) => draft_lines(view, true),
         Some(CommandData::ChangeSplit(view)) => view
             .drafts
             .iter()
-            .map(|draft| format!("{}  {}", draft.name, draft.id.0))
+            .map(|draft| Detail::exact("Draft", draft.id.0.clone()))
             .collect(),
-        Some(CommandData::ChangeRemove(value)) if value.replayed => {
-            vec!["Original removal result restored.".into()]
-        }
-        Some(CommandData::TargetRegister(value)) => vec![if value.replayed {
-            "Original target registration restored.".into()
-        } else {
-            "Connection and scopes saved.".into()
-        }],
-        Some(CommandData::TargetUpdate(value)) if value.replayed => {
-            vec!["Original target update restored.".into()]
-        }
-        Some(CommandData::TargetRemove(value)) if value.replayed => {
-            vec!["Original target removal restored.".into()]
-        }
-        Some(CommandData::ContextSet(value)) => vec![if value.replayed {
-            "Original worktree selection restored.".into()
-        } else {
-            "Worktree selection saved.".into()
-        }],
-        Some(CommandData::ContextClear(value)) => vec![if value.replayed {
-            "Original context removal restored.".into()
-        } else {
-            "Worktree selection cleared.".into()
-        }],
         Some(CommandData::ContextShow(view)) => {
             let mut lines = Vec::new();
             if let Some(env) = &view.selection.env {
-                lines.push(format!("Environment · {env}"));
+                lines.push(Detail::exact("Environment", env.clone()));
             }
             for (label, value) in [
                 ("Target", &view.selection.target),
@@ -2081,7 +2055,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 ("Binding", &view.selection.binding),
             ] {
                 if let Some(value) = value {
-                    lines.push(format!("{label} · {}", value.0));
+                    lines.push(Detail::exact(label, value.0.clone()));
                 }
             }
             if lines.is_empty() {
@@ -2089,119 +2063,301 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             }
             lines
         }
-        Some(CommandData::TargetShow(view)) => vec![
-            view.name.clone(),
-            format!("{} · {} scopes", view.adapter_id, view.scope_refs.len()),
-        ],
-        Some(CommandData::TargetList(page)) => {
-            let mut lines = page
-                .items
+        Some(CommandData::TargetList(page)) => list(
+            page.items
                 .iter()
-                .take(8)
-                .map(|target| {
-                    format!(
-                        "{} · {} · {} scopes",
-                        target.name,
+                .map(|target| Row {
+                    name: target.name.clone(),
+                    detail: format!(
+                        "{} with {} scopes",
                         target.adapter_id,
                         target.scope_refs.len()
-                    )
+                    ),
                 })
-                .collect::<Vec<_>>();
-            if page.items.len() > 8 {
-                lines.push(format!(
-                    "{} more targets in JSON output.",
-                    page.items.len() - 8
-                ));
-            }
-            if lines.is_empty() {
-                lines.push("No active targets in this page.".into());
-            }
-            if matches!(page.next_cursor, Nullable::Value(_)) {
-                lines.push("More targets are available on the next page.".into());
-            }
-            lines
-        }
-        Some(CommandData::EnvCreate(value)) | Some(CommandData::EnvUpdate(value)) => {
-            vec![if value.replayed {
-                "Original environment result restored.".into()
-            } else {
-                "Environment saved.".into()
-            }]
-        }
-        Some(CommandData::EnvRemove(value)) => vec![if value.replayed {
-            "Original removal result restored.".into()
-        } else {
-            "Environment removed.".into()
-        }],
-        Some(CommandData::EnvShow(view)) => vec![
-            view.name.clone(),
-            format!("{} bindings", view.bindings.len()),
-        ],
-        Some(CommandData::EnvList(page)) => {
-            let mut lines = page
-                .items
+                .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        Some(CommandData::EnvList(page)) => list(
+            page.items
                 .iter()
-                .take(8)
-                .map(|env| format!("{} · {} bindings", env.name, env.bindings.len()))
-                .collect::<Vec<_>>();
-            if page.items.len() > 8 {
-                lines.push(format!(
-                    "{} more environments in JSON output.",
-                    page.items.len() - 8
-                ));
-            }
-            if lines.is_empty() {
-                lines.push("No active environments in this page.".into());
-            }
-            if matches!(page.next_cursor, Nullable::Value(_)) {
-                lines.push("More environments are available on the next page.".into());
-            }
-            lines
+                .map(|env| Row {
+                    name: env.name.clone(),
+                    detail: format!("{} bindings", env.bindings.len()),
+                })
+                .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        Some(CommandData::WaiverList(page)) => list(
+            page.items
+                .iter()
+                .map(|waiver| Row {
+                    name: waiver.id.0.clone(),
+                    detail: match waiver.status {
+                        WaiverStatus::Requested => "requested",
+                        WaiverStatus::Issued => "issued",
+                        WaiverStatus::Revoked => "revoked",
+                        WaiverStatus::Expired => "expired",
+                    }
+                    .into(),
+                })
+                .collect(),
+            matches!(page.next_cursor, Nullable::Value(_)),
+        ),
+        _ => {
+            let lines: Vec<String> = match &data {
+                Some(CommandData::SquashRetire(view)) => match &view.resource {
+                    Nullable::Value(squash)
+                        if squash.lifecycle == migra_contracts::cli::SquashLifecycle::Published =>
+                    {
+                        squash
+                            .retirement_eligible_at
+                            .iter()
+                            .map(|time| format!("Eligible to retire after {}", time.0))
+                            .collect()
+                    }
+                    _ => vec![],
+                },
+                Some(CommandData::AdapterInstall(view)) => {
+                    let mut lines = view.adapters.iter().map(adapter_line).collect::<Vec<_>>();
+                    lines.push(format!(
+                        "{} files materialized, {} reused",
+                        view.materialized.len(),
+                        view.reused.len()
+                    ));
+                    lines
+                }
+                Some(CommandData::AdapterCheck(view)) => view
+                    .checks
+                    .iter()
+                    .map(|check| {
+                        let status = match check.status {
+                            ConditionStatus::Satisfied => "verified",
+                            ConditionStatus::Unsatisfied => "needs attention",
+                            ConditionStatus::Unknown | ConditionStatus::NotChecked => "unverified",
+                        };
+                        format!("{}  {status}", check.subject_ref)
+                    })
+                    .collect(),
+                Some(CommandData::TestShow(view)) => std::iter::once(view.case.id.clone())
+                    .chain(view.case.assertions.clone())
+                    .collect(),
+                Some(CommandData::Doctor(view)) => view
+                    .gate
+                    .checks
+                    .iter()
+                    .map(|check| {
+                        let label = match check.status {
+                            ConditionStatus::Satisfied => "ready",
+                            ConditionStatus::Unsatisfied => "needs attention",
+                            ConditionStatus::Unknown | ConditionStatus::NotChecked => "unknown",
+                        };
+                        format!("{}  {label}", check.code)
+                    })
+                    .collect(),
+                Some(CommandData::PolicyCheck(view) | CommandData::PolicyShow(view)) => view
+                    .gate
+                    .checks
+                    .iter()
+                    .map(|check| {
+                        let outcome = match check.status {
+                            ConditionStatus::Satisfied => "satisfied",
+                            ConditionStatus::Unsatisfied => "failed",
+                            ConditionStatus::Unknown => "unknown",
+                            ConditionStatus::NotChecked => "not checked",
+                        };
+                        format!("{}  {outcome}", check.code.replace('_', " "))
+                    })
+                    .collect(),
+                Some(CommandData::DocumentFormat(view)) => vec![if progress.replayed {
+                    "Original formatting result restored.".into()
+                } else if view.changed {
+                    "Formatting saved.".into()
+                } else {
+                    "Document is already formatted.".into()
+                }],
+                Some(CommandData::Inspect(view)) => vec![
+                    format!("{} confirmed checks", view.gate.checked_layers.len()),
+                    format!("{} unconfirmed checks", view.gate.unchecked_layers.len()),
+                ],
+                Some(CommandData::Capabilities(view)) => match &view.live {
+                    Nullable::Value(live) => live
+                        .checks
+                        .iter()
+                        .map(|check| {
+                            let status = match check.status {
+                                ConditionStatus::Satisfied => "Confirmed",
+                                ConditionStatus::Unsatisfied => "Ineligible",
+                                ConditionStatus::Unknown | ConditionStatus::NotChecked => {
+                                    "Unconfirmed"
+                                }
+                            };
+                            format!("{}  {status}", check.code.replace('_', " "))
+                        })
+                        .collect(),
+                    Nullable::Null => vec![],
+                },
+                Some(CommandData::Diff(view)) => {
+                    vec![format!("{} changed fields", view.changes.len())]
+                }
+                Some(CommandData::Verify(view)) => view
+                    .gate
+                    .checks
+                    .iter()
+                    .map(|check| {
+                        let state = match check.status {
+                            ConditionStatus::Satisfied => "satisfied",
+                            ConditionStatus::Unsatisfied => "unsatisfied",
+                            ConditionStatus::Unknown | ConditionStatus::NotChecked => "unknown",
+                        };
+                        format!("{}  {state}", check.code)
+                    })
+                    .collect(),
+                Some(CommandData::LockUpdate(view)) => {
+                    let mut lines = Vec::new();
+                    if view.mutation.replayed {
+                        lines.push("Original lock result restored.".into());
+                    }
+                    if let Nullable::Value(lock) = &view.mutation.resource
+                        && let Nullable::Value(pin) = &lock.cli
+                    {
+                        lines.push(format!("Pinned CLI {}", pin.version.0));
+                    }
+                    lines
+                }
+                Some(CommandData::ChangeRemove(value)) if value.replayed => {
+                    vec!["Original removal result restored.".into()]
+                }
+                Some(CommandData::TargetRegister(value)) => vec![if value.replayed {
+                    "Original target registration restored.".into()
+                } else {
+                    "Connection and scopes saved.".into()
+                }],
+                Some(CommandData::TargetUpdate(value)) if value.replayed => {
+                    vec!["Original target update restored.".into()]
+                }
+                Some(CommandData::TargetRemove(value)) if value.replayed => {
+                    vec!["Original target removal restored.".into()]
+                }
+                Some(CommandData::ContextSet(value)) => vec![if value.replayed {
+                    "Original worktree selection restored.".into()
+                } else {
+                    "Worktree selection saved.".into()
+                }],
+                Some(CommandData::ContextClear(value)) => vec![if value.replayed {
+                    "Original context removal restored.".into()
+                } else {
+                    "Worktree selection cleared.".into()
+                }],
+                Some(CommandData::TargetShow(view)) => vec![
+                    view.name.clone(),
+                    format!("{} · {} scopes", view.adapter_id, view.scope_refs.len()),
+                ],
+                Some(CommandData::EnvCreate(value)) | Some(CommandData::EnvUpdate(value)) => {
+                    vec![if value.replayed {
+                        "Original environment result restored.".into()
+                    } else {
+                        "Environment saved.".into()
+                    }]
+                }
+                Some(CommandData::EnvRemove(value)) => vec![if value.replayed {
+                    "Original removal result restored.".into()
+                } else {
+                    "Environment removed.".into()
+                }],
+                Some(CommandData::EnvShow(view)) => vec![
+                    view.name.clone(),
+                    format!("{} bindings", view.bindings.len()),
+                ],
+                _ => vec![],
+            };
+            lines.into_iter().map(Detail::from).collect()
         }
-        _ => vec![],
     };
-    if mutation && data.is_none() {
-        match progress.effect {
-            Some(EffectStatus::Unknown) => {
-                consequences.push("The outcome is unresolved. Keep the original request ID.".into())
+    let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
+        .expect("environment command responsibility facts");
+    let assessed = outcome.assessment();
+    let data = outcome.data();
+    let action = match (assessed.outcome, assessed.effect_status, data) {
+        (CommandOutcome::Accepted, _, _)
+        | (_, EffectStatus::Partial | EffectStatus::Unknown, _) => {
+            match assessed.effect_status {
+                EffectStatus::Unknown => consequences.push(Detail::Required(
+                    "The original effect is unresolved. Check its result before issuing another operation.".into(),
+                )),
+                EffectStatus::Partial => consequences.push(Detail::Required(
+                    "Some effects were recorded. Check the original result before issuing another operation.".into(),
+                )),
+                _ => {}
             }
-            Some(EffectStatus::Partial) => consequences
-                .push("Preparation was saved. The requested change did not complete.".into()),
-            _ => {}
+            let run = match data {
+                Some(
+                    CommandData::Apply(view)
+                    | CommandData::RunShow(view)
+                    | CommandData::RunWait(view)
+                    | CommandData::RunResume(view)
+                    | CommandData::RunReconcile(view),
+                ) => match &view.run {
+                    Nullable::Value(run) => Some(&run.id),
+                    Nullable::Null => None,
+                },
+                Some(CommandData::RunCancel(view)) => Some(&view.run.id),
+                _ => None,
+            };
+            if let Some(id) = run {
+                Some(crate::views::advice(
+                    &invocation.options,
+                    &["run", "show"],
+                    &id.0,
+                    "Read the original run before applying again.",
+                ))
+            } else if let Some(id) = invocation.request.header().request_id {
+                Some(crate::views::advice(
+                    &invocation.options,
+                    &["request", "show"],
+                    &id.0,
+                    "Read the original request before submitting another operation.",
+                ))
+            } else {
+                None
+            }
         }
-    }
-    let action = if mutation && data.is_none() && progress.effect.is_some() {
-        invocation
-            .request
-            .header()
-            .request_id
-            .map(|id| text::Action {
-                message: "Keep this request ID when repeating the same command.".into(),
+        (CommandOutcome::Succeeded, _, Some(CommandData::PlanCreate(plan))) => {
+            match plan.as_ref() {
+                PlanCreateData::Single { plan } => Some(crate::views::advice(
+                    &invocation.options,
+                    &["plan", "show"],
+                    &plan.id.0,
+                    "Review the saved plan and target before applying it.",
+                )),
+                PlanCreateData::Set { .. } => None,
+            }
+        }
+        (CommandOutcome::Succeeded, _, Some(CommandData::ChangeNew(value))) if matches!(&value.resource, Nullable::Value(view) if matches!(view.source, SourceInput::File { .. })) => {
+            Some(text::Action {
+                message: "Edit the TOML file listed under Source.".into(),
                 argv: vec![],
-                original_reference: Some(id.0.clone()),
+                original_reference: None,
             })
-    } else {
-        None
+        }
+        _ => None,
     };
     let transcript = text::summary(
         &text::Summary {
-            status: if facts.condition == ConditionStatus::Unsatisfied {
-                w::text::TextStatus::Failed
-            } else if facts.condition == ConditionStatus::Unknown {
-                w::text::TextStatus::Unknown
-            } else if matches!(&data, Some(CommandData::PlanCreate(value)) if matches!(value.as_ref(), PlanCreateData::Set { children, .. } if crate::plan_set::aggregate(children) != 0))
-            {
-                w::text::TextStatus::Incomplete
-            } else if data.is_some() {
-                w::text::TextStatus::Ok
-            } else if progress.effect == Some(EffectStatus::Unknown) {
-                w::text::TextStatus::Unknown
-            } else if progress.effect == Some(EffectStatus::Partial) {
-                w::text::TextStatus::Incomplete
-            } else {
-                w::text::TextStatus::Failed
-            },
-            headline: if let Some(data) = &data {
+            profile,
+            status: text::status(assessed.outcome, assessed.effect_status),
+            headline: if assessed.effect_status == EffectStatus::Unknown {
+                "Original effect unknown"
+            } else if assessed.effect_status == EffectStatus::Partial {
+                "Operation partially completed"
+            } else if assessed.outcome == CommandOutcome::Accepted {
+                "Operation accepted"
+            } else if assessed.condition_status == ConditionStatus::Unknown {
+                "Required condition could not be confirmed"
+            } else if assessed.condition_status == ConditionStatus::Unsatisfied {
+                "Required condition failed"
+            } else if assessed.outcome == CommandOutcome::Incomplete {
+                "Operation incomplete"
+            } else if let Some(data) = data {
                 match data {
                     CommandData::EnvCreate(_) => "Environment created",
                     CommandData::EnvUpdate(_) => "Environment saved",
@@ -2287,12 +2443,15 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::SourceCheck(_) => "Source check",
                     CommandData::SourceShow(_) => "Source snapshot",
                     CommandData::Verify(_) => "Target verification",
-                    CommandData::Apply(_) => "Migration run",
+                    CommandData::Apply(_) if assessed.outcome == CommandOutcome::Succeeded => {
+                        "Migration completed"
+                    }
+                    CommandData::Apply(_) => "Migration failed",
                     CommandData::RunShow(_)
                     | CommandData::RunWait(_)
                     | CommandData::RunResume(_)
                     | CommandData::RunReconcile(_)
-                    | CommandData::RunCancel(_) => "Run",
+                    | CommandData::RunCancel(_) => "Run status",
                     CommandData::RunEvents(_) => "Run events",
                     CommandData::EnvList(_) => "Environments",
                     _ => "Project status",
@@ -2312,8 +2471,6 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &invocation.options,
         presentation,
     );
-    let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
-        .expect("environment command responsibility facts");
     pipeline::prepare_application(
         registry,
         codec,
@@ -2332,15 +2489,14 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     .map_err(RuntimeFailure::Reporting)
 }
 
-fn worktree_line(view: &WorktreeView) -> String {
-    let state = if view.primary {
+fn worktree_state(view: &WorktreeView) -> &'static str {
+    if view.primary {
         "primary"
     } else if view.linked {
         "linked"
     } else {
         "unlinked"
-    };
-    format!("{}  {state}", view.path.0)
+    }
 }
 
 fn gate_diagnostics(
@@ -2395,15 +2551,19 @@ fn adapter_line(view: &AdapterView) -> String {
     format!("{} {}  {status}", view.id, view.version.0)
 }
 
-fn draft_lines(view: &DraftView) -> Vec<String> {
-    let mut lines = vec![view.name.clone(), format!("Draft {}", view.id.0)];
+fn draft_lines(view: &DraftView, detailed: bool) -> Vec<text::Detail> {
+    use text::Detail;
+    let mut lines = vec![view.name.clone().into()];
     if let SourceInput::File { source_file } = &view.source {
-        lines.push(format!("Source {}", source_file.0));
+        lines.push(Detail::exact("Source", source_file.0.clone()));
     }
-    if let Some(base) = &view.base_candidate {
-        lines.push(format!("Base {}", base.digest.0));
+    lines.push(Detail::exact("Draft", view.id.0.clone()));
+    if detailed {
+        if let Some(base) = &view.base_candidate {
+            lines.push(Detail::exact("Base", base.digest.0.clone()));
+        }
+        lines.push(Detail::exact("Revision", view.revision.0.clone()));
     }
-    lines.push(format!("Revision {}", view.revision.0));
     lines
 }
 pub(crate) fn read_failure(

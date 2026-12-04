@@ -374,6 +374,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         fs::write(path, bytes)?;
     }
+    let text = fs::read_to_string(root.join("policy/text-rules.toml"))?;
+    let parsed = taplo::parser::parse(&text);
+    if !parsed.errors.is_empty() {
+        return Err("Invalid text policy TOML".into());
+    }
+    let dom = parsed.into_dom();
+    dom.validate()
+        .map_err(|_| "Invalid text policy declarations")?;
+    let policy: migra_contracts::text::TextPolicy =
+        serde_json::from_value(serde_json::to_value(dom)?)?;
+    let mut bytes = serde_json::to_vec_pretty(&policy)?;
+    bytes.push(b'\n');
+    let path = root.join("catalog/text-policy.json");
+    if check {
+        if fs::read(path)? != bytes {
+            return Err("Text policy differs; run devtools run generate:registry".into());
+        }
+    } else {
+        fs::write(path, bytes)?;
+    }
     let text = fs::read_to_string(root.join("catalog/diagnostics.toml"))?;
     let parsed = taplo::parser::parse(&text);
     if !parsed.errors.is_empty() {

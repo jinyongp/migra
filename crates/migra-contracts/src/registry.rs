@@ -9,6 +9,25 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 
+impl crate::text::TextPolicy {
+    pub fn builtin() -> Self {
+        serde_json::from_str(include_str!("../catalog/text-policy.json"))
+            .expect("generated text presentation policy")
+    }
+
+    pub fn profile(&self, path: &[&str]) -> Option<crate::text::TextProfile> {
+        let id = if path == ["--help"] {
+            "help".into()
+        } else {
+            path.join("_").replace('-', "_")
+        };
+        self.command_profiles
+            .iter()
+            .find(|profile| profile.commands.contains(&id))
+            .map(|profile| profile.profile)
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SchemaIndex {

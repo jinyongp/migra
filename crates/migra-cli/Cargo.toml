@@ -16,11 +16,10 @@ migra-app = { path = "../migra-app" }
 migra-core = { path = "../migra-core" }
 migra-store = { path = "../migra-store" }
 migra-contracts = { path = "../migra-contracts" }
+migra-presentation = { path = "../migra-presentation" }
 migra-platform = { path = "../migra-platform" }
 migra-authoring = { path = "../migra-authoring" }
 serde_json.workspace = true
-unicode-width.workspace = true
-unicode-segmentation.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 migra-host = { path = "../migra-host" }

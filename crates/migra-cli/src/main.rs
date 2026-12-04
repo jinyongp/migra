@@ -72,7 +72,10 @@ fn start() -> Result<u8, ()> {
         stderr_is_terminal: io::stderr().is_terminal(),
         stdout_columns: startup::terminal_columns(io::stdout()),
         stderr_columns: startup::terminal_columns(io::stderr()),
-        no_color: std::env::var_os("NO_COLOR").is_some(),
+        no_color: migra_cli::text::suppress_auto_color(
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("TERM").as_deref(),
+        ),
     };
     let version = || {
         let publish = || -> Result<CodecError, CodecError> {

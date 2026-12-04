@@ -7,17 +7,20 @@ mod native;
 use arguments::Invocation;
 use migra_contracts::{
     catalog::ContextSlot,
+    cli::{ColorMode, InvocationOptions},
     codec::CodecFailure,
     commands::{CodecError, ContractCodec, ContractId, TypedDocument},
     diagnostics::{DiagnosticCatalog, DiagnosticEmission, ObservationContext},
-    installer::{InstallerData, InstallerRequest},
+    installer::{ActivationStatus, InstallationStatus, InstallerData, InstallerRequest},
     protocol::ProtocolCodec,
     registry::BuiltinRegistry,
+    text::{TextPresentationContext, TextProfile},
     *,
 };
+use migra_presentation::{self as text, Action, Detail, Row, Summary};
 use std::{
     collections::BTreeMap,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
 };
 
@@ -83,8 +86,25 @@ fn main() -> ExitCode {
 
 fn run() -> Result<u8, ()> {
     let argv = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let presentation = TextPresentationContext {
+        stdout_is_terminal: io::stdout().is_terminal(),
+        stderr_is_terminal: io::stderr().is_terminal(),
+        stdout_columns: migra_platform::startup::terminal_columns(io::stdout()),
+        stderr_columns: migra_platform::startup::terminal_columns(io::stderr()),
+        no_color: text::suppress_auto_color(
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("TERM").as_deref(),
+        ),
+    };
     if argv.is_empty() || argv == ["--help"] || argv == ["-h"] {
-        writeln!(io::stdout().lock(), "migra-install\n\n  install (--version VERSION | --bundle FILE) [--activate]\n  list\n  activate --installation ID --if-revision REVISION\n\n  --output text|json  --no-input  --api-version 1").map_err(|_| ())?;
+        let help = text::help(
+            "migra-install\n\n  install (--version VERSION | --bundle FILE) [--activate]\n  list\n  activate --installation ID --if-revision REVISION\n\n  --output text|json  --no-input  --api-version 1\n  --color auto|always|never",
+            &presentation,
+        );
+        io::stdout()
+            .lock()
+            .write_all(help.as_bytes())
+            .map_err(|_| ())?;
         return Ok(0);
     }
     if argv == ["--version"] {
@@ -221,56 +241,153 @@ fn run() -> Result<u8, ()> {
         bytes.push(b'\n');
         io::stdout().lock().write_all(&bytes).map_err(|_| ())?;
     } else {
-        if let Nullable::Value(data) = &out.data {
-            show(&mut io::stdout().lock(), data).map_err(|_| ())?;
-        }
-        for error in &out.diagnostics {
-            writeln!(io::stderr().lock(), "migra-install  {}", error.message).map_err(|_| ())?;
-        }
+        let color = if argv.len() <= 4096 {
+            text::color_selection(&argv)
+        } else {
+            ColorMode::Never
+        };
+        let options = InvocationOptions {
+            output: OutputMode::Text,
+            color,
+            no_input: true,
+            interactive: false,
+            quiet: false,
+            wait_timeout: None,
+            project: None,
+            config: None,
+        };
+        let screen = show(&out, exit, &options, &presentation);
+        io::stdout()
+            .lock()
+            .write_all(screen.stdout.as_bytes())
+            .map_err(|_| ())?;
+        io::stderr()
+            .lock()
+            .write_all(screen.stderr.as_bytes())
+            .map_err(|_| ())?;
     }
     Ok(exit)
 }
 
-fn show(output: &mut impl Write, data: &InstallerData) -> io::Result<()> {
-    use migra_contracts::installer::InstallationStatus;
-    match data {
-        InstallerData::Install(value)
-            if value.installation_status == InstallationStatus::Installed =>
-        {
-            if let (Nullable::Value(version), Nullable::Value(path)) =
-                (&value.version, &value.executable_path)
-            {
-                writeln!(output, "Installed  {}\n  {}", version.0, path.0)?;
+fn show(
+    out: &ResultEnvelope<InstallerData>,
+    exit: u8,
+    options: &InvocationOptions,
+    context: &TextPresentationContext,
+) -> text::Transcript {
+    let mut details = Vec::new();
+    let mut profile = TextProfile::Summary;
+    let headline = match &out.data {
+        Nullable::Value(InstallerData::Install(value)) => {
+            if let Nullable::Value(version) = &value.version {
+                details.push(Detail::exact("Version", version.0.clone()));
             }
-            if let Nullable::Value(revision) = &value.selection_revision {
-                writeln!(output, "Selected   {}", revision.0)?;
+            if let Nullable::Value(path) = &value.executable_path {
+                details.push(Detail::exact("Executable", path.0.clone()));
+            }
+            if let Nullable::Value(id) = &value.installation_id {
+                details.push(Detail::exact("Installation", id.0.clone()));
+            }
+            match value.activation_status {
+                ActivationStatus::Activated | ActivationStatus::AlreadySelected => {
+                    details.push(Detail::Required("Selected as the default version.".into()));
+                }
+                ActivationStatus::Rejected => details.push(Detail::Required(
+                    "The binary is installed. Default selection was rejected.".into(),
+                )),
+                _ => {}
+            }
+            if let Nullable::Value(recovery) = &value.recovery {
+                details.push(Detail::exact(
+                    "Recovery key",
+                    recovery.reconcile_key.clone(),
+                ));
+            }
+            if exit == 0 && value.installation_status == InstallationStatus::Installed {
+                "Installed Migra"
+            } else if out.effect_status == EffectStatus::Unknown {
+                "Installation outcome unknown"
+            } else {
+                "Installation partially completed"
             }
         }
-        InstallerData::Install(_) => {}
-        InstallerData::List(value) => {
-            writeln!(output, "Installed versions  {}", value.installations.len())?;
-            for installed in &value.installations {
-                let selected = matches!(&value.selection, Nullable::Value(current) if current.installation_id == installed.installation_id);
-                writeln!(
-                    output,
-                    "  {}{}\n    {}",
-                    installed.version.0,
-                    if selected { "  selected" } else { "" },
-                    installed.installation_id.0
-                )?;
-            }
-        }
-        InstallerData::Activate(value) => {
+        Nullable::Value(InstallerData::List(value)) => {
+            profile = TextProfile::List;
+            details.push(Detail::Rows {
+                rows: value.installations.iter().map(|installed| Row {
+                    name: installed.installation_id.0.clone(),
+                    detail: format!("{} {}", installed.version.0, if matches!(&value.selection, Nullable::Value(current) if current.installation_id == installed.installation_id) {
+                        "(selected)"
+                    } else {
+                        "(available)"
+                    }),
+                }).collect(),
+                has_next: false,
+            });
             if let Nullable::Value(selection) = &value.selection {
-                writeln!(
-                    output,
-                    "Selected  {}\n  {}",
-                    selection.installation_id.0, selection.entry_path.0
-                )?;
+                details.push(Detail::exact(
+                    "Selection revision",
+                    selection.revision.0.clone(),
+                ));
+            }
+            "Installed versions"
+        }
+        Nullable::Value(InstallerData::Activate(value)) => {
+            details.push(Detail::exact(
+                "Installation",
+                value.installation_id.0.clone(),
+            ));
+            if let Nullable::Value(selection) = &value.selection {
+                details.push(Detail::exact("Entry", selection.entry_path.0.clone()));
+            }
+            if let Nullable::Value(recovery) = &value.recovery {
+                details.push(Detail::exact(
+                    "Recovery key",
+                    recovery.reconcile_key.clone(),
+                ));
+            }
+            if exit == 0 {
+                "Selected default version"
+            } else if out.effect_status == EffectStatus::Unknown {
+                "Default selection outcome unknown"
+            } else {
+                "Default selection rejected"
             }
         }
-    }
-    Ok(())
+        _ if exit == 2 => "Installer request rejected",
+        _ => "Installer operation failed",
+    };
+    let diagnostics = text::diagnostic_messages(&out.diagnostics);
+    let action = if exit == 2 {
+        Some(Action {
+            message: "Check the installer commands and required arguments.".into(),
+            argv: vec!["migra-install".into(), "--help".into()],
+            original_reference: None,
+        })
+    } else if out.effect_status == EffectStatus::Partial
+        || out.effect_status == EffectStatus::Unknown
+    {
+        Some(Action {
+            message: "Inspect installed versions and the current selection before retrying.".into(),
+            argv: vec!["migra-install".into(), "list".into()],
+            original_reference: None,
+        })
+    } else {
+        None
+    };
+    text::summary(
+        &Summary {
+            profile,
+            status: text::status(out.outcome, out.effect_status),
+            headline,
+            context: None,
+            consequences: &details,
+            diagnostics: &diagnostics,
+            action: action.as_ref(),
+        },
+        options,
+        context,
+    )
 }
 
 fn execute(request: InstallerRequest, id: &OpaqueId) -> CommandResult {

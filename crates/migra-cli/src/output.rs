@@ -139,6 +139,18 @@ impl PreparedOutput {
         stdout: &mut impl Write,
         stderr: &mut impl Write,
     ) -> Result<Delivery, AssessmentError> {
+        self.deliver_with_recovery(facts, policy, context, stdout, stderr, None)
+    }
+
+    pub(crate) fn deliver_with_recovery(
+        &self,
+        facts: &OutputFacts,
+        policy: &OutputPolicyEngine,
+        context: &TextPresentationContext,
+        stdout: &mut impl Write,
+        stderr: &mut impl Write,
+        recovery: Option<&crate::text::Action>,
+    ) -> Result<Delivery, AssessmentError> {
         if facts.termination != OutputTermination::Normal
             || facts.stdout != StdoutState::Available
             || facts.stderr_failed
@@ -180,12 +192,29 @@ impl PreparedOutput {
             let columns = crate::text::columns(context, TextStream::Stderr);
             let mut message =
                 crate::text::wrap("Output could not be delivered completely.", columns, 0, &[]);
-            message.push_str(&crate::text::wrap(
-                "Check the original invocation before retrying.",
-                columns,
-                0,
-                &[],
-            ));
+            if let Some(action) = recovery {
+                message.push_str(&crate::text::advisory(action, columns));
+            } else if let Some(cursor) = &observed.last_complete_event_cursor {
+                message.push_str(&crate::text::advisory(
+                    &crate::text::Action {
+                        message: "Resume the same run's event stream with --after and this cursor."
+                            .into(),
+                        argv: vec![],
+                        original_reference: Some(cursor.0.clone()),
+                    },
+                    columns,
+                ));
+            } else if matches!(
+                observed.effect_status,
+                migra_contracts::EffectStatus::Partial
+                    | migra_contracts::EffectStatus::Unknown
+                    | migra_contracts::EffectStatus::Complete
+            ) {
+                message.push_str(&crate::text::wrap(
+                    "The operation may have changed state. Inspect the original target before submitting another operation.",
+                    columns, 0, &[],
+                ));
+            }
             let report = write_bytes(
                 stderr,
                 &self.stderr,
@@ -306,7 +335,7 @@ mod tests {
         assert!(
             stderr
                 .lines()
-                .all(|line| unicode_width::UnicodeWidthStr::width(line) <= 12)
+                .all(|line| crate::text::display_width(line) <= 12)
         );
     }
     #[test]
@@ -353,14 +382,25 @@ mod tests {
         let mut facts = delivery_facts();
         facts.assessed_exit = 5;
         facts.effect_status = EffectStatus::Partial;
+        let recovery = crate::text::Action {
+            message: "Read the original request result before retrying.".into(),
+            argv: vec![
+                "migra".into(),
+                "request".into(),
+                "show".into(),
+                "request_01".into(),
+            ],
+            original_reference: Some("request_01".into()),
+        };
         let mut stderr = vec![];
         let delivery = output
-            .deliver(
+            .deliver_with_recovery(
                 &facts,
                 &OutputPolicyEngine::builtin().unwrap(),
                 &context(),
                 &mut PrefixThenFailure { accepted: 0 },
                 &mut stderr,
+                Some(&recovery),
             )
             .unwrap();
         assert_eq!(delivery.failures.len(), 1);
@@ -369,7 +409,7 @@ mod tests {
         assert!(
             String::from_utf8(stderr)
                 .unwrap()
-                .contains("Check the original invocation")
+                .contains("migra request show request_01")
         );
         assert_eq!(
             delivery.directive.exit,

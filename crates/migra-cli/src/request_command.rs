@@ -264,15 +264,12 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         failures,
         queried_subject_effect: None,
     };
-    let messages = diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.clone())
-        .collect::<Vec<_>>();
+    let messages = text::diagnostic_messages(&diagnostics);
     let receipt = data.as_ref().and_then(|data| match &data.receipt_ref {
         Nullable::Value(receipt) => Some(receipt.clone()),
         Nullable::Null => None,
     });
-    let mut consequences = vec!["Observed original request history; no work was resumed.".into()];
+    let mut consequences = vec![text::Detail::exact("Request", target.as_str())];
     if let Some(data) = &data {
         consequences.push(
             match data.disposition {
@@ -284,26 +281,20 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             .into(),
         );
     }
-    let transcript = text::summary(
-        &text::Summary {
-            status: if data.is_some() {
-                w::text::TextStatus::Ok
-            } else {
-                w::text::TextStatus::Failed
-            },
-            headline: if data.is_some() {
-                "Request observed"
-            } else {
-                "Request history unavailable"
-            },
-            context: Some(target.as_str()),
-            consequences: &consequences,
-            diagnostics: &messages,
-            action: None,
-        },
-        &invocation.options,
-        presentation,
-    );
+    let action = data
+        .as_ref()
+        .and_then(|value| match (&value.disposition, &value.run_id) {
+            (RequestDisposition::Accepted | RequestDisposition::Unknown, Nullable::Value(run)) => {
+                Some(crate::views::advice(
+                    &invocation.options,
+                    &["run", "show"],
+                    &run.0,
+                    "Read the run linked to this request.",
+                ))
+            }
+            _ => None,
+        });
+    let found = data.is_some();
     let outcome = migra_app::UseCaseResult::assess(
         &engine,
         facts,
@@ -312,6 +303,24 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         vec![],
     )
     .expect("read-only request observation facts");
+    let assessed = outcome.assessment();
+    let transcript = text::summary(
+        &text::Summary {
+            profile: w::text::TextProfile::Summary,
+            status: text::status(assessed.outcome, assessed.effect_status),
+            headline: if found {
+                "Request observed"
+            } else {
+                "Request history unavailable"
+            },
+            context: None,
+            consequences: &consequences,
+            diagnostics: &messages,
+            action: action.as_ref(),
+        },
+        &invocation.options,
+        presentation,
+    );
     pipeline::prepare_application(
         registry,
         codec,
