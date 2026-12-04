@@ -37,6 +37,13 @@ pub enum SourceExpected {
     Absent,
     Exact { revision: Sha256Bytes },
 }
+pub struct SourcePublishRequest<'a> {
+    pub relative: RelativePath,
+    pub root_scope: &'a [u8],
+    pub expected: SourceExpected,
+    pub expected_sha256: Sha256Bytes,
+    pub ctx: PlatformContext,
+}
 pub struct RetainedSourceFile {
     stage: StagedFile,
 }
@@ -182,13 +189,16 @@ impl SourceDirectory {
     pub fn compare_publish(
         &self,
         mut stage: StagedFile,
-        relative: RelativePath,
-        root_scope: &[u8],
-        expected: SourceExpected,
-        expected_sha256: Sha256Bytes,
         guard: &SourceWriterGuard,
-        ctx: PlatformContext,
+        request: SourcePublishRequest<'_>,
     ) -> FsMutation<SourcePublication> {
+        let SourcePublishRequest {
+            relative,
+            root_scope,
+            expected,
+            expected_sha256,
+            ctx,
+        } = request;
         if !Arc::ptr_eq(&self.root, &guard.root)
             || root_scope.is_empty()
             || stage.ctx.operation_id.0 != ctx.operation_id.0

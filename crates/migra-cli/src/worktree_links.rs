@@ -10,7 +10,7 @@ use migra_host::local_roots::RegisteredLocalRoots;
 use migra_platform::{
     FsMutation, NativeDurability, NativePath, NativeReadRange, PlatformError, PlatformErrorCode,
     RelativePath, Sha256Bytes,
-    unix::source::{SourceDirectory, SourceExpected, SourceReaderGuard},
+    unix::source::{SourceDirectory, SourceExpected, SourcePublishRequest, SourceReaderGuard},
 };
 
 const BYTES: u64 = 524_288;
@@ -182,12 +182,14 @@ pub(crate) async fn change(
     });
     match files.compare_publish(
         stage,
-        path(),
-        roots.host_id().as_str().as_bytes(),
-        expected,
-        digest,
         &guard,
-        native(),
+        SourcePublishRequest {
+            relative: path(),
+            root_scope: roots.host_id().as_str().as_bytes(),
+            expected,
+            expected_sha256: digest,
+            ctx: native(),
+        },
     ) {
         FsMutation::Applied {
             durability: NativeDurability::Confirmed { .. },

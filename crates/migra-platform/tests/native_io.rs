@@ -452,7 +452,7 @@ fn empty_output_requires_no_payload_read_bytes() {
 fn source_compare_write_serializes_writers_preserves_beforeimage_and_rejects_stale_revision() {
     use migra_platform::unix::{
         catalog::ManagedDirectory,
-        source::{SourceDirectory, SourceExpected},
+        source::{SourceDirectory, SourceExpected, SourcePublishRequest},
     };
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
@@ -495,14 +495,16 @@ fn source_compare_write_serializes_writers_preserves_beforeimage_and_rejects_sta
     let digest: [u8; 32] = Sha256::digest(b"replacement bytes").into();
     let after = match root.compare_publish(
         stage,
-        relative(b"document.toml"),
-        b"source-root",
-        SourceExpected::Exact {
-            revision: original.revision,
-        },
-        digest,
         &guard,
-        context(65536),
+        SourcePublishRequest {
+            relative: relative(b"document.toml"),
+            root_scope: b"source-root",
+            expected: SourceExpected::Exact {
+                revision: original.revision,
+            },
+            expected_sha256: digest,
+            ctx: context(65536),
+        },
     ) {
         FsMutation::Applied {
             value,
@@ -555,14 +557,16 @@ fn source_compare_write_serializes_writers_preserves_beforeimage_and_rejects_sta
     assert!(matches!(
         root.compare_publish(
             stale,
-            relative(b"document.toml"),
-            b"source-root",
-            SourceExpected::Exact {
-                revision: original.revision
-            },
-            Sha256::digest(b"must not replace").into(),
             &guard,
-            stale_context
+            SourcePublishRequest {
+                relative: relative(b"document.toml"),
+                root_scope: b"source-root",
+                expected: SourceExpected::Exact {
+                    revision: original.revision
+                },
+                expected_sha256: Sha256::digest(b"must not replace").into(),
+                ctx: stale_context,
+            },
         ),
         FsMutation::Rejected {
             error: PlatformError {

@@ -22,7 +22,7 @@ use migra_core::{self as core, ScalarSemantics, StandardScalars};
 use migra_platform::{
     unix::{
         self,
-        source::{SourceDirectory, SourceExpected, SourceWriterGuard},
+        source::{SourceDirectory, SourceExpected, SourcePublishRequest, SourceWriterGuard},
     },
     *,
 };
@@ -1247,12 +1247,14 @@ impl<
         };
         let outcome = match root.compare_publish(
             stage,
-            relative(&file.path),
-            root_id.as_str().as_bytes(),
-            expected,
-            hash,
             guard,
-            native(operation, call),
+            SourcePublishRequest {
+                relative: relative(&file.path),
+                root_scope: root_id.as_str().as_bytes(),
+                expected,
+                expected_sha256: hash,
+                ctx: native(operation, call),
+            },
         ) {
             FsMutation::Applied {
                 value,
