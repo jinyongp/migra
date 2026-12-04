@@ -51,9 +51,7 @@ pub(super) async fn observe<E: Fn(CodecFailure) -> CodecError>(
         return Err(publications.error(c::ErrorCode::NotFound, "binding.environment"));
     };
     let previous = environment_binding::observe(
-        reader.project,
-        reader.artifacts,
-        reader.registry,
+        reader,
         project,
         &environment,
         &generation,

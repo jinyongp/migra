@@ -104,15 +104,24 @@ pub fn prepare<E: Fn(CodecFailure) -> CodecError>(
         codec,
         original,
         entry,
-        documents
-            .into_iter()
-            .zip([ManagementExpectedRevision::Absent {}, name_expected])
-            .collect(),
-        vec![],
-        ManagementRevisionSource::Written { key: entity },
-        resource,
+        ManagementChanges {
+            writes: documents
+                .into_iter()
+                .zip([ManagementExpectedRevision::Absent {}, name_expected])
+                .collect(),
+            read_conditions: vec![],
+            revision: ManagementRevisionSource::Written { key: entity },
+            resource,
+        },
         call,
     )
+}
+
+pub(super) struct ManagementChanges {
+    pub(super) writes: Vec<(FrozenEnvironmentRecord, ManagementExpectedRevision)>,
+    pub(super) read_conditions: Vec<ManagementReadCondition>,
+    pub(super) revision: ManagementRevisionSource,
+    pub(super) resource: ManagementResourceSnapshot,
 }
 
 pub(super) fn freeze<E: Fn(CodecFailure) -> CodecError>(
@@ -120,12 +129,15 @@ pub(super) fn freeze<E: Fn(CodecFailure) -> CodecError>(
     codec: &ManagementResultCodec<'_, E>,
     original: &ExpectedManagementResult<'_>,
     entry: &ProjectRequestEntry,
-    writes: Vec<(FrozenEnvironmentRecord, ManagementExpectedRevision)>,
-    read_conditions: Vec<ManagementReadCondition>,
-    revision: ManagementRevisionSource,
-    resource: ManagementResourceSnapshot,
+    changes: ManagementChanges,
     call: &CallContext,
 ) -> Result<EnvironmentChangePlan, F> {
+    let ManagementChanges {
+        writes,
+        read_conditions,
+        revision,
+        resource,
+    } = changes;
     record_read::live(call).map_err(|_| F::Deadline)?;
     let limits = record_read::limits(call).map_err(|_| F::BudgetExceeded)?;
     if writes.len().saturating_add(read_conditions.len()) as u64 > limit(call, "store.entries") {

@@ -39,11 +39,11 @@ pub fn prepare<E: Fn(CodecFailure) -> CodecError>(
     codec: &ManagementResultCodec<'_, E>,
     original: &ExpectedManagementResult<'_>,
     entry: &crate::storage::ProjectRequestEntry,
-    observed: TargetObservation,
-    expected_revision: &w::Revision,
+    target: (TargetObservation, &w::Revision),
     change: TargetChange,
     call: &CallContext,
 ) -> Result<EnvironmentChangePlan, F> {
+    let (observed, expected_revision) = target;
     if &observed.revision != expected_revision {
         return Err(F::InvalidChange);
     }
@@ -182,7 +182,17 @@ pub fn prepare<E: Fn(CodecFailure) -> CodecError>(
     };
     let revision = ManagementRevisionSource::Written { key };
     target_plan::freeze(
-        registry, codec, original, entry, writes, reads, revision, resource, call,
+        registry,
+        codec,
+        original,
+        entry,
+        target_plan::ManagementChanges {
+            writes,
+            read_conditions: reads,
+            revision,
+            resource,
+        },
+        call,
     )
 }
 

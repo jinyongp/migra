@@ -769,8 +769,7 @@ where
             &codec,
             &expected,
             &entry,
-            observed,
-            revision,
+            (observed, revision),
             change,
             &context.call,
         )

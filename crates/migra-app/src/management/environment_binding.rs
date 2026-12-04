@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     foundation::CallContext,
-    storage::{ArtifactStorePort, ProjectNameRead, ProjectRequestEntry, ProjectStorePort},
+    storage::{ProjectNameRead, ProjectRequestEntry},
 };
 use migra_contracts::{
     self as w,
@@ -46,9 +46,7 @@ pub struct BindingChange {
 }
 
 pub async fn observe<E: Fn(CodecFailure) -> CodecError>(
-    project: &dyn ProjectStorePort,
-    artifacts: &dyn ArtifactStorePort,
-    registry: &BuiltinRegistry<E>,
+    reader: &super::environment_read::EnvironmentReader<'_, E>,
     project_id: &ProjectId,
     environment: &EnvironmentObservation,
     generation: &w::Revision,
@@ -64,7 +62,8 @@ pub async fn observe<E: Fn(CodecFailure) -> CodecError>(
         return Err(R::InvalidSelector);
     }
     let environment_id = &environment.record.id;
-    let selected = project
+    let selected = reader
+        .project
         .read_by_name(ProjectNameRead {
             project_id: project_id.clone(),
             selector: ProjectUniqueSelector::BindingName {
@@ -94,8 +93,14 @@ pub async fn observe<E: Fn(CodecFailure) -> CodecError>(
         return Err(R::ObservationChanged);
     }
     let mut remaining = record_read::budget(call, "store.read_bytes").min(16 * 1024 * 1024);
-    let ArtifactDocument::BindingName(claim) =
-        record_read::document(artifacts, registry, call, &index, &mut remaining).await?
+    let ArtifactDocument::BindingName(claim) = record_read::document(
+        reader.artifacts,
+        reader.registry,
+        call,
+        &index,
+        &mut remaining,
+    )
+    .await?
     else {
         return Err(R::InvalidObservation);
     };
@@ -116,8 +121,14 @@ pub async fn observe<E: Fn(CodecFailure) -> CodecError>(
             })
         }
         (Some(row), UniqueIndexState::Bound {}) => {
-            let ArtifactDocument::BindingRecord(document) =
-                record_read::document(artifacts, registry, call, &row, &mut remaining).await?
+            let ArtifactDocument::BindingRecord(document) = record_read::document(
+                reader.artifacts,
+                reader.registry,
+                call,
+                &row,
+                &mut remaining,
+            )
+            .await?
             else {
                 return Err(R::InvalidObservation);
             };
@@ -275,16 +286,18 @@ pub fn prepare<E: Fn(CodecFailure) -> CodecError>(
         codec,
         original,
         entry,
-        vec![
-            (binding, expected_binding),
-            (name, expected_index),
-            (environment_record, revision(environment.revision)),
-        ],
-        reads,
-        ManagementRevisionSource::Written {
-            key: ManagementRecordKey::Binding { id },
+        target_plan::ManagementChanges {
+            writes: vec![
+                (binding, expected_binding),
+                (name, expected_index),
+                (environment_record, revision(environment.revision)),
+            ],
+            read_conditions: reads,
+            revision: ManagementRevisionSource::Written {
+                key: ManagementRecordKey::Binding { id },
+            },
+            resource,
         },
-        resource,
         call,
     )
 }
