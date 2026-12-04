@@ -62,7 +62,7 @@ kind = "mapped"
 [families.policy.variants]
 Native = { candidates = ["migra.release.activation_conflict","migra.dependency.unavailable"], required_facts = ["expected_and_observed_revision","dependency_identity"] }
 Catalog = { candidates = ["migra.release.activation_conflict","migra.dependency.unavailable"], required_facts = ["expected_and_observed_revision","dependency_identity"] }
-Materialization = { candidates = ["migra.release.archive_invalid","migra.release.install_publish_unknown","migra.dependency.unavailable"], required_facts = ["validation_evidence","publication_boundary","dependency_identity"] }
+Materialization = { candidates = ["migra.release.archive_invalid","migra.release.install_publish_unknown","migra.release.trust_denied","migra.dependency.unavailable"], required_facts = ["validation_evidence","publication_boundary","authority_decision","dependency_identity"] }
 Conflict = { candidates = ["migra.release.activation_conflict"], required_facts = ["expected_and_observed_revision"] }
 Unavailable = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
 Integrity = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
@@ -79,6 +79,7 @@ kind = "mapped"
 Native = { candidates = ["migra.dependency.unavailable","migra.release.activation_conflict"], required_facts = ["dependency_identity","expected_and_observed_revision"] }
 Archive = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
 Integrity = { candidates = ["migra.release.archive_invalid"], required_facts = ["validation_evidence"] }
+TrustConflict = { candidates = ["migra.release.trust_denied"], required_facts = ["authority_decision"] }
 Budget = { candidates = ["migra.dependency.unavailable","migra.storage.budget_exceeded"], required_facts = ["dependency_identity","required_obligations"] }
 Unknown = { candidates = ["migra.release.install_publish_unknown"], required_facts = ["publication_boundary"] }
 

@@ -441,7 +441,7 @@ fn all_actual_error_enums_and_every_variant_have_closed_mapping_policies() {
         28,
         "current independently reviewed layer families"
     );
-    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 272);
+    assert_eq!(enums.values().map(BTreeSet::len).sum::<usize>(), 273);
 }
 
 fn mapped_core_variants(
