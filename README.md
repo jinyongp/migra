@@ -4,15 +4,13 @@ Migra is a CLI for planning, applying, and tracking database migrations. Review 
 
 ## Install
 
-Use the matching command when a stable installer for your platform is listed in [GitHub Releases](https://github.com/jinyongp/migra/releases). To try a checkout, [build from source](docs/install.md#build-from-source).
-
 **Linux and WSL**
 
 ```sh
 curl -fsSL https://jinyongp.dev/migra/install.sh | sh
 ```
 
-**PowerShell**
+**PowerShell on Linux**
 
 ```powershell
 irm https://jinyongp.dev/migra/install.ps1 | iex
@@ -33,7 +31,6 @@ migra change new --name 'Add order labels'
 
 ## Guides
 
-- [Installation and version selection](docs/install.md)
 - [PostgreSQL environments, plans, and bootstrap](docs/postgresql.md)
 - [Automation, retries, and database fixtures](docs/automation.md)
 

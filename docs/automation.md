@@ -9,7 +9,7 @@ migra change new --name 'Add order labels' --request-id create-labels-draft \
   --no-input --output json
 ```
 
-Read the draft ID from `data.resource.id`. After editing the draft TOML, use that ID with `migra change show "$draft_id" --output json` to read the updated revision.
+Set `draft_id` from `data.resource.id`. Use `migra change show "$draft_id" --output json` to find the draft TOML in `data.source.source_file`. Run the same command after editing to get the updated `data.revision`.
 
 ## Recover an original result
 
@@ -23,18 +23,20 @@ If you already have the original run ID and its effect is uncertain, use `migra 
 
 ## Verify a migration in an isolated fixture
 
-Prepare the fixture before running a suite.
-
-- Use a dedicated PostgreSQL database at its first Migra authority revision.
-- Revoke public connection access and remove connection grants to roles other than the owner.
-- Enroll that database incarnation and the exact suite for the current worktree. See the [owner-managed enrollment record](../crates/migra-host/src/fixture_registration.rs) and the [signed fixture example](../crates/migra-cli/src/apply_command/journey.rs).
-
-List the suite cases, then run the suite with its enrolled fixture ID.
+Use `test list` to inspect the suite before opening a database fixture.
 
 ```sh
 migra test list --suite migration.migra-test.toml
+```
+
+`test run` supports one built-in forward case with a fixed candidate and an empty PostgreSQL fixture. Before running it, verify these prerequisites.
+
+- The isolated database is at its first Migra authority revision, with `CONNECT` granted only to its owner.
+- `fixture_id` is the ID your fixture owner enrolled for this database, suite, and worktree.
+
+```sh
 migra test run --suite migration.migra-test.toml --fixture "$fixture_id" \
   --request-id verify-order-labels --no-input --output json
 ```
 
-The built-in forward case plans and applies the pinned candidate and keeps the fixture for inspection. The result includes the test assertions and underlying migration run ID. Retrieve it again with `migra request show verify-order-labels --output json`.
+The run keeps the fixture for inspection. Its result includes the assertion outcome and any migration run IDs. Retrieve the retained request with `migra request show verify-order-labels --output json`.
