@@ -46,11 +46,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - id: policy
+        name: Select the Releaseway plan policy
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          policy=.github/releaseway.json
+          if [[ "$PUBLISH" != 'true' && "$GITHUB_REF_NAME" != main ]]; then
+            preview=.github/releaseway-verification.json
+            jq --arg branch "$GITHUB_REF_NAME" '.branch = $branch' "$policy" > "$preview"
+            policy="$preview"
+          fi
+          printf 'path=%s\n' "$policy" >> "$GITHUB_OUTPUT"
       - id: plan
         uses: releaseway/actions/prepare@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
         with:
           mode: plan
-          release-config: .github/releaseway.json
+          release-config: ${{ steps.policy.outputs.path }}
           prerelease-id: ${{ inputs.prerelease-id }}
           plan-path: ${{ runner.temp }}/release-plan.json
       - name: Bind the release plan to the dispatched commit
