@@ -47,11 +47,14 @@ use std::{
 const POLICY: &str = "migra/local-runner-policy/1/jcs-rfc8785-v1";
 const CONTROL: &str = "migra/local-runner-control/1/jcs-rfc8785-v1";
 const ASSIGNMENT: &str = "migra.worker_assignment";
+const MAX_CONTROL_BYTES: u64 = 16_384;
 pub(crate) const PROFILE_ID: &str = "migra.local-runner-v1";
 
 pub(crate) fn profile_document() -> serde_json::Value {
     let control = if cfg!(target_os = "macos") {
         "macos.owner_socket"
+    } else if cfg!(windows) {
+        "windows.owner_named_pipe"
     } else {
         "linux.owner_socket"
     };
@@ -88,18 +91,20 @@ impl Worker {
         .digest
         .0[7..]
             .to_owned();
-        let native = || transport();
+        let mut native = crate::local_initialization::native(call);
+        native.max_read_bytes = native.max_read_bytes.min(MAX_CONTROL_BYTES);
+        native.max_write_bytes = 0;
         let root = roots
             .state()
-            .open_private_child("runners", RootMode::ExistingReadOnly, &native())
+            .open_private_child("runners", RootMode::ExistingReadOnly, &native)
             .and_then(|directory| {
-                directory.open_private_child(&address, RootMode::ExistingReadOnly, &native())
+                directory.open_private_child(&address, RootMode::ExistingReadOnly, &native)
             })
             .map_err(|error| fail(native_code(&error)))?;
         let owner = root
-            .observe_owner(&native())
+            .observe_owner(&native)
             .map_err(|error| fail(native_code(&error)))?;
-        let bytes = policy(&root).map_err(|error| fail(native_code(&error)))?;
+        let bytes = policy(&root, native).map_err(|error| fail(native_code(&error)))?;
         let input = w::codec::parse_json(&bytes, &objects::limits())
             .map_err(|_| fail(ErrorCode::IntegrityFailed))?;
         let policy = w::codec::canonical_json(POLICY, &input)
@@ -888,21 +893,21 @@ fn transport() -> PlatformContext {
     PlatformContext {
         operation_id: migra_platform::NativeOperationId(b"migra.worker.control".to_vec()),
         deadline_monotonic_ns: Some(migra_platform::startup::monotonic_ns() + 700_000_000),
-        max_read_bytes: 16_384,
-        max_write_bytes: 16_384,
+        max_read_bytes: MAX_CONTROL_BYTES,
+        max_write_bytes: MAX_CONTROL_BYTES,
         max_entries: 8,
         max_processes: 0,
     }
 }
 
-fn policy(root: &ManagedDirectory) -> Result<Vec<u8>, PlatformError> {
+fn policy(root: &ManagedDirectory, ctx: PlatformContext) -> Result<Vec<u8>, PlatformError> {
     let mut file = root.private_input(ReadOpen {
         relative: RelativePath {
             segments: vec![native_path("enrollment.json".as_ref())],
         },
         expected_identity: None,
-        max_bytes: 16_384,
-        ctx: transport(),
+        max_bytes: ctx.max_read_bytes,
+        ctx,
     })?;
     let mut bytes = vec![0; file.byte_length() as usize];
     let mut position = 0;
