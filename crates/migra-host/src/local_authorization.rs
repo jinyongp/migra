@@ -157,104 +157,6 @@ fn scope_document(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn initial_creation_is_a_narrow_host_source_scope_without_a_proposed_project() {
-        let initial = AuthorizationScope::ProjectInitialization {
-            host_id: StandardScalars.identity("host-observed".into()).unwrap(),
-            source_root: StandardScalars.identity("source-observed".into()).unwrap(),
-        };
-        let project = AuthorizationScope::Project {
-            project_id: StandardScalars.identity("project-selected".into()).unwrap(),
-        };
-        assert!(supported_scope(&initial));
-        assert!(supported_scope(&project));
-        assert!(scoped_action(&initial, ManagementAction::CreateProject));
-        assert!(!scoped_action(&project, ManagementAction::CreateProject));
-        for action in [
-            ManagementAction::ManageEnvironment,
-            ManagementAction::EditSource,
-            ManagementAction::IssueWaiver,
-            ManagementAction::WriteOutput,
-            ManagementAction::MaterializeAdapter,
-        ] {
-            assert!(!scoped_action(&initial, action));
-        }
-        assert!(scoped_action(&project, ManagementAction::ManageEnvironment));
-        assert_eq!(
-            scope_document(&initial).unwrap_or_else(|_| panic!("scope profile")),
-            serde_json::to_value(w::execution::AuthorizationScope::ProjectInitialization {
-                host_id: w::OpaqueId("host-observed".into()),
-                source_root: w::OpaqueId("source-observed".into())
-            })
-            .unwrap()
-        );
-        let oversized = AuthorizationScope::ProjectInitialization {
-            host_id: StandardScalars.identity("x".repeat(4097)).unwrap(),
-            source_root: StandardScalars.identity("source-observed".into()).unwrap(),
-        };
-        assert!(!supported_scope(&oversized));
-    }
-    #[test]
-    fn native_owner_registration_cannot_grant_waivers_external_workers_or_target_execution() {
-        assert_eq!(
-            local(ManagementAction::ManageEnvironment),
-            Some("manage_environment")
-        );
-        assert_eq!(
-            local(ManagementAction::CreateProject),
-            Some("create_project")
-        );
-        for action in [
-            ManagementAction::IssueWaiver,
-            ManagementAction::RevokeWaiver,
-            ManagementAction::RunScenario,
-            ManagementAction::MaterializeAdapter,
-        ] {
-            assert_eq!(local(action), None);
-        }
-        assert_eq!(
-            local(ManagementAction::RequestWaiver),
-            Some("request_waiver")
-        );
-    }
-    #[test]
-    fn owned_profile_bytes_identify_the_actual_fixed_data_and_preserve_its_domain() {
-        let value = serde_json::json!({"profile":"fixture","project_id":"project-A","uid":42});
-        let (reference, bytes) =
-            document(&value).unwrap_or_else(|_| panic!("fixed profile failed"));
-        let observed = codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value).unwrap();
-        assert_eq!(bytes, observed.bytes);
-        assert_eq!(
-            reference,
-            raw_core::artifact(&w::ArtifactRef {
-                kind: "migra.data".into(),
-                format_revision: 1,
-                digest: observed.digest,
-                byte_length: w::UInt64Decimal(bytes.len().to_string())
-            })
-            .unwrap()
-        );
-        assert_eq!(
-            reference.digest.domain().as_str(),
-            "migra/data/1/jcs-rfc8785-v1"
-        );
-    }
-    #[test]
-    fn full_width_native_inode_and_birth_time_remain_exact_decimal_strings() {
-        let key = NativeObjectKey::Posix {
-            device: u64::MAX,
-            inode: u64::MAX,
-            birthtime_ns: Some(1_788_163_200_123_456_789),
-        };
-        let value = native_key(&key);
-        assert_eq!(value["inode"], u64::MAX.to_string());
-        assert_eq!(value["birthtime_ns"], "1788163200123456789");
-        assert!(document(&value).is_ok());
-    }
-}
 impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
     LocalAuthorizationSource<E>
 {
@@ -503,5 +405,104 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync> Au
             observed.push_back(snapshot.clone());
             Ok(snapshot)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn initial_creation_is_a_narrow_host_source_scope_without_a_proposed_project() {
+        let initial = AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity("host-observed".into()).unwrap(),
+            source_root: StandardScalars.identity("source-observed".into()).unwrap(),
+        };
+        let project = AuthorizationScope::Project {
+            project_id: StandardScalars.identity("project-selected".into()).unwrap(),
+        };
+        assert!(supported_scope(&initial));
+        assert!(supported_scope(&project));
+        assert!(scoped_action(&initial, ManagementAction::CreateProject));
+        assert!(!scoped_action(&project, ManagementAction::CreateProject));
+        for action in [
+            ManagementAction::ManageEnvironment,
+            ManagementAction::EditSource,
+            ManagementAction::IssueWaiver,
+            ManagementAction::WriteOutput,
+            ManagementAction::MaterializeAdapter,
+        ] {
+            assert!(!scoped_action(&initial, action));
+        }
+        assert!(scoped_action(&project, ManagementAction::ManageEnvironment));
+        assert_eq!(
+            scope_document(&initial).unwrap_or_else(|_| panic!("scope profile")),
+            serde_json::to_value(w::execution::AuthorizationScope::ProjectInitialization {
+                host_id: w::OpaqueId("host-observed".into()),
+                source_root: w::OpaqueId("source-observed".into())
+            })
+            .unwrap()
+        );
+        let oversized = AuthorizationScope::ProjectInitialization {
+            host_id: StandardScalars.identity("x".repeat(4097)).unwrap(),
+            source_root: StandardScalars.identity("source-observed".into()).unwrap(),
+        };
+        assert!(!supported_scope(&oversized));
+    }
+    #[test]
+    fn native_owner_registration_cannot_grant_waivers_external_workers_or_target_execution() {
+        assert_eq!(
+            local(ManagementAction::ManageEnvironment),
+            Some("manage_environment")
+        );
+        assert_eq!(
+            local(ManagementAction::CreateProject),
+            Some("create_project")
+        );
+        for action in [
+            ManagementAction::IssueWaiver,
+            ManagementAction::RevokeWaiver,
+            ManagementAction::RunScenario,
+            ManagementAction::MaterializeAdapter,
+        ] {
+            assert_eq!(local(action), None);
+        }
+        assert_eq!(
+            local(ManagementAction::RequestWaiver),
+            Some("request_waiver")
+        );
+    }
+    #[test]
+    fn owned_profile_bytes_identify_the_actual_fixed_data_and_preserve_its_domain() {
+        let value = serde_json::json!({"profile":"fixture","project_id":"project-A","uid":42});
+        let (reference, bytes) =
+            document(&value).unwrap_or_else(|_| panic!("fixed profile failed"));
+        let observed = codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value).unwrap();
+        assert_eq!(bytes, observed.bytes);
+        assert_eq!(
+            reference,
+            raw_core::artifact(&w::ArtifactRef {
+                kind: "migra.data".into(),
+                format_revision: 1,
+                digest: observed.digest,
+                byte_length: w::UInt64Decimal(bytes.len().to_string())
+            })
+            .unwrap()
+        );
+        assert_eq!(
+            reference.digest.domain().as_str(),
+            "migra/data/1/jcs-rfc8785-v1"
+        );
+    }
+    #[test]
+    fn full_width_native_inode_and_birth_time_remain_exact_decimal_strings() {
+        let key = NativeObjectKey::Posix {
+            device: u64::MAX,
+            inode: u64::MAX,
+            birthtime_ns: Some(1_788_163_200_123_456_789),
+        };
+        let value = native_key(&key);
+        assert_eq!(value["inode"], u64::MAX.to_string());
+        assert_eq!(value["birthtime_ns"], "1788163200123456789");
+        assert!(document(&value).is_ok());
     }
 }

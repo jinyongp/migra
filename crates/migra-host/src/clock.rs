@@ -28,7 +28,7 @@ pub fn observe() -> Result<HostTime, ClockFailure> {
     })
 }
 fn leap(year: u64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 /// A bounded Gregorian conversion avoids introducing a clock/date runtime just
 /// to encode UTC. Years outside the scalar contract are explicitly rejected.

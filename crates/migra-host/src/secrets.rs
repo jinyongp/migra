@@ -187,7 +187,7 @@ where
                 ctx: call,
                 handle: auth,
                 scope: scope.clone(),
-                actions: vec![action.clone()],
+                actions: vec![action],
             })
             .await?
         {
@@ -198,7 +198,7 @@ where
                 && snapshot.actor.issuer == actor.issuer
                 && snapshot.actor.audience == actor.audience
                 && snapshot.scope == scope
-                && snapshot.actions == vec![action.clone()]
+                && snapshot.actions == vec![action]
                 && verdict.scope == scope
                 && verdict.actions == vec![action] =>
             {
