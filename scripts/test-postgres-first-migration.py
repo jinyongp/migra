@@ -64,6 +64,7 @@ def make_tls(directory):
     openssl(
         "req", "-batch", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
         "-subj", "/CN=Migra test CA", "-keyout", "ca.key", "-out", "ca.pem",
+        "-set_serial", f"0x01{secrets.token_hex(12)}",
         "-addext", "basicConstraints=critical,CA:TRUE",
     )
     openssl(
