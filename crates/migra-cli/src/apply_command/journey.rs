@@ -1779,11 +1779,27 @@ fn check_interleaved_scopes(
     )
     .unwrap();
     apply("scope-secondary-change", &build(), secondary);
+    fs::write(
+        source.join("payload.json"),
+        payload
+            .replace("public", "warehouse")
+            .replace("cli_journey_table", "scope_other_next"),
+    )
+    .unwrap();
+    let secondary_next = build();
+    fs::write(
+        source.join("payload.json"),
+        payload.replace("cli_journey_table", "scope_primary_anchor"),
+    )
+    .unwrap();
+    let primary_anchor = build();
 
-    let next = |id, table, onto: &Value| {
+    let next = |id, schema, table, onto: &Value| {
         fs::write(
             source.join("payload.json"),
-            payload.replace("cli_journey_table", table),
+            payload
+                .replace("public", schema)
+                .replace("cli_journey_table", table),
         )
         .unwrap();
         let draft = cli.invoke(&["change", "show", draft_id]);
@@ -1801,13 +1817,63 @@ fn check_interleaved_scopes(
         cli.invoke(&["change", "rebase", "--input", rebase.to_str().unwrap()]);
         build()
     };
-    let child = next("scope-primary-rebase", "scope_child", &base);
+    let child = next("scope-primary-rebase", "public", "scope_child", &base);
     apply("scope-primary-after-secondary", &child, primary);
     assert_eq!(
         cli.invoke(&["apply", "--plan", &first])["data"]["receipt_ref"],
         receipt
     );
-    let grandchild = next("scope-primary-next-rebase", "scope_grandchild", &child);
+    let reverse =
+        |id| {
+            fs::write(&request, serde_json::to_vec(&json!({
+            "api_version":1,"command":["plan","create"],"request_id":id,
+            "body":{"intent":{"type":"down"},"selection":{"type":"scalar","selection":primary}},
+        })).unwrap()).unwrap();
+            cli.invoke(&plan_args)["data"]["plan"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+    let stale = reverse("scope-reverse-before-secondary");
+    apply("scope-secondary-before-reverse", &secondary_next, secondary);
+    let refusal = cli.invoke_status(
+        &[
+            "apply",
+            "--plan",
+            &stale,
+            "--request-id",
+            "scope-stale-reverse",
+        ],
+        4,
+    );
+    assert_eq!(refusal["effect_status"], "none");
+
+    let plan = reverse("scope-reverse-after-secondary");
+    let applied = cli.invoke(&["apply", "--plan", &plan]);
+    assert_eq!(applied["data"]["run"]["status"], "succeeded");
+    assert_eq!(
+        cli.invoke(&["apply", "--plan", &plan])["data"]["receipt_ref"],
+        applied["data"]["receipt_ref"]
+    );
+    write_plan(
+        "scope-secondary-table-preserved",
+        &secondary_next,
+        secondary,
+    );
+    let still_present = cli.invoke_status(&plan_args, 4);
+    assert_eq!(still_present["effect_status"], "none");
+
+    apply(
+        "scope-primary-before-unattributed",
+        &primary_anchor,
+        primary,
+    );
+    let grandchild = next(
+        "scope-primary-next-rebase",
+        "public",
+        "scope_grandchild",
+        &primary_anchor,
+    );
     write_plan("scope-primary-after-unattributed", &grandchild, primary);
     request
 }

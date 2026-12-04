@@ -607,8 +607,12 @@ async fn foreground() {
     );
     let reverse_table = || DispatchStatement::Reverse {
         witness: migra_adapter_postgres::ledger::ReverseWitness::Table(witness.clone()),
-        original_run: id(&run.run_id.0),
-        original_effect: id(&effect_id.0),
+        origin: ScopedEffectOrigin {
+            request: id(&run.request_id.0),
+            run: id(&run.run_id.0),
+            effect: id(&effect_id.0),
+            revision: 3,
+        },
     };
     let apply_reverse = || async {
         let (mut admitted, lease) = must(prepare(true).await, &publications);
@@ -836,8 +840,12 @@ async fn foreground() {
             binding.clone(),
             DispatchStatement::Reverse {
                 witness: original_column.clone(),
-                original_run: id(&column.run_id.0),
-                original_effect: id(&column_effect.0),
+                origin: ScopedEffectOrigin {
+                    request: id(&column.request_id.0),
+                    run: id(&column.run_id.0),
+                    effect: id(&column_effect.0),
+                    revision: 5,
+                },
             },
             DispatchEffect {
                 run: &rollback,

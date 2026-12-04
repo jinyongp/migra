@@ -558,17 +558,17 @@ pub(crate) async fn verify_disjoint_history<S: AuthorizationSource + 'static>(
     identity: Arc<S>,
     target: TargetBoundary<'_>,
     observed: &TargetObservation,
-    base: i64,
+    origin: &migra_adapter_postgres::ledger::ScopedEffectOrigin,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(), PortError> {
     use migra_adapter_postgres::ledger::AuthorityIdentity;
     let conflict = || publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current");
     let through = observed.authority_revision.ok_or_else(conflict)?;
-    if base == through {
+    if origin.revision == through {
         return Ok(());
     }
-    if base <= 0 || base > through {
+    if origin.revision <= 0 || origin.revision > through {
         return Err(conflict());
     }
     let IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity else {
@@ -608,7 +608,8 @@ pub(crate) async fn verify_disjoint_history<S: AuthorizationSource + 'static>(
         .scope_history_is_disjoint(
             &authority,
             target,
-            base..=through,
+            origin,
+            through,
             crate::history_query::entry_budget(call),
             deadline,
         )

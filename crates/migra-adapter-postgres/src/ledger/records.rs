@@ -78,6 +78,18 @@ pub struct ScopedLedgerTarget<'a> {
     pub absent_relations: &'a [(String, String)],
     pub codec: &'a PostgresRecordCodec,
 }
+
+pub struct ScopedEffectOrigin {
+    pub request: RequestId,
+    pub run: RunId,
+    pub effect: EffectId,
+    pub revision: i64,
+}
+
+pub struct ReverseHistory<'a> {
+    pub origin: &'a ScopedEffectOrigin,
+    pub revision_budget: u32,
+}
 impl LedgerMutation {
     fn validate(&self) -> Result<(), DriverFailure> {
         self.key.validate()?;
@@ -160,11 +172,12 @@ impl PgSession {
         &mut self,
         authority: &AuthorityIdentity,
         target: ScopedLedgerTarget<'_>,
-        revisions: std::ops::RangeInclusive<i64>,
+        origin: &ScopedEffectOrigin,
+        through: i64,
         revision_budget: u32,
         deadline: Instant,
     ) -> Result<bool, DriverFailure> {
-        let (&base, &through) = (revisions.start(), revisions.end());
+        let base = origin.revision;
         if base < 1 || through < base {
             return Ok(false);
         }
@@ -190,14 +203,8 @@ impl PgSession {
             )
             .await?
         {
-            super::scope_history::disjoint(
-                &mut transaction,
-                base,
-                through,
-                target.schemas,
-                deadline,
-            )
-            .await?
+            verify_scoped_history(&mut transaction, origin, through, target.schemas, deadline)
+                .await?
         } else {
             false
         };
@@ -434,6 +441,29 @@ async fn read_journal(
         .query(&statement, &[&request_id.as_str()], READ_LIMITS, deadline)
         .await?;
     Journal::decode(reply.into_rows())
+}
+
+async fn verify_scoped_history(
+    transaction: &mut PgTransaction<'_>,
+    origin: &ScopedEffectOrigin,
+    through: i64,
+    schemas: &[String],
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    if origin.revision == through {
+        return Ok(true);
+    }
+    // The local receipt locates the original effect. PostgreSQL authenticates
+    // its actual starting revision before the caller may skip any revisions.
+    let original = read_journal(transaction, &origin.request, deadline).await?;
+    if !matches!(original, Some(record) if record.namespace == "effect"
+        && record.left == origin.run.as_str()
+        && record.right == origin.effect.as_str()
+        && record.result_authority == origin.revision)
+    {
+        return Ok(false);
+    }
+    super::scope_history::disjoint(transaction, origin.revision, through, schemas, deadline).await
 }
 
 struct Journal {
@@ -675,6 +705,7 @@ impl DatabaseGuard {
             original,
             expected,
             &ReverseWitness::Table(witness.clone()),
+            None,
             deadline,
         )
         .await
@@ -685,6 +716,7 @@ impl DatabaseGuard {
         original: LedgerMutation,
         expected: ScopedLedgerTarget<'_>,
         witness: &ReverseWitness,
+        history: Option<ReverseHistory<'_>>,
         deadline: Instant,
     ) -> Result<LedgerPreparation<'_>, DriverFailure> {
         if expected.schemas.is_empty()
@@ -698,15 +730,45 @@ impl DatabaseGuard {
                 DriverStage::BeforeRequest,
             ));
         }
-        self.prepare_mutation(
-            original,
-            Some(expected),
-            Some(witness.clone()),
-            true,
-            false,
-            deadline,
-        )
-        .await
+        let through = original.expected_authority_revision;
+        let schemas = expected.schemas;
+        match self
+            .prepare_mutation(
+                original,
+                Some(expected),
+                Some(witness.clone()),
+                true,
+                false,
+                deadline,
+            )
+            .await?
+        {
+            LedgerPreparation::Ready(mut pending) if let Some(history) = history => {
+                let from = history.origin.revision;
+                if from < 1 || from > through {
+                    return rollback_conflict(pending.transaction, deadline).await;
+                }
+                if through - from > i64::from(history.revision_budget) {
+                    return Err(failure(
+                        DriverFailureCode::BudgetExceeded,
+                        DriverStage::BeforeRequest,
+                    ));
+                }
+                if !verify_scoped_history(
+                    &mut pending.transaction.transaction,
+                    history.origin,
+                    through,
+                    schemas,
+                    deadline,
+                )
+                .await?
+                {
+                    return rollback_conflict(pending.transaction, deadline).await;
+                }
+                Ok(LedgerPreparation::Ready(pending))
+            }
+            prior => Ok(prior),
+        }
     }
 
     pub async fn prepare_scoped_nullable_column(

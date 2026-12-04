@@ -617,7 +617,7 @@ where
     if matches!(&input.intent, PlanIntentInput::Forward { .. })
         && let Some(base) = &candidate.base_candidate
     {
-        let base_revision = crate::reverse_plan::retained_base_revision(
+        let base = crate::reverse_plan::retained_base(
             registry,
             stores,
             &admitted,
@@ -637,7 +637,7 @@ where
                 profile,
             },
             &observed,
-            base_revision,
+            &base,
             call,
             publications,
         )

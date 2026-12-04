@@ -196,7 +196,7 @@ async fn versions<E: Fn(CodecFailure) -> CodecError>(
     Ok(versions)
 }
 
-pub(crate) async fn retained_base_revision<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn retained_base<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     selected: &RegisteredSelection,
@@ -204,7 +204,7 @@ pub(crate) async fn retained_base_revision<E: Fn(CodecFailure) -> CodecError>(
     base: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
-) -> Result<i64, PortError> {
+) -> Result<migra_adapter_postgres::ledger::ScopedEffectOrigin, PortError> {
     let versions = versions(registry, stores, selected, call, publications).await?;
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
@@ -227,8 +227,20 @@ pub(crate) async fn retained_base_revision<E: Fn(CodecFailure) -> CodecError>(
                     && history.physical_target_id.0 == physical_target_id.as_str()
                     && history.target_incarnation.0 == incarnation.as_str())
     })
-    .and_then(|latest| i64::try_from(latest.revision).ok())
+    .and_then(|latest| effect_origin(&latest.run.run, latest.revision))
     .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current"))
+}
+
+fn effect_origin(
+    run: &x::RetainedRun,
+    revision: u64,
+) -> Option<migra_adapter_postgres::ledger::ScopedEffectOrigin> {
+    Some(migra_adapter_postgres::ledger::ScopedEffectOrigin {
+        request: w::raw_core::identity(&run.request_id).ok()?,
+        run: w::raw_core::identity(&run.run_id).ok()?,
+        effect: w::raw_core::identity(run.effect_id.as_ref()?).ok()?,
+        revision: i64::try_from(revision).ok()?,
+    })
 }
 
 async fn original_intent<E: Fn(CodecFailure) -> CodecError>(
@@ -356,12 +368,12 @@ where
     else {
         return Err(bad());
     };
+    let origin = effect_origin(&source.run.run, source.authority_revision).ok_or_else(bad)?;
+    let observed_revision = observed.authority_revision.ok_or_else(bad)?;
     if !matches!(value.as_ref(), c::ObservedTargetIdentity::Database { physical_target_id, target_incarnation: Some(incarnation),
         authority_presence: c::AuthorityPresence::Present } if physical_target_id.as_str() == source.history.physical_target_id.0 && incarnation.as_str() == source.history.target_incarnation.0)
-        || observed
-            .authority_revision
-            .and_then(|value| u64::try_from(value).ok())
-            != Some(source.authority_revision)
+        || origin.revision <= 0
+        || observed_revision < origin.revision
     {
         return Err(bad());
     }
@@ -372,8 +384,6 @@ where
         target_incarnation: w::raw_core::identity(&source.history.target_incarnation)
             .map_err(|_| bad())?,
     };
-    let run = w::raw_core::identity(&source.run.run.run_id).map_err(|_| bad())?;
-    let effect_id = w::raw_core::identity(effect).map_err(|_| bad())?;
     let (prepared, lease) = plan_observation::prepare(
         policy,
         identity,
@@ -396,11 +406,28 @@ where
         )
     };
     let (mut session, deadline) = crate::apply_command::connect(&prepared, lease, &issue).await?;
+    if origin.revision < observed_revision {
+        let target = crate::apply_command::scoped_target(&prepared).ok_or_else(bad)?;
+        if !session
+            .scope_history_is_disjoint(
+                &authority,
+                target,
+                &origin,
+                observed_revision,
+                history_query::entry_budget(call),
+                deadline,
+            )
+            .await
+            .map_err(|error| issue(error, call))?
+        {
+            return Err(bad());
+        }
+    }
     let witness = session
         .observe_reverse_witness(
             &authority,
-            &run,
-            &effect_id,
+            &origin.run,
+            &origin.effect,
             operation.column.is_some(),
             deadline,
         )
@@ -459,7 +486,13 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     execution: ReverseExecution<'_>,
     call: &CallContext,
     publications: &Publications,
-) -> Result<ReverseWitness, PortError> {
+) -> Result<
+    (
+        ReverseWitness,
+        migra_adapter_postgres::ledger::ScopedEffectOrigin,
+    ),
+    PortError,
+> {
     let ReverseExecution {
         target,
         operation,
@@ -480,10 +513,16 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(bad());
     };
+    let frozen_revision = w::raw_core::unsigned(authority_revision).map_err(|_| bad())?;
+    let original_revision = receipt
+        .authority_revision
+        .as_ref()
+        .and_then(|revision| w::raw_core::unsigned(revision).ok())
+        .filter(|revision| *revision > 0 && *revision <= frozen_revision)
+        .ok_or_else(bad)?;
     if source.row.payload != guard.original_record
         || source.run.effect_id.as_ref() != Some(&guard.original_effect)
         || !run_store::matches_receipt(&source.run, &receipt)
-        || receipt.authority_revision.as_ref() != Some(authority_revision)
         || !matches!(&source.run.state, x::RetainedRunState::Committed { receipt } if receipt == &guard.original_receipt)
     {
         return Err(bad());
@@ -509,7 +548,8 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     if !matches_operation(&witness, operation) {
         return Err(bad());
     }
-    Ok(witness)
+    let origin = effect_origin(&source.run, original_revision).ok_or_else(bad)?;
+    Ok((witness, origin))
 }
 
 fn matches_operation(

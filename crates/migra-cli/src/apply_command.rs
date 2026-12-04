@@ -10,7 +10,8 @@ use migra_adapter_postgres::{
     guard::DatabaseGuard,
     ledger::{
         AbsentColumnWitness, AuthorityIdentity, BootstrapFailure, LedgerMutation,
-        LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome, ScopedLedgerTarget,
+        LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome, ReverseHistory, ScopedEffectOrigin,
+        ScopedLedgerTarget,
     },
     payload::{PayloadClass, PayloadCodec},
     sql::SqlBuildLimits,
@@ -673,7 +674,7 @@ where
         {
             return Err(invalid(publications));
         }
-        let witness = crate::reverse_plan::execution_witness(
+        let (witness, origin) = crate::reverse_plan::execution_witness(
             registry,
             stores,
             guard,
@@ -688,10 +689,7 @@ where
         .await?;
         Some((
             crate::reverse_plan::effect(plan_id),
-            DispatchInput::Reverse {
-                guard: guard.clone(),
-                witness,
-            },
+            DispatchInput::Reverse { witness, origin },
         ))
     } else {
         match (operation, execution.units.as_slice()) {
@@ -816,13 +814,9 @@ where
                     DispatchStatement::Forward(statement)
                 }
             }
-            DispatchInput::Reverse { guard, witness } => DispatchStatement::Reverse {
-                witness,
-                original_run: w::raw_core::identity(&guard.original_run)
-                    .map_err(|_| invalid(publications))?,
-                original_effect: w::raw_core::identity(&guard.original_effect)
-                    .map_err(|_| invalid(publications))?,
-            },
+            DispatchInput::Reverse { witness, origin } => {
+                DispatchStatement::Reverse { witness, origin }
+            }
             DispatchInput::Adopt(tables) => DispatchStatement::Adopt(tables),
             DispatchInput::Baseline(columns) => DispatchStatement::Baseline(columns),
             DispatchInput::Restore(restore) => DispatchStatement::Restore(restore),
@@ -1248,8 +1242,8 @@ enum DispatchInput {
         next: migra_adapter_postgres::ledger::ScopeAdmission,
     },
     Reverse {
-        guard: x::PostgresReverseTable,
         witness: migra_adapter_postgres::ledger::ReverseWitness,
+        origin: ScopedEffectOrigin,
     },
 }
 
@@ -1268,8 +1262,7 @@ enum DispatchStatement {
     },
     Reverse {
         witness: migra_adapter_postgres::ledger::ReverseWitness,
-        original_run: c::RunId,
-        original_effect: c::EffectId,
+        origin: ScopedEffectOrigin,
     },
 }
 
@@ -1351,9 +1344,18 @@ async fn dispatch(
                     .prepare_scoped_restore(mutation, scope, restore, deadline)
                     .await
             }
-            DispatchStatement::Reverse { witness, .. } => {
+            DispatchStatement::Reverse { witness, origin } => {
                 guarded
-                    .prepare_scoped_reverse(mutation, scope, witness, deadline)
+                    .prepare_scoped_reverse(
+                        mutation,
+                        scope,
+                        witness,
+                        Some(ReverseHistory {
+                            origin,
+                            revision_budget: crate::history_query::entry_budget(&prepared.call),
+                        }),
+                        deadline,
+                    )
                     .await
             }
         }
@@ -1414,13 +1416,9 @@ async fn dispatch(
                     | DispatchStatement::NullableColumn { statement, .. } => {
                         let _ = transaction.execute_schema(&statement, deadline).await;
                     }
-                    DispatchStatement::Reverse {
-                        witness,
-                        original_run,
-                        original_effect,
-                    } => {
+                    DispatchStatement::Reverse { witness, origin } => {
                         let _ = transaction
-                            .reverse_schema(&witness, &original_run, &original_effect, deadline)
+                            .reverse_schema(&witness, &origin.run, &origin.effect, deadline)
                             .await;
                     }
                 }
