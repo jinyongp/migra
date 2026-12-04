@@ -4,7 +4,11 @@ use crate::{
     PeerMechanism, PeerObservation, PlatformContext, PlatformError, PlatformErrorCode,
     PlatformPhase,
 };
-use rustix::{net, process::geteuid};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    net,
+    process::geteuid,
+};
 #[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
 use std::{
@@ -131,7 +135,7 @@ impl ControlChannel {
             return Err(failure(ctx, PlatformErrorCode::PermissionDenied));
         }
         stream
-            .set_nonblocking(false)
+            .set_nonblocking(true)
             .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
         Ok(Self {
             stream,
@@ -187,13 +191,7 @@ impl ControlChannel {
         ctx: &PlatformContext,
     ) -> Result<(), PlatformError> {
         while !data.is_empty() {
-            self.stream
-                .set_read_timeout(Some(timeout(ctx)?))
-                .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
-            let count = self
-                .stream
-                .read(data)
-                .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
+            let count = self.transfer(PollFlags::IN, ctx, |mut stream| stream.read(data))?;
             if count == 0 {
                 return Err(failure(ctx, PlatformErrorCode::Corrupt));
             }
@@ -204,19 +202,41 @@ impl ControlChannel {
 
     fn write_all(&mut self, mut data: &[u8], ctx: &PlatformContext) -> Result<(), PlatformError> {
         while !data.is_empty() {
-            self.stream
-                .set_write_timeout(Some(timeout(ctx)?))
-                .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
-            let count = self
-                .stream
-                .write(data)
-                .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
+            let count = self.transfer(PollFlags::OUT, ctx, |mut stream| stream.write(data))?;
             if count == 0 {
                 return Err(failure(ctx, PlatformErrorCode::Io));
             }
             data = &data[count..];
         }
         Ok(())
+    }
+
+    fn transfer(
+        &self,
+        event: PollFlags,
+        ctx: &PlatformContext,
+        mut operation: impl FnMut(&UnixStream) -> std::io::Result<usize>,
+    ) -> Result<usize, PlatformError> {
+        let phase = PlatformPhase::Ipc;
+        loop {
+            timeout(ctx)?;
+            match operation(&self.stream) {
+                Ok(count) => return Ok(count),
+                Err(cause) if cause.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(cause) if cause.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(cause) => return Err(io_error(ctx, cause, phase, false)),
+            }
+            // Darwin can reject a timeout socket option after the peer has
+            // closed even when its reply is still buffered for reading.
+            let wait = Timespec::try_from(timeout(ctx)?)
+                .map_err(|_| failure(ctx, PlatformErrorCode::BudgetExceeded))?;
+            let mut fds = [PollFd::new(&self.stream, event)];
+            match poll(&mut fds, Some(&wait)) {
+                Ok(0) => return Err(failure(ctx, PlatformErrorCode::Deadline)),
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(cause) => return Err(native_error(ctx, cause, phase, false)),
+            }
+        }
     }
 }
 
@@ -321,12 +341,26 @@ mod tests {
         server
             .write_frame(b"ready", &context())
             .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+        drop(server);
         assert_eq!(
             client
                 .read_frame(&context())
                 .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
             b"ready"
         );
+
+        let mut waiting = ControlChannel::connect(&root, &key, &context())
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+        let silent = listener
+            .accept(&context())
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code))
+            .expect("second queued connection");
+        let mut short = context();
+        short.deadline_monotonic_ns = Some(monotonic_ns() + 20_000_000);
+        assert!(
+            matches!(waiting.read_frame(&short), Err(error) if error.code == PlatformErrorCode::Deadline)
+        );
+        drop(silent);
         drop(listener);
         drop(root);
         std::fs::remove_dir(temp).unwrap();

@@ -41,7 +41,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const POLICY: &str = "migra/local-runner-policy/1/jcs-rfc8785-v1";
@@ -237,10 +237,7 @@ impl Worker {
         publications: &Publications,
     ) -> Result<Presence, PortError> {
         let report = |operation: &'static str| {
-            move |native: PlatformError| {
-                trace_control_fault(operation, &native);
-                publications.error(native_code(&native), operation)
-            }
+            move |native: PlatformError| publications.error(native_code(&native), operation)
         };
         let native = crate::local_initialization::native(call);
         let context = transport(native.max_entries, native.deadline_monotonic_ns);
@@ -264,31 +261,6 @@ impl Worker {
             return Err(problem(publications, ErrorCode::Denied));
         }
         Ok(presence)
-    }
-
-    pub(crate) async fn await_presence(
-        &self,
-        roots: &RegisteredLocalRoots,
-        call: &CallContext,
-        publications: &Publications,
-    ) -> Result<(), PortError> {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let deadline = call.deadline.map_or(deadline, |limit| deadline.min(limit));
-        let mut probe = call.clone();
-        probe.deadline = Some(deadline);
-        loop {
-            let error = match self.presence(roots, &probe, publications) {
-                Ok(_) => return Ok(()),
-                Err(error) => error,
-            };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero()
-                || !matches!(error.code, ErrorCode::Unavailable | ErrorCode::NotFound)
-            {
-                return Err(error);
-            }
-            tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
-        }
     }
 
     fn data(&self, state: WorkerState, presence: Option<Presence>) -> WorkerData {
@@ -878,22 +850,12 @@ impl ControlService {
             .spawn(move || {
                 while !signal.load(Ordering::Acquire) {
                     let context = transport(0, None);
-                    let mut channel = match listener.accept(&context) {
-                        Ok(Some(channel)) => channel,
-                        result => {
-                            if let Err(error) = result {
-                                trace_control_fault("listener.accept", &error);
-                            }
-                            std::thread::sleep(Duration::from_millis(20));
-                            continue;
-                        }
+                    let Ok(Some(mut channel)) = listener.accept(&context) else {
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
                     };
-                    let frame = match channel.read_frame(&context) {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            trace_control_fault("listener.read", &error);
-                            continue;
-                        }
+                    let Ok(frame) = channel.read_frame(&context) else {
+                        continue;
                     };
                     let Some(request) =
                         parse(&frame).and_then(|value| serde_json::from_value::<Probe>(value).ok())
@@ -911,10 +873,8 @@ impl ControlService {
                         generation: generation.clone(),
                         observed_at: Timestamp(time.utc.as_str().into()),
                     };
-                    if let Ok(bytes) = serde_json::to_vec(&presence)
-                        && let Err(error) = channel.write_frame(&bytes, &context)
-                    {
-                        trace_control_fault("listener.write", &error);
+                    if let Ok(bytes) = serde_json::to_vec(&presence) {
+                        let _ = channel.write_frame(&bytes, &context);
                     }
                 }
             })?;
@@ -936,15 +896,6 @@ impl Drop for ControlService {
 
 fn native_code(error: &PlatformError) -> ErrorCode {
     crate::local_errors::native(&error.code)
-}
-
-fn trace_control_fault(operation: &str, native: &PlatformError) {
-    if cfg!(debug_assertions) && std::env::var_os("MIGRA_TEST_WORKER_CONTROL").is_some() {
-        eprintln!(
-            "fixture worker control: {operation} {:?} {:?} {:?}",
-            native.code, native.phase, native.os_code
-        );
-    }
 }
 
 fn transport(max_entries: u64, deadline: Option<u64>) -> PlatformContext {

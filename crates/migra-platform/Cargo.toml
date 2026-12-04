@@ -27,7 +27,7 @@ migra-platform-sys = { path = "../migra-platform-sys" }
 migra-platform-sys = { path = "../migra-platform-sys" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["event", "net"] }
 
 [dev-dependencies]
 serde_json.workspace = true
