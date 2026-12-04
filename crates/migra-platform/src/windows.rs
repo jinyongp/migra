@@ -10,6 +10,7 @@ use std::{
 
 pub mod catalog;
 pub mod executable;
+pub mod source;
 
 pub struct Directory {
     handle: File,
@@ -55,6 +56,8 @@ pub struct StagedFile {
     file: File,
     length: u64,
     synced: Option<Change>,
+    consumed: u64,
+    source_stage: Option<catalog::ManagedDirectory>,
     ctx: PlatformContext,
 }
 
@@ -360,6 +363,8 @@ impl Directory {
             file,
             length: 0,
             synced: None,
+            consumed: 0,
+            source_stage: None,
             ctx,
         })
     }
@@ -431,6 +436,41 @@ impl Directory {
 }
 
 impl StagedFile {
+    pub fn byte_length(&self) -> u64 {
+        self.length
+    }
+
+    pub fn object_identity(&self) -> Result<Sha256Bytes, PlatformError> {
+        let change = file_state(&self.file, &self.ctx)?;
+        source::identity_digest(b"file", &change.identity, change.created, &self.ctx)
+    }
+
+    pub fn read_chunk(&mut self, range: NativeReadRange) -> Result<NativeChunk, PlatformError> {
+        let ctx = PlatformContext {
+            max_read_bytes: self.ctx.max_read_bytes.saturating_sub(self.consumed),
+            ..catalog::copy_context(&self.ctx)
+        };
+        let phase = PlatformPhase::Staged;
+        let initial = file_state(&self.file, &ctx)?;
+        if initial.length != self.length
+            || self.synced.as_ref().is_some_and(|state| state != &initial)
+        {
+            return Err(failure(&ctx, phase, PlatformErrorCode::IdentityChanged));
+        }
+        let reader = OpenFile {
+            handle: self
+                .file
+                .try_clone()
+                .map_err(|cause| io_failure(&ctx, phase, cause))?,
+            initial,
+            ctx,
+            consumed: Cell::new(0),
+        };
+        let chunk = reader.read_chunk(range)?;
+        self.consumed += chunk.bytes.len() as u64;
+        Ok(chunk)
+    }
+
     pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<u64, PlatformError> {
         let phase = PlatformPhase::Staged;
         live(&self.ctx, phase)?;
@@ -791,7 +831,26 @@ impl OpenFile {
     }
 
     pub fn digest(&self) -> Result<Sha256Bytes, PlatformError> {
+        self.digest_framed(None)
+    }
+
+    pub fn digest_domain(&self, domain: &[u8]) -> Result<Sha256Bytes, PlatformError> {
+        if domain.is_empty() || domain.contains(&0) {
+            return Err(failure(
+                &self.ctx,
+                PlatformPhase::Opened,
+                PlatformErrorCode::Unsupported,
+            ));
+        }
+        self.digest_framed(Some(domain))
+    }
+
+    fn digest_framed(&self, domain: Option<&[u8]>) -> Result<Sha256Bytes, PlatformError> {
         let mut hash = Sha256::new();
+        if let Some(domain) = domain {
+            hash.update(domain);
+            hash.update([0]);
+        }
         let mut offset = 0;
         loop {
             let chunk = self.read_chunk(NativeReadRange {

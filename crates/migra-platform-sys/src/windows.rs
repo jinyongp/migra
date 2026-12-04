@@ -4,6 +4,7 @@ use std::{
     io,
     mem::{MaybeUninit, size_of},
     os::windows::io::{AsRawHandle, FromRawHandle},
+    path::Path,
     ptr,
 };
 use windows_sys::Wdk::{
@@ -27,7 +28,8 @@ use windows_sys::Win32::{
         DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
         FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         FILE_STANDARD_INFO, FILE_TRAVERSE, FileIdInfo, FileStandardInfo,
-        GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, SYNCHRONIZE,
+        GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, ReplaceFileW,
+        SYNCHRONIZE,
     },
     System::IO::IO_STATUS_BLOCK,
 };
@@ -355,6 +357,39 @@ pub fn rename_no_replace(file: &File, parent: &File, name: &[u16]) -> io::Result
         )
     };
     check_status(result)
+}
+
+/// Replace an exact path while requesting the original file as a backup.
+/// Callers must verify both post-operation identities before confirming it.
+pub fn replace_file(destination: &Path, staged: &Path, backup: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let terminated = |path: &Path| {
+        let mut path_utf16: Vec<_> = path.as_os_str().encode_wide().collect();
+        if !path.is_absolute() || path_utf16.contains(&0) || path_utf16.len() >= 32767 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        path_utf16.push(0);
+        Ok(path_utf16)
+    };
+    let destination = terminated(destination)?;
+    let staged = terminated(staged)?;
+    let backup = terminated(backup)?;
+    // SAFETY: All three names are absolute, terminated and live through the call.
+    let result = unsafe {
+        ReplaceFileW(
+            destination.as_ptr(),
+            staged.as_ptr(),
+            backup.as_ptr(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 fn check_status(status: i32) -> io::Result<()> {

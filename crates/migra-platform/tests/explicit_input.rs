@@ -463,4 +463,111 @@ Set-Acl -LiteralPath 'request.json' -AclObject $acl
         _ => panic!("publish did not reject an existing destination"),
     }
     assert_eq!(fs::read(private_root.join("result")).unwrap(), b"original");
+
+    if std::env::var_os("MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY").is_some() {
+        let source = migra_platform::windows::source::SourceDirectory::admit(root, &context())
+            .unwrap_or_else(|cause| {
+                panic!("source root: {:?}, OS code {:?}", cause.code, cause.os_code)
+            });
+        let path = || request(None).relative;
+        let observe = |scope: &[u8]| {
+            let file = source
+                .read(path(), 16, context())
+                .unwrap_or_else(|cause| panic!("source open: {:?}", cause.code));
+            let digest = file
+                .digest()
+                .unwrap_or_else(|cause| panic!("source digest: {:?}", cause.code));
+            file.observe(scope, digest)
+                .unwrap_or_else(|cause| panic!("source observation: {:?}", cause.code))
+        };
+        let one = observe(b"one");
+        let two = observe(b"two");
+        assert_eq!(one.object_identity, two.object_identity);
+        assert_ne!(one.revision, two.revision);
+        fs::rename(&file, scratch.0.join("before.json")).unwrap();
+        fs::write(&file, b"two").unwrap();
+        assert_ne!(observe(b"one").object_identity, one.object_identity);
+
+        use migra_platform::windows::source::{SourceExpected, SourcePublishRequest};
+        use sha2::{Digest, Sha256};
+        let write = || PlatformContext {
+            operation_id: NativeOperationId(b"source-replacement".to_vec()),
+            max_read_bytes: 128,
+            max_write_bytes: 32,
+            ..context()
+        };
+        let files =
+            migra_platform::windows::source::SourceDirectory::admit(open_private(), &write())
+                .unwrap_or_else(|cause| panic!("writable source root: {:?}", cause.code));
+        let guards =
+            migra_platform::windows::catalog::ManagedDirectory::admit(open_private(), &write())
+                .unwrap_or_else(|cause| panic!("source guards: {:?}", cause.code));
+        let guard = files
+            .acquire_writer(&guards, &write())
+            .unwrap_or_else(|cause| panic!("source writer: {:?}", cause.code));
+        let original: migra_platform::Sha256Bytes = Sha256::digest(b"original").into();
+        let source = files
+            .read(output(), 16, write())
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+        let previous = source
+            .observe(b"fixture", original)
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+        drop(source);
+        let mut stage = files.stage_owned_file(write()).unwrap_or_else(|cause| {
+            panic!(
+                "source stage: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+        assert_eq!(
+            stage
+                .append(0, b"replaced")
+                .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
+            8
+        );
+        let replacement: migra_platform::Sha256Bytes = Sha256::digest(b"replaced").into();
+        match files.compare_publish(
+            stage,
+            &guard,
+            SourcePublishRequest {
+                relative: output(),
+                root_scope: b"fixture",
+                expected: SourceExpected::Exact {
+                    revision: previous.revision,
+                },
+                expected_sha256: replacement,
+                ctx: write(),
+            },
+        ) {
+            FsMutation::Applied {
+                value,
+                durability: NativeDurability::Confirmed { .. },
+            } => {
+                assert_ne!(value.observation.object_identity, previous.object_identity);
+            }
+            FsMutation::Rejected { error } => {
+                panic!(
+                    "source replacement rejected: {:?}, OS code {:?}",
+                    error.code, error.os_code
+                );
+            }
+            _ => panic!("source replacement outcome not confirmed"),
+        }
+        assert_eq!(fs::read(private_root.join("result")).unwrap(), b"replaced");
+        let mut before = files
+            .retained_beforeimage(&guard, previous.object_identity, original, 8, write())
+            .unwrap_or_else(|cause| {
+                panic!("beforeimage: {:?}, OS code {:?}", cause.code, cause.os_code)
+            });
+        assert_eq!(
+            before
+                .read_chunk(NativeReadRange {
+                    offset: 0,
+                    max_bytes: 8
+                })
+                .unwrap_or_else(|cause| panic!("{:?}", cause.code))
+                .bytes,
+            b"original"
+        );
+    }
 }
