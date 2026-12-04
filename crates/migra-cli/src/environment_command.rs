@@ -468,9 +468,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     &source,
                     &state,
                     &request.body.runner,
-                    &context.call,
-                    &publications,
-                    &mut progress,
+                    progress.reporting(&context.call, &publications),
                 )
                 .await
                 .map(|data| CommandData::WorkerServe(Box::new(data)));
@@ -621,9 +619,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                             &host,
                             &bytes,
                             &mut request.request_id,
-                            &call,
-                            &publications,
-                            &mut progress,
+                            progress.reporting(&call, &publications),
                         )
                         .await?
                     }
@@ -667,9 +663,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     })?;
                 return crate::worktree_command::link(
                     &host,
-                    &source,
-                    &state,
-                    &candidate,
+                    crate::worktree_command::WorktreePaths {
+                        source: &source,
+                        state: &state,
+                        candidate: &candidate,
+                    },
                     &context.call,
                     &request.body,
                     &mut request.request_id,
@@ -842,9 +840,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     &request.body.if_revision,
                     None,
                     &mut request.request_id,
-                    &call,
-                    &publications,
-                    &mut progress,
+                    progress.reporting(&call, &publications),
                 )
                 .await
                 .map(|data| CommandData::SquashPublish(Box::new(data)));
@@ -857,9 +853,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     &request.body.if_revision,
                     Some(&request.body.support_policy),
                     &mut request.request_id,
-                    &call,
-                    &publications,
-                    &mut progress,
+                    progress.reporting(&call, &publications),
                 )
                 .await
                 .map(|data| CommandData::SquashRetire(Box::new(data)));
@@ -997,14 +991,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         if document_edit {
             return crate::documents::mutation::execute(
-                registry,
-                &stores,
-                &host,
+                &command_project,
                 &source,
                 inputs,
                 &invocation_id,
                 &mut invocation.request,
-                &context.call,
                 &mut publications,
                 &mut progress,
             )
@@ -1042,7 +1033,11 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                         native(&source), native(&state), call.clone(), &publications, Access::PruneStorage,
                     ).await?;
                     return crate::prune_apply::apply(
-                        registry, &stores, &owner, plan_id, &mut request.request_id, &context.call,
+                        registry, &stores, &owner,
+                        crate::prune_apply::PruneRequest {
+                            plan: plan_id,
+                            request: &mut request.request_id,
+                        }, &context.call,
                         &mut publications, &mut progress,
                     ).await.map(|data| CommandData::Apply(Box::new(data)));
                 }

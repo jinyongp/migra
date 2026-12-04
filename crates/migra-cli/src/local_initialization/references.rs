@@ -71,8 +71,7 @@ where
         batch: &InitialAssetBatch,
         binding: &InitialResultBinding,
         adoption: &InitialAdoptionOutcome,
-        lock: &InitialLockProtection,
-        receipt: &InitialReceiptProtection,
+        (lock, receipt): (&InitialLockProtection, &InitialReceiptProtection),
     ) -> Result<InitialReferenceReport<E>, Box<InitialReferenceStopped>> {
         use InitialReferenceFailure as F;
         let prepared = async {

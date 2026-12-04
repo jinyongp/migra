@@ -619,15 +619,18 @@ pub(crate) async fn serve<E, S, P>(
     source: &Path,
     state: &Path,
     runner: &OpaqueId,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<WorkerData, PortError>
 where
     E: Fn(CodecFailure) -> CodecError,
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let worker = Worker::load(host.roots(), host.project_id(), runner, call, publications)?;
     worker
         .validate_runtime(registry, stores, host.roots(), call, publications)

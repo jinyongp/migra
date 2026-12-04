@@ -119,8 +119,10 @@ where
             registry,
             stores,
             index,
-            &id,
-            &meaning,
+            PlanSetRequest {
+                request_id: &id,
+                meaning: &meaning,
+            },
             &view,
             call,
             publications,
@@ -187,17 +189,17 @@ where
                 registry,
                 stores,
                 &operation,
-                intent_key,
-                &SetSlot::Frozen {
-                    request_id: id.clone(),
-                    meaning: meaning.clone(),
-                    entries: entries.clone(),
+                PlanSetWrite {
+                    key: intent_key,
+                    slot: &SetSlot::Frozen {
+                        request_id: id.clone(),
+                        meaning: meaning.clone(),
+                        entries: entries.clone(),
+                    },
+                    expected: c::ExpectedRevision::Absent,
+                    refs: vec![],
                 },
-                c::ExpectedRevision::Absent,
-                vec![],
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
             (row.payload, entries)
@@ -244,16 +246,16 @@ where
                     registry,
                     stores,
                     &step,
-                    key.clone(),
-                    &SetSlot::ChildStarted {
-                        request_id: entry.request_id.clone(),
-                        parent: parent.clone(),
+                    PlanSetWrite {
+                        key: key.clone(),
+                        slot: &SetSlot::ChildStarted {
+                            request_id: entry.request_id.clone(),
+                            parent: parent.clone(),
+                        },
+                        expected: c::ExpectedRevision::Absent,
+                        refs: vec![parent.clone()],
                     },
-                    c::ExpectedRevision::Absent,
-                    vec![parent.clone()],
-                    call,
-                    publications,
-                    progress,
+                    progress.reporting(call, publications),
                 )
                 .await?,
                 true,
@@ -357,16 +359,16 @@ where
             registry,
             stores,
             &step,
-            key,
-            &record,
-            c::ExpectedRevision::Exact {
-                revision: w::raw_core::revision(&started.revision)
-                    .map_err(|_| invalid(publications))?,
+            PlanSetWrite {
+                key,
+                slot: &record,
+                expected: c::ExpectedRevision::Exact {
+                    revision: w::raw_core::revision(&started.revision)
+                        .map_err(|_| invalid(publications))?,
+                },
+                refs,
             },
-            refs,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         dependencies.push(row.payload);
@@ -413,13 +415,13 @@ where
             registry,
             stores,
             &operation,
-            lookup,
-            &result,
-            c::ExpectedRevision::Absent,
-            dependencies.clone(),
-            call,
-            publications,
-            progress,
+            PlanSetWrite {
+                key: lookup,
+                slot: &result,
+                expected: c::ExpectedRevision::Absent,
+                refs: dependencies.clone(),
+            },
+            progress.reporting(call, publications),
         )
         .await?;
     }
@@ -427,13 +429,13 @@ where
         registry,
         stores,
         &operation,
-        key("result", &id),
-        &result,
-        c::ExpectedRevision::Absent,
-        dependencies,
-        call,
-        publications,
-        progress,
+        PlanSetWrite {
+            key: key("result", &id),
+            slot: &result,
+            expected: c::ExpectedRevision::Absent,
+            refs: dependencies,
+        },
+        progress.reporting(call, publications),
     )
     .await?;
     progress.completed = true;
@@ -467,8 +469,10 @@ pub(crate) async fn show<E: Fn(CodecFailure) -> CodecError>(
         registry,
         stores,
         index,
-        &request_id,
-        &meaning,
+        PlanSetRequest {
+            request_id: &request_id,
+            meaning: &meaning,
+        },
         &view,
         call,
         publications,
@@ -499,16 +503,24 @@ pub(crate) async fn reserves<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
+struct PlanSetRequest<'a> {
+    pub request_id: &'a OpaqueId,
+    pub meaning: &'a w::Digest,
+}
+
 async fn restore_data<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     index: ArtifactRef,
-    request_id: &OpaqueId,
-    meaning: &w::Digest,
+    request: PlanSetRequest<'_>,
     view: &str,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<PlanCreateData, PortError> {
+    let PlanSetRequest {
+        request_id,
+        meaning,
+    } = request;
     let ArtifactDocument::PlanSet(frozen) =
         objects::document(stores, registry, &index, call, publications).await?
     else {
@@ -765,18 +777,31 @@ async fn read<E: Fn(CodecFailure) -> CodecError>(
     Ok(Some((row, slot)))
 }
 
+struct PlanSetWrite<'a> {
+    pub key: ProjectRecordKey,
+    pub slot: &'a SetSlot,
+    pub expected: c::ExpectedRevision,
+    pub refs: Vec<ArtifactRef>,
+}
+
 async fn put<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     operation: &c::OperationId,
-    key: ProjectRecordKey,
-    slot: &SetSlot,
-    expected: c::ExpectedRevision,
-    refs: Vec<ArtifactRef>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    write: PlanSetWrite<'_>,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<ProjectRecord, PortError> {
+    let PlanSetWrite {
+        key,
+        slot,
+        expected,
+        refs,
+    } = write;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let frozen = objects::freeze(
         registry,
         "migra.data",

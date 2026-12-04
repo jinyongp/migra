@@ -491,7 +491,11 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             ..selection.clone()
         };
         initialize_authority(
-            &files, &state, address, major, &row, &profile, &cli, &selected, database, true,
+            (&files, &state),
+            (address, major, database),
+            (&row, &profile, &selected),
+            &cli,
+            true,
         )
         .await;
     }
@@ -529,15 +533,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     )
     .unwrap();
     initialize_authority(
-        &files,
-        &state,
-        address,
-        major,
-        &row,
-        &profile,
+        (&files, &state),
+        (address, major, "migra_fixture"),
+        (&row, &profile, &warehouse_selection),
         &cli,
-        &warehouse_selection,
-        "migra_fixture",
         false,
     )
     .await;
@@ -1813,15 +1812,14 @@ fn schemas<E: Fn(CodecFailure) -> CodecError>(
 }
 
 async fn initialize_authority(
-    files: &Path,
-    state: &Path,
-    address: SocketAddrV4,
-    major: u16,
-    row: &s::ProjectRecord,
-    profile: &d::FixedRuntimeProfileRef,
+    (files, state): (&Path, &Path),
+    (address, major, database): (SocketAddrV4, u16, &str),
+    (row, profile, selection): (
+        &s::ProjectRecord,
+        &d::FixedRuntimeProfileRef,
+        &SelectionInput,
+    ),
     cli: &FixtureCli<'_>,
-    selection: &SelectionInput,
-    database: &str,
     initialize: bool,
 ) {
     let ProjectRecordKey::Target { id: target_id } = &row.key else {

@@ -38,25 +38,39 @@ use migra_platform::{
 use migra_store::management::LocalManagementStore;
 use std::{collections::BTreeSet, sync::Arc};
 
+pub(crate) struct WriterAttempt<'a> {
+    pub writer_id: &'a str,
+    pub request: &'a OpaqueId,
+    pub meaning: &'a w::Digest,
+    pub attempt_id: &'a OpaqueId,
+    pub operation: &'a c::OperationId,
+}
+
 pub(crate) async fn run<E, S, P>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     host: &LocalProjectOwner<S, P>,
     candidate: StaticCandidate,
-    writer_id: &str,
-    request: &OpaqueId,
-    meaning: &w::Digest,
-    attempt_id: &OpaqueId,
-    operation: &c::OperationId,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    attempt: WriterAttempt<'_>,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<StaticCandidate, PortError>
 where
     E: Fn(CodecFailure) -> CodecError,
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let WriterAttempt {
+        writer_id,
+        request,
+        meaning,
+        attempt_id,
+        operation,
+    } = attempt;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     use d::CompileAttemptState as State;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "writer.original-attempt");
     let compilation =
@@ -280,13 +294,13 @@ where
                     registry,
                     stores,
                     operation,
-                    key,
-                    record,
-                    started,
-                    call,
+                    StartedAttempt {
+                        key,
+                        record,
+                        started,
+                    },
+                    progress.reporting(call, publications),
                     publications.error(ErrorCode::InvalidInput, "writer.output-envelope"),
-                    publications,
-                    progress,
                 )
                 .await;
             };
@@ -314,13 +328,13 @@ where
                 registry,
                 stores,
                 operation,
-                key,
-                record,
-                started,
-                call,
+                StartedAttempt {
+                    key,
+                    record,
+                    started,
+                },
+                progress.reporting(call, publications),
                 error,
-                publications,
-                progress,
             )
             .await;
         }
@@ -332,13 +346,13 @@ where
                 registry,
                 stores,
                 operation,
-                key,
-                record,
-                started,
-                call,
+                StartedAttempt {
+                    key,
+                    record,
+                    started,
+                },
+                progress.reporting(call, publications),
                 publications.error(ErrorCode::InvalidInput, "writer.native-exit"),
-                publications,
-                progress,
             )
             .await;
         }
@@ -380,13 +394,13 @@ where
                 registry,
                 stores,
                 operation,
-                key,
-                record,
-                started,
-                call,
+                StartedAttempt {
+                    key,
+                    record,
+                    started,
+                },
+                progress.reporting(call, publications),
                 error,
-                publications,
-                progress,
             )
             .await;
         }
@@ -564,18 +578,30 @@ async fn put<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
+struct StartedAttempt {
+    pub key: ProjectRecordKey,
+    pub record: d::CompileAttemptRecord,
+    pub started: ProjectRecord,
+}
+
 async fn confirmed_failure<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     operation: &c::OperationId,
-    key: ProjectRecordKey,
-    mut record: d::CompileAttemptRecord,
-    started: ProjectRecord,
-    call: &CallContext,
+    attempt: StartedAttempt,
+    reporting: crate::environment_outcome::OperationContext<'_>,
     error: PortError,
-    publications: &Publications,
-    progress: &mut Progress,
 ) -> Result<StaticCandidate, PortError> {
+    let StartedAttempt {
+        key,
+        mut record,
+        started,
+    } = attempt;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     record.state = d::CompileAttemptState::FailedConfirmed {
         diagnostics: publications.wire(&error),
         evidence: vec![],

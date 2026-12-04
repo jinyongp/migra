@@ -61,11 +61,15 @@ where
     })
 }
 
+pub(crate) struct WorktreePaths<'a> {
+    pub source: &'a Path,
+    pub state: &'a Path,
+    pub candidate: &'a Path,
+}
+
 pub(crate) async fn link<S, P>(
     owner: &LocalProjectOwner<S, P>,
-    source: &Path,
-    state: &Path,
-    candidate: &Path,
+    paths: WorktreePaths<'_>,
     call: &CallContext,
     input: &WorktreeLinkInput,
     request: &mut Option<OpaqueId>,
@@ -76,6 +80,11 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let WorktreePaths {
+        source,
+        state,
+        candidate,
+    } = paths;
     let primary = check_primary(owner, publications)?;
     let path = absolute(candidate, publications)?;
     let body = serde_json::json!({"path":path, "if_revision": input.if_revision});

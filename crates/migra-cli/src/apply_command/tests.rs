@@ -459,11 +459,13 @@ async fn foreground() {
                 admitted,
                 binding.clone(),
                 DispatchStatement::Forward(statement),
-                &run,
-                &receipt,
-                1,
-                id(&run.request_id.0),
-                effect_id.clone(),
+                DispatchEffect {
+                    run: &run,
+                    receipt: &receipt,
+                    revision: 1,
+                    request: id(&run.request_id.0),
+                    effect_id: effect_id.clone(),
+                },
                 &publications,
             )
             .await,
@@ -576,11 +578,13 @@ async fn foreground() {
             (admitted, lease),
             binding.clone(),
             statement,
-            &metadata_run,
-            &metadata_receipt,
-            2,
-            id(&metadata_run.request_id.0),
-            metadata_effect.clone(),
+            DispatchEffect {
+                run: &metadata_run,
+                receipt: &metadata_receipt,
+                revision: 2,
+                request: id(&metadata_run.request_id.0),
+                effect_id: metadata_effect.clone(),
+            },
             &publications,
         )
         .await
@@ -619,11 +623,13 @@ async fn foreground() {
             (admitted, lease),
             binding.clone(),
             reverse_table(),
-            &reverse,
-            &reverse_receipt,
-            3,
-            id(&reverse.request_id.0),
-            reverse_effect.clone(),
+            DispatchEffect {
+                run: &reverse,
+                receipt: &reverse_receipt,
+                revision: 3,
+                request: id(&reverse.request_id.0),
+                effect_id: reverse_effect.clone(),
+            },
             &publications,
         )
         .await
@@ -734,11 +740,13 @@ async fn foreground() {
             (admitted, lease),
             binding.clone(),
             DispatchStatement::NullableColumn { statement, witness },
-            &column,
-            &column_receipt,
-            4,
-            id(&column.request_id.0),
-            column_effect.clone(),
+            DispatchEffect {
+                run: &column,
+                receipt: &column_receipt,
+                revision: 4,
+                request: id(&column.request_id.0),
+                effect_id: column_effect.clone(),
+            },
             &publications,
         )
         .await
@@ -831,11 +839,13 @@ async fn foreground() {
                 original_run: id(&column.run_id.0),
                 original_effect: id(&column_effect.0),
             },
-            &rollback,
-            &receipt,
-            5,
-            id(&rollback.request_id.0),
-            rollback_effect.clone(),
+            DispatchEffect {
+                run: &rollback,
+                receipt: &receipt,
+                revision: 5,
+                request: id(&rollback.request_id.0),
+                effect_id: rollback_effect.clone(),
+            },
             &publications,
         )
         .await
@@ -917,11 +927,13 @@ async fn foreground() {
             (admitted, lease),
             binding.clone(),
             DispatchStatement::Baseline(columns),
-            &baseline,
-            &receipt,
-            6,
-            id(&baseline.request_id.0),
-            baseline_effect.clone(),
+            DispatchEffect {
+                run: &baseline,
+                receipt: &receipt,
+                revision: 6,
+                request: id(&baseline.request_id.0),
+                effect_id: baseline_effect.clone(),
+            },
             &publications,
         )
         .await
@@ -1136,11 +1148,13 @@ async fn foreground() {
             (admitted, lease),
             binding.clone(),
             DispatchStatement::Restore(table),
-            &run,
-            &receipt,
-            8,
-            id(&run.request_id.0),
-            effect,
+            DispatchEffect {
+                run: &run,
+                receipt: &receipt,
+                revision: 8,
+                request: id(&run.request_id.0),
+                effect_id: effect,
+            },
             &publications,
         )
         .await

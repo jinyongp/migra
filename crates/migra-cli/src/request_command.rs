@@ -512,8 +512,10 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                             registry,
                             &reference,
                             &entry,
-                            owner.project_id(),
-                            &owner.roots().worktree_id(),
+                            crate::build_command::BuildInputIdentity {
+                                project: owner.project_id(),
+                                worktree: &owner.roots().worktree_id(),
+                            },
                             call,
                             publications,
                         )

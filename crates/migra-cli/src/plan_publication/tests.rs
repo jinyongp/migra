@@ -588,9 +588,7 @@ async fn scenario(cli: Option<&Path>) {
             source: &source,
             home: &home,
         }),
-        call,
-        &publications,
-        &mut progress,
+        progress.reporting(call, &publications),
     )
     .await;
 }
@@ -832,11 +830,14 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     data: &PlanCreateData,
     registered: &RegisteredSelection,
     cli: Option<FixtureCli<'_>>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) {
     use crate::run_store;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let PlanCreateData::Single { plan } = data else {
         panic!("expected scalar fixture")
     };

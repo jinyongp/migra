@@ -76,11 +76,13 @@ where
         host,
         stores,
         context,
-        destination,
-        operation,
-        "migra.export_bundle",
-        &row.payload,
-        &bytes,
+        crate::report_command::ExplicitOutput {
+            destination,
+            operation,
+            kind: "migra.export_bundle",
+            subject_ref: &row.payload,
+            bytes: &bytes,
+        },
         publications,
         progress,
     )
@@ -563,10 +565,12 @@ where
         registry,
         stores,
         &recipe,
-        &lock.document,
-        &descriptor,
-        profile,
-        &admitted.declaration.selector,
+        crate::plan_lowering::LoweringTarget {
+            lock: &lock.document,
+            adapter: &descriptor,
+            profile,
+            scope: &admitted.declaration.selector,
+        },
         call,
         publications,
     )
@@ -631,14 +635,16 @@ where
                 stores,
                 target_policy.clone(),
                 host.shared_policy_source(),
-                &admitted,
-                scope.artifact(),
-                profile,
-                original,
-                operation.as_ref().ok_or_else(|| {
-                    publications.error(ErrorCode::Unsupported, "reverse.original-operation")
-                })?,
-                &observed,
+                crate::reverse_plan::ReverseObservation {
+                    registration: &admitted,
+                    scope: scope.artifact(),
+                    profile,
+                    source: original,
+                    operation: operation.as_ref().ok_or_else(|| {
+                        publications.error(ErrorCode::Unsupported, "reverse.original-operation")
+                    })?,
+                    observed: &observed,
+                },
                 call,
                 publications,
             )
@@ -653,10 +659,12 @@ where
             adoption,
             target_policy.clone(),
             host.shared_policy_source(),
-            &admitted,
-            scope.artifact(),
-            profile,
-            &observed,
+            crate::squash_adoption::AdoptionObservation {
+                selected: &admitted,
+                extent: scope.artifact(),
+                profile,
+                observed: &observed,
+            },
             call,
             publications,
         )

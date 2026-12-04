@@ -260,8 +260,10 @@ where
         registry,
         &closure,
         &entry,
-        host.project_id(),
-        &worktree,
+        BuildInputIdentity {
+            project: host.project_id(),
+            worktree: &worktree,
+        },
         call,
         publications,
     )
@@ -298,14 +300,14 @@ where
             stores,
             host,
             candidate,
-            writer,
-            &w::OpaqueId(id.as_str().into()),
-            &identity.digest,
-            &attempt,
-            operation,
-            call,
-            publications,
-            progress,
+            crate::writer_command::WriterAttempt {
+                writer_id: writer,
+                request: &w::OpaqueId(id.as_str().into()),
+                meaning: &identity.digest,
+                attempt_id: &attempt,
+                operation,
+            },
+            progress.reporting(call, publications),
         )
         .await?;
     }
@@ -505,16 +507,21 @@ where
     Ok(CommandData::ChangeBuild(Box::new(value)))
 }
 
+pub(crate) struct BuildInputIdentity<'a> {
+    pub project: &'a c::ProjectId,
+    pub worktree: &'a c::WorktreeId,
+}
+
 pub(crate) async fn read_input<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     registry: &BuiltinRegistry<E>,
     reference: &w::ArtifactRef,
     entry: &ProjectRequestEntry,
-    project: &c::ProjectId,
-    worktree: &c::WorktreeId,
+    identity: BuildInputIdentity<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Box<BuildInputSnapshot>, PortError> {
+    let BuildInputIdentity { project, worktree } = identity;
     let ArtifactDocument::BuildInput(input) =
         objects::document(stores, registry, reference, call, publications).await?
     else {
@@ -582,8 +589,7 @@ pub(crate) async fn recover<E: Fn(CodecFailure) -> CodecError>(
         registry,
         &record.input,
         entry,
-        project,
-        worktree,
+        BuildInputIdentity { project, worktree },
         call,
         publications,
     )

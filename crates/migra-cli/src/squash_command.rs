@@ -260,10 +260,13 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
     revision: &Revision,
     support: Option<&ArtifactInput>,
     request_id: &mut Option<OpaqueId>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<MutationResult<SquashView>, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let bad = || invalid(publications);
     let mut saved = require(registry, stores, id, call, publications).await?;
     let expected = w::raw_core::revision(revision)

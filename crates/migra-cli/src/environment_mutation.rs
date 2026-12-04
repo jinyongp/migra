@@ -682,7 +682,7 @@ where
         let captured = crate::target_registration::capture(
             stores,
             host.roots(),
-            &management.use_case,
+            &management.use_case.call,
             operation_id,
             &request.body,
             publications,
@@ -733,10 +733,12 @@ where
         })?
     } else if let Some((target, revision)) = lifecycle_selection(&invocation.request) {
         let observed = crate::target_registration::current_target(
-            reader.project,
-            reader.artifacts,
-            registry,
-            reader.authorization,
+            &migra_app::management::target_read::TargetReader {
+                project: reader.project,
+                artifacts: reader.artifacts,
+                registry,
+                authorization: reader.authorization,
+            },
             &management.use_case,
             host.project_id(),
             target,
@@ -749,12 +751,10 @@ where
                 crate::target_registration::update(
                     stores,
                     host.roots(),
-                    &management.use_case,
                     operation_id,
                     &observed,
                     &request.body,
-                    publications,
-                    progress,
+                    progress.reporting(&management.use_case.call, publications),
                 )
                 .await?
             }
@@ -839,8 +839,7 @@ where
             context,
             host.project_id(),
             &invocation.request,
-            &management,
-            &input_ref,
+            (&management, &input_ref),
             &identities,
             publications,
         )
@@ -1027,10 +1026,12 @@ async fn preflight<E: Fn(CodecFailure) -> CodecError>(
             return Err(publications.error(c::ErrorCode::InvalidInput, "target.update-empty"));
         }
         let observed = crate::target_registration::current_target(
-            reader.project,
-            reader.artifacts,
-            reader.registry,
-            reader.authorization,
+            &migra_app::management::target_read::TargetReader {
+                project: reader.project,
+                artifacts: reader.artifacts,
+                registry: reader.registry,
+                authorization: reader.authorization,
+            },
             context,
             project,
             target,
@@ -1202,8 +1203,7 @@ async fn change<E: Fn(CodecFailure) -> CodecError>(
     context: &UseCaseContext,
     project: &c::ProjectId,
     input: &CommandInput,
-    management: &ManagementContext,
-    input_ref: &c::ArtifactRef,
+    (management, input_ref): (&ManagementContext, &c::ArtifactRef),
     identities: &dyn IdentitySourcePort,
     publications: &Publications,
 ) -> Result<environments::EnvironmentChange, PortError> {

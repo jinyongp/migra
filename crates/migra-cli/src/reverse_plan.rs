@@ -325,17 +325,21 @@ fn same_history(left: &w::BindingIdentity, right: &w::BindingIdentity) -> bool {
         w::BindingIdentity::DatabaseGraph { history: right, scope_revision: right_scope, .. }) if left == right && left_scope == right_scope)
 }
 
+pub(crate) struct ReverseObservation<'a> {
+    pub registration: &'a RegisteredSelection,
+    pub scope: &'a ArtifactRef,
+    pub profile: &'a d::FixedRuntimeProfileRef,
+    pub source: Original,
+    pub operation: &'a crate::plan_lowering::TableOperation,
+    pub observed: &'a plan_observation::TargetObservation,
+}
+
 pub(crate) async fn observe<E, S>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
-    registration: &RegisteredSelection,
-    scope: &ArtifactRef,
-    profile: &d::FixedRuntimeProfileRef,
-    source: Original,
-    operation: &crate::plan_lowering::TableOperation,
-    observed: &plan_observation::TargetObservation,
+    selection: ReverseObservation<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<ReadyReverse, PortError>
@@ -343,6 +347,14 @@ where
     E: Fn(CodecFailure) -> CodecError,
     S: AuthorizationSource + 'static,
 {
+    let ReverseObservation {
+        registration,
+        scope,
+        profile,
+        source,
+        operation,
+        observed,
+    } = selection;
     let bad = || conflict(publications);
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
@@ -438,16 +450,25 @@ where
     })
 }
 
+pub(crate) struct ReverseExecution<'a> {
+    pub target: &'a x::TargetBinding,
+    pub operation: &'a crate::plan_lowering::TableOperation,
+    pub authority_revision: &'a w::UInt64Decimal,
+}
+
 pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     guard: &x::PostgresReverseTable,
-    target: &x::TargetBinding,
-    operation: &crate::plan_lowering::TableOperation,
-    authority_revision: &w::UInt64Decimal,
+    execution: ReverseExecution<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<ReverseWitness, PortError> {
+    let ReverseExecution {
+        target,
+        operation,
+        authority_revision,
+    } = execution;
     let bad = || conflict(publications);
     let source = run_store::read(registry, stores, &guard.original_run, call, publications)
         .await?

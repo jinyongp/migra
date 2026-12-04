@@ -106,11 +106,13 @@ where
         host,
         stores,
         context,
-        destination,
-        operation,
-        kind,
-        &subject_ref,
-        &bytes,
+        ExplicitOutput {
+            destination,
+            operation,
+            kind,
+            subject_ref: &subject_ref,
+            bytes: &bytes,
+        },
         publications,
         progress,
     )
@@ -126,15 +128,19 @@ where
     })
 }
 
+pub(crate) struct ExplicitOutput<'a> {
+    pub destination: &'a Path,
+    pub operation: c::OperationId,
+    pub kind: &'a str,
+    pub subject_ref: &'a w::ArtifactRef,
+    pub bytes: &'a [u8],
+}
+
 pub(crate) async fn write_output<S, P>(
     host: &LocalProjectOwner<S, P>,
     stores: &LocalManagementStore,
     context: &UseCaseContext,
-    destination: &Path,
-    operation: c::OperationId,
-    kind: &str,
-    subject_ref: &w::ArtifactRef,
-    bytes: &[u8],
+    output: ExplicitOutput<'_>,
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<FileResult, PortError>
@@ -142,6 +148,13 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let ExplicitOutput {
+        destination,
+        operation,
+        kind,
+        subject_ref,
+        bytes,
+    } = output;
     let call = &context.call;
     let path_error = || publications.error(c::ErrorCode::InvalidInput, "output.path");
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "output.receipt");

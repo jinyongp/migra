@@ -165,11 +165,13 @@ where
         host,
         stores,
         context,
-        destination,
-        operation,
-        "migra.export_bundle",
-        &root,
-        &bytes,
+        crate::report_command::ExplicitOutput {
+            destination,
+            operation,
+            kind: "migra.export_bundle",
+            subject_ref: &root,
+            bytes: &bytes,
+        },
         publications,
         progress,
     )

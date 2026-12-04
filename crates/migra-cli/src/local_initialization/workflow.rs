@@ -152,8 +152,7 @@ where
         let mut progress = InitializationProgress::default();
         let result = self
             .initialize_steps(
-                intent,
-                expected,
+                (intent, expected),
                 store_alias,
                 diagnostics,
                 identities,
@@ -168,8 +167,10 @@ where
     }
     async fn initialize_steps<E, A>(
         &self,
-        intent: LocalProjectIntent,
-        expected: Option<migra_store::initialization::reservation::InitializationReplacement>,
+        (intent, expected): (
+            LocalProjectIntent,
+            Option<migra_store::initialization::reservation::InitializationReplacement>,
+        ),
         store_alias: &str,
         diagnostics: Arc<E>,
         identities: &dyn IdentitySourcePort,
@@ -331,8 +332,7 @@ where
                 assets,
                 receipt,
                 adoption,
-                lock,
-                protected,
+                (lock, protected),
             )
             .await
             .map_err(F::References)?,

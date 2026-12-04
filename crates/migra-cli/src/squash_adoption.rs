@@ -150,17 +150,27 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
+pub(crate) struct AdoptionExecution<'a> {
+    pub target: &'a x::TargetBinding,
+    pub scope: &'a ArtifactRef,
+    pub revision: &'a UInt64Decimal,
+    pub candidate: &'a ArtifactRef,
+}
+
 pub(crate) async fn execution<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     package: &ArtifactRef,
-    target: &x::TargetBinding,
-    scope: &ArtifactRef,
-    revision: &UInt64Decimal,
-    candidate: &ArtifactRef,
+    execution: AdoptionExecution<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Adoption, PortError> {
+    let AdoptionExecution {
+        target,
+        scope,
+        revision,
+        candidate,
+    } = execution;
     let ArtifactDocument::SquashRecord(saved) =
         objects::document(stores, registry, package, call, publications).await?
     else {
@@ -180,18 +190,28 @@ pub(crate) async fn execution<E: Fn(CodecFailure) -> CodecError>(
     Ok(found)
 }
 
+pub(crate) struct AdoptionObservation<'a> {
+    pub selected: &'a RegisteredSelection,
+    pub extent: &'a ArtifactRef,
+    pub profile: &'a d::FixedRuntimeProfileRef,
+    pub observed: &'a plan_observation::TargetObservation,
+}
+
 pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     store: &LocalManagementStore,
     original: &Adoption,
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,
-    selected: &RegisteredSelection,
-    extent: &ArtifactRef,
-    profile: &d::FixedRuntimeProfileRef,
-    observed: &plan_observation::TargetObservation,
+    selection: AdoptionObservation<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(), PortError> {
+    let AdoptionObservation {
+        selected,
+        extent,
+        profile,
+        observed,
+    } = selection;
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
         return Err(conflict(publications));

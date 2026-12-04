@@ -469,10 +469,12 @@ where
         registry,
         stores,
         &execution.recipe,
-        &lock.document,
-        &descriptor,
-        profile,
-        &current.declaration.selector,
+        crate::plan_lowering::LoweringTarget {
+            lock: &lock.document,
+            adapter: &descriptor,
+            profile,
+            scope: &current.declaration.selector,
+        },
         call,
         publications,
     )
@@ -644,10 +646,12 @@ where
             registry,
             stores,
             artifact,
-            &observed.target,
-            &observed.management_scope,
-            &observed.authority_revision,
-            &core.candidate,
+            crate::squash_adoption::AdoptionExecution {
+                target: &observed.target,
+                scope: &observed.management_scope,
+                revision: &observed.authority_revision,
+                candidate: &core.candidate,
+            },
             call,
             publications,
         )
@@ -673,9 +677,11 @@ where
             registry,
             stores,
             guard,
-            &observed.target,
-            &operation,
-            &observed.authority_revision,
+            crate::reverse_plan::ReverseExecution {
+                target: &observed.target,
+                operation: &operation,
+                authority_revision: &observed.authority_revision,
+            },
             call,
             publications,
         )
@@ -1055,11 +1061,13 @@ where
             prepared,
             binding,
             statement,
-            &run,
-            &receipt,
-            authorization_revision,
-            request_key,
-            effect_id,
+            DispatchEffect {
+                run: &run,
+                receipt: &receipt,
+                revision: authorization_revision,
+                request: request_key,
+                effect_id,
+            },
             publications,
         )
         .await
@@ -1265,17 +1273,28 @@ enum DispatchStatement {
     },
 }
 
+struct DispatchEffect<'a> {
+    pub run: &'a x::RetainedRun,
+    pub receipt: &'a w::protocol::FrozenProtocolArtifact,
+    pub revision: i64,
+    pub request: RequestId,
+    pub effect_id: OpaqueId,
+}
+
 async fn dispatch(
     (prepared, lease): (plan_observation::PreparedPostgres, Box<dyn SecretLease>),
     binding: TargetBinding,
     statement: DispatchStatement,
-    run: &x::RetainedRun,
-    receipt: &w::protocol::FrozenProtocolArtifact,
-    revision: i64,
-    request: RequestId,
-    effect_id: OpaqueId,
+    effect: DispatchEffect<'_>,
     publications: &Publications,
 ) -> Result<(), PortError> {
+    let DispatchEffect {
+        run,
+        receipt,
+        revision,
+        request,
+        effect_id,
+    } = effect;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "apply.fixed-execution");
     let error =
         |failure, _: &CallContext| postgres_error(publications, failure, "apply.postgresql");

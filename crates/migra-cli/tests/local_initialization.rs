@@ -868,8 +868,7 @@ fn native_cli_initialization_host_shares_original_runtime_and_rechecks_real_owne
         &batch,
         &prepared_receipt,
         &adopted,
-        protection,
-        receipt_protection,
+        (protection, receipt_protection),
     ))
     .unwrap_or_else(|_| panic!("actual protected initial project references"));
     assert!(referenced.failure.is_none());

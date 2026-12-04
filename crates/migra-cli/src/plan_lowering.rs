@@ -25,17 +25,27 @@ pub(crate) struct TableOperation {
     digest: Digest,
 }
 
+pub(crate) struct LoweringTarget<'a> {
+    pub lock: &'a LockDocument,
+    pub adapter: &'a x::AdapterDescriptor,
+    pub profile: &'a d::FixedRuntimeProfileRef,
+    pub scope: &'a SourceSelector,
+}
+
 pub(crate) async fn lower<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     recipe: &d::RecipeIr,
-    lock: &LockDocument,
-    adapter: &x::AdapterDescriptor,
-    profile: &d::FixedRuntimeProfileRef,
-    scope: &SourceSelector,
+    target: LoweringTarget<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<TableOperation>, PortError> {
+    let LoweringTarget {
+        lock,
+        adapter,
+        profile,
+        scope,
+    } = target;
     let unsupported = || publications.error(ErrorCode::Unsupported, "plan.execution-lowering");
     if !recipe.inputs.is_empty() || !recipe.secrets.is_empty() || !recipe.obligations.is_empty() {
         return Err(unsupported());

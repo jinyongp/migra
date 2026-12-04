@@ -111,18 +111,30 @@ async fn completed<E: Fn(CodecFailure) -> CodecError>(
     }))
 }
 
+struct PrunePlanBasis<'a> {
+    pub plan: &'a OpaqueId,
+    pub plan_row: &'a ProjectRecord,
+    pub policy: &'a w::ArtifactRef,
+}
+
 async fn reserve<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    plan: &OpaqueId,
-    plan_row: &ProjectRecord,
-    policy: &w::ArtifactRef,
+    basis: PrunePlanBasis<'_>,
     run: &OpaqueId,
     request: OpaqueId,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(), PortError> {
+    let PrunePlanBasis {
+        plan,
+        plan_row,
+        policy,
+    } = basis;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let bad = || invalid(publications);
     let plan_operation: c::OperationId = w::raw_core::identity(plan).map_err(|_| bad())?;
     let pin: c::PinId = StandardScalars
@@ -197,12 +209,16 @@ async fn reserve<E: Fn(CodecFailure) -> CodecError>(
     Ok(())
 }
 
+pub(crate) struct PruneRequest<'a> {
+    pub plan: &'a OpaqueId,
+    pub request: &'a mut Option<OpaqueId>,
+}
+
 pub(crate) async fn apply<E, S, P>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     host: &LocalProjectOwner<S, P>,
-    plan: &OpaqueId,
-    request: &mut Option<OpaqueId>,
+    request_input: PruneRequest<'_>,
     call: &CallContext,
     publications: &mut Publications,
     progress: &mut Progress,
@@ -212,6 +228,7 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let PruneRequest { plan, request } = request_input;
     let run = crate::run_store::run_id(plan);
     let request = request
         .get_or_insert_with(|| {
@@ -329,14 +346,14 @@ where
         reserve(
             registry,
             stores,
-            plan,
-            &plan_row,
-            &manifest.policy,
+            PrunePlanBasis {
+                plan,
+                plan_row: &plan_row,
+                policy: &manifest.policy,
+            },
             &run,
             request,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
     }

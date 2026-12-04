@@ -129,9 +129,7 @@ pub(crate) async fn install_bundle<E, S, P>(
     host: &crate::local_project::LocalProjectOwner<S, P>,
     bytes: &[u8],
     request: &mut Option<OpaqueId>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut crate::environment_outcome::Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<AdapterInstallData, PortError>
 where
     E: Fn(CodecFailure) -> CodecError,
@@ -145,6 +143,11 @@ where
         + Sync
         + Clone,
 {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let bad = || publications.error(ErrorCode::IntegrityFailed, "adapter.package-closure");
     let roots = host.roots();
     let bundle = crate::archive_file::read(registry, bytes, publications)?;

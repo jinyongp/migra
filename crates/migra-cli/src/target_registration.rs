@@ -1,5 +1,8 @@
 //! Capture the selected project's declarations under the original registration.
-use crate::{environment_outcome::Progress, initialization_command::Publications};
+use crate::{
+    environment_outcome::{OperationContext, Progress},
+    initialization_command::Publications,
+};
 use migra_app::{
     foundation::{CallContext, MutationOutcome, PortError, UseCaseContext},
     management::{
@@ -16,17 +19,13 @@ use migra_contracts::{
     commands::CodecError,
     documents::{AuthoredDocument, PROJECT_FILENAME, ProjectDocument},
     management_result::ManagementExpectedRevision,
-    registry::BuiltinRegistry,
     storage::*,
 };
 use migra_core as c;
 use migra_store::management::LocalManagementStore;
 
 pub async fn current_target<E: Fn(CodecFailure) -> CodecError>(
-    project: &dyn ProjectStorePort,
-    artifacts: &dyn migra_app::storage::ArtifactStorePort,
-    registry: &BuiltinRegistry<E>,
-    authorization: &dyn migra_app::execution::AuthorizationPort,
+    reader: &TargetReader<'_, E>,
     context: &UseCaseContext,
     scope: &c::ProjectId,
     target: &w::OpaqueId,
@@ -35,15 +34,10 @@ pub async fn current_target<E: Fn(CodecFailure) -> CodecError>(
 ) -> Result<TargetObservation, PortError> {
     let target = w::raw_core::identity(target)
         .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "target.selector"))?;
-    let found = TargetReader {
-        project,
-        artifacts,
-        registry,
-        authorization,
-    }
-    .lookup(context, scope, target)
-    .await
-    .map_err(|failure| crate::environment_command::read_failure(publications, failure))?;
+    let found = reader
+        .lookup(context, scope, target)
+        .await
+        .map_err(|failure| crate::environment_command::read_failure(publications, failure))?;
     match found {
         TargetLookup::Found(observed) if &observed.revision == expected => Ok(observed),
         TargetLookup::Found(_) => {
@@ -53,16 +47,19 @@ pub async fn current_target<E: Fn(CodecFailure) -> CodecError>(
     }
 }
 
-pub async fn update(
+pub(crate) async fn update(
     stores: &LocalManagementStore,
     roots: &migra_host::local_roots::RegisteredLocalRoots,
-    context: &UseCaseContext,
     operation: &c::OperationId,
     observed: &TargetObservation,
     input: &TargetUpdateInput,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: OperationContext<'_>,
 ) -> Result<TargetChange, PortError> {
+    let OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let TargetState::Active {
         name,
         adapter_id,
@@ -90,7 +87,7 @@ pub async fn update(
                 selector: ProjectUniqueSelector::TargetName {
                     name: updated_name.clone(),
                 },
-                ctx: context.call.clone(),
+                ctx: call.clone(),
             })
             .await?;
         Some(match selected {
@@ -107,7 +104,7 @@ pub async fn update(
         let mut declared = capture(
             stores,
             roots,
-            context,
+            call,
             operation,
             &TargetRegisterInput {
                 name: updated_name.clone(),
@@ -182,7 +179,7 @@ pub async fn check_name(
 pub async fn capture(
     stores: &LocalManagementStore,
     roots: &migra_host::local_roots::RegisteredLocalRoots,
-    context: &UseCaseContext,
+    call: &CallContext,
     operation: &c::OperationId,
     input: &TargetRegisterInput,
     publications: &Publications,
@@ -215,7 +212,7 @@ pub async fn capture(
                 expected_digest: None,
                 max_bytes: w::UInt64Decimal(MAXIMUM.to_string()),
             }],
-            ctx: context.call.clone(),
+            ctx: call.clone(),
         })
         .await
     {
@@ -238,7 +235,7 @@ pub async fn capture(
     };
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "target.source-snapshot");
     let manifest = w::raw_core::artifact(&original.manifest).map_err(|_| invalid())?;
-    let stored = snapshots.read(manifest, context.call.clone()).await?;
+    let stored = snapshots.read(manifest, call.clone()).await?;
     if stored.source_root.0 != roots.source_id().as_str()
         || stored.entries != original.entries
         || stored.manifest != original.manifest
@@ -246,7 +243,7 @@ pub async fn capture(
         return Err(invalid());
     }
     let (document, source_revision) =
-        read_declarations(stores, &stored, &context.call, publications).await?;
+        read_declarations(stores, &stored, call, publications).await?;
     let scope_snapshots =
         migra_authoring::project::target_scopes(&document, input, &source_revision).map_err(
             |_| publications.error(c::ErrorCode::InvalidInput, "target.connection-or-scope"),

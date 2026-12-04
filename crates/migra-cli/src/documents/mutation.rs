@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     build_artifacts as objects, build_command, environment_outcome::Progress,
-    initialization_command::Publications, local_initialization, local_project::LocalProjectOwner,
+    initialization_command::Publications, local_initialization,
 };
 use migra_app::{
     foundation::{CallContext, MutationOutcome, PortError},
@@ -34,14 +34,11 @@ pub(crate) fn handles(input: &CommandInput) -> bool {
 }
 
 pub(crate) async fn execute<E, R, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     root_path: &Path,
     inputs: &ExplicitInputs<R>,
     invocation_id: &OpaqueId,
     request: &mut CommandInput,
-    call: &CallContext,
     publications: &mut Publications,
     progress: &mut Progress,
 ) -> Result<CommandData, PortError>
@@ -51,6 +48,13 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
+    let call = &context.call;
     let roots = host.roots();
     let invalid = || publications.error(ErrorCode::InvalidInput, "document.source-location");
     let (source, destination, expected, command, request_id) = match request {
