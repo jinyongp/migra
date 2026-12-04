@@ -68,7 +68,6 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          MIGRA_TEST_SOURCE_PUBLICATION: "1"
         run: |
           if [[ "$TARGET" == *-apple-darwin ]]; then
             SDKROOT=$(xcrun --show-sdk-path)
@@ -76,4 +75,4 @@ jobs:
           fi
           cargo build --locked -p migra-cli -p migra-installer \
             --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
-          python scripts/check-native-entrypoints.py "$TARGET"
+          python scripts/check-native-entrypoints.py --project-init

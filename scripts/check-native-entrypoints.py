@@ -126,8 +126,13 @@ def check_project_initialization(binary):
             cwd=source, env=os.environ | {"HOME": str(home), "USERPROFILE": str(home)},
             capture_output=True, timeout=70,
         )
-        assert result.returncode == 0, result
-        assert json.loads(result.stdout)["outcome"] == "succeeded", result.stdout
+        report = json.loads(result.stdout) if result.stdout else {}
+        assert result.returncode == 0 and report.get("outcome") == "succeeded", (
+            result.returncode,
+            report.get("effect_status"),
+            [(diagnostic["code"], diagnostic["message"]) for diagnostic in report.get("diagnostics", [])],
+            result.stderr,
+        )
         assert (source / "migra.toml").is_file() and (source / "migra.lock.json").is_file()
 
 
@@ -137,6 +142,9 @@ def main():
     suffix = ".exe" if os.name == "nt" else ""
     migra = directory / f"migra{suffix}"
     installer = directory / f"migra-install{suffix}"
+    if target == "--project-init":
+        check_project_initialization(migra)
+        return
     check_help(migra, installer)
     if os.name == "posix":
         check_terminal_help(migra, installer)

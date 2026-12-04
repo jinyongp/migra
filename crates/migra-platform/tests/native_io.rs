@@ -581,7 +581,7 @@ fn source_compare_write_serializes_writers_preserves_beforeimage_and_rejects_sta
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn owned_output_stage_recovers_and_resync_requires_the_original_file_identity() {
     use migra_platform::unix::source::SourceDirectory;

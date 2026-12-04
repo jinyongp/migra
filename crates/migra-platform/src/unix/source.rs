@@ -739,27 +739,12 @@ impl SourceFile {
                 false,
             ));
         }
-        let NativeObjectKey::Posix {
-            device,
-            inode,
-            birthtime_ns: Some(birth),
-        } = observation.identity.key
-        else {
-            return Err(error(
-                &self.file.ctx,
-                PlatformErrorCode::Unsupported,
-                PlatformPhase::Opened,
-                false,
-            ));
-        };
-        let mut identity = Sha256::new();
-        identity.update(b"migra/source-file-identity/1/linux\0");
-        identity.update(device.to_le_bytes());
-        identity.update(inode.to_le_bytes());
-        identity.update(birth.to_le_bytes());
-        let object_identity: Sha256Bytes = identity.finalize().into();
+        let object_identity = identity_digest(observation.identity, &self.file.ctx)?;
         let mut hash = Sha256::new();
+        #[cfg(target_os = "linux")]
         hash.update(b"migra/source-revision/1/linux\0");
+        #[cfg(target_os = "macos")]
+        hash.update(b"migra/source-revision/1/macos\0");
         field(&mut hash, root_scope);
         hash.update(self.root_identity);
         hash.update(object_identity);
