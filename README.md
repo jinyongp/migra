@@ -28,6 +28,8 @@ migra change new --name 'Add order labels' --request-id create-labels-draft
 
 `Document checked` confirms that the shipped TOML reader accepts the file. `Draft created` shows the ID of the new draft and its source path. Edit that TOML file, then use the draft ID from the output to read the updated revision.
 
+To use a different project configuration filename, pass its path before the command, such as `migra --config ./checkout/preview.toml env list`. Migra uses that directory for the project and its lock. A missing or invalid explicit file stops the command.
+
 ```sh
 migra change show "$draft_id" --output json
 migra request show create-labels-draft --output json
@@ -54,9 +56,12 @@ migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" 
 migra plan show "$plan_id"
 migra apply --plan "$plan_id" --request-id apply-orders-labels
 migra request show apply-orders-labels --output json
+migra status --live --target "$target_id" --scope "$scope_id" --graph "$graph_id"
 ```
 
 Set `plan_id` from the created plan. `apply` uses that fixed plan and reports the run ID and outcome. If delivery is ambiguous, use `request show` or `run reconcile` with the original run ID before deciding how to proceed. Use `migra --help` to see the command hierarchy.
+
+`status --live` observes one explicit PostgreSQL selection and checks the retained frontier against its authority. Unattributed revisions can leave the frontier unknown. Run `status` without `--live` to read retained history offline.
 
 ## Verify a migration in a fixture
 
