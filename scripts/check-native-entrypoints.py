@@ -114,6 +114,23 @@ def check_rejection(binary, command_name, code):
     assert result["diagnostics"][0]["code"] == code, result
 
 
+def check_project_initialization(binary):
+    with tempfile.TemporaryDirectory(prefix="migra-native-init-") as directory:
+        root = Path(directory).resolve(strict=True)
+        source = root / "source"
+        home = root / "home"
+        source.mkdir()
+        home.mkdir()
+        result = subprocess.run(
+            [binary, "init", "--project-id", "native-fixture", "--no-input", "--output", "json"],
+            cwd=source, env=os.environ | {"HOME": str(home), "USERPROFILE": str(home)},
+            capture_output=True, timeout=70,
+        )
+        assert result.returncode == 0, result
+        assert json.loads(result.stdout)["outcome"] == "succeeded", result.stdout
+        assert (source / "migra.toml").is_file() and (source / "migra.lock.json").is_file()
+
+
 def main():
     target, = sys.argv[1:]
     directory = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug").resolve()
@@ -136,6 +153,7 @@ def main():
     document = json.loads(invoke(migra, "document", "check", "--source-file", config, "--output", "json"))
     assert document["data"]["kind"] == "migra.project", document
     assert document["data"]["gate"]["checked_layers"] == ["toml.syntax", "document.schema", "document.normalization"], document
+    check_project_initialization(migra)
 
 
 if __name__ == "__main__":

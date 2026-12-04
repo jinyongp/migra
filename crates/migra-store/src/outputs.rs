@@ -176,6 +176,13 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
     async fn write(&self, request: ExplicitOutputRequest) -> MutationOutcome<ExplicitOutputReport> {
         let operation = &request.operation_id;
         let call = &request.ctx;
+        let trace = |point: &str| {
+            if cfg!(debug_assertions) && std::env::var_os("MIGRA_TEST_SOURCE_PUBLICATION").is_some()
+            {
+                eprintln!("fixture source publication: {point}");
+            }
+        };
+        trace("start");
         let invalid = |code, message: &str| MutationOutcome::Rejected {
             error: self
                 .blobs
@@ -207,6 +214,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
             Ok(guard) => guard,
             Err(_) => return unknown(),
         };
+        trace("operation locked");
         let original = match self.document(operation, "intent", call) {
             Ok(Some(document @ StorageRequestDocument::ExplicitOutput { .. })) => document,
             Ok(Some(_)) => {
@@ -296,6 +304,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
             Ok(input) => input,
             Err(_) => return unknown(),
         };
+        trace("content retained");
         let prepared = match self.document(operation, "prepared", call) {
             Ok(value) => value,
             Err(_) => return unknown(),
@@ -328,6 +337,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
                         };
                     }
                 };
+                trace("stage opened");
                 if owned.byte_length() > request.content.byte_length {
                     return unknown();
                 }
@@ -394,6 +404,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
                     Ok(identity) => identity,
                     Err(_) => return unknown(),
                 };
+                trace("staged bytes admitted");
                 let document = StorageRequestDocument::OutputPrepared {
                     operation_id: wire::OpaqueId(operation.as_str().into()),
                     native_identity: digest(&identity),
@@ -406,6 +417,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
             }
             _ => return unknown(),
         };
+        trace("prepared journal recorded");
         let source_revision = match observed {
             Some(StorageRequestDocument::OutputObserved {
                 operation_id,
@@ -439,13 +451,20 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
                         if owned.object_identity().ok() != Some(identity) {
                             return unknown();
                         }
-                        match root.publish_absent(
+                        let published = root.publish_absent(
                             owned,
                             relative(&request.path),
                             request.root_locator.as_str().as_bytes(),
                             expected,
                             native(operation, call),
-                        ) {
+                        );
+                        if let FsMutation::Rejected { error } = &published {
+                            trace(&format!(
+                                "publication rejected {:?} {:?} {:?}",
+                                error.code, error.phase, error.os_code
+                            ));
+                        }
+                        match published {
                             FsMutation::Applied {
                                 value,
                                 durability: NativeDurability::Confirmed { .. },
@@ -480,6 +499,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalOutput
             }
             _ => return unknown(),
         };
+        trace("publication observed");
         let result = self.blobs.coordinator.run(
             operation.clone(),
             CatalogChanges {

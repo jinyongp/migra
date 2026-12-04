@@ -7,6 +7,10 @@ on:
         description: Exercise the Windows installer and selector with a local bundle
         type: boolean
         default: false
+      project-init:
+        description: Exercise native project initialization in a disposable checkout
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,3 +63,17 @@ jobs:
       - name: Exercise the Windows installer and selector
         if: ${{ !cancelled() && inputs.windows-installation && runner.os == 'Windows' }}
         run: python scripts/test-native-installation.py --packaging
+      - name: Exercise native project initialization
+        if: ${{ !cancelled() && inputs.project-init }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          MIGRA_TEST_SOURCE_PUBLICATION: "1"
+        run: |
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            SDKROOT=$(xcrun --show-sdk-path)
+            export SDKROOT
+          fi
+          cargo build --locked -p migra-cli -p migra-installer \
+            --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
+          python scripts/check-native-entrypoints.py "$TARGET"
