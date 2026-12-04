@@ -53,6 +53,7 @@ struct Authority {
     issuer: HandleIssuer,
     actor: ActorScope,
     program: TrustedProgram,
+    action: AuthorizationAction,
 }
 impl AuthorizationPort for Authority {
     fn snapshot<'a>(
@@ -80,7 +81,7 @@ impl AuthorizationPort for Authority {
                     != (AuthorizationScope::Program {
                         program: self.program.clone(),
                     })
-                || request.actions != [AuthorizationAction::CompileWriter]
+                || request.actions.as_slice() != std::slice::from_ref(&self.action)
             {
                 return Err(error(ErrorCode::Denied, request.ctx));
             }
@@ -251,6 +252,7 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
             policy_revision: StandardScalars.revision("fixture-1".into()).unwrap(),
         },
         program: program.clone(),
+        action: AuthorizationAction::CompileWriter,
     };
     let permit = authority.issuer.issue_authorization(());
     let denied = HandleIssuer::create().issue_authorization(());
@@ -391,5 +393,162 @@ fn runs_exact_input_once_with_bounded_output_and_current_authorization() {
     assert!(matches!(
         RegisteredProgram::load(&state, &program, ProgramRole::Writer, &call),
         Err(ErrorCode::IntegrityFailed)
+    ));
+}
+
+#[test]
+fn pinned_native_adapter_negotiates_only_its_registered_read_role() {
+    use serde_json::json;
+    use wire::{
+        commands::{CodecError, CodecLimits},
+        protocol::ProtocolCodec,
+        registry::BuiltinRegistry,
+    };
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "migra-adapter-probe-{}-{}",
+        std::process::id(),
+        unix::monotonic_ns(),
+    )));
+    let private = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    private(&fixture.0);
+    let runtime = artifact("pinned adapter runtime");
+    let executable = artifact("pinned adapter executable");
+    let key = json!({"namespace":"fixture.adapter","name":"observe","semantic_revision":1});
+    let descriptor = json!({
+        "adapter_id":"fixture.adapter", "provider_id":"fixture", "package":runtime, "roles":["inspect","execute"],
+        "operations":[{"key":key,"payload_schema":{"id":"migra.fixture","revision":1,"digest":runtime.digest},
+            "roles":["inspect"],"supports_atomic_group":false,"supports_batch_chunk":false,"supports_state_satisfaction":false}],
+        "profiles":[{"profile_id":"fixture-read","runtime_manifest":runtime,"operations":[key],"capabilities":[],"requirements":runtime}],
+    });
+    let canonical =
+        wire::codec::canonical_json("migra/adapter/1/jcs-rfc8785-v1", &descriptor).unwrap();
+    let reference = wire::ArtifactRef {
+        kind: "migra.adapter".into(),
+        format_revision: 1,
+        digest: canonical.digest,
+        byte_length: wire::UInt64Decimal(canonical.bytes.len().to_string()),
+    };
+    let registry = BuiltinRegistry::load(|failure: wire::codec::CodecFailure| CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let descriptor = ProtocolCodec::new(&registry)
+        .freeze_artifact(
+            &reference,
+            &canonical.bytes,
+            CodecLimits {
+                max_bytes: wire::UInt64Decimal("65536".into()),
+                max_depth: 32,
+                max_items: wire::UInt64Decimal("4096".into()),
+            },
+        )
+        .unwrap();
+    let profile = json!({"adapter_id":"fixture.adapter","descriptor":reference,"profile_id":"fixture-read","runtime_manifest":runtime});
+    let mut initialize = json!({
+        "jsonrpc":"2.0","id":"probe:wired","method":"migra.initialize",
+        "params":{"protocol_major":1,"protocol_minor":0,"role":"inspect","descriptor":reference,
+            "profile":profile,"request_context":"adapter-probe-fixture"},
+    });
+    let reply = json!({"jsonrpc":"2.0","id":"probe:wired","result":{
+        "protocol_major":1,"protocol_minor":0,"descriptor":reference,"profile":profile,
+        "supported_operations":[key],"evidence":[],
+    }});
+    let image = fs::read("/usr/bin/printf").unwrap();
+    let mut document = json!({
+        "program":{"executable":executable,"runtime":runtime,"cwd_snapshot":artifact("probe fixture cwd"),
+            "arguments":["%s\n", reply.to_string()],"environment_names":[],"public_environment":{},
+            "policy":artifact("unbound policy")},
+        "role":"adapter","binary":{"digest":wire::codec::sha256(&image),"byte_length":image.len().to_string()},
+        "input_limit":"8192","output_limit":"8192",
+    });
+    let fixed = policy_reference(&serde_json::from_value(document.clone()).unwrap()).unwrap();
+    document["program"]["policy"] = serde_json::to_value(fixed).unwrap();
+    let registered: Registration = serde_json::from_value(document.clone()).unwrap();
+    let program = wire::raw_core::trusted_program(&registered.program).unwrap();
+    let path = wire::codec::canonical_json(
+        "migra/program-registration-path/1/jcs-rfc8785-v1",
+        &json!({"program":executable}),
+    )
+    .unwrap()
+    .digest;
+    let programs = fixture.0.join("trusted-programs");
+    private(&programs);
+    let root = programs.join(&path.0[7..]);
+    private(&root);
+    let bin = root.join("image");
+    private(&bin);
+    fs::write(bin.join("program"), image).unwrap();
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(root.join("policy.json"))
+        .unwrap();
+    fs::write(
+        root.join("policy.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let call = CallContext {
+        correlation_id: id("adapter-probe-fixture"),
+        deadline: Some(Instant::now() + Duration::from_secs(10)),
+        budget: ResourceBudget {
+            limits: Default::default(),
+        },
+    };
+    let state = Arc::new(
+        ManagedDirectory::admit(
+            open(&fixture.0, &call, RootMode::ExistingReadWrite),
+            &context(&call, "adapter-fixture", MAX_POLICY_BYTES, 0),
+        )
+        .unwrap_or_else(|_| panic!("admit adapter fixture")),
+    );
+    let host = RegisteredProgram::load(&state, &program, ProgramRole::Adapter, &call)
+        .unwrap_or_else(|code| panic!("load adapter: {code:?}"));
+    let authority = Authority {
+        issuer: HandleIssuer::create(),
+        actor: ActorScope {
+            actor: id("fixture-actor"),
+            principal: id("fixture-principal"),
+            issuer: id("fixture-issuer"),
+            audience: "fixture-audience".into(),
+            policy: program.policy.clone(),
+            policy_revision: StandardScalars.revision("fixture-1".into()).unwrap(),
+        },
+        program,
+        action: AuthorizationAction::Dispatch,
+    };
+    let permit = authority.issuer.issue_authorization(());
+    let probe = |message: &serde_json::Value, operation| {
+        let bytes = format!("{message}\n");
+        let journal = LocalProgramJournal::new(Arc::clone(&state), error);
+        poll(host.probe_adapter(
+            ProgramLaunch {
+                call: &call,
+                operation: &id(operation),
+                actor: &authority.actor,
+                authorization: &authority,
+                auth: &permit,
+                journal: &journal,
+                working_directory: open(&fixture.0, &call, RootMode::ExistingReadOnly),
+                message: bytes.as_bytes(),
+            },
+            &descriptor,
+            &error,
+        ))
+    };
+    assert!(matches!(probe(&initialize, "fixture-valid-probe"),
+        AdapterProbeOutcome::Negotiated { profile, process }
+        if profile.profile.profile_id.0 == "fixture-read" && !process.process_identity.is_empty()
+    ));
+    initialize["id"] = json!("probe:wrong");
+    assert!(matches!(probe(&initialize, "fixture-mismatched-probe"),
+        AdapterProbeOutcome::Unknown { operation, code: ErrorCode::IntegrityFailed }
+        if operation.as_str() == "fixture-mismatched-probe"
+    ));
+    initialize["params"]["role"] = json!("execute");
+    assert!(matches!(probe(&initialize, "fixture-rejected-probe"),
+        AdapterProbeOutcome::Rejected { error } if error.code == ErrorCode::Unsupported
     ));
 }
