@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
+import re
 import tarfile
 
 from cryptography import x509
@@ -75,10 +76,13 @@ arguments.add_argument("executable", type=Path)
 arguments.add_argument("profiles", type=Path)
 arguments.add_argument("--version", default="1.2.3")
 arguments.add_argument("--repository", default="https://repo.example.invalid/migra")
+arguments.add_argument("--source", default="a" * 40)
 arguments.add_argument("--installer", type=Path)
 arguments.add_argument("--bundle-dir", type=Path)
 arguments.add_argument("--state-dir", type=Path)
 args = arguments.parse_args()
+if not re.fullmatch(r"[0-9a-f]{40}", args.source):
+    arguments.error("--source must be a full Git commit")
 if any((args.installer, args.bundle_dir, args.state_dir)) and not all((args.installer, args.bundle_dir, args.state_dir)):
     arguments.error("--installer, --bundle-dir and --state-dir must be provided together")
 
@@ -91,7 +95,7 @@ workflow = '.github/workflows/release.toml-fixture.yml'
 git_ref = f'refs/tags/v{version}'
 workflow_uri = f'{repository}/{workflow}@{git_ref}'
 issuer = 'https://issuer.example.invalid'
-commit = 'a' * 40
+commit = args.source
 workflow_commit = 'b' * 40
 when = int(date(2025, 6, 2).timestamp())
 source = dict(repository=repository, commit=commit, tag=f'v{version}', workflow_repository=repository, workflow_path=workflow, workflow_commit=workflow_commit)

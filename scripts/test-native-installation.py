@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Focused Linux installer journey with a disposable signing policy and home."""
+import argparse
 import json
 from hashlib import sha256
 import os
@@ -26,7 +27,7 @@ def check(binary, home, arguments, status=0):
     return json.loads(result.stdout)
 
 
-def packaging(home, bundle, installer_version, executable, profiles):
+def packaging(home, bundle, installer_version, executable, profiles, source, check_product):
     files = home / "release"
     license_file = home / "fixture-license.txt"
     license_file.write_text("Disposable packaging fixture\n", encoding="utf-8")
@@ -63,7 +64,7 @@ def packaging(home, bundle, installer_version, executable, profiles):
         (native_assets / filename).write_bytes((bundle / f"asset-{index}").read_bytes())
     canonical = home / "release.json"
     subprocess.run([
-        *package, "manifest", "--version", installer_version, "--commit", "a" * 40,
+        *package, "manifest", "--version", installer_version, "--commit", source,
         "--inputs", manifest_input, "--assets", native_assets, "--output", canonical,
     ], check=True)
     reference = json.loads((bundle / "bundle.json").read_bytes())["release_evidence"]["manifest_ref"]
@@ -78,12 +79,14 @@ def packaging(home, bundle, installer_version, executable, profiles):
     trust = home / ".migra/release-trust"
     policy = trust / installer_version / "policy.json"
     verification = [*package, "verify", "--version", installer_version, "--bundle", bundle / "bundle.json", "--trust", trust]
+    if check_product:
+        verification.append("--check-product")
     denied = subprocess.run([*verification, "--approved-policy", "0" * 64], capture_output=True)
     assert denied.returncode == 2 and b"independently approved bytes" in denied.stderr
     subprocess.run([*verification, "--approved-policy", sha256(policy.read_bytes()).hexdigest()], check=True)
 
     subprocess.run([
-        *package, "bootstrap", "--version", installer_version, "--commit", "a" * 40,
+        *package, "bootstrap", "--version", installer_version, "--commit", source,
         "--repository", "example/migra", "--bundle", bundle / "bundle.json", "--out", files,
         "--trust-policy", policy,
     ], check=True)
@@ -106,28 +109,44 @@ def packaging(home, bundle, installer_version, executable, profiles):
 
 
 def main():
-    subprocess.run(["cargo", "build", "--locked", "-p", "migra-installer", "--features", "bundled-sqlite"], check=True)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
-    built_installer = target / "debug/migra-install"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--packaging", action="store_true")
+    parser.add_argument("--built-directory", type=Path)
+    parser.add_argument("--version")
+    parser.add_argument("--source")
+    args = parser.parse_args()
+    if any((args.built_directory, args.version, args.source)) and not all((args.built_directory, args.version, args.source)):
+        parser.error("--built-directory, --version and --source must be provided together")
+    if args.built_directory is None:
+        subprocess.run(["cargo", "build", "--locked", "-p", "migra-installer", "--features", "bundled-sqlite"], check=True)
+        target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
+    else:
+        target = args.built_directory.resolve(strict=True)
+    source = args.source or "a" * 40
     with TemporaryDirectory(prefix="migra-install-fixture-") as directory:
         home = Path(directory)
         installer = home / "migra-install"
-        shutil.copyfile(built_installer, installer)
+        shutil.copyfile(target / "migra-install", installer)
         installer.chmod(0o700)
         version = subprocess.check_output([installer, "--version"], text=True).strip().split()[-1]
+        if args.version:
+            assert version == args.version
         state = home / ".migra"
         bundle = home / "offline bundle"
         parsed = check(installer, home, ["install", "--version", "latest"], 2)
         assert parsed["effect_status"] == "none" and not state.exists(), parsed
         executable = home / "fixture-migra"
-        executable.write_bytes(b"#!/bin/sh\nprintf 'fixture migration binary\n'\n")
+        if args.built_directory:
+            shutil.copyfile(target / "migra", executable)
+        else:
+            executable.write_bytes(b"#!/bin/sh\nprintf 'fixture migration binary\n'\n")
         profiles = home / "profiles.json"
         original = json.loads((REPO / "crates/migra-release/fixtures/offline-release.json").read_bytes())
         profiles.write_text(json.dumps(original["manifest"]["profiles"]), encoding="utf-8")
         subprocess.run([
             "uv", "run", "--script", REPO / "scripts/fixtures/sign-cli-release.py", executable, profiles,
             "--version", version, "--installer", installer, "--bundle-dir", bundle, "--state-dir", state,
-            "--repository", "https://github.com/example/migra",
+            "--repository", "https://github.com/example/migra", "--source", source,
         ], check=True)
 
         install = ["install", "--bundle", bundle / "bundle.json"]
@@ -165,15 +184,20 @@ def main():
         entry.unlink()
         selected = check(installer, home, [*install, "--activate"])["data"]
         assert selected["activation_status"] == "activated" and entry.readlink() == binary, selected
-        assert subprocess.check_output([entry]) == b"fixture migration binary\n"
+        if args.built_directory:
+            product = check(entry, home, ["version"])["data"]
+            assert product["version"] in {version, f"{version}+local"}
+            assert product["source_commit"] == source
+        else:
+            assert subprocess.check_output([entry]) == b"fixture migration binary\n"
         assert check(installer, home, [*install, "--activate"])["data"]["activation_status"] == "already_selected"
         stale = check(installer, home, ["activate", "--installation", first["installation_id"], "--if-revision", "stale"], 4)
         assert stale["data"]["activation_status"] == "rejected" and entry.readlink() == binary, stale
         current = check(installer, home, ["list"])["data"]["selection"]
         assert current["revision"] == selected["selection_revision"]
 
-        if "--packaging" in sys.argv[1:]:
-            packaging(home, bundle, version, executable, profiles)
+        if args.packaging:
+            packaging(home, bundle, version, executable, profiles, source, args.built_directory is not None)
 
         binary.write_bytes(b"changed")
         integrity = check(installer, home, ["install", "--version", version], 3)

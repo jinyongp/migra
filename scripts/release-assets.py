@@ -292,8 +292,11 @@ def verify_release(args):
             executable = Path(result["executable_path"])
             require(executable.is_relative_to(workspace), "The admitted executable escaped its verification root")
             product = subprocess.run([executable, "version", "--output", "json"], env=env, capture_output=True, check=True, timeout=20)
-            actual = json.loads(product.stdout)["data"]["version"]
-            require(actual in {version, f"{version}+local"}, "The executable's compiled version differs from the planned release")
+            actual = json.loads(product.stdout)["data"]
+            require(actual["version"] in {version, f"{version}+local"}, "The executable's compiled version differs from the planned release")
+            require(actual["source_commit"] == bundle["release_manifest"]["source"]["commit"],
+                    "The executable's compiled source differs from the planned release")
+            require(actual["target"] == target, "The executable's compiled target differs from the planned release")
             subprocess.run([executable, "--help"], env=env, capture_output=True, check=True, timeout=20)
 
 
