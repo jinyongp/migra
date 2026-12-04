@@ -369,12 +369,16 @@ fn native(id: &OpaqueId) -> PlatformContext {
 }
 
 fn host_target() -> Option<NativeTarget> {
-    if cfg!(all(target_arch = "x86_64", target_env = "gnu")) {
-        Some(NativeTarget::X86_64UnknownLinuxGnu)
-    } else if cfg!(all(target_arch = "aarch64", target_env = "gnu")) {
-        Some(NativeTarget::Aarch64UnknownLinuxGnu)
-    } else {
-        None
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") if cfg!(target_env = "gnu") => {
+            Some(NativeTarget::X86_64UnknownLinuxGnu)
+        }
+        ("linux", "aarch64") if cfg!(target_env = "gnu") => {
+            Some(NativeTarget::Aarch64UnknownLinuxGnu)
+        }
+        ("macos", "x86_64") => Some(NativeTarget::X86_64AppleDarwin),
+        ("macos", "aarch64") => Some(NativeTarget::Aarch64AppleDarwin),
+        _ => None,
     }
 }
 

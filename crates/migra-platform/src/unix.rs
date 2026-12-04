@@ -29,6 +29,9 @@ pub mod catalog;
 mod directory_stage;
 #[cfg(target_os = "linux")]
 pub mod executable;
+#[cfg(target_os = "macos")]
+#[path = "unix/apple_executable.rs"]
+pub mod executable;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod flat_removal;
 #[cfg(target_os = "linux")]

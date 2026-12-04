@@ -72,6 +72,10 @@ jobs:
           fi
           rustup show
           rustc -vV | grep -Fx "host: $TARGET"
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            sdk=$(xcrun --show-sdk-path)
+            printf 'SDKROOT=%s\n' "$sdk" >> "$GITHUB_ENV"
+          fi
       - name: Test platform contracts
         run: cargo test --locked -p migra-platform --all-features
       - name: Build both native entry points

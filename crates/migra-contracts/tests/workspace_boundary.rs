@@ -200,6 +200,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "rustix",
             "getrandom",
             "calcifer-macos-acl",
+            "libproc",
         ],
         "migra-release" => &["serde", "serde_json", "sha2", "jiff", "semver"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
@@ -361,13 +362,13 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
                     ));
                 }
                 if name == "migra-platform"
-                    && dependency_name == "calcifer-macos-acl"
+                    && matches!(dependency_name, "calcifer-macos-acl" | "libproc")
                     && (dependency["target"] != r#"cfg(target_os = "macos")"#
                         || dependency["uses_default_features"] != false
                         || dependency["features"] != json!([]))
                 {
                     errors.push(format!(
-                        "descriptor ACL dependency exceeds its reviewed macOS scope: {edge}"
+                        "native dependency exceeds its reviewed macOS scope: {edge}"
                     ));
                 }
                 if dependency["source"].as_str()
