@@ -1642,7 +1642,9 @@ async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
             publications,
         )
     };
-    let image = fs::read("/bin/sh").unwrap();
+    let image =
+        fs::read(std::env::var_os("MIGRA_STDIO_FIXTURE_IMAGE").expect("native fixture image"))
+            .unwrap();
     let binary = crate::archive_file::blob_ref(&image);
     let executable = freeze("migra.data", json!({"fixture":"stdio image metadata"}));
     let runtime = freeze("migra.data", json!({"fixture":"stdio runtime"}));
@@ -1651,12 +1653,7 @@ async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
         publications,
     );
     let limits = "1048576";
-    let arguments = json!([
-        "-c",
-        "exec /usr/bin/python3 -I -c \"$1\"",
-        "stdio-fixture",
-        include_str!("../../../../scripts/fixtures/stdio-adapter.py")
-    ]);
+    let arguments = json!([]);
     let policy = freeze(
         "migra.data",
         json!({
@@ -1698,7 +1695,12 @@ async fn fixture_external_adapter<E: Fn(CodecFailure) -> CodecError>(
     for directory in [&programs, &registration, &bin] {
         private_dir(directory);
     }
-    private_file(&bin.join("program"), &image);
+    let filename = if cfg!(windows) {
+        "program.exe"
+    } else {
+        "program"
+    };
+    private_file(&bin.join(filename), &image);
     let policy_file = registration.join("policy.json");
     private_file(&policy_file, &serde_json::to_vec(&json!({
         "program":program,"binary":binary,"role":"adapter","input_limit":limits,"output_limit":limits,

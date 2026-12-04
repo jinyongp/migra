@@ -223,21 +223,21 @@ def main():
         ]
     cli = None
     if pinned:
+        products = ["--bin", "migra"]
+        if options.adapter_cli:
+            products += ["--example", "stdio-adapter-fixture"]
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
-             "--bin", "migra", "--message-format=json"],
+             *products, "--message-format=json"],
             check=True, stdout=subprocess.PIPE, text=True, timeout=480,
         )
-        candidates = [
-            event["executable"] for line in build.stdout.splitlines()
+        candidates = {
+            event["target"]["name"]: event["executable"] for line in build.stdout.splitlines()
             if (event := json.loads(line)).get("reason") == "compiler-artifact"
             and event.get("executable")
-            and event["target"]["name"] == "migra"
-            and event["target"]["kind"] == ["bin"]
-        ]
-        if len(candidates) != 1:
-            raise RuntimeError("expected one built migra CLI")
-        cli = candidates[0]
+            and event["target"]["kind"] in (["bin"], ["example"])
+        }
+        cli = candidates["migra"]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
     if options.adapter_cli:
         external = "apply_command::tests::journey::pinned_fixture_inspects_and_compiles_with_a_locked_stdio_adapter"
@@ -248,6 +248,7 @@ def main():
                     "MIGRA_PG_FIXTURE_FILES": str(Path(tmp).resolve()),
                     "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
                     "MIGRA_JOURNEY_CLI": copy_pinned_cli(cli, Path(tmp)),
+                    "MIGRA_STDIO_FIXTURE_IMAGE": candidates["stdio-adapter-fixture"],
                 }
                 run_ignored_test(command, journey, env=env, timeout=120)
         return
