@@ -551,15 +551,21 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         stores,
         plan.request_id,
         &plan.meaning,
-        &manifest,
-        &record,
-        &receipt,
+        PlanPublication {
+            manifest: &manifest,
+            record: &record,
+            receipt: &receipt,
+        },
         conditions,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
+}
+
+pub(crate) struct PlanPublication<'a> {
+    pub manifest: &'a FrozenProtocolArtifact,
+    pub record: &'a FrozenProtocolArtifact,
+    pub receipt: &'a FrozenProtocolArtifact,
 }
 
 pub(crate) async fn commit<E: Fn(CodecFailure) -> CodecError>(
@@ -567,14 +573,20 @@ pub(crate) async fn commit<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     request: &c::RequestId,
     meaning: &w::Digest,
-    manifest: &FrozenProtocolArtifact,
-    record: &FrozenProtocolArtifact,
-    receipt: &FrozenProtocolArtifact,
+    artifacts: PlanPublication<'_>,
     conditions: Vec<ProjectReadCondition>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<PlanCreateData, PortError> {
+    let PlanPublication {
+        manifest,
+        record,
+        receipt,
+    } = artifacts;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.publication");
     let plan_id = id(request);
     let operation =

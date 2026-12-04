@@ -1,11 +1,11 @@
 //! A recovery plan is a reference to an original attempt and its retained runtime.
 use crate::{
     build_artifacts as objects, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner, plan_command,
-    plan_publication, plan_selection::RegisteredSelection, run_store,
+    initialization_command::Publications, plan_command, plan_publication,
+    plan_selection::RegisteredSelection, run_store,
 };
 use migra_app::{
-    foundation::{CallContext, PortError, UseCaseContext},
+    foundation::{CallContext, PortError},
     planning::{ProjectRequestResult, ProjectRequestState, ProjectRequestWorkflow},
     storage::ProjectRequestEntry,
 };
@@ -36,19 +36,32 @@ pub(crate) fn original_run(intent: &d::PlanIntent) -> Option<&OpaqueId> {
     }
 }
 
+pub(crate) struct RecoverySelection<'a> {
+    pub selection: &'a SelectionInput,
+    pub current: &'a RegisteredSelection,
+    pub from_run: &'a OpaqueId,
+    pub correction: Option<&'a w::ArtifactRef>,
+}
+
 pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     request: &c::RequestId,
     meaning: &w::Digest,
-    selection: &SelectionInput,
-    current: &RegisteredSelection,
-    from_run: &OpaqueId,
-    correction: Option<&w::ArtifactRef>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    recovery: RecoverySelection<'_>,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<PlanCreateData, PortError> {
+    let RecoverySelection {
+        selection,
+        current,
+        from_run,
+        correction,
+    } = recovery;
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "plan.original-recovery");
     let run = run_store::read(registry, stores, from_run, call, publications)
         .await?
@@ -210,13 +223,13 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
         stores,
         request,
         meaning,
-        &manifest,
-        &record,
-        &receipt,
+        crate::plan_publication::PlanPublication {
+            manifest: &manifest,
+            record: &record,
+            receipt: &receipt,
+        },
         fences,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
 }
@@ -248,10 +261,7 @@ async fn check_correction<E: Fn(CodecFailure) -> CodecError>(
 }
 
 pub(crate) async fn execute<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     request: &c::RequestId,
     meaning: &w::Digest,
     plan: &d::BoundPlanCore,
@@ -264,6 +274,12 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
     let call = &context.call;
     progress.observing_original = true;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "apply.original-recovery");

@@ -1,10 +1,10 @@
 //! PostgreSQL authority creation is a fixed, metadata-only operation.
 use crate::{
     build_artifacts as objects, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner, lock_command,
-    plan_observation, plan_publication, plan_selection::RegisteredSelection,
+    initialization_command::Publications, lock_command, plan_observation, plan_publication,
+    plan_selection::RegisteredSelection,
 };
-use migra_app::foundation::{CallContext, PortError, UseCaseContext};
+use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w, ArtifactRef, Nullable, OpaqueId,
     cli::{
@@ -36,17 +36,18 @@ pub(crate) struct Admission {
     pub scope: FrozenProtocolArtifact,
 }
 
+pub(crate) struct BootstrapExecution<'a> {
+    pub summary: &'a w::cli::PlanSummary,
+    pub plan: &'a d::BoundPlanCore,
+    pub request_id: &'a OpaqueId,
+    pub meaning: &'a w::Digest,
+    pub original: Option<&'a crate::run_store::StoredRun>,
+    pub recovering: bool,
+}
+
 pub(crate) async fn apply<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    ctx: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
-    summary: &w::cli::PlanSummary,
-    plan: &d::BoundPlanCore,
-    request_id: &OpaqueId,
-    meaning: &w::Digest,
-    original: Option<&crate::run_store::StoredRun>,
-    recovering: bool,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    original_run: BootstrapExecution<'_>,
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<w::cli::RunData, PortError>
@@ -55,6 +56,20 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context: ctx,
+        host,
+    } = *command_project;
+    let BootstrapExecution {
+        summary,
+        plan,
+        request_id,
+        meaning,
+        original,
+        recovering,
+    } = original_run;
     use crate::run_store;
     use migra_adapter_postgres::{
         inspection::{BootstrapPreparation, PostgresBootstrapper, PostgresInspector},
@@ -596,18 +611,19 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
+pub(crate) struct BaselineSelection<'a> {
+    pub requested: &'a SelectionInput,
+    pub selected: &'a RegisteredSelection,
+    pub state: &'a ArtifactRef,
+    pub management_scope: &'a ArtifactRef,
+    pub initialize: bool,
+}
+
 pub(crate) async fn create<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    ctx: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     request: &c::RequestId,
     meaning: &w::Digest,
-    requested: &SelectionInput,
-    selected: &RegisteredSelection,
-    state: &ArtifactRef,
-    management_scope: &ArtifactRef,
-    initialize: bool,
+    selection: BaselineSelection<'_>,
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<PlanCreateData, PortError>
@@ -616,6 +632,19 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context: ctx,
+        host,
+    } = *command_project;
+    let BaselineSelection {
+        requested,
+        selected,
+        state,
+        management_scope,
+        initialize,
+    } = selection;
     let call = &ctx.call;
     let roots = host.roots();
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "baseline.evidence");
@@ -1168,13 +1197,13 @@ where
         stores,
         request,
         meaning,
-        &manifest,
-        &record,
-        &receipt,
+        crate::plan_publication::PlanPublication {
+            manifest: &manifest,
+            record: &record,
+            receipt: &receipt,
+        },
         fences,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
 }

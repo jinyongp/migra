@@ -1238,18 +1238,18 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
                 stores,
                 &id("fixture-recovery"),
                 &w::codec::sha256(b"fixture plan recovery"),
-                &SelectionInput {
-                    target: Some(registered.selected.target.clone()),
-                    scope: Some(registered.selected.scope.clone()),
-                    graph: Some(registered.selected.graph.clone()),
-                    ..Default::default()
+                crate::recovery_plan::RecoverySelection {
+                    selection: &SelectionInput {
+                        target: Some(registered.selected.target.clone()),
+                        scope: Some(registered.selected.scope.clone()),
+                        graph: Some(registered.selected.graph.clone()),
+                        ..Default::default()
+                    },
+                    current: registered,
+                    from_run: &run.run_id,
+                    correction: None,
                 },
-                registered,
-                &run.run_id,
-                None,
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await,
             publications,
@@ -1284,7 +1284,14 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         };
         assert!(
             matches!(crate::recovery_plan::create(registry, stores, &id("fixture-wrong-repair"),
-            &w::codec::sha256(b"wrong correction evidence"), &selected, registered, &run.run_id, Some(&plan.r#ref), call, publications, progress).await,
+            &w::codec::sha256(b"wrong correction evidence"),
+                crate::recovery_plan::RecoverySelection {
+                    selection: &selected,
+                    current: registered,
+                    from_run: &run.run_id,
+                    correction: Some(&plan.r#ref),
+                },
+                progress.reporting(call, publications),).await,
             Err(error) if error.code == ErrorCode::InvalidInput)
         );
         let repaired = must(
@@ -1293,13 +1300,13 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
                 stores,
                 &id("fixture-repair"),
                 &w::codec::sha256(b"exact correction evidence"),
-                &selected,
-                registered,
-                &run.run_id,
-                Some(receipt.artifact()),
-                call,
-                publications,
-                progress,
+                crate::recovery_plan::RecoverySelection {
+                    selection: &selected,
+                    current: registered,
+                    from_run: &run.run_id,
+                    correction: Some(receipt.artifact()),
+                },
+                progress.reporting(call, publications),
             )
             .await,
             publications,

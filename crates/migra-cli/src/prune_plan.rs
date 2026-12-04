@@ -1,8 +1,7 @@
 //! Issue storage deletion proposals after publishing their fixed inputs.
 use crate::{
-    build_artifacts as objects, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner, lock_command,
-    plan_publication,
+    build_artifacts as objects, initialization_command::Publications,
+    local_project::LocalProjectOwner, lock_command, plan_publication,
 };
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
@@ -88,15 +87,18 @@ pub(crate) async fn create<E, S, P>(
     input: &PlanCreateInput,
     request: &c::RequestId,
     meaning: &w::Digest,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<PlanCreateData, PortError>
 where
     E: Fn(CodecFailure) -> CodecError,
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let PlanIntentInput::Prune {
         scope,
         catalog_revision,
@@ -411,13 +413,13 @@ where
         stores,
         request,
         meaning,
-        &manifest,
-        &record,
-        &receipt,
+        crate::plan_publication::PlanPublication {
+            manifest: &manifest,
+            record: &record,
+            receipt: &receipt,
+        },
         fences,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     finish(registry, stores, data, call, publications).await

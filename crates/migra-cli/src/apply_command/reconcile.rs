@@ -41,16 +41,20 @@ where
         }
     ) {
         return crate::bootstrap_plan::apply(
-            registry,
-            stores,
-            context,
-            host,
-            &summary,
-            &core,
-            &run.request_id,
-            &run.meaning_digest,
-            Some(&original),
-            true,
+            &crate::local_project_session::ProjectCommand {
+                registry,
+                stores,
+                context,
+                host,
+            },
+            crate::bootstrap_plan::BootstrapExecution {
+                summary: &summary,
+                plan: &core,
+                request_id: &run.request_id,
+                meaning: &run.meaning_digest,
+                original: Some(&original),
+                recovering: true,
+            },
             publications,
             progress,
         )

@@ -138,10 +138,7 @@ where
                 return Err(publications.error(ErrorCode::Unavailable, "apply.request-history")),
         }
         return crate::recovery_plan::execute(
-            registry,
-            stores,
-            context,
-            host,
+            command_project,
             &request_key,
             &meaning,
             core,
@@ -265,16 +262,15 @@ where
             return Err(publications.error(ErrorCode::Unsupported, "baseline.detached-apply"));
         }
         let result = crate::bootstrap_plan::apply(
-            registry,
-            stores,
-            context,
-            host,
-            &summary,
-            &core,
-            &request_id,
-            &meaning,
-            existing.as_ref(),
-            false,
+            command_project,
+            crate::bootstrap_plan::BootstrapExecution {
+                summary: &summary,
+                plan: &core,
+                request_id: &request_id,
+                meaning: &meaning,
+                original: existing.as_ref(),
+                recovering: false,
+            },
             publications,
             progress,
         )

@@ -2,11 +2,11 @@
 //! bytes. Its admitted write policy requires an absent destination relation.
 use crate::{
     bootstrap_plan, build_artifacts as objects, environment_outcome::Progress,
-    initialization_command::Publications, local_project::LocalProjectOwner, plan_observation,
-    plan_publication, plan_selection::RegisteredSelection,
+    initialization_command::Publications, plan_observation, plan_publication,
+    plan_selection::RegisteredSelection,
 };
 use migra_adapter_postgres::{inspection::InspectionFailure, restore::TableRestore};
-use migra_app::foundation::{CallContext, PortError, UseCaseContext};
+use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w, ArtifactRef, OpaqueId,
     cli::{PlanCreateData, SelectionInput},
@@ -81,17 +81,18 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
     Ok(restore)
 }
 
+pub(crate) struct RestoreSelection<'a> {
+    pub requested: &'a SelectionInput,
+    pub selected: &'a RegisteredSelection,
+    pub backup: &'a ArtifactRef,
+    pub policy: &'a ArtifactRef,
+}
+
 pub(crate) async fn create<E, S, P>(
-    registry: &BuiltinRegistry<E>,
-    stores: &LocalManagementStore,
-    context: &UseCaseContext,
-    host: &LocalProjectOwner<S, P>,
-    requested: &SelectionInput,
-    selected: &RegisteredSelection,
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    restore: RestoreSelection<'_>,
     request: &c::RequestId,
     meaning: w::Digest,
-    backup: &ArtifactRef,
-    policy: &ArtifactRef,
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<PlanCreateData, PortError>
@@ -100,6 +101,18 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context,
+        host,
+    } = *command_project;
+    let RestoreSelection {
+        requested,
+        selected,
+        backup,
+        policy,
+    } = restore;
     let call = &context.call;
     let restore = admit(
         registry,

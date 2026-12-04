@@ -269,9 +269,7 @@ where
             input,
             &id,
             &meaning,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await;
     }
@@ -283,10 +281,7 @@ where
     }
     if matches!(input.intent, PlanIntentInput::Scope { .. }) {
         return crate::scope_plan::create(
-            registry,
-            stores,
-            context,
-            host,
+            command_project,
             selection,
             &input.intent,
             &id,
@@ -342,13 +337,13 @@ where
                 stores,
                 &id,
                 &meaning,
-                selection,
-                &admitted,
-                from_run,
-                None,
-                call,
-                publications,
-                progress,
+                crate::recovery_plan::RecoverySelection {
+                    selection,
+                    current: &admitted,
+                    from_run,
+                    correction: None,
+                },
+                progress.reporting(call, publications),
             )
             .await;
         }
@@ -364,13 +359,13 @@ where
                 stores,
                 &id,
                 &meaning,
-                selection,
-                &admitted,
-                from_run,
-                Some(evidence),
-                call,
-                publications,
-                progress,
+                crate::recovery_plan::RecoverySelection {
+                    selection,
+                    current: &admitted,
+                    from_run,
+                    correction: Some(evidence),
+                },
+                progress.reporting(call, publications),
             )
             .await;
         }
@@ -380,17 +375,16 @@ where
             initialize_authority,
         } => {
             return crate::bootstrap_plan::create(
-                registry,
-                stores,
-                context,
-                host,
+                command_project,
                 &id,
                 &meaning,
-                selection,
-                &admitted,
-                state,
-                management_scope,
-                *initialize_authority,
+                crate::bootstrap_plan::BaselineSelection {
+                    requested: selection,
+                    selected: &admitted,
+                    state,
+                    management_scope,
+                    initialize: *initialize_authority,
+                },
                 publications,
                 progress,
             )
@@ -401,16 +395,15 @@ where
             new_writes_policy,
         } => {
             return crate::restore_plan::create(
-                registry,
-                stores,
-                context,
-                host,
-                selection,
-                &admitted,
+                command_project,
+                crate::restore_plan::RestoreSelection {
+                    requested: selection,
+                    selected: &admitted,
+                    backup,
+                    policy: new_writes_policy,
+                },
                 &id,
                 meaning,
-                backup,
-                new_writes_policy,
                 publications,
                 progress,
             )

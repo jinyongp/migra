@@ -1,8 +1,7 @@
 //! One immutable activation per plan, with durable request aliases.
 use super::{StoredRun, read, same_attempt};
 use crate::{
-    build_artifacts as objects, build_command, history_query,
-    initialization_command::Publications,
+    build_artifacts as objects, build_command, history_query, initialization_command::Publications,
 };
 use migra_app::{
     foundation::{CallContext, PortError},
