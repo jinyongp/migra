@@ -111,7 +111,7 @@ pub struct LedgerRecordReceipt {
 pub enum LedgerPreparation<'a> {
     Original(LedgerRecordReceipt),
     Conflict,
-    Ready(PreparedLedgerMutation<'a>),
+    Ready(Box<PreparedLedgerMutation<'a>>),
 }
 /// The original transaction/meaning and proposed result are privately retained.
 /// Generated schema effects and the exact result journal commit together. This
@@ -804,8 +804,8 @@ impl DatabaseGuard {
         {
             return rollback_conflict(transaction, deadline).await;
         }
-        if let Some(expected) = &expected {
-            if !scoped_authority_matches(
+        if let Some(expected) = &expected
+            && !scoped_authority_matches(
                 &mut transaction.transaction,
                 original_pid,
                 &metadata,
@@ -815,9 +815,8 @@ impl DatabaseGuard {
                 deadline,
             )
             .await?
-            {
-                return rollback_conflict(transaction, deadline).await;
-            }
+        {
+            return rollback_conflict(transaction, deadline).await;
         }
         if let Some(journal) =
             read_journal(&mut transaction.transaction, &original.request_id, deadline).await?
@@ -862,7 +861,7 @@ impl DatabaseGuard {
         if current.as_ref().map(|(revision, _)| *revision) != original.expected_record_revision {
             return rollback_conflict(transaction, deadline).await;
         }
-        Ok(LedgerPreparation::Ready(PreparedLedgerMutation {
+        Ok(LedgerPreparation::Ready(Box::new(PreparedLedgerMutation {
             transaction,
             original,
             execution_failure: None,
@@ -870,7 +869,7 @@ impl DatabaseGuard {
             metadata_only: false,
             column_guard: None,
             table_restore: None,
-        }))
+        })))
     }
 }
 
@@ -1086,7 +1085,7 @@ impl PreparedLedgerMutation<'_> {
         }
         Ok(())
     }
-    pub async fn commit(mut self, deadline: Instant) -> LedgerWriteOutcome {
+    pub async fn commit(mut self: Box<Self>, deadline: Instant) -> LedgerWriteOutcome {
         let failure = match self.execution_failure.take() {
             Some(error) => Some(error),
             None if matches!(self.schema_reverse, Some((_, false)))
@@ -1127,7 +1126,7 @@ impl PreparedLedgerMutation<'_> {
         }
     }
     pub async fn rollback(
-        self,
+        self: Box<Self>,
         deadline: Instant,
     ) -> Result<TransactionEndReply, TransactionEndFailure> {
         self.transaction.rollback(deadline).await

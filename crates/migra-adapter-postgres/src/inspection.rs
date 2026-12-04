@@ -449,7 +449,7 @@ impl<'a> PostgresInspector<'a> {
                         &actual,
                     ) {
                         Match::NotChecked => not_checked(),
-                        Match::Match => CheckResult::Satisfied {
+                        Match::Same => CheckResult::Satisfied {
                             stamp: stamp.clone(),
                         },
                         Match::Mismatch => CheckResult::Unsatisfied {
@@ -598,7 +598,7 @@ impl TargetInspector for PostgresInspector<'_> {
 #[derive(PartialEq, Eq, Debug)]
 enum Match {
     NotChecked,
-    Match,
+    Same,
     Mismatch,
     Unknown,
 }
@@ -638,7 +638,7 @@ fn compare_identity(
     match (expected_incarnation, actual_incarnation) {
         (Some(expected), Some(actual)) if expected != actual => Match::Mismatch,
         (Some(_), None) => Match::Unknown,
-        _ => Match::Match,
+        _ => Match::Same,
     }
 }
 
@@ -666,6 +666,6 @@ mod tests {
         assert_eq!(compare_identity(Some(&absent), &unknown), Match::Unknown);
         assert_eq!(compare_identity(Some(&absent), &bound), Match::Mismatch);
         assert_eq!(compare_identity(Some(&bound), &replaced), Match::Mismatch);
-        assert_eq!(compare_identity(Some(&bound), &bound), Match::Match);
+        assert_eq!(compare_identity(Some(&bound), &bound), Match::Same);
     }
 }

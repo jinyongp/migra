@@ -173,7 +173,7 @@ impl PgTransaction<'_> {
                 DriverStage::BeforeRequest,
             ));
         }
-        if sql.is_empty() || sql.contains('\0') || types.iter().any(|kind| *kind == Type::UNKNOWN) {
+        if sql.is_empty() || sql.contains('\0') || types.contains(&Type::UNKNOWN) {
             return Err(fail(
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,

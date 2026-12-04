@@ -185,12 +185,12 @@ async fn scenario(fixture: Fixture) {
     let schemas = ["public".into()];
     let physical = fixture.expected_database(deadline).await;
     let mut writer = fixture.guard(deadline).await;
-    assert!(matches!(
+    assert!(
         DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
             .await
-            .expect("probe competing writer"),
-        None
-    ));
+            .expect("probe competing writer")
+            .is_none()
+    );
 
     let bootstrap = BootstrapMetadata {
         physical_target_id: physical,

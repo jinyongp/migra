@@ -197,7 +197,7 @@ fn valid(value: &str, scalar: ScalarType) -> bool {
             hex.len() % 2 == 0
                 && hex
                     .bytes()
-                    .all(|byte| byte.is_ascii_digit() || b'a' <= byte && byte <= b'f')
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         }),
         _ => false,
     }
