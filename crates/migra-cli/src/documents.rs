@@ -266,7 +266,7 @@ fn capture<R: Read + Send>(
     ))
 }
 
-#[cfg(all(windows, not(migra_native_local)))]
+#[cfg(windows)]
 fn capture_read<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
@@ -336,14 +336,23 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "macos",
-        all(windows, migra_native_local)
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (bytes, revision, _) = capture(inputs, &source_file.0, &invocation_id)?;
     #[cfg(all(windows, not(migra_native_local)))]
     let (bytes, revision) = capture_read(inputs, &source_file.0, &invocation_id)?;
+    #[cfg(all(windows, migra_native_local))]
+    let (bytes, revision) = match capture(inputs, &source_file.0, &invocation_id) {
+        Ok((bytes, revision, _)) => (bytes, revision),
+        Err(ParseFailure {
+            cause:
+                AdmissionCause::Input(InputIssue::Native(migra_platform::input::InputFailure {
+                    code: migra_platform::PlatformErrorCode::Unsupported,
+                    ..
+                })),
+            ..
+        }) => capture_read(inputs, &source_file.0, &invocation_id)?,
+        Err(cause) => return Err(cause.into()),
+    };
     match &invocation.request {
         CommandInput::DocumentCheck(_) => {
             let data = check(registry, &bytes, revision)?;
