@@ -345,6 +345,10 @@ impl SqliteCatalog {
             Err(_error) => {
                 #[cfg(test)]
                 eprintln!("native creation could not be confirmed: {_error:?}");
+                #[cfg(all(windows, debug_assertions, not(test)))]
+                if std::env::var_os("MIGRA_TEST_NATIVE_CATALOG").is_some() {
+                    eprintln!("native creation recovery fixture: {_error:?}");
+                }
                 unknown()
             }
         }
