@@ -3,10 +3,13 @@ use migra_contracts::{
     Digest, EffectStatus, Nullable, OpaqueId, Retry, installer::*, release::*,
     storage::CatalogErrorCode,
 };
+#[cfg(unix)]
+use migra_platform::unix::{catalog::ManagedDirectory, executable::RunningImage};
+#[cfg(windows)]
+use migra_platform::windows::{catalog::ManagedDirectory, executable::RunningImage};
 use migra_platform::{
-    NativeOperationId, NativePath, PlatformContext, PlatformErrorCode, RelativePath, RootMode,
-    RootOpen,
-    unix::{Directory, catalog::ManagedDirectory, executable::RunningImage},
+    NativeOperationId, PlatformContext, PlatformErrorCode, RelativePath, RootMode, RootOpen,
+    paths::native_path, read_only::Directory,
 };
 use migra_release::{
     CachedReleaseError, InstallerIdentity, LocalReleaseSource, NativeMaterializationError,
@@ -17,7 +20,6 @@ use migra_release::{
 };
 use std::{
     fmt::Write,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -98,9 +100,7 @@ impl Runtime {
                 directory = open(parent, RootMode::ExistingReadOnly, &self.id)
                     .map_err(|_| rejected(Failure::unavailable("offline-release-bundle")))?;
                 let descriptor = || RelativePath {
-                    segments: vec![NativePath::Unix {
-                        bytes: filename.as_bytes().to_vec(),
-                    }],
+                    segments: vec![native_path(filename)],
                 };
                 let version = if bundle_sha256.is_some() {
                     None
@@ -348,9 +348,7 @@ fn nullable<T>(value: Option<T>) -> Nullable<T> {
 
 fn open(path: &Path, mode: RootMode, id: &OpaqueId) -> Result<Directory, PlatformErrorCode> {
     Directory::open(RootOpen {
-        path: NativePath::Unix {
-            bytes: path.as_os_str().as_bytes().to_vec(),
-        },
+        path: native_path(path.as_os_str()),
         mode,
         ctx: native(id),
     })

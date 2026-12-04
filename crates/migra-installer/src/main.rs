@@ -2,7 +2,7 @@
 
 mod arguments;
 #[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     feature = "native-install"
 ))]
 mod native;
@@ -60,7 +60,7 @@ impl Failure {
     }
 
     #[cfg(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(target_os = "linux", target_os = "macos", windows),
         feature = "native-install"
     ))]
     fn phase(code: &'static str, retry: Retry, exit: u8, effect: EffectStatus) -> Self {
@@ -461,12 +461,12 @@ fn show(
 
 fn execute(request: InstallerRequest, id: &OpaqueId) -> CommandResult {
     #[cfg(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(target_os = "linux", target_os = "macos", windows),
         feature = "native-install"
     ))]
     return native::execute(request, id);
     #[cfg(not(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(target_os = "linux", target_os = "macos", windows),
         feature = "native-install"
     )))]
     {

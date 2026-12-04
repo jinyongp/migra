@@ -9,7 +9,7 @@ mod cached_policy;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod native_cache;
 #[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     feature = "native-install"
 ))]
 pub mod native_installation;

@@ -6,6 +6,8 @@ use crate::{
     materialize_native_release,
     native_materialization::{context, digest, installation_name, relative, stage_member},
 };
+#[cfg(windows)]
+pub use activation::SelectedProgram;
 pub use activation::{ActivationRequest, NativeActivation};
 use migra_catalog::{
     Absent, CatalogBudget, CatalogContext, CatalogCreateRequest, CatalogOpen, CatalogOpenRequest,
@@ -16,17 +18,20 @@ use migra_catalog::{
 use migra_contracts::{
     ArtifactRef, BlobRef, Digest, OpaqueId, Revision, SchemaRef, UInt64Decimal,
     codec::{canonical_json, sha256},
-    initialization_journal::{local_host_id, local_runtime_creation},
+    initialization_journal::local_runtime_creation,
     raw_core,
     release::*,
     storage::*,
     storage_codec::retained_object_name,
 };
 use migra_core::OperationId;
+#[cfg(unix)]
+use migra_platform::unix::catalog::ManagedDirectory;
+#[cfg(windows)]
+use migra_platform::windows::catalog::ManagedDirectory;
 use migra_platform::{
     FsMutation, NativeDurability, NativeObjectKey, PlatformContext, PlatformError,
-    PlatformErrorCode, ReadOpen, RootMode,
-    unix::{catalog::ManagedDirectory, read_only::ReadOnlyTypes},
+    PlatformErrorCode, ReadOpen, RootMode, read_only::ReadOnlyTypes,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, path::Path, sync::Arc};
@@ -91,16 +96,31 @@ impl InstallCatalog {
         ctx: &PlatformContext,
     ) -> Result<Self, Error> {
         let owner = state.observe_owner(ctx)?;
-        let NativeObjectKey::Posix {
-            device,
-            inode,
-            birthtime_ns: Some(birthtime),
-        } = owner.directory
-        else {
-            return Err(Error::Unavailable);
+        let host = match owner.directory {
+            #[cfg(unix)]
+            NativeObjectKey::Posix {
+                device,
+                inode,
+                birthtime_ns: Some(birthtime),
+            } => migra_contracts::initialization_journal::local_host_id(
+                owner.effective_uid,
+                device,
+                inode,
+                birthtime,
+            ),
+            #[cfg(windows)]
+            NativeObjectKey::Windows {
+                volume_serial,
+                file_id,
+            } => migra_contracts::initialization_journal::windows_local_host_id(
+                &owner.owner_sid,
+                volume_serial,
+                file_id,
+                owner.creation_time,
+            ),
+            _ => return Err(Error::Unavailable),
         };
-        let host = local_host_id(owner.effective_uid, device, inode, birthtime)
-            .map_err(|_| Error::Integrity)?;
+        let host = host.map_err(|_| Error::Integrity)?;
         let profile =
             BuiltinCatalogProfile::new(state.profile_id()).map_err(|_| Error::Unavailable)?;
         let operation = local_runtime_creation(&host.0).map_err(|_| Error::Integrity)?;

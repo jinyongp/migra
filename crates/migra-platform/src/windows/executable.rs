@@ -1,6 +1,68 @@
 //! Hash the retained file backing the running Windows image. The filename
 //! only locates a candidate, and the kernel compares the two mappings.
 use super::*;
+use std::{ffi::OsString, process::Command};
+
+pub struct AdmittedProgram {
+    _directory: catalog::ManagedDirectory,
+    image: OpenFile,
+    path: PathBuf,
+}
+
+impl catalog::ManagedDirectory {
+    /// Pin the exact executable and the complete path used by CreateProcess.
+    pub fn admit_program(
+        self,
+        relative: &Path,
+        expected: &Sha256Bytes,
+        ctx: PlatformContext,
+    ) -> Result<AdmittedProgram, PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
+        if ctx.max_processes == 0 {
+            return Err(failure(&ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let mut segments = Vec::new();
+        for component in relative.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(failure(&ctx, phase, PlatformErrorCode::InvalidPath));
+            };
+            segments.push(paths::native_path(name));
+        }
+        let path = self.resolved_path().join(relative);
+        let image = self.read_file(ReadOpen {
+            relative: RelativePath { segments },
+            expected_identity: None,
+            max_bytes: ctx.max_read_bytes,
+            ctx,
+        })?;
+        image.require_private_mode(true)?;
+        if &image.digest()? != expected {
+            return Err(failure(&image.ctx, phase, PlatformErrorCode::Corrupt));
+        }
+        Ok(AdmittedProgram {
+            _directory: self,
+            image,
+            path,
+        })
+    }
+}
+
+impl AdmittedProgram {
+    pub fn forward(
+        self,
+        arguments: impl IntoIterator<Item = OsString>,
+    ) -> Result<i32, PlatformError> {
+        let phase = PlatformPhase::SpawnRequested;
+        self.image.observe()?;
+        let status = Command::new(&self.path)
+            .args(arguments)
+            .status()
+            .map_err(|cause| io_failure(&self.image.ctx, phase, cause))?;
+        status
+            .code()
+            .ok_or_else(|| failure(&self.image.ctx, phase, PlatformErrorCode::Io))
+    }
+}
 
 pub struct RunningImage {
     sha256: Sha256Bytes,

@@ -15,6 +15,11 @@ bundled-sqlite = ["native-install", "migra-release/bundled-sqlite"]
 name = "migra-install"
 path = "src/main.rs"
 
+[[bin]]
+name = "migra-selector"
+path = "src/selector.rs"
+required-features = ["native-install"]
+
 [dependencies]
 migra-contracts = { path = "../migra-contracts" }
 migra-presentation = { path = "../migra-presentation" }

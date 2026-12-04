@@ -41,6 +41,25 @@ pub fn local_runtime_creation(host: &str) -> Result<OpaqueId, JsonBoundaryError>
     )))
 }
 
+/// The runtime directory and the Windows account must both match on reopen.
+pub fn windows_local_host_id(
+    owner_sid: &[u8],
+    volume_serial: u64,
+    file_id: [u8; 16],
+    creation_time: u64,
+) -> Result<OpaqueId, JsonBoundaryError> {
+    let document = codec::canonical_json(
+        "migra/windows-local-host-identity/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "owner_sid": owner_sid,
+            "volume_serial": volume_serial.to_string(),
+            "file_id": file_id,
+            "creation_time": creation_time.to_string(),
+        }),
+    )?;
+    Ok(OpaqueId(format!("local-host:{}", &document.digest.0[7..])))
+}
+
 /// Host-local placement only. Opaque project IDs are never interpreted as paths.
 pub fn project_catalog_location(
     project_id: &OpaqueId,

@@ -138,6 +138,22 @@ pub fn native_string(path: NativePath) -> Result<OsString, R> {
     }
 }
 
+#[cfg(unix)]
+pub fn native_path(path: &std::ffi::OsStr) -> NativePath {
+    use std::os::unix::ffi::OsStrExt;
+    NativePath::Unix {
+        bytes: path.as_bytes().to_vec(),
+    }
+}
+
+#[cfg(windows)]
+pub fn native_path(path: &std::ffi::OsStr) -> NativePath {
+    use std::os::windows::ffi::OsStrExt;
+    NativePath::Windows {
+        utf16: path.encode_wide().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

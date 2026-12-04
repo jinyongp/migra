@@ -21,6 +21,7 @@ pub struct ManagedDirectory {
 pub struct OwnerObservation {
     pub directory: NativeObjectKey,
     pub owner_sid: Vec<u8>,
+    pub creation_time: u64,
     pub writable_handle: bool,
     pub filesystem_profile: &'static str,
 }
@@ -85,6 +86,10 @@ impl ManagedDirectory {
         PROFILE
     }
 
+    pub(super) fn resolved_path(&self) -> &Path {
+        &self.root.path
+    }
+
     pub fn observe_owner(&self, ctx: &PlatformContext) -> Result<OwnerObservation, PlatformError> {
         let phase = PlatformPhase::Opened;
         live(ctx, phase)?;
@@ -97,6 +102,7 @@ impl ManagedDirectory {
         Ok(OwnerObservation {
             directory,
             owner_sid,
+            creation_time: self.owner.metadata().map_err(io)?.creation_time(),
             writable_handle: self.root.writable,
             filesystem_profile: PROFILE,
         })
@@ -223,6 +229,22 @@ impl ManagedDirectory {
     ) -> Result<ResourceGuard, PlatformError> {
         self.observe_owner(ctx)?;
         self.root.acquire_resource_guard(subject_digest, false, ctx)
+    }
+
+    pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
+        self.observe_owner(&ctx)?;
+        self.root.stage_file(ctx)
+    }
+
+    pub fn publish_file(
+        &self,
+        staged: StagedFile,
+        relative: RelativePath,
+    ) -> FsMutation<PublishedEntry<Identity>> {
+        if let Err(error) = self.observe_owner(&staged.ctx) {
+            return FsMutation::Rejected { error };
+        }
+        staged.publish(&self.root, relative)
     }
 
     fn regular_key(

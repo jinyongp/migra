@@ -1,10 +1,30 @@
 use super::*;
 use crate::{ReleaseContext, verify_cached_release};
-use migra_platform::{
-    NativePath, RootOpen,
-    unix::{Directory, catalog::ManagedExecutableLink},
-};
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use migra_platform::unix::catalog::ManagedExecutableLink;
+use migra_platform::{RootOpen, paths::native_path, read_only::Directory};
+
+#[cfg(windows)]
+mod windows_entry;
+#[cfg(windows)]
+mod windows_selector;
+#[cfg(windows)]
+use windows_entry::WindowsEntry;
+#[cfg(windows)]
+pub use windows_selector::SelectedProgram;
+
+#[cfg(unix)]
+const DEFAULT_ENTRY: &str = "migra";
+#[cfg(windows)]
+const DEFAULT_ENTRY: &str = "migra.exe";
+
+#[cfg(unix)]
+type VerifiedInstallation = ();
+#[cfg(windows)]
+struct VerifiedInstallation {
+    directory: ManagedDirectory,
+    selector: ArchiveMember,
+}
 
 pub struct ActivationRequest<'a> {
     pub installation_id: &'a OpaqueId,
@@ -28,6 +48,8 @@ struct SelectionIntent {
     previous: Option<SelectionRecord>,
     previous_executable: Option<AbsolutePath>,
     executable: AbsolutePath,
+    #[cfg(windows)]
+    selector: BlobRef,
 }
 
 impl InstallCatalog {
@@ -46,7 +68,7 @@ impl InstallCatalog {
         };
         let guard = sha256(b"migra selection/default");
         let _writer = self.state.acquire_resource_writer(&guard.0[7..], native)?;
-        let entry = absolute(&bin_dir.join("migra"))?;
+        let entry = absolute(&bin_dir.join(DEFAULT_ENTRY))?;
         let original = address(
             "activate",
             &serde_json::json!({"installation": installation_id, "expected": expected_selection, "entry": entry}),
@@ -67,7 +89,10 @@ impl InstallCatalog {
         if installed.install_root != absolute(install_root)? {
             return Err(Error::Conflict);
         }
+        #[cfg(unix)]
         self.verify_selected_files(&installed, install_root, release, native)?;
+        #[cfg(windows)]
+        let verified = self.verify_selected_files(&installed, install_root, release, native)?;
 
         let complete = address("complete-activation", &original)?;
         let operation = typed(&complete)?;
@@ -111,46 +136,6 @@ impl InstallCatalog {
                 Ok(record.executable_path)
             })
             .transpose()?;
-        let intent = SelectionIntent {
-            next: SelectionRecord {
-                selection_name: "default".into(),
-                installation_id: installation_id.clone(),
-                release_manifest_ref: installed.release_manifest_ref,
-                executable_digest: installed.executable_digest,
-                entry_path: entry,
-                revision: Revision("catalog-assigned".into()),
-            },
-            previous: previous.clone(),
-            previous_executable: old_target,
-            executable: installed.executable_path,
-        };
-        let target = Path::new(&intent.executable.0);
-        let old = intent
-            .previous_executable
-            .as_ref()
-            .map(|path| Path::new(&path.0));
-        let bin = Directory::open(RootOpen {
-            path: NativePath::Unix {
-                bytes: bin_dir.as_os_str().as_bytes().to_vec(),
-            },
-            mode: RootMode::ExistingReadWrite,
-            ctx: context(native),
-        })?;
-        let link = ManagedExecutableLink::lock(bin, context(native))?;
-        if let Some(selected) = previous
-            .as_ref()
-            .filter(|selected| &selected.installation_id == installation_id)
-        {
-            if !link.matches(Some(target))? {
-                return Err(Error::Conflict);
-            }
-            return Ok(NativeActivation {
-                selected: selected.clone(),
-                previous,
-                reused: true,
-            });
-        }
-
         let pending = self.one(&slot, &original)?;
         let existing = pending
             .as_ref()
@@ -165,6 +150,55 @@ impl InstallCatalog {
                 )
             })
             .transpose()?;
+        #[cfg(windows)]
+        let selector = if previous.is_some() {
+            existing.as_ref().ok_or(Error::Integrity)?.selector.clone()
+        } else {
+            verified.selector.blob.clone()
+        };
+        let intent = SelectionIntent {
+            next: SelectionRecord {
+                selection_name: "default".into(),
+                installation_id: installation_id.clone(),
+                release_manifest_ref: installed.release_manifest_ref,
+                executable_digest: installed.executable_digest,
+                entry_path: entry,
+                revision: Revision("catalog-assigned".into()),
+            },
+            previous: previous.clone(),
+            previous_executable: old_target,
+            executable: installed.executable_path,
+            #[cfg(windows)]
+            selector,
+        };
+        let target = Path::new(&intent.executable.0);
+        let old = intent
+            .previous_executable
+            .as_ref()
+            .map(|path| Path::new(&path.0));
+        let bin = Directory::open(RootOpen {
+            path: native_path(bin_dir.as_os_str()),
+            mode: RootMode::ExistingReadWrite,
+            ctx: context(native),
+        })?;
+        #[cfg(unix)]
+        let link = ManagedExecutableLink::lock(bin, context(native))?;
+        #[cfg(windows)]
+        let link = WindowsEntry::lock(bin, &verified, &intent.selector, native)?;
+        if let Some(selected) = previous
+            .as_ref()
+            .filter(|selected| &selected.installation_id == installation_id)
+        {
+            if !link.matches(Some(target))? {
+                return Err(Error::Conflict);
+            }
+            return Ok(NativeActivation {
+                selected: selected.clone(),
+                previous,
+                reused: true,
+            });
+        }
+
         let already_reserved = existing
             .as_ref()
             .is_some_and(|existing| existing == &intent);
@@ -261,7 +295,7 @@ impl InstallCatalog {
         root: &Path,
         release: &ReleaseContext,
         native: &PlatformContext,
-    ) -> Result<(), Error> {
+    ) -> Result<VerifiedInstallation, Error> {
         let verified =
             verify_cached_release(&self.state, &installed.version, installed.target, release)
                 .map_err(|_| Error::Unavailable)?;
@@ -284,9 +318,7 @@ impl InstallCatalog {
             return Err(Error::Integrity);
         }
         let dir = Directory::open(RootOpen {
-            path: NativePath::Unix {
-                bytes: root.as_os_str().as_bytes().to_vec(),
-            },
+            path: native_path(root.as_os_str()),
             mode: RootMode::ExistingReadOnly,
             ctx: context(native),
         })?;
@@ -303,6 +335,20 @@ impl InstallCatalog {
             &manifest,
             native,
         )?;
-        Ok(())
+        #[cfg(unix)]
+        return Ok(());
+        #[cfg(windows)]
+        {
+            let selector = platform
+                .members
+                .iter()
+                .find(|member| member.role == ArchiveMemberRole::Selector)
+                .ok_or(Error::Integrity)?
+                .clone();
+            Ok(VerifiedInstallation {
+                directory,
+                selector,
+            })
+        }
     }
 }
