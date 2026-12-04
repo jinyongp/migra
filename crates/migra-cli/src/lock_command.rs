@@ -284,21 +284,31 @@ pub(crate) async fn read_lock<E: Fn(CodecFailure) -> CodecError>(
 
 pub(crate) fn cache_error(error: &CachedReleaseError) -> ErrorCode {
     use CachedReleaseError as Cache;
-    use migra_release::{OfflineBundleError as Bundle, OfflineReleaseError as Release};
+    use migra_release::{
+        OfflineBundleError as Bundle, OfflineReleaseError as Release, ReleaseAssetError as Asset,
+        ReleaseSelectionError as Selection,
+    };
     match error {
         Cache::Missing | Cache::Bundle(Bundle::MissingFile) => ErrorCode::NotFound,
-        Cache::Denied
-        | Cache::Bundle(Bundle::PermissionDenied)
-        | Cache::Bundle(Bundle::Admission(Release::Revoked)) => ErrorCode::Denied,
+        Cache::Denied | Cache::Bundle(Bundle::PermissionDenied) => ErrorCode::Denied,
         Cache::Changed | Cache::Bundle(Bundle::ChangedFile) => ErrorCode::Conflict,
-        Cache::Budget | Cache::Bundle(Bundle::Budget) => ErrorCode::BudgetExceeded,
+        Cache::Budget
+        | Cache::Bundle(Bundle::Budget | Bundle::Admission(Release::Assets(Asset::Budget))) => {
+            ErrorCode::BudgetExceeded
+        }
         Cache::Bundle(
-            Bundle::UnsupportedTarget | Bundle::UnsupportedVerifier | Bundle::IncompatibleInstaller,
+            Bundle::UnsupportedTarget
+            | Bundle::IncompatibleInstaller
+            | Bundle::Admission(
+                Release::IncompatibleInstaller
+                | Release::Selection(
+                    Selection::UnsupportedInstallerApi | Selection::UnsupportedTarget,
+                ),
+            ),
         ) => ErrorCode::Unsupported,
         Cache::Unavailable
-        | Cache::Revocation(Release::RevocationUnavailable)
         | Cache::Bundle(
-            Bundle::UnavailableFile | Bundle::Admission(Release::NativeConformanceUnavailable),
+            Bundle::UnavailableFile | Bundle::Admission(Release::Assets(Asset::Unavailable(_))),
         ) => ErrorCode::Unavailable,
         _ => ErrorCode::IntegrityFailed,
     }

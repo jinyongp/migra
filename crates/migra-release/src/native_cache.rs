@@ -20,13 +20,12 @@ pub fn retain_verified_bundle(
     verified: &VerifiedReleaseToken<ReadOnlyTypes>,
     ctx: &PlatformContext,
 ) -> Result<(), Error> {
-    let bundle = verified.bundle.as_ref().ok_or(Error::Integrity)?;
+    let (bundle, descriptor) = verified.bundle.as_ref().ok_or(Error::Integrity)?;
     let retained =
         state.open_private_child("release-cache", RootMode::CreatePrivateIfAbsent, ctx)?;
     let version = &verified.summary().version.0;
     let lock = sha256(version.as_bytes());
     let _writer = retained.acquire_resource_writer(&lock.0[7..], ctx)?;
-    let descriptor = serde_json::to_vec(bundle).map_err(|_| Error::Integrity)?;
     if bundle
         .assets
         .iter()
@@ -35,7 +34,7 @@ pub fn retain_verified_bundle(
         return Err(Error::Integrity);
     }
     let descriptor_blob = BlobRef {
-        digest: sha256(&descriptor),
+        digest: sha256(descriptor),
         byte_length: migra_contracts::UInt64Decimal(descriptor.len().to_string()),
     };
     match retained.open_private_child(version, RootMode::ExistingReadOnly, ctx) {
@@ -85,7 +84,7 @@ pub fn retain_verified_bundle(
     }
     stage_member(&mut stage, &mut directories, DESCRIPTOR, false)?;
     let marker = relative(DESCRIPTOR);
-    if stage.append(&marker, 0, &descriptor)? != descriptor.len() as u64
+    if stage.append(&marker, 0, descriptor)? != descriptor.len() as u64
         || digest(stage.digest_registered(&marker)?) != descriptor_blob.digest
     {
         return Err(Error::Integrity);

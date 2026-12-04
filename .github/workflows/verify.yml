@@ -89,15 +89,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       - run: rustup show
       - name: Pull the fixture database
         env:
           MAJOR: ${{ matrix.major }}
         run: docker pull "postgres:$MAJOR-alpine"
-      - name: Run live and signed fixture journeys
+      - name: Run live journeys with pinned release fixtures
         env:
           MAJOR: ${{ matrix.major }}
         run: |
@@ -109,7 +106,7 @@ jobs:
           done
 
   installation:
-    name: Signed offline installer and adapter integration (${{ matrix.runner }})
+    name: Offline installer and adapter integration (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -120,9 +117,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       - run: rustup show
       - run: python3 scripts/test-native-installation.py
       - run: python3 scripts/test-postgres-first-migration.py --adapter-cli
@@ -168,11 +162,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       - run: rustup show
-      - name: Build and exercise the planned candidate with ephemeral fixture trust
+      - name: Build and exercise the planned candidate with pinned SHA-256
         env:
           RELEASE_SOURCE: ${{ needs.release-plan.outputs.source }}
           RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}

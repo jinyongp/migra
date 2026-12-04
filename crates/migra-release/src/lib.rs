@@ -12,10 +12,8 @@ pub mod native_installation;
 mod native_materialization;
 mod release_admission;
 mod release_assets;
-mod release_authenticity;
 mod release_selection;
 mod runtime;
-mod signed_release;
 #[cfg(unix)]
 mod unix_bundle;
 
@@ -32,14 +30,12 @@ pub use native_materialization::{
     NativeInstallRequest, NativeMaterialization, NativeMaterializationError,
     materialize_native_release,
 };
-pub use release_admission::{NativeReleaseTrust, OfflineReleaseError, OfflineReleaseVerifier};
+pub use release_admission::{OfflineReleaseError, OfflineReleaseVerifier};
 pub use release_assets::ReleaseAssetError;
-pub use release_authenticity::{ReleaseAuthenticityError, SlsaBuildExpectation};
 pub use release_selection::{ReleaseSelection, ReleaseSelectionError};
 #[cfg(target_os = "linux")]
 pub use runtime::AdmittedCliRuntime;
 pub use runtime::{PreparedRuntimePin, RuntimePinError, RuntimeReleaseIdentity};
-pub use signed_release::{OfflineSigningTrust, SignedReleaseError, offline_verifier_profile};
 #[cfg(unix)]
 pub use unix_bundle::{OfflineBundleError, bundle_version};
 
@@ -121,7 +117,6 @@ pub enum ReleaseAuthorization {
     Granted {
         view: Box<ReleaseGrantView>,
         handle: Box<ReleaseAuthorityHandle>,
-        trust: Box<TrustSnapshot>,
     },
     Denied {
         error: ReleaseError,
@@ -156,12 +151,10 @@ pub struct VerifyReleaseRequest<P: PlatformTypes> {
     pub context: ReleaseContext,
     pub manifest: ReleaseManifest,
     pub manifest_ref: ArtifactRef,
-    pub evidence: ReleaseEvidence,
     pub available_assets: Vec<AssetSnapshot<P>>,
-    pub trust: TrustSnapshot,
     pub requested_version: ExactVersion,
     pub target: NativeTarget,
-    pub installer_identity: InstallerIdentity,
+    pub installer_identity: Option<InstallerIdentity>,
 }
 
 /// Only the release verifier may mint this capability. It owns the opened inputs.
@@ -175,9 +168,8 @@ pub struct VerifiedReleaseToken<P: PlatformTypes> {
     summary: VerifiedReleaseSummary,
     manifest: ReleaseManifest,
     _assets: Vec<AssetSnapshot<P>>,
-    _trust: TrustSnapshot,
     #[cfg(unix)]
-    bundle: Option<InstallBundle>,
+    bundle: Option<(InstallBundle, Vec<u8>)>,
 }
 
 impl<P: PlatformTypes> VerifiedReleaseToken<P> {
@@ -207,8 +199,14 @@ pub enum VerificationOutcome<P: PlatformTypes> {
 }
 
 pub enum ReleaseSource<P: PlatformTypes> {
-    ExactOnline { version: ExactVersion },
-    OfflineBundle { snapshot: FileSnapshot<P> },
+    ExactOnline {
+        version: ExactVersion,
+        bundle_sha256: Digest,
+    },
+    OfflineBundle {
+        snapshot: FileSnapshot<P>,
+        bundle_sha256: Digest,
+    },
 }
 
 pub struct InstallRequest<P: PlatformTypes> {
@@ -220,7 +218,6 @@ pub struct InstallRequest<P: PlatformTypes> {
     pub bin_dir: P::Root,
     pub activation: Activation,
     pub authority: ReleaseAuthorityHandle,
-    pub trust: TrustSnapshot,
 }
 
 pub struct ActivateRequest<P: PlatformTypes> {
@@ -230,7 +227,6 @@ pub struct ActivateRequest<P: PlatformTypes> {
     pub expected: ExpectedRevision,
     pub bin_dir: P::Root,
     pub authority: ReleaseAuthorityHandle,
-    pub trust: TrustSnapshot,
 }
 
 pub struct ReleaseLookup {
@@ -331,7 +327,6 @@ pub enum ReleaseConformanceRequirement {
     ExactVersionNoMovingAlias,
     SixDeclaredNativeTargetsOnly,
     ManifestHasNoSelfDigest,
-    ManifestEvidenceSeparateSubject,
     NoArchiveManifestHashCycle,
     UniqueTargetAssetAndMemberIdentity,
     ArchiveMemberClosure,
@@ -340,9 +335,7 @@ pub enum ReleaseConformanceRequirement {
     StreamDigestLengthAndExtractionBudget,
     NeverTrustAssetLocation,
     OfflineNoLocatorOrTransport,
-    IndependentSignerIssuerSourceWorkflowAndSubject,
-    RevocationUnknownNeverVerified,
-    OfflineFreshnessIsAsOf,
+    IndependentBundleDigest,
     BundleCannotWidenTrust,
     GrantBindsPrincipalActionsRootsAndPolicy,
     CurrentGrantAtMaterializePublishAndSelect,
@@ -377,7 +370,6 @@ pub const REQUIRED_RELEASE_CONFORMANCE: &[ReleaseConformanceRequirement] = &[
     ReleaseConformanceRequirement::ExactVersionNoMovingAlias,
     ReleaseConformanceRequirement::SixDeclaredNativeTargetsOnly,
     ReleaseConformanceRequirement::ManifestHasNoSelfDigest,
-    ReleaseConformanceRequirement::ManifestEvidenceSeparateSubject,
     ReleaseConformanceRequirement::NoArchiveManifestHashCycle,
     ReleaseConformanceRequirement::UniqueTargetAssetAndMemberIdentity,
     ReleaseConformanceRequirement::ArchiveMemberClosure,
@@ -386,9 +378,7 @@ pub const REQUIRED_RELEASE_CONFORMANCE: &[ReleaseConformanceRequirement] = &[
     ReleaseConformanceRequirement::StreamDigestLengthAndExtractionBudget,
     ReleaseConformanceRequirement::NeverTrustAssetLocation,
     ReleaseConformanceRequirement::OfflineNoLocatorOrTransport,
-    ReleaseConformanceRequirement::IndependentSignerIssuerSourceWorkflowAndSubject,
-    ReleaseConformanceRequirement::RevocationUnknownNeverVerified,
-    ReleaseConformanceRequirement::OfflineFreshnessIsAsOf,
+    ReleaseConformanceRequirement::IndependentBundleDigest,
     ReleaseConformanceRequirement::BundleCannotWidenTrust,
     ReleaseConformanceRequirement::GrantBindsPrincipalActionsRootsAndPolicy,
     ReleaseConformanceRequirement::CurrentGrantAtMaterializePublishAndSelect,

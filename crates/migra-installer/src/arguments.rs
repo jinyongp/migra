@@ -40,17 +40,9 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
                 continue;
             }
             "--activate" | "--no-input" | "--quiet" if joined.is_none() => (flag, ""),
-            "--version"
-            | "--bundle"
-            | "--install-root"
-            | "--bin-dir"
-            | "--if-revision"
-            | "--installation"
-            | "--request-id"
-            | "--output"
-            | "--api-version"
-            | "--color"
-            | "--bootstrap-trust-sha256" => {
+            "--version" | "--bundle" | "--install-root" | "--bin-dir" | "--if-revision"
+            | "--installation" | "--request-id" | "--output" | "--api-version" | "--color"
+            | "--bundle-sha256" => {
                 let value = joined
                     .or_else(|| arguments.next().and_then(|value| value.to_str()))
                     .filter(|value| {
@@ -88,9 +80,10 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
                 },
                 (None, Some(bundle)) => InstallSourceInput::Bundle {
                     bundle: bundle.into(),
-                    bootstrap_trust_sha256: fields
-                        .remove("--bootstrap-trust-sha256")
-                        .map(|digest| migra_contracts::Digest(digest.into())),
+                    bundle_sha256: fields
+                        .remove("--bundle-sha256")
+                        .map(parse_digest)
+                        .transpose()?,
                 },
                 _ => return Err(Failure::invalid("/body/source")),
             };
@@ -150,4 +143,17 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
         request_id,
         body,
     })
+}
+
+fn parse_digest(value: &str) -> Result<migra_contracts::Digest, Failure> {
+    let valid = value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if !valid {
+        return Err(Failure::invalid("--bundle-sha256"));
+    }
+    Ok(migra_contracts::Digest(value.into()))
 }

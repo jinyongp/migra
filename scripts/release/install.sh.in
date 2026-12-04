@@ -74,7 +74,7 @@ case "$target" in
 esac
 
 chmod 700 "$work/$installer"
-set -- install --bundle "$work/bundle.json" --bootstrap-trust-sha256 "sha256:$bootstrap_digest" --no-input --api-version 1
+set -- install --bundle "$work/bundle.json" --bundle-sha256 "$bundle_digest" --no-input --api-version 1
 [ "$activate" = false ] || set -- "$@" --activate
 [ -z "$revision" ] || set -- "$@" --if-revision "$revision"
 [ -z "$install_root" ] || set -- "$@" --install-root "$install_root"

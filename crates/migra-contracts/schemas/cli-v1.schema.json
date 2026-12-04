@@ -9419,7 +9419,11 @@
         {
           "additionalProperties": false,
           "properties": {
-            "bootstrap_trust_sha256": {
+            "bundle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "bundle_sha256": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/Digest"
@@ -9431,10 +9435,6 @@
               "not": {
                 "type": "null"
               }
-            },
-            "bundle": {
-              "minLength": 1,
-              "type": "string"
             },
             "type": {
               "const": "bundle",

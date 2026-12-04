@@ -119,6 +119,10 @@ fn help_document() -> Help {
                         "--bundle <file>",
                         "Install a local bundle. Choose one source.",
                     ),
+                    (
+                        "--bundle-sha256 <digest>",
+                        "Use the published sha256: digest for a first offline install.",
+                    ),
                     ("--activate", "Select the version after installation."),
                 ],
             ),

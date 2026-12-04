@@ -27,8 +27,15 @@ impl ReleaseSelection<'_> {
         assets: &mut [AssetSnapshot<P>],
     ) -> Result<(), ReleaseAssetError> {
         let mut inventory = ReleaseAssets::new(context, assets)?;
+        let required = self
+            .asset_blobs()
+            .map(blob_key)
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         for expected in self.asset_blobs() {
             inventory.verify(expected)?;
+        }
+        if inventory.files.keys().ne(required.iter()) {
+            return Err(ReleaseAssetError::Integrity);
         }
         Ok(())
     }
@@ -82,16 +89,6 @@ impl<'a, P: PlatformTypes> ReleaseAssets<'a, P> {
             return Ok(());
         }
         self.read_blob(expected, key, |_| {})
-    }
-
-    pub(crate) fn metadata(&mut self, expected: &BlobRef) -> Result<Vec<u8>, ReleaseAssetError> {
-        let key = blob_key(expected)?;
-        if key.1 > crate::signed_release::MAX_METADATA_BYTES as u64 {
-            return Err(ReleaseAssetError::Budget);
-        }
-        let mut bytes = Vec::new();
-        self.read_blob(expected, key, |chunk| bytes.extend_from_slice(chunk))?;
-        Ok(bytes)
     }
 
     fn read_blob(

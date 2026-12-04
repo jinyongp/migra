@@ -504,7 +504,7 @@ fn init_process_creates_project_and_restores_original_after_user_edit() {
         reply["diagnostics"][0]["code"],
         "migra.observation.unavailable"
     );
-    assert!(!home.join(".migra/release-trust").exists());
+    assert!(!home.join(".migra/release-pins").exists());
     assert_eq!(fs::read(&lock_file).unwrap(), lock_bytes);
 
     let mut edited = lock_bytes.clone();

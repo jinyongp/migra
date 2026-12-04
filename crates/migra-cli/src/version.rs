@@ -1,4 +1,4 @@
-//! Observed image bytes plus build-owner metadata. A local build has no signed
+//! Observed image bytes plus build-owner metadata. A local build has no pinned
 //! release manifest; none is synthesized from its version or source commit.
 use migra_contracts::{
     Digest, Nullable, OpaqueId,

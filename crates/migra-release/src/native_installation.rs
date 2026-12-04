@@ -5,7 +5,6 @@ use crate::{
     NativeInstallRequest, NativeMaterializationError, VerifiedReleaseToken,
     materialize_native_release,
     native_materialization::{context, digest, installation_name, relative, stage_member},
-    offline_verifier_profile,
 };
 pub use activation::{ActivationRequest, NativeActivation};
 use migra_catalog::{
@@ -692,7 +691,11 @@ impl Installed {
             executable_path: self.executable_path,
             install_root: self.install_root,
             owner_receipt,
-            verifier_profile: offline_verifier_profile(),
+            verifier_profile: ProfileRef {
+                id: OpaqueId("migra.bundle-sha256".into()),
+                revision: 2,
+                digest: sha256(b"migra.install_bundle/2: pinned SHA-256 and exact assets"),
+            },
             verified_at: self.verified_at,
             revision,
         }

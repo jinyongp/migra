@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tarfile
@@ -64,6 +65,15 @@ def build(args):
         for name in ("migra", "migra-install"):
             executable = name + suffix
             shutil.copy2(output / executable, args.out / executable)
+        if args.target.endswith("-linux-gnu"):
+            packaging = runpy.run_path(Path(__file__).with_name("release-assets.py"))
+            completion = packaging["check_product"](args.out / "migra", args.out / "migra-install",
+                                                    args.version, args.source, args.target)
+            completion_path = args.out / "completion.sh"
+            completion_path.write_text(completion, encoding="utf-8", newline="\n")
+            packaging["save_json"](args.out / "build.json", packaging["build_identity"](
+                args.version, args.source, args.target, args.out,
+            ))
 
 
 def main():

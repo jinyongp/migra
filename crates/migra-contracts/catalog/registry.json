@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:6e00f48995df3e21c666590876ba912b2b5cc453025bca483d60a30a5ce5fb61",
+        "digest": "sha256:dea041c03883272338828d1e00d91ed5108326b0c8c53f4ba110c1a1d16f29fd",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -213,7 +213,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:400554754261f576715ee687f3efe0733317bb7f53ee26e1c679a9a66cbca77e",
+        "digest": "sha256:df7fe0f7b04139e5e4c330b6d908996a50f3e2c6f1849de300005de492ad0116",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -1453,7 +1453,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6e00f48995df3e21c666590876ba912b2b5cc453025bca483d60a30a5ce5fb61",
+        "digest": "sha256:dea041c03883272338828d1e00d91ed5108326b0c8c53f4ba110c1a1d16f29fd",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1493,7 +1493,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:400554754261f576715ee687f3efe0733317bb7f53ee26e1c679a9a66cbca77e",
+        "digest": "sha256:df7fe0f7b04139e5e4c330b6d908996a50f3e2c6f1849de300005de492ad0116",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -3613,7 +3613,7 @@
       "definition": "ReleaseManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c856946ca4ae4223d6e20e07b163d46b800fa455c381af01bf55b3caf421fd3b",
+        "digest": "sha256:5459500662bb252d1b21f74a0ec88368526b6f14208969b86bd2b92fe067e1d7",
         "id": "migra.release",
         "revision": 1
       },
@@ -3623,7 +3623,7 @@
       "definition": "InstallBundle",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:894bdd78ce62330882717339bc9ff819004915704ba9353bf1864021accf6c02",
+        "digest": "sha256:2715cce9adec07159188f22f6fd88bb3bb7b4dda4859842510bf69a5d46379f4",
         "id": "migra.install_bundle",
         "revision": 1
       },
@@ -3683,7 +3683,7 @@
       "definition": "InstallerRequest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6d1bd8f373abbd1f26ef40a24659ac74870bffadd1d4d8b8cb8428e61bd0a804",
+        "digest": "sha256:84158de879cf846dec94d4aef842456eea86287609913b55b71323d80af7581f",
         "id": "migra.installer.request",
         "revision": 1
       },

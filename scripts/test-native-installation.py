@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused Linux installer journey with a disposable signing policy and home."""
+"""Focused Linux installer journey with a pinned SHA-256 bundle and disposable home."""
 import argparse
 import json
 from hashlib import sha256
@@ -9,6 +9,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import platform
 import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
@@ -27,26 +28,15 @@ def check(binary, home, arguments, status=0):
     return json.loads(result.stdout)
 
 
-def packaging(home, bundle, installer_version, executable, profiles, source, check_product):
-    files = home / "release"
-    license_file = home / "fixture-license.txt"
-    license_file.write_text("Disposable packaging fixture\n", encoding="utf-8")
-    archive = home / "archive.tar"
-    inventory = home / "inventory.json"
+def packaging(home, files, version, executable, target):
     package = [sys.executable, REPO / "scripts/release-assets.py"]
-    target = "x86_64-unknown-linux-gnu"
-    subprocess.run([
-        *package, "archive", "--target", target, "--executable", executable,
-        "--schema", profiles, "--license", license_file, "--output", archive, "--inventory", inventory,
-    ], check=True)
-    with tarfile.open(archive, mode="r:") as payload:
+    with tarfile.open(files / f"migra-{target}.tar", mode="r") as payload:
         members = payload.getmembers()
         assert [(member.name, member.mode, member.mtime) for member in members] == [
-            ("LICENSE", 0o600, 0), ("migra", 0o700, 0), ("schema.json", 0o600, 0),
+            ("LICENSE", 0o600, 0), ("completion.sh", 0o600, 0),
+            ("migra", 0o700, 0), ("schema.json", 0o600, 0),
         ]
         assert all(member.isfile() for member in members)
-    manifest_ref = json.loads(inventory.read_bytes())["archive"]
-    assert int(manifest_ref["byte_length"]) == archive.stat().st_size
 
     projected = home / "Cargo.toml"
     projected.write_bytes((REPO / "Cargo.toml").read_bytes())
@@ -54,51 +44,14 @@ def packaging(home, bundle, installer_version, executable, profiles, source, che
     workspace = tomllib.loads(projected.read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == "0.42.0-rc.1"
 
-    signed = json.loads((bundle / "bundle.json").read_bytes())["release_manifest"]
-    manifest_input = home / "release-input.json"
-    manifest_input.write_text(json.dumps(signed), encoding="utf-8")
-    native_assets = home / "manifest-assets"
-    native_assets.mkdir()
-    for index, role in enumerate(("archive", "installer", "sbom")):
-        filename = signed["platforms"][0][role]["filename"]
-        (native_assets / filename).write_bytes((bundle / f"asset-{index}").read_bytes())
-    canonical = home / "release.json"
-    subprocess.run([
-        *package, "manifest", "--version", installer_version, "--commit", source,
-        "--inputs", manifest_input, "--assets", native_assets, "--output", canonical,
-    ], check=True)
-    reference = json.loads((bundle / "bundle.json").read_bytes())["release_evidence"]["manifest_ref"]
-    actual = sha256(b"migra/release/1/jcs-rfc8785-v1\0" + canonical.read_bytes()).hexdigest()
-    assert reference["digest"] == f"sha256:{actual}"
     aliases = home / "release-set.json"
     promotion = [*package, "site-policy", "--retain", "1.2.3", "--retain", "2.0.0-rc.0", "--output", aliases]
     subprocess.run([*promotion, "--alias", "1.2.3"], check=True)
     assert json.loads(aliases.read_bytes())["aliases"]["tag"] == "v1.2.3"
     assert subprocess.run([*promotion, "--alias", "2.0.0-rc.0"], capture_output=True).returncode == 2
 
-    trust = home / ".migra/release-trust"
-    policy = trust / installer_version / "policy.json"
-    verification = [*package, "verify", "--version", installer_version, "--bundle", bundle / "bundle.json", "--trust", trust]
-    if check_product:
-        verification.append("--check-product")
-    denied = subprocess.run([*verification, "--approved-policy", "0" * 64], capture_output=True)
-    assert denied.returncode == 2 and b"independently approved bytes" in denied.stderr
-    subprocess.run([*verification, "--approved-policy", sha256(policy.read_bytes()).hexdigest()], check=True)
-
-    bootstrap = [
-        *package, "bootstrap", "--version", installer_version, "--commit", source,
-        "--repository", "example/migra", "--bundle", bundle / "bundle.json",
-        "--trust-policy", policy, "--approved-policy", sha256(policy.read_bytes()).hexdigest(),
-    ]
-    if "-" in installer_version:
-        subprocess.run([*bootstrap, "--publication", "--out", files], check=True)
-    else:
-        rejected = subprocess.run([*bootstrap, "--publication", "--out", files], capture_output=True)
-        assert rejected.returncode == 2 and b"platform set" in rejected.stderr
-        assert not files.exists()
-        subprocess.run([*bootstrap, "--out", files], check=True)
     assert json.loads((files / "distribution.json").read_bytes())["targets"] == [target]
-    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=files, check=True, capture_output=True)
+    subprocess.run(["sha256sum", "--check", "--strict", "SHA256SUMS"], cwd=files, check=True, capture_output=True)
     shell = files / "install.sh"
     subprocess.run(["sh", "-n", shell], check=True)
     fresh = home / "fresh"
@@ -118,7 +71,7 @@ esac
 """, encoding="utf-8")
     curl.chmod(0o700)
     env = {**os.environ, "HOME": str(fresh), "PATH": f"{tools}:{os.environ['PATH']}",
-           "FIXTURE_ASSETS": str(files), "FIXTURE_TAG": f"v{installer_version}"}
+           "FIXTURE_ASSETS": str(files), "FIXTURE_TAG": f"v{version}"}
     installed = subprocess.run(["sh"], input=shell.read_bytes(), env=env, capture_output=True)
     assert installed.returncode == 0, (installed.stdout, installed.stderr)
     assert b"Installed" in installed.stdout and b"Selected" in installed.stdout
@@ -135,41 +88,20 @@ esac
         assert powershell.returncode == 0, (powershell.stdout, powershell.stderr)
         assert (powershell_home / ".local/bin/migra").read_bytes() == executable.read_bytes()
         print("PowerShell in-memory bootstrap passed on the Linux installer fixture.")
-    trust_asset = files / f"{target}-bootstrap-trust.json"
-    retained = fresh / ".migra/release-trust" / installer_version / "bootstrap-trust.json"
-    original = trust_asset.read_bytes()
-    assert retained.read_bytes() == original and retained.stat().st_mode & 0o777 == 0o600
-    installer = home / "migra-install"
-    assert check(installer, fresh, ["install", "--version", installer_version])["data"]["replayed"]
-    staged_trust = bundle / "bootstrap-trust.json"
-    staged_trust.write_bytes(original)
-    empty = home / "empty"
-    empty.mkdir(mode=0o700)
-    command = ["install", "--bundle", bundle / "bundle.json", "--bootstrap-trust-sha256"]
-    denied = check(installer, empty, [*command, "sha256:" + "0" * 64], 3)
-    assert denied["diagnostics"][0]["code"] == "migra.release.trust_denied"
-    assert not (empty / ".migra").exists() and not (empty / ".local").exists()
-    alternate = json.loads(original)
-    alternate["policy"] += "\n"
-    changed = json.dumps(alternate).encode()
-    staged_trust.write_bytes(changed)
-    denied = check(installer, fresh, [*command, "sha256:" + sha256(changed).hexdigest()], 3)
-    assert denied["diagnostics"][0]["code"] == "migra.release.trust_denied"
-    assert retained.read_bytes() == original
-    staged_trust.unlink()
 
-    run = ["sh", shell, "--assets-dir", files]
-    assert subprocess.run([*run, "--version", "9.9.9"], capture_output=True).returncode == 2
-    installed = subprocess.run([*run, "--activate"], env={**os.environ, "HOME": str(home)}, capture_output=True)
-    assert installed.returncode == 0, (installed.stdout, installed.stderr)
-    assert b"Installed" in installed.stdout and b"Selected" in installed.stdout
-    assert installed.stderr == b""
-    checksum = files / signed["platforms"][0]["installer"]["filename"]
+    checksum = files / f"migra-install-{target}"
     payload = checksum.read_bytes()
     checksum.write_bytes(bytes([payload[0] ^ 1]) + payload[1:])
-    rejected = subprocess.run(run, env={**os.environ, "HOME": str(home)}, capture_output=True)
+    empty = home / "bootstrap-tamper"
+    empty.mkdir(mode=0o700)
+    rejected = subprocess.run(
+        ["sh", shell, "--assets-dir", files], env={**os.environ, "HOME": str(empty)},
+        capture_output=True,
+    )
     assert rejected.returncode == 2 and b"digest check" in rejected.stderr and not rejected.stdout
-    print("Deterministic USTAR, exact release binding, approved installer and offline POSIX bootstrap checks passed.")
+    assert not (empty / ".migra").exists()
+    checksum.write_bytes(payload)
+    print("Deterministic USTAR, exact release binding and SHA-256 POSIX bootstrap checks passed.")
 
 
 def main():
@@ -183,37 +115,65 @@ def main():
         parser.error("--built-directory, --version and --source must be provided together")
     if args.built_directory is None:
         subprocess.run(["cargo", "build", "--locked", "-p", "migra-installer", "--features", "bundled-sqlite"], check=True)
-        target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
+        built = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
     else:
-        target = args.built_directory.resolve(strict=True)
+        built = args.built_directory.resolve(strict=True)
     source = args.source or "a" * 40
+    target = f"{platform.machine()}-unknown-linux-gnu"
     with TemporaryDirectory(prefix="migra-install-fixture-") as directory:
         home = Path(directory)
-        installer = home / "migra-install"
-        shutil.copyfile(target / "migra-install", installer)
-        installer.chmod(0o700)
+        staged = home / "built"
+        staged.mkdir()
+        installer = staged / "migra-install"
+        shutil.copy2(built / "migra-install", installer)
         version = subprocess.check_output([installer, "--version"], text=True).strip().split()[-1]
         if args.version:
             assert version == args.version
         state = home / ".migra"
-        bundle = home / "offline bundle"
+        files = home / "release"
         parsed = check(installer, home, ["install", "--version", "latest"], 2)
         assert parsed["effect_status"] == "none" and not state.exists(), parsed
-        executable = home / "fixture-migra"
+        executable = staged / "migra"
         if args.built_directory:
-            shutil.copyfile(target / "migra", executable)
+            shutil.copy2(built / "migra", executable)
         else:
             executable.write_bytes(b"#!/bin/sh\nprintf 'fixture migration binary\n'\n")
-        profiles = home / "profiles.json"
-        original = json.loads((REPO / "crates/migra-release/fixtures/offline-release.json").read_bytes())
-        profiles.write_text(json.dumps(original["manifest"]["profiles"]), encoding="utf-8")
-        subprocess.run([
-            "uv", "run", "--script", REPO / "scripts/fixtures/sign-cli-release.py", executable, profiles,
-            "--version", version, "--installer", installer, "--bundle-dir", bundle, "--state-dir", state,
-            "--repository", "https://github.com/example/migra", "--source", source,
-        ], check=True)
+            (staged / "completion.sh").write_text("# Bash completion fixture\n", encoding="utf-8")
+        license_file = home / "fixture-license.txt"
+        license_file.write_text("Disposable packaging fixture\n", encoding="utf-8")
+        prepare = [
+            sys.executable, REPO / "scripts/release-assets.py", "prepare",
+            "--version", version, "--commit", source, "--repository", "example/migra",
+            "--source-epoch", "0", "--build", f"{target}={staged}", "--out", files,
+            "--license", license_file,
+        ]
+        if args.built_directory:
+            prepare.append("--check-product")
+        subprocess.run(prepare, check=True)
 
-        install = ["install", "--bundle", bundle / "bundle.json"]
+        descriptor = files / f"{target}-bundle.json"
+        original = descriptor.read_bytes()
+        pin = "sha256:" + sha256(original).hexdigest()
+        manual = ["install", "--bundle", descriptor]
+        for command, status in (
+            (manual, 2), ([*manual, "--bundle-sha256", "wrong"], 2),
+            ([*manual, "--bundle-sha256", "sha256:" + "0" * 64], 3),
+        ):
+            denied = check(installer, home, command, status)
+            assert denied["effect_status"] == "none" and not state.exists(), denied
+            if status == 3:
+                assert denied["diagnostics"][0]["code"] == "migra.release.bundle_invalid", denied
+        install = [*manual, "--bundle-sha256", pin]
+        archive = files / f"migra-{target}.tar"
+        archive.rename(home / "temporarily-missing")
+        unavailable = check(installer, home, install, 8)
+        assert unavailable["effect_status"] == "none" and not state.exists(), unavailable
+        (home / "temporarily-missing").rename(archive)
+        payload = archive.read_bytes()
+        archive.write_bytes(bytes([payload[0] ^ 1]) + payload[1:])
+        denied = check(installer, home, install, 3)
+        assert denied["effect_status"] == "none" and not state.exists(), denied
+        archive.write_bytes(payload)
         first = check(installer, home, install)["data"]
         assert first["installation_status"] == "installed" and first["activation_status"] == "not_requested", first
         binary = Path(first["executable_path"])
@@ -260,13 +220,34 @@ def main():
         current = check(installer, home, ["list"])["data"]["selection"]
         assert current["revision"] == selected["selection_revision"]
 
-        if args.packaging:
-            packaging(home, bundle, version, executable, profiles, source, args.built_directory is not None)
 
+        pin_file = state / "release-pins" / version / "bundle.sha256"
+        assert pin_file.read_text(encoding="ascii") == pin and pin_file.stat().st_mode & 0o777 == 0o600
+        pin_file.chmod(0o644)
+        denied = check(installer, home, ["install", "--version", version], 3)
+        assert denied["effect_status"] == "none"
+        pin_file.chmod(0o600)
+        retained = state / "release-cache" / version / "bundle.json"
+        assert retained.read_bytes() == original
+        assert check(installer, home, manual)["data"]["replayed"]
+
+        descriptor.write_bytes(original + b"\n")
+        altered = "sha256:" + sha256(descriptor.read_bytes()).hexdigest()
+        conflict = check(installer, home, [*manual, "--bundle-sha256", altered], 4)
+        assert conflict["diagnostics"][0]["code"] == "migra.release.bundle_conflict", conflict
+        assert pin_file.read_text(encoding="ascii") == pin and retained.read_bytes() == original
+        descriptor.write_bytes(original)
+        retained.write_bytes(original + b"\n")
+        tampered = check(installer, home, ["install", "--version", version], 3)
+        assert tampered["diagnostics"][0]["code"] == "migra.release.bundle_invalid", tampered
+        retained.write_bytes(original)
+
+        if args.packaging:
+            packaging(home, files, version, executable, target)
         binary.write_bytes(b"changed")
         integrity = check(installer, home, ["install", "--version", version], 3)
         assert integrity["diagnostics"][0]["code"] == "migra.release.archive_invalid", integrity
-    print("Signed offline install, cache replay, list, activation CAS, foreign entry and tamper checks passed.")
+    print("Pinned offline install, cache replay, list, activation CAS, foreign entry and tamper checks passed.")
 
 
 if __name__ == "__main__":

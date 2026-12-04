@@ -10,7 +10,7 @@ use migra_platform::{
 };
 use migra_release::{
     CachedReleaseError, InstallerIdentity, LocalReleaseSource, NativeMaterializationError,
-    ReleaseContext, bundle_version,
+    OfflineBundleError, OfflineReleaseError, ReleaseAssetError, ReleaseContext, bundle_version,
     native_installation::{ActivationRequest, InstallCatalog, InstallCatalogError},
     retain_verified_bundle, verify_bootstrap_release, verify_release_for_install,
 };
@@ -79,10 +79,12 @@ impl Runtime {
         let external = matches!(&input.source, InstallSourceInput::Bundle { .. });
         let directory;
         let (version, source, bootstrap) = match input.source {
-            InstallSourceInput::Version { version } => (version, LocalReleaseSource::Cache, None),
+            InstallSourceInput::Version { version } => {
+                (Some(version), LocalReleaseSource::Cache, None)
+            }
             InstallSourceInput::Bundle {
                 bundle,
-                bootstrap_trust_sha256,
+                bundle_sha256,
             } => {
                 let path = std::path::absolute(&bundle)
                     .map_err(|_| rejected(Failure::invalid("--bundle")))?;
@@ -99,22 +101,29 @@ impl Runtime {
                         bytes: filename.as_bytes().to_vec(),
                     }],
                 };
-                let version = bundle_version(&directory, descriptor(), &self.call)
-                    .map_err(|_| rejected(trust_failure("migra.release.signature_invalid")))?;
+                let version = if bundle_sha256.is_some() {
+                    None
+                } else {
+                    Some(
+                        bundle_version(&directory, descriptor(), &self.call).map_err(|error| {
+                            rejected(release_failure(CachedReleaseError::Bundle(error)))
+                        })?,
+                    )
+                };
                 (
                     version,
                     LocalReleaseSource::Bundle {
                         root: &directory,
                         descriptor: descriptor(),
                     },
-                    bootstrap_trust_sha256,
+                    bundle_sha256,
                 )
             }
         };
         let (state, verified) = match (source, bootstrap) {
             (LocalReleaseSource::Bundle { root, descriptor }, Some(digest)) => {
                 let admitted = verify_bootstrap_release(
-                    root, descriptor, &digest, &version, target, installer, &self.call,
+                    root, descriptor, &digest, target, installer, &self.call,
                 )
                 .map_err(|error| rejected(release_failure(error)))?;
                 let state = self
@@ -128,11 +137,23 @@ impl Runtime {
                 (state, verified)
             }
             (source, _) => {
+                let version =
+                    version.ok_or_else(|| rejected(Failure::invalid("--bundle-sha256")))?;
+                if external && !self.state_path.exists() {
+                    return Err(rejected(Failure::invalid("--bundle-sha256")));
+                }
                 let state = self.state(RootMode::ExistingReadWrite).map_err(rejected)?;
                 let verified = verify_release_for_install(
                     &state, &version, target, source, installer, &self.call,
                 )
-                .map_err(|error| rejected(release_failure(error)))?;
+                .map_err(|error| {
+                    rejected(match error {
+                        CachedReleaseError::Missing if external => {
+                            Failure::invalid("--bundle-sha256")
+                        }
+                        _ => release_failure(error),
+                    })
+                })?;
                 (state, verified)
             }
         };
@@ -382,23 +403,25 @@ fn rejected(error: Failure) -> (Failure, Option<Box<InstallerData>>) {
     (error, None)
 }
 
-fn trust_failure(code: &'static str) -> Failure {
+fn integrity_failure(code: &'static str) -> Failure {
     Failure::phase(code, Retry::Never, 3, EffectStatus::None)
 }
 
 fn release_failure(error: CachedReleaseError) -> Failure {
     match error {
-        CachedReleaseError::Denied => trust_failure("migra.release.trust_denied"),
-        CachedReleaseError::Signing(_)
-        | CachedReleaseError::Bundle(_)
-        | CachedReleaseError::Changed => trust_failure("migra.release.signature_invalid"),
-        CachedReleaseError::Revocation(_) => Failure::phase(
-            "migra.release.revocation_unknown",
-            Retry::AfterDependency,
-            8,
-            EffectStatus::None,
-        ),
-        CachedReleaseError::InvalidPolicy => trust_failure("migra.release.trust_denied"),
+        CachedReleaseError::Bundle(
+            OfflineBundleError::MissingFile
+            | OfflineBundleError::UnavailableFile
+            | OfflineBundleError::Admission(OfflineReleaseError::Assets(
+                ReleaseAssetError::Unavailable(_),
+            )),
+        )
+        | CachedReleaseError::Missing
+        | CachedReleaseError::Unavailable => Failure::unavailable("verified-release-inputs"),
+        CachedReleaseError::Denied
+        | CachedReleaseError::InvalidPin
+        | CachedReleaseError::Changed
+        | CachedReleaseError::Bundle(_) => integrity_failure("migra.release.bundle_invalid"),
         _ => Failure::unavailable("verified-release-inputs"),
     }
 }
@@ -406,7 +429,12 @@ fn release_failure(error: CachedReleaseError) -> Failure {
 fn catalog_failure(error: InstallCatalogError) -> Failure {
     match error {
         InstallCatalogError::Materialization(NativeMaterializationError::TrustConflict) => {
-            trust_failure("migra.release.trust_denied")
+            Failure::phase(
+                "migra.release.bundle_conflict",
+                Retry::AfterInput,
+                4,
+                EffectStatus::None,
+            )
         }
         InstallCatalogError::Conflict
         | InstallCatalogError::Catalog(CatalogErrorCode::Conflict)
@@ -430,7 +458,7 @@ fn catalog_failure(error: InstallCatalogError) -> Failure {
         InstallCatalogError::Materialization(
             NativeMaterializationError::Archive(_) | NativeMaterializationError::Integrity,
         )
-        | InstallCatalogError::Integrity => trust_failure("migra.release.archive_invalid"),
+        | InstallCatalogError::Integrity => integrity_failure("migra.release.archive_invalid"),
         _ => Failure::unavailable("native-installation-catalog"),
     }
 }

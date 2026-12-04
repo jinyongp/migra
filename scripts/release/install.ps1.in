@@ -59,7 +59,7 @@ try {
     } else { Join-Path $work $installer }
     if ($IsLinux -or $IsMacOS) { & chmod 700 $binary; if ($LASTEXITCODE) { throw 'Could not make the installer executable.' } }
     $arguments = @('install', '--bundle', (Join-Path $work 'bundle.json'),
-        '--bootstrap-trust-sha256', "sha256:$bootstrapDigest", '--no-input', '--api-version', '1')
+        '--bundle-sha256', $bundleDigest, '--no-input', '--api-version', '1')
     if ($chooseDefault) { $arguments += '--activate' }
     if ($IfRevision) { $arguments += @('--if-revision', $IfRevision) }
     if ($InstallRoot) { $arguments += @('--install-root', $InstallRoot) }

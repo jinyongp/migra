@@ -1,15 +1,18 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use migra_contracts::codec::parse_json;
 use migra_contracts::release::{ExactVersion, InstallBundle, NativeTarget};
+use migra_contracts::{
+    Digest,
+    codec::{parse_json, sha256},
+};
 use migra_platform::{
     NativeOperationId, NativePath, NativeReadRange, PlatformContext, PlatformErrorCode, ReadHandle,
     ReadOpen, RelativePath,
     unix::{Directory, read_only::ReadOnlyTypes},
 };
 
-use crate::signed_release::{MAX_METADATA_BYTES, metadata_limits};
+use crate::release_selection::{MAX_METADATA_BYTES, metadata_limits};
 use crate::{
     AssetSnapshot, FileSnapshot, InstallerIdentity, OfflineReleaseError, OfflineReleaseVerifier,
     ReleaseContext, VerifiedReleaseToken, VerifyReleaseRequest,
@@ -21,37 +24,46 @@ pub enum OfflineBundleError {
     InvalidAssetInventory,
     MissingFile,
     ChangedFile,
+    DigestMismatch,
     PermissionDenied,
     UnavailableFile,
     Budget,
     IncompatibleInstaller,
     UnsupportedTarget,
-    UnsupportedVerifier,
     Admission(OfflineReleaseError),
 }
 
-impl OfflineReleaseVerifier<'_> {
+impl OfflineReleaseVerifier {
     /// Verify a descriptor and its relative asset paths under a caller-owned
     /// directory. Asset locations and symlinks never describe input authority.
     pub fn verify_bundle_directory(
-        &self,
         root: &Directory,
         descriptor: RelativePath,
         context: ReleaseContext,
-        version: ExactVersion,
+        pinned: &Digest,
+        version: Option<&ExactVersion>,
         target: NativeTarget,
-        installer: InstallerIdentity,
+        installer: Option<InstallerIdentity>,
     ) -> Result<VerifiedReleaseToken<ReadOnlyTypes>, OfflineBundleError> {
         use OfflineBundleError as Error;
         let read_limit = budget(&context, "release.asset_bytes")?;
-        let (bundle, descriptor_bytes) = read_bundle(root, descriptor, &context)?;
-        if bundle.format_revision != 1 || bundle.release_manifest.version != version {
+        let (bundle, bytes) = read_bundle(root, descriptor, &context, Some(pinned))?;
+        if bundle.format_revision != 2
+            || version.is_some_and(|version| bundle.release_manifest.version != *version)
+            || bundle.release_manifest.version.0.len() > 128
+            || !bundle.release_manifest.bootstrap.is_empty()
+        {
             return Err(Error::InvalidDescriptor);
         }
         let minimum = semver::Version::parse(&bundle.minimum_installer.0)
             .map_err(|_| Error::InvalidDescriptor)?;
-        let installed = semver::Version::parse(&installer.version.0)
-            .map_err(|_| Error::IncompatibleInstaller)?;
+        let version = bundle.release_manifest.version.clone();
+        let installed = semver::Version::parse(
+            installer
+                .as_ref()
+                .map_or(&version.0, |identity| &identity.version.0),
+        )
+        .map_err(|_| Error::IncompatibleInstaller)?;
         if installed.cmp_precedence(&minimum).is_lt() {
             return Err(Error::IncompatibleInstaller);
         }
@@ -63,16 +75,12 @@ impl OfflineReleaseVerifier<'_> {
         if listed.len() != bundle.targets.len() || !bundle.targets.contains(&target) {
             return Err(Error::UnsupportedTarget);
         }
-        let trust = self.trust_snapshot();
-        if bundle.verifier_profile != trust.accepted_verifier {
-            return Err(Error::UnsupportedVerifier);
-        }
         if bundle.assets.len() as u64 > budget(&context, "release.asset_count")? {
             return Err(Error::Budget);
         }
         let mut paths = BTreeSet::new();
         let mut remaining = read_limit
-            .checked_sub(descriptor_bytes)
+            .checked_sub(bytes.len() as u64)
             .ok_or(Error::Budget)?;
         let mut available_assets = Vec::with_capacity(bundle.assets.len());
         for asset in &bundle.assets {
@@ -85,7 +93,10 @@ impl OfflineReleaseVerifier<'_> {
                 .filter(|length| length.to_string() == asset.blob.byte_length.0)
                 .ok_or(Error::InvalidAssetInventory)?;
             remaining = remaining.checked_sub(length).ok_or(Error::Budget)?;
-            if !paths.insert(asset.path.0.clone()) {
+            if asset.path.0 == "bundle.json"
+                || asset.path.0.starts_with("bundle.json/")
+                || !paths.insert(asset.path.0.clone())
+            {
                 return Err(Error::InvalidAssetInventory);
             }
             let relative = RelativePath {
@@ -116,33 +127,29 @@ impl OfflineReleaseVerifier<'_> {
             });
         }
 
-        let mut verified = self
-            .verify_release(VerifyReleaseRequest {
-                context,
-                manifest: bundle.release_manifest.clone(),
-                manifest_ref: bundle.release_evidence.manifest_ref.clone(),
-                evidence: bundle.release_evidence.clone(),
-                available_assets,
-                trust: trust.clone(),
-                requested_version: version,
-                target,
-                installer_identity: installer,
-            })
-            .map_err(Error::Admission)?;
-        verified.bundle = Some(bundle);
+        let mut verified = Self::verify_release(VerifyReleaseRequest {
+            context,
+            manifest: bundle.release_manifest.clone(),
+            manifest_ref: bundle.manifest_ref.clone(),
+            available_assets,
+            requested_version: version,
+            target,
+            installer_identity: installer,
+        })
+        .map_err(Error::Admission)?;
+        verified.bundle = Some((bundle, bytes));
         Ok(verified)
     }
 }
 
-/// Untrusted routing hint for selecting the independent trust profile. Install
-/// verification must still bind the selected release to this exact version.
+/// Untrusted routing hint for locating a previously pinned digest.
 pub fn bundle_version(
     root: &Directory,
     descriptor: RelativePath,
     context: &ReleaseContext,
 ) -> Result<ExactVersion, OfflineBundleError> {
-    let (bundle, _) = read_bundle(root, descriptor, context)?;
-    if bundle.format_revision != 1 {
+    let (bundle, _) = read_bundle(root, descriptor, context, None)?;
+    if bundle.format_revision != 2 {
         return Err(OfflineBundleError::InvalidDescriptor);
     }
     Ok(bundle.release_manifest.version)
@@ -152,7 +159,8 @@ fn read_bundle(
     root: &Directory,
     descriptor: RelativePath,
     context: &ReleaseContext,
-) -> Result<(InstallBundle, u64), OfflineBundleError> {
+    expected: Option<&Digest>,
+) -> Result<(InstallBundle, Vec<u8>), OfflineBundleError> {
     use OfflineBundleError as Error;
     let limit = budget(context, "release.asset_bytes")?.min(MAX_METADATA_BYTES as u64);
     let mut read = root
@@ -183,9 +191,12 @@ fn read_bundle(
         }
     }
     read.close().map_err(|cause| file_error(cause.code))?;
+    if expected.is_some_and(|digest| sha256(&bytes) != *digest) {
+        return Err(Error::DigestMismatch);
+    }
     let value = parse_json(&bytes, &metadata_limits()).map_err(|_| Error::InvalidDescriptor)?;
     let descriptor = serde_json::from_value(value).map_err(|_| Error::InvalidDescriptor)?;
-    Ok((descriptor, bytes.len() as u64))
+    Ok((descriptor, bytes))
 }
 
 fn budget(context: &ReleaseContext, name: &str) -> Result<u64, OfflineBundleError> {

@@ -65,7 +65,7 @@ def wait_for_postgres(container):
     raise RuntimeError("Isolated PostgreSQL server did not become ready")
 
 
-def copy_signed_cli(cli, directory):
+def copy_pinned_cli(cli, directory):
     native = directory / "fixture-migra"
     shutil.copyfile(cli, native)
     native.chmod(0o700)
@@ -101,22 +101,22 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    signed = options.cli_journey or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
-    if options.apply_cli or options.adoption or options.scope_removal or signed:
+    pinned = options.cli_journey or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
+    if options.apply_cli or options.adoption or options.scope_removal or pinned:
         test = (
-            "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
+            "apply_command::tests::journey::pinned_cli_retains_first_plan_and_run"
             if options.cli_journey
-            else "apply_command::tests::journey::signed_cli_registers_a_disjoint_scope"
+            else "apply_command::tests::journey::pinned_cli_registers_a_disjoint_scope"
             if options.scope_cli
-            else "apply_command::tests::journey::signed_cli_releases_an_unused_scope_member"
+            else "apply_command::tests::journey::pinned_cli_releases_an_unused_scope_member"
             if options.scope_removal_cli
-            else "apply_command::tests::journey::signed_cli_commits_a_table_pair_as_one_atomic_effect"
+            else "apply_command::tests::journey::pinned_cli_commits_a_table_pair_as_one_atomic_effect"
             if options.atomic_cli
-            else "apply_command::tests::journey::signed_cli_preserves_published_squash_lineage"
+            else "apply_command::tests::journey::pinned_cli_preserves_published_squash_lineage"
             if options.squash_cli
-            else "apply_command::tests::journey::signed_cli_runs_an_owned_forward_scenario"
+            else "apply_command::tests::journey::pinned_cli_runs_an_owned_forward_scenario"
             if options.scenario_cli
-            else "apply_command::tests::journey::signed_fixture_admits_locked_builtin_adapter_bundle"
+            else "apply_command::tests::journey::pinned_fixture_admits_locked_builtin_adapter_bundle"
             if options.adapter_cli
             else "apply_command::tests::metadata_adoption_reuses_the_guarded_original"
             if options.adoption
@@ -129,7 +129,7 @@ def main():
             "--features", "bundled-sqlite", "--lib",
         ]
     cli = None
-    if signed:
+    if pinned:
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
              "--bin", "migra", "--message-format=json"],
@@ -147,14 +147,14 @@ def main():
         cli = candidates[0]
     subprocess.run([*command, "--no-run"], timeout=480, check=True)
     if options.adapter_cli:
-        external = "apply_command::tests::journey::signed_fixture_inspects_and_compiles_with_a_locked_stdio_adapter"
+        external = "apply_command::tests::journey::pinned_fixture_inspects_and_compiles_with_a_locked_stdio_adapter"
         for journey in (test, external):
             with tempfile.TemporaryDirectory(prefix="migra-adapter-fixture-") as tmp:
                 env = os.environ | {
                     "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:1",
                     "MIGRA_PG_FIXTURE_FILES": str(Path(tmp).resolve()),
                     "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
-                    "MIGRA_JOURNEY_CLI": copy_signed_cli(cli, Path(tmp)),
+                    "MIGRA_JOURNEY_CLI": copy_pinned_cli(cli, Path(tmp)),
                 }
                 run_ignored_test(command, journey, env=env, timeout=120)
         return
@@ -206,13 +206,13 @@ def main():
                 "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
             }
             if cli is not None:
-                env["MIGRA_JOURNEY_CLI"] = copy_signed_cli(cli, directory)
+                env["MIGRA_JOURNEY_CLI"] = copy_pinned_cli(cli, directory)
             run_ignored_test(
                 command, test,
                 env=env,
                 timeout=(
                     # Hosted runners reached 358s for the full journey and 116s for
-                    # a short signed journey. The scope test hit its 150s deadline.
+                    # a short pinned journey. The scope test hit its 150s deadline.
                     450 if options.cli_journey else
                     210 if options.scope_cli or options.scope_removal_cli or options.atomic_cli else
                     180 if options.squash_cli or options.scenario_cli else 60

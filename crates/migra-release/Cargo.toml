@@ -15,7 +15,6 @@ migra-core = { path = "../migra-core" }
 migra-contracts = { path = "../migra-contracts" }
 migra-platform = { path = "../migra-platform" }
 migra-catalog = { path = "../migra-catalog" }
-sigstore-verify.workspace = true
 jiff.workspace = true
 semver.workspace = true
 sha2.workspace = true

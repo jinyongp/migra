@@ -47,12 +47,8 @@ fn manifest_value() -> Value {
     })
 }
 
-fn evidence_value() -> Value {
-    json!({"manifest_ref":artifact("migra.release",'c'),"signatures":[{"subject":digest('c'),"sigstore_bundle":blob('d')}],"provenance":[{"subject":digest('c'),"statement":blob('e'),"signature_bundle":blob('f')}],"native_results":[{"target":"x86_64-unknown-linux-gnu","evidence":artifact("migra.native_result",'9')}]})
-}
-
 #[test]
-fn selected_release_binds_exact_manifest_to_platform_and_evidence() {
+fn selected_release_binds_exact_manifest_to_platform() {
     use migra_contracts::codec::canonical_json;
     use migra_contracts::{ArtifactRef, UInt64Decimal};
     use migra_release::{ReleaseSelection, ReleaseSelectionError as Error};
@@ -66,21 +62,10 @@ fn selected_release_binds_exact_manifest_to_platform_and_evidence() {
         byte_length: UInt64Decimal(canonical.bytes.len().to_string()),
     };
     let manifest: ReleaseManifest = serde_json::from_value(value).unwrap();
-    let mut evidence: ReleaseEvidence = serde_json::from_value(evidence_value()).unwrap();
-    evidence.manifest_ref = manifest_ref.clone();
-    evidence.signatures[0].subject = manifest_ref.digest.clone();
-    evidence.provenance[0].subject = manifest_ref.digest.clone();
     let target = NativeTarget::X86_64UnknownLinuxGnu;
 
     let resolve = |target, api| {
-        ReleaseSelection::resolve(
-            &manifest,
-            &manifest_ref,
-            &evidence,
-            &manifest.version,
-            target,
-            api,
-        )
+        ReleaseSelection::resolve(&manifest, &manifest_ref, &manifest.version, target, api)
     };
     let selected = resolve(target, 1).unwrap();
     assert_eq!(selected.canonical_manifest(), canonical.bytes);
@@ -98,15 +83,7 @@ fn selected_release_binds_exact_manifest_to_platform_and_evidence() {
     let mut modified = manifest.clone();
     modified.source.commit.0 = "0".repeat(40);
     let resolve_modified = |modified: &ReleaseManifest| {
-        ReleaseSelection::resolve(
-            modified,
-            &manifest_ref,
-            &evidence,
-            &manifest.version,
-            target,
-            1,
-        )
-        .err()
+        ReleaseSelection::resolve(modified, &manifest_ref, &manifest.version, target, 1).err()
     };
     assert_eq!(resolve_modified(&modified), Some(Error::ManifestIdentity));
     modified.platforms[0].members[1].path = RelativePath("bin/MIGRA".into());
@@ -114,75 +91,6 @@ fn selected_release_binds_exact_manifest_to_platform_and_evidence() {
         resolve_modified(&modified),
         Some(Error::InvalidPlatformAssets)
     );
-
-    let mut foreign_evidence = evidence;
-    foreign_evidence.native_results[0].evidence.digest.0 = digest('f');
-    assert_eq!(
-        ReleaseSelection::resolve(
-            &manifest,
-            &manifest_ref,
-            &foreign_evidence,
-            &manifest.version,
-            target,
-            1
-        )
-        .err(),
-        Some(Error::EvidenceIdentity)
-    );
-}
-
-fn trust_value() -> Value {
-    json!({"policy_id":"host_policy","revision":"trust_1","digest":digest('0'),"allowed_signers":[{"issuer":"https://issuer.example.invalid","subject":"repo:synthetic/migra:ref:refs/tags/v1.2.3"}],"allowed_sources":[{"repository":"https://example.invalid/migra","workflow_path":".github/workflows/release.yml","workflow_ref":{"type":"exact","ref":"v1.2.3","commit":"b".repeat(40)}}],"roots":[blob('0')],"revocation":{"type":"offline_snapshot","evidence":artifact("migra.revocation",'1'),"as_of":"2026-11-02T00:00:00Z"},"accepted_verifier":profile()})
-}
-
-// This only checks cross-document identity binding. It intentionally cannot mint
-// a verification token or assert that a synthetic Sigstore bundle is genuine.
-fn identity_binding_violations(
-    m: &ReleaseManifest,
-    e: &ReleaseEvidence,
-    t: &TrustSnapshot,
-    requested: &ExactVersion,
-    target: NativeTarget,
-) -> BTreeSet<&'static str> {
-    let mut errors = BTreeSet::new();
-    if &m.version != requested {
-        errors.insert("requested_version");
-    }
-    if !m.platforms.iter().any(|p| p.target == target) {
-        errors.insert("target");
-    }
-    if e.manifest_ref.kind != "migra.release" || e.manifest_ref.format_revision != 1 {
-        errors.insert("manifest_kind");
-    }
-    let mut subjects = vec![&e.manifest_ref.digest];
-    for p in &m.platforms {
-        subjects.push(&p.archive.blob.digest);
-        subjects.push(&p.installer.blob.digest);
-    }
-    if !e
-        .signatures
-        .iter()
-        .any(|s| s.subject == e.manifest_ref.digest)
-        || !e
-            .provenance
-            .iter()
-            .any(|s| s.subject == e.manifest_ref.digest)
-        || e.signatures.iter().any(|s| !subjects.contains(&&s.subject))
-        || e.provenance.iter().any(|s| !subjects.contains(&&s.subject))
-    {
-        errors.insert("evidence_subject");
-    }
-    if !t.allowed_sources.iter().any(|s|s.repository==m.source.repository && s.repository==m.source.workflow_repository && s.workflow_path==m.source.workflow_path && matches!(&s.workflow_ref,WorkflowRef::Exact {r#ref,commit} if r#ref==&m.source.tag && commit==&m.source.workflow_commit)) { errors.insert("source_workflow"); }
-    for p in &m.platforms {
-        if !e
-            .native_results
-            .iter()
-            .any(|n| n.target == p.target && n.evidence == p.native_conformance)
-        {
-            errors.insert("native_evidence_binding");
-        }
-    }
-    errors
 }
 
 // Semantic contract oracle only, deliberately confined to tests. A provider must
@@ -402,8 +310,7 @@ fn pin_has_exact_shared_identity_no_local_authority_or_installation_path() {
 
 #[test]
 fn trust_snapshot_cannot_be_smuggled_into_offline_bundle() {
-    let evidence = evidence_value();
-    let bundle = json!({"kind":"migra.install_bundle","format_revision":1,"release_manifest":manifest_value(),"release_evidence":evidence,"targets":["x86_64-unknown-linux-gnu"],"assets":[{"blob":blob('2'),"path":"blobs/archive","role":"archive"}],"minimum_installer":"1.2.0","verifier_profile":profile()});
+    let bundle = json!({"kind":"migra.install_bundle","format_revision":2,"release_manifest":manifest_value(),"manifest_ref":artifact("migra.release",'c'),"targets":["x86_64-unknown-linux-gnu"],"assets":[{"blob":blob('2'),"path":"blobs/archive","role":"archive"}],"minimum_installer":"1.2.0"});
     assert!(conforms::<InstallBundle>(&bundle));
     for field in [
         "trust",
@@ -419,55 +326,6 @@ fn trust_snapshot_cannot_be_smuggled_into_offline_bundle() {
     let mut bad = bundle;
     bad["targets"] = json!(["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]);
     assert!(!conforms::<InstallBundle>(&bad));
-}
-
-#[test]
-fn cross_document_subject_source_target_and_native_identity_binding_is_exact() {
-    let manifest: ReleaseManifest = serde_json::from_value(manifest_value()).unwrap();
-    let evidence: ReleaseEvidence = serde_json::from_value(evidence_value()).unwrap();
-    assert!(conforms::<TrustSnapshot>(&trust_value()));
-    let trust: TrustSnapshot = serde_json::from_value(trust_value()).unwrap();
-    let version = ExactVersion("1.2.3".into());
-    let target = NativeTarget::X86_64UnknownLinuxGnu;
-    assert!(identity_binding_violations(&manifest, &evidence, &trust, &version, target).is_empty());
-    let mut bad = evidence.clone();
-    bad.signatures[0].subject = migra_contracts::Digest(digest('a'));
-    assert!(
-        identity_binding_violations(&manifest, &bad, &trust, &version, target)
-            .contains("evidence_subject")
-    );
-    let mut bad = manifest.clone();
-    bad.source.workflow_commit = FullCommitId("c".repeat(40));
-    assert!(
-        identity_binding_violations(&bad, &evidence, &trust, &version, target)
-            .contains("source_workflow")
-    );
-    let mut bad = evidence.clone();
-    bad.native_results[0].target = NativeTarget::Aarch64AppleDarwin;
-    assert!(
-        identity_binding_violations(&manifest, &bad, &trust, &version, target)
-            .contains("native_evidence_binding")
-    );
-    assert!(
-        identity_binding_violations(
-            &manifest,
-            &evidence,
-            &trust,
-            &ExactVersion("1.2.4".into()),
-            target
-        )
-        .contains("requested_version")
-    );
-    assert!(
-        identity_binding_violations(
-            &manifest,
-            &evidence,
-            &trust,
-            &version,
-            NativeTarget::Aarch64AppleDarwin
-        )
-        .contains("target")
-    );
 }
 
 #[test]
@@ -494,23 +352,18 @@ fn native_target_wire_set_is_exactly_the_six_decided_platforms() {
 }
 
 #[test]
-fn verification_claims_keep_current_and_offline_freshness_distinct() {
+fn verification_claims_list_only_performed_integrity_checks() {
     let checks: Vec<_> = [
         "manifest_digest",
         "product_version",
         "target",
-        "signer_issuer",
-        "provenance_subject",
-        "source_workflow",
         "archive_digest",
         "installer_compatibility",
-        "native_conformance",
-        "revocation",
     ]
     .iter()
     .map(|code| json!({"code":code,"status":"satisfied","evidence_refs":[]}))
     .collect();
-    let summary = json!({"manifest_ref":artifact("migra.release",'a'),"version":"1.2.3","target":"x86_64-unknown-linux-gnu","archive":blob('2'),"executable":blob('3'),"installer_digest":digest('6'),"checks":checks,"trust_revision":"trust_1","verified_at":"2026-11-03T00:00:00Z","freshness":{"type":"offline_as_of","timestamp":"2026-11-02T00:00:00Z"}});
+    let summary = json!({"manifest_ref":artifact("migra.release",'a'),"version":"1.2.3","target":"x86_64-unknown-linux-gnu","archive":blob('2'),"executable":blob('3'),"installer_digest":digest('6'),"checks":checks,"verified_at":"2026-11-03T00:00:00Z"});
     // A structurally valid summary still cannot construct a VerifiedReleaseToken.
     assert!(conforms::<VerifiedReleaseSummary>(&summary));
     for status in ["unknown", "unsatisfied", "not_checked"] {
@@ -519,13 +372,13 @@ fn verification_claims_keep_current_and_offline_freshness_distinct() {
         assert!(!conforms::<VerifiedReleaseSummary>(&bad));
     }
     let mut bad = summary;
-    bad["freshness"]["type"] = json!("current_online");
+    bad["checks"][0]["code"] = json!("signer_issuer");
     assert!(!conforms::<VerifiedReleaseSummary>(&bad));
 }
 
 #[test]
 fn bootstrap_never_wraps_native_json_or_claims_pre_native_envelope() {
-    let base = json!({"version":"1.2.3","release_manifest_ref":{"id":"release_synthetic","digest":digest('a')},"script":blob('b'),"installers":[{"target":"x86_64-unknown-linux-gnu","installer_digest":digest('6')}],"verifier_profile":profile(),"trust_policy_revision":"trust_1","activation":{"type":"if_absent"},"output_passthrough":{"progress_stream":"stderr","native_stdout":"exact_passthrough","preserve_native_exit":true,"pre_native_envelope":"forbidden"}});
+    let base = json!({"version":"1.2.3","release_manifest_ref":{"id":"release_synthetic","digest":digest('a')},"script":blob('b'),"installers":[{"target":"x86_64-unknown-linux-gnu","installer_digest":digest('6'),"bundle":blob('c')}],"activation":{"type":"if_absent"},"output_passthrough":{"progress_stream":"stderr","native_stdout":"exact_passthrough","preserve_native_exit":true,"pre_native_envelope":"forbidden"}});
     assert!(conforms::<BootstrapBinding>(&base));
     for (pointer, value) in [
         ("/version", json!("latest")),

@@ -214,7 +214,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             schema_bundle!(
                 "Release",
                 r::ReleaseManifest,
-                r::ReleaseEvidence,
                 r::InstallBundle,
                 r::TrustSnapshot,
                 r::VerifiedReleaseSummary,

@@ -1192,22 +1192,25 @@ summary = "Current trust policy does not authorize the selected release"
 template = "Current trust policy does not authorize the selected release."
 parameters = {}
 
-[diagnostics."migra.release.signature_invalid"]
+[diagnostics."migra.release.bundle_invalid"]
 group = "trust"
-summary = "Release signature or required signer identity is invalid"
-template = "The release signature or signer identity is invalid."
+summary = "The bundle or its files do not match the fixed release identity"
+template = "The release bundle or its files failed integrity verification."
 parameters = {}
 
-[diagnostics."migra.release.provenance_mismatch"]
-group = "trust"
-summary = "Release provenance does not match the authorized source or bytes"
-template = "The release provenance does not match the authorized source."
+[diagnostics."migra.release.bundle_conflict"]
+group = "conflict"
+owner = "migra-release"
+context = "runtime"
+evidence = "runtime"
+summary = "The exact version already has a different pinned bundle"
+template = "A different bundle is already pinned for this version."
 parameters = {}
 
-[diagnostics."migra.release.revocation_unknown"]
-group = "runtime"
-summary = "Required revocation freshness cannot be established"
-template = "Required release revocation freshness cannot be established."
+[diagnostics."migra.release.source_mismatch"]
+group = "trust"
+summary = "Release source commit does not match the authorized source"
+template = "The release source commit does not match the expected commit."
 parameters = {}
 
 [diagnostics."migra.release.archive_invalid"]

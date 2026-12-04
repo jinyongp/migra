@@ -1,5 +1,5 @@
 //! The product CLI performs the journey. The fixture provisions a private
-//! signing policy, a builtin profile and disposable database authorities.
+//! release digest, a builtin profile and disposable database authorities.
 use super::*;
 use crate::{
     build_command,
@@ -15,8 +15,8 @@ use std::process::Command;
 mod offline_cache;
 
 #[test]
-#[ignore = "devtools run test:postgres-cli-journey provides a signed disposable fixture"]
-fn signed_cli_retains_first_plan_and_run() {
+#[ignore = "devtools run test:postgres-cli-journey provides a pinned disposable fixture"]
+fn pinned_cli_retains_first_plan_and_run() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -25,8 +25,8 @@ fn signed_cli_retains_first_plan_and_run() {
 }
 
 #[test]
-#[ignore = "devtools run test:adapter-install provisions a signed local fixture"]
-fn signed_fixture_admits_locked_builtin_adapter_bundle() {
+#[ignore = "devtools run test:adapter-install provisions a pinned local fixture"]
+fn pinned_fixture_admits_locked_builtin_adapter_bundle() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -35,8 +35,8 @@ fn signed_fixture_admits_locked_builtin_adapter_bundle() {
 }
 
 #[test]
-#[ignore = "devtools run test:adapter-install provisions a signed local fixture"]
-fn signed_fixture_inspects_and_compiles_with_a_locked_stdio_adapter() {
+#[ignore = "devtools run test:adapter-install provisions a pinned local fixture"]
+fn pinned_fixture_inspects_and_compiles_with_a_locked_stdio_adapter() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -45,8 +45,8 @@ fn signed_fixture_inspects_and_compiles_with_a_locked_stdio_adapter() {
 }
 
 #[test]
-#[ignore = "devtools run test:postgres-scope-cli provisions a signed disposable database"]
-fn signed_cli_registers_a_disjoint_scope() {
+#[ignore = "devtools run test:postgres-scope-cli provisions a pinned disposable database"]
+fn pinned_cli_registers_a_disjoint_scope() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -55,8 +55,8 @@ fn signed_cli_registers_a_disjoint_scope() {
 }
 
 #[test]
-#[ignore = "devtools run test:postgres-scope-removal-cli provisions a signed disposable database"]
-fn signed_cli_releases_an_unused_scope_member() {
+#[ignore = "devtools run test:postgres-scope-removal-cli provisions a pinned disposable database"]
+fn pinned_cli_releases_an_unused_scope_member() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -65,8 +65,8 @@ fn signed_cli_releases_an_unused_scope_member() {
 }
 
 #[test]
-#[ignore = "devtools run test:postgres-atomic-cli provisions a signed disposable database"]
-fn signed_cli_commits_a_table_pair_as_one_atomic_effect() {
+#[ignore = "devtools run test:postgres-atomic-cli provisions a pinned disposable database"]
+fn pinned_cli_commits_a_table_pair_as_one_atomic_effect() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -75,8 +75,8 @@ fn signed_cli_commits_a_table_pair_as_one_atomic_effect() {
 }
 
 #[test]
-#[ignore = "devtools run test:postgres-squash-cli provisions a signed disposable database"]
-fn signed_cli_preserves_published_squash_lineage() {
+#[ignore = "devtools run test:postgres-squash-cli provisions a pinned disposable database"]
+fn pinned_cli_preserves_published_squash_lineage() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -85,8 +85,8 @@ fn signed_cli_preserves_published_squash_lineage() {
 }
 
 #[test]
-#[ignore = "devtools run test:postgres-scenario provisions a signed disposable fixture"]
-fn signed_cli_runs_an_owned_forward_scenario() {
+#[ignore = "devtools run test:postgres-scenario provisions a pinned disposable fixture"]
+fn pinned_cli_runs_an_owned_forward_scenario() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -188,7 +188,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let second_target = second["data"]["resource"]["id"]
         .as_str()
         .expect("second registered target");
-    let invocation = OpaqueId("signed-cli-fixture-setup".into());
+    let invocation = OpaqueId("pinned-cli-fixture-setup".into());
     let mut call = initialization_command::call(&invocation).unwrap();
     // The fixture keeps one storage context while independent CLI processes
     // run their own bounded invocations. Match the outer journey budget.
@@ -200,7 +200,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         vec!["plan".into(), "create".into()],
     );
     facts.origin = w::DiagnosticOrigin::Builtin {
-        component: "migra-cli.signed-fixture".into(),
+        component: "migra-cli.pinned-fixture".into(),
     };
     let publications = Publications::new(
         catalog,
@@ -286,36 +286,15 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         profile_id: OpaqueId("fixture-reader".into()),
         runtime_manifest: runtime.artifact().clone(),
     };
-    let profiles_file = files.join("journey-signed-profiles.json");
-    fs::write(
-        &profiles_file,
-        serde_json::to_vec(&json!({
+    let profiles = json!({
             "cli_api_versions":[1],"installer_api_versions":[1],
             "schema_bundle":schema.artifact(),"reader_profiles":[{
                 "id":profile.profile_id,"revision":1,"digest":runtime.artifact().digest,
             }],"writer_profiles":[],"control_profiles":[{
                 "id":crate::worker_command::PROFILE_ID,"revision":1,"digest":worker_profile.artifact().digest,
             }],
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let signer =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/sign-cli-release.py");
-    let signed = Command::new("uv")
-        .args(["run", "--script"])
-        .arg(signer)
-        .arg(&binary)
-        .arg(profiles_file)
-        .output()
-        .unwrap();
-    assert!(
-        signed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&signed.stderr)
-    );
-    let signed: Value = serde_json::from_slice(&signed.stdout).unwrap();
-    let requirement = offline_cache::cache(&state, &signed);
+    });
+    let requirement = offline_cache::for_executable(&state, &binary, profiles);
     admit_fixture_runtime(owner.runtime(), &requirement, call);
     let mut lock = must(
         lock_command::read_lock(&registry, owner.roots(), &stores, call, &publications).await,
@@ -328,7 +307,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         serde_json::from_value(json!(offline_cache::NATIVE_TARGET)).unwrap(),
         call,
     )
-    .unwrap_or_else(|_| panic!("synthetic signature fixture"));
+    .unwrap_or_else(|_| panic!("pinned runtime fixture"));
     lock.cli = Some(
         release
             .runtime_identity(1)
@@ -644,7 +623,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         let home = cli.home.to_owned();
         let second_target = second_target.to_owned();
         // Let the fixture runtime close its own PostgreSQL connections while
-        // the independent signed CLI checks exclusive use of the destination.
+        // the independent pinned CLI checks exclusive use of the destination.
         tokio::task::spawn_blocking(move || {
             let cli = FixtureCli {
                 executable: &executable,

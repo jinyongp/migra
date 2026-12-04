@@ -14,7 +14,7 @@ mod offline_cache;
 const VERSION: &str = "1.2.3";
 
 #[test]
-fn runtime_pin_uses_retained_signed_release_and_replays_without_the_current_file() {
+fn runtime_pin_uses_retained_bundle_and_replays_without_the_current_pin() {
     let temp = Project::new();
     let source = temp.0.join("checkout");
     let home = temp.0.join("home");
@@ -92,9 +92,9 @@ fn runtime_pin_uses_retained_signed_release_and_replays_without_the_current_file
     fs::write(&path, b"worktree edited after pin commit").unwrap();
     fs::remove_file(
         state
-            .join("release-trust")
+            .join("release-pins")
             .join(VERSION)
-            .join("policy.json"),
+            .join("bundle.sha256"),
     )
     .unwrap();
     let replay = run_with_home(&source, &args, Some(&home));

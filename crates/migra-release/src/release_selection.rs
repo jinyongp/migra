@@ -1,18 +1,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use migra_contracts::commands::{
-    ArtifactDocument, CodecError, ContractCodec, ContractId, TypedDocument,
+    ArtifactDocument, CodecError, CodecLimits, ContractCodec, ContractId, TypedDocument,
 };
 use migra_contracts::protocol::ProtocolCodec;
 use migra_contracts::registry::BuiltinRegistry;
 use migra_contracts::release::{
     ArchiveMember, ArchiveMemberRole, ExactVersion, NativeTarget, PlatformRelease, ReleaseAsset,
-    ReleaseAssetRole, ReleaseEvidence, ReleaseManifest, ReleaseProvenance, ReleaseSignature,
-    SourceIdentity,
+    ReleaseAssetRole, ReleaseManifest,
 };
-use migra_contracts::{ArtifactRef, BlobRef};
+use migra_contracts::{ArtifactRef, BlobRef, UInt64Decimal};
 
-use crate::signed_release::metadata_limits;
+pub(crate) const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+pub(crate) fn metadata_limits() -> CodecLimits {
+    CodecLimits {
+        max_bytes: UInt64Decimal(MAX_METADATA_BYTES.to_string()),
+        max_depth: 48,
+        max_items: UInt64Decimal("32768".into()),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReleaseSelectionError {
@@ -21,18 +28,13 @@ pub enum ReleaseSelectionError {
     UnsupportedTarget,
     UnsupportedInstallerApi,
     InvalidPlatformAssets,
-    EvidenceIdentity,
 }
 
-/// The declared platform and evidence closure of one exact release. Signature
-/// checks authenticate these bytes separately with the host's signing policy.
+/// The declared platform and asset closure of one exact release.
 pub struct ReleaseSelection<'a> {
     canonical_manifest: Vec<u8>,
-    source: &'a SourceIdentity,
     platform: &'a PlatformRelease,
     executable: &'a ArchiveMember,
-    signatures: Vec<&'a ReleaseSignature>,
-    provenance: Vec<&'a ReleaseProvenance>,
     required_assets: Vec<&'a ReleaseAsset>,
 }
 
@@ -40,20 +42,19 @@ impl<'a> ReleaseSelection<'a> {
     pub fn resolve(
         manifest: &'a ReleaseManifest,
         manifest_ref: &ArtifactRef,
-        evidence: &'a ReleaseEvidence,
         version: &ExactVersion,
         target: NativeTarget,
         installer_api: u32,
     ) -> Result<Self, ReleaseSelectionError> {
         use ReleaseSelectionError as Error;
 
-        if manifest.format_revision != 1 || manifest.version != *version {
+        if manifest.format_revision != 1
+            || manifest.version != *version
+            || manifest.source.tag != format!("v{}", version.0)
+        {
             return Err(Error::InvalidManifest);
         }
-        if manifest_ref.kind != "migra.release"
-            || manifest_ref.format_revision != 1
-            || evidence.manifest_ref != *manifest_ref
-        {
+        if manifest_ref.kind != "migra.release" || manifest_ref.format_revision != 1 {
             return Err(Error::ManifestIdentity);
         }
         let mut platforms = BTreeMap::new();
@@ -89,61 +90,12 @@ impl<'a> ReleaseSelection<'a> {
         let executable = executable_member(platform)?;
 
         let canonical_manifest = canonical_manifest(manifest, manifest_ref)?;
-        let mut subjects = BTreeSet::from([&manifest_ref.digest.0]);
-        for p in &manifest.platforms {
-            subjects.insert(&p.archive.blob.digest.0);
-            subjects.insert(&p.installer.blob.digest.0);
-        }
-        if evidence
-            .signatures
-            .iter()
-            .any(|proof| !subjects.contains(&proof.subject.0))
-            || evidence
-                .provenance
-                .iter()
-                .any(|proof| !subjects.contains(&proof.subject.0))
-        {
-            return Err(Error::EvidenceIdentity);
-        }
-        let signatures: Vec<_> = evidence
-            .signatures
-            .iter()
-            .filter(|proof| proof.subject == manifest_ref.digest)
-            .collect();
-        let provenance: Vec<_> = evidence
-            .provenance
-            .iter()
-            .filter(|proof| proof.subject == manifest_ref.digest)
-            .collect();
-        if signatures.is_empty()
-            || provenance.is_empty()
-            || signatures.len() > 16
-            || provenance.len() > 16
-        {
-            return Err(Error::EvidenceIdentity);
-        }
-        let mut native_results = BTreeSet::new();
-        for native in &evidence.native_results {
-            if !native_results.insert(native.target as u8)
-                || platforms
-                    .get(&(native.target as u8))
-                    .is_none_or(|p| p.native_conformance != native.evidence)
-            {
-                return Err(Error::EvidenceIdentity);
-            }
-        }
-        if native_results.len() != platforms.len() {
-            return Err(Error::EvidenceIdentity);
-        }
         let mut required_assets = vec![&platform.archive, &platform.installer, &platform.sbom];
         required_assets.extend(&manifest.shared_assets);
         Ok(Self {
             canonical_manifest,
-            source: &manifest.source,
             platform,
             executable,
-            signatures,
-            provenance,
             required_assets,
         })
     }
@@ -152,24 +104,12 @@ impl<'a> ReleaseSelection<'a> {
         &self.canonical_manifest
     }
 
-    pub(crate) fn source(&self) -> &SourceIdentity {
-        self.source
-    }
-
     pub fn platform(&self) -> &PlatformRelease {
         self.platform
     }
 
     pub fn executable(&self) -> &ArchiveMember {
         self.executable
-    }
-
-    pub fn signatures(&self) -> &[&ReleaseSignature] {
-        &self.signatures
-    }
-
-    pub fn provenance(&self) -> &[&ReleaseProvenance] {
-        &self.provenance
     }
 
     pub fn asset_blobs(&self) -> impl Iterator<Item = &BlobRef> {
@@ -243,11 +183,7 @@ pub(crate) fn executable_member(
             return Err(invalid);
         }
     }
-    for role in [
-        ArchiveMemberRole::Schema,
-        ArchiveMemberRole::Completion,
-        ArchiveMemberRole::License,
-    ] {
+    for role in [ArchiveMemberRole::Schema, ArchiveMemberRole::Completion] {
         if !platform.members.iter().any(|member| member.role == role) {
             return Err(invalid);
         }

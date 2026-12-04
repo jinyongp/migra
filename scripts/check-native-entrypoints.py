@@ -31,7 +31,8 @@ def check_help(migra, installer):
         assert data["text"].splitlines() == group.decode("utf-8").splitlines(), data
         install = invoke(installer, "--help", cwd=directory)
         assert invoke(installer, cwd=directory) == install == invoke(installer, "-h", cwd=directory)
-        assert b"--bundle <file>" in install and b"--if-revision <revision>" in install, install
+        for option in (b"--bundle <file>", b"--bundle-sha256 <digest>", b"--if-revision <revision>"):
+            assert option in install, install
         assert b"\x1b" not in install and not any(Path(directory).iterdir()), install
 
 

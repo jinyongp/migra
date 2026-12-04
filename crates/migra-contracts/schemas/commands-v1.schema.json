@@ -1653,20 +1653,12 @@
         },
         "script": {
           "$ref": "#/$defs/ReleaseAsset"
-        },
-        "trust_policy_revision": {
-          "$ref": "#/$defs/Revision"
-        },
-        "verifier_profile": {
-          "$ref": "#/$defs/ProfileRef"
         }
       },
       "required": [
         "kind",
         "script",
-        "installer_by_target",
-        "verifier_profile",
-        "trust_policy_revision"
+        "installer_by_target"
       ],
       "type": "object"
     },
@@ -1702,6 +1694,9 @@
     "BootstrapInstaller": {
       "additionalProperties": false,
       "properties": {
+        "bundle": {
+          "$ref": "#/$defs/BlobRef"
+        },
         "installer_digest": {
           "$ref": "#/$defs/Digest"
         },
@@ -1711,7 +1706,8 @@
       },
       "required": [
         "target",
-        "installer_digest"
+        "installer_digest",
+        "bundle"
       ],
       "type": "object"
     },
@@ -11600,18 +11596,18 @@
         },
         "format_revision": {
           "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         },
         "kind": {
           "$ref": "#/$defs/InstallBundleKind"
         },
+        "manifest_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
         "minimum_installer": {
           "$ref": "#/$defs/ExactVersion"
-        },
-        "release_evidence": {
-          "$ref": "#/$defs/ReleaseEvidence"
         },
         "release_manifest": {
           "$ref": "#/$defs/ReleaseManifest"
@@ -11623,20 +11619,16 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
-        },
-        "verifier_profile": {
-          "$ref": "#/$defs/ProfileRef"
         }
       },
       "required": [
         "kind",
         "format_revision",
         "release_manifest",
-        "release_evidence",
+        "manifest_ref",
         "targets",
         "assets",
-        "minimum_installer",
-        "verifier_profile"
+        "minimum_installer"
       ],
       "type": "object"
     },
@@ -11768,7 +11760,11 @@
         {
           "additionalProperties": false,
           "properties": {
-            "bootstrap_trust_sha256": {
+            "bundle": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "bundle_sha256": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/Digest"
@@ -11780,10 +11776,6 @@
               "not": {
                 "type": "null"
               }
-            },
-            "bundle": {
-              "minLength": 1,
-              "type": "string"
             },
             "type": {
               "const": "bundle",
@@ -13015,22 +13007,6 @@
       "required": [
         "id",
         "condition"
-      ],
-      "type": "object"
-    },
-    "NativeConformanceRef": {
-      "additionalProperties": false,
-      "properties": {
-        "evidence": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "target": {
-          "$ref": "#/$defs/NativeTarget"
-        }
-      },
-      "required": [
-        "target",
-        "evidence"
       ],
       "type": "object"
     },
@@ -17185,48 +17161,11 @@
         "completion",
         "license",
         "sbom",
-        "signature",
         "provenance",
         "support",
         "other_evidence"
       ],
       "type": "string"
-    },
-    "ReleaseEvidence": {
-      "additionalProperties": false,
-      "properties": {
-        "manifest_ref": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "native_results": {
-          "items": {
-            "$ref": "#/$defs/NativeConformanceRef"
-          },
-          "minItems": 1,
-          "type": "array"
-        },
-        "provenance": {
-          "items": {
-            "$ref": "#/$defs/ReleaseProvenance"
-          },
-          "minItems": 1,
-          "type": "array"
-        },
-        "signatures": {
-          "items": {
-            "$ref": "#/$defs/ReleaseSignature"
-          },
-          "minItems": 1,
-          "type": "array"
-        }
-      },
-      "required": [
-        "manifest_ref",
-        "signatures",
-        "provenance",
-        "native_results"
-      ],
-      "type": "object"
     },
     "ReleaseKind": {
       "enum": [
@@ -17389,42 +17328,6 @@
         "reader_profiles",
         "writer_profiles",
         "control_profiles"
-      ],
-      "type": "object"
-    },
-    "ReleaseProvenance": {
-      "additionalProperties": false,
-      "properties": {
-        "signature_bundle": {
-          "$ref": "#/$defs/BlobRef"
-        },
-        "statement": {
-          "$ref": "#/$defs/BlobRef"
-        },
-        "subject": {
-          "$ref": "#/$defs/Digest"
-        }
-      },
-      "required": [
-        "subject",
-        "statement",
-        "signature_bundle"
-      ],
-      "type": "object"
-    },
-    "ReleaseSignature": {
-      "additionalProperties": false,
-      "properties": {
-        "sigstore_bundle": {
-          "$ref": "#/$defs/BlobRef"
-        },
-        "subject": {
-          "$ref": "#/$defs/Digest"
-        }
-      },
-      "required": [
-        "subject",
-        "sigstore_bundle"
       ],
       "type": "object"
     },

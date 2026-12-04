@@ -1546,6 +1546,21 @@
       "template": "The release archive violates its authorized extraction contract.",
       "parameters": {}
     },
+    "migra.release.bundle_conflict": {
+      "group": "conflict",
+      "summary": "The exact version already has a different pinned bundle",
+      "template": "A different bundle is already pinned for this version.",
+      "parameters": {},
+      "owner": "migra-release",
+      "context": "runtime",
+      "evidence": "runtime"
+    },
+    "migra.release.bundle_invalid": {
+      "group": "trust",
+      "summary": "The bundle or its files do not match the fixed release identity",
+      "template": "The release bundle or its files failed integrity verification.",
+      "parameters": {}
+    },
     "migra.release.install_publish_unknown": {
       "group": "unknown",
       "summary": "Original installation publication or catalog registration is uncertain",
@@ -1564,22 +1579,10 @@
       "context": "runtime",
       "evidence": "runtime"
     },
-    "migra.release.provenance_mismatch": {
+    "migra.release.source_mismatch": {
       "group": "trust",
-      "summary": "Release provenance does not match the authorized source or bytes",
-      "template": "The release provenance does not match the authorized source.",
-      "parameters": {}
-    },
-    "migra.release.revocation_unknown": {
-      "group": "runtime",
-      "summary": "Required revocation freshness cannot be established",
-      "template": "Required release revocation freshness cannot be established.",
-      "parameters": {}
-    },
-    "migra.release.signature_invalid": {
-      "group": "trust",
-      "summary": "Release signature or required signer identity is invalid",
-      "template": "The release signature or signer identity is invalid.",
+      "summary": "Release source commit does not match the authorized source",
+      "template": "The release source commit does not match the expected commit.",
       "parameters": {}
     },
     "migra.release.trust_denied": {

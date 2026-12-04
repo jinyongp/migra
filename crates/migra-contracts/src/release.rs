@@ -221,7 +221,6 @@ pub enum ReleaseAssetRole {
     Completion,
     License,
     Sbom,
-    Signature,
     Provenance,
     Support,
     OtherEvidence,
@@ -297,6 +296,7 @@ pub enum BootstrapKind {
 pub struct BootstrapInstaller {
     pub target: NativeTarget,
     pub installer_digest: Digest,
+    pub bundle: BlobRef,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -307,46 +307,6 @@ pub struct BootstrapAsset {
     pub script: ReleaseAsset,
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub installer_by_target: Vec<BootstrapInstaller>,
-    pub verifier_profile: ProfileRef,
-    pub trust_policy_revision: Revision,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ReleaseSignature {
-    pub subject: Digest,
-    pub sigstore_bundle: BlobRef,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ReleaseProvenance {
-    pub subject: Digest,
-    pub statement: BlobRef,
-    pub signature_bundle: BlobRef,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct NativeConformanceRef {
-    pub target: NativeTarget,
-    pub evidence: ArtifactRef,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ReleaseEvidence {
-    pub manifest_ref: ArtifactRef,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub signatures: Vec<ReleaseSignature>,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub provenance: Vec<ReleaseProvenance>,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub native_results: Vec<NativeConformanceRef>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -361,16 +321,15 @@ pub enum InstallBundleKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct InstallBundle {
     pub kind: InstallBundleKind,
-    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    #[cfg_attr(feature = "schema", schemars(range(min = 2, max = 2)))]
     pub format_revision: u32,
     pub release_manifest: ReleaseManifest,
-    pub release_evidence: ReleaseEvidence,
+    pub manifest_ref: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(length(min = 1), extend("uniqueItems" = true)))]
     pub targets: Vec<NativeTarget>,
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub assets: Vec<BundleAsset>,
     pub minimum_installer: ExactVersion,
-    pub verifier_profile: ProfileRef,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -484,13 +443,8 @@ pub enum VerificationCheckCode {
     ManifestDigest,
     ProductVersion,
     Target,
-    SignerIssuer,
-    ProvenanceSubject,
-    SourceWorkflow,
     ArchiveDigest,
     InstallerCompatibility,
-    NativeConformance,
-    Revocation,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -523,17 +477,12 @@ pub enum VerificationFreshness {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(extend("allOf" = [{
-    "properties":{"checks":{"items":{"properties":{"status":{"const":"satisfied"}}},"minItems":10,"maxItems":10,"allOf":[
+    "properties":{"checks":{"items":{"properties":{"status":{"const":"satisfied"}}},"minItems":5,"maxItems":5,"allOf":[
         {"contains":{"properties":{"code":{"const":"manifest_digest"}}}},
         {"contains":{"properties":{"code":{"const":"product_version"}}}},
         {"contains":{"properties":{"code":{"const":"target"}}}},
-        {"contains":{"properties":{"code":{"const":"signer_issuer"}}}},
-        {"contains":{"properties":{"code":{"const":"provenance_subject"}}}},
-        {"contains":{"properties":{"code":{"const":"source_workflow"}}}},
         {"contains":{"properties":{"code":{"const":"archive_digest"}}}},
-        {"contains":{"properties":{"code":{"const":"installer_compatibility"}}}},
-        {"contains":{"properties":{"code":{"const":"native_conformance"}}}},
-        {"contains":{"properties":{"code":{"const":"revocation"}}}}
+        {"contains":{"properties":{"code":{"const":"installer_compatibility"}}}}
     ]}}
 }])))]
 pub struct VerifiedReleaseSummary {
@@ -545,9 +494,7 @@ pub struct VerifiedReleaseSummary {
     pub installer_digest: Digest,
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub checks: Vec<VerificationCheck>,
-    pub trust_revision: Revision,
     pub verified_at: Timestamp,
-    pub freshness: VerificationFreshness,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -820,8 +767,6 @@ pub struct InstallationList {
 pub struct ExactReleaseLocation {
     pub version: ExactVersion,
     pub manifest_url: HttpsUrl,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub evidence_urls: Vec<HttpsUrl>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1048,8 +993,6 @@ pub struct BootstrapBinding {
     pub release_manifest_ref: ReleaseManifestIdentity,
     pub script: BlobRef,
     pub installers: Vec<BootstrapInstaller>,
-    pub verifier_profile: ProfileRef,
-    pub trust_policy_revision: Revision,
     pub activation: Activation,
     pub output_passthrough: BootstrapOutputContract,
 }

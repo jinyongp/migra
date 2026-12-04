@@ -3,7 +3,7 @@ use crate::{
     AssetSnapshot, FileSnapshot,
     archive::tests::{archive, blob, member},
 };
-use migra_contracts::{ArtifactRef, Revision, release::*};
+use migra_contracts::{ArtifactRef, release::*};
 use migra_platform::{NativeOperationId, RootOpen, unix::Directory};
 use std::{
     fs,
@@ -87,11 +87,7 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
         executable,
         installer_digest,
         checks: vec![],
-        trust_revision: Revision("fixture".into()),
-        verified_at: verified_at.clone(),
-        freshness: VerificationFreshness::OfflineAsOf {
-            timestamp: verified_at.clone(),
-        },
+        verified_at,
     };
     let install = || {
         let source = root
@@ -114,19 +110,6 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
                     source_display_path: None,
                 },
             }],
-            _trust: TrustSnapshot {
-                policy_id: migra_contracts::OpaqueId("fixture".into()),
-                revision: summary.trust_revision.clone(),
-                digest: sha256(b"fixture trust"),
-                allowed_signers: vec![],
-                allowed_sources: vec![],
-                roots: vec![],
-                revocation: RevocationRequirement::OfflineSnapshot {
-                    evidence: summary.manifest_ref.clone(),
-                    as_of: verified_at.clone(),
-                },
-                accepted_verifier: crate::offline_verifier_profile(),
-            },
             bundle: None,
         };
         materialize_native_release(NativeInstallRequest {
