@@ -101,12 +101,57 @@ fn native_child_entry() {
         std::env::current_dir().unwrap().as_os_str(),
         std::env::var_os("MIGRA_FIXTURE_CWD").unwrap()
     );
-    assert_eq!(std::io::stdin().read(&mut [0u8; 1]).unwrap(), 0);
+    if mode == "conversation" {
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).unwrap();
+        assert_eq!(input, b"first\nsecond\n");
+    } else {
+        assert_eq!(std::io::stdin().read(&mut [0u8; 1]).unwrap(), 0);
+    }
     println!("sealed 실행 확인");
     std::io::stdout().flush().unwrap();
     if mode == "wait-for-signal" {
         std::thread::sleep(std::time::Duration::from_secs(20));
     }
+}
+
+#[test]
+fn conversation_input_is_single_owner_and_cumulatively_bounded() {
+    let scratch = Scratch::new();
+    let SpawnResult::Spawned { mut child, .. } =
+        process::spawn_conversation(launch(&scratch, "conversation"))
+    else {
+        panic!("conversation child not observed");
+    };
+    let context = ctx(13);
+    let mut input = child
+        .take_stdin(&context)
+        .unwrap_or_else(|_| panic!("stdin capability"));
+    assert!(
+        matches!(child.take_stdin(&context), Err(error) if error.code == PlatformErrorCode::Missing)
+    );
+    assert_eq!(
+        input
+            .write(b"first\n", &context)
+            .unwrap_or_else(|_| panic!("write first frame")),
+        6
+    );
+    assert!(
+        matches!(input.write(b"invalid\n", &context), Err(error) if error.code == PlatformErrorCode::BudgetExceeded)
+    );
+    assert_eq!(
+        input
+            .write(b"second\n", &context)
+            .unwrap_or_else(|_| panic!("write second frame")),
+        7
+    );
+    drop(input);
+    assert_eq!(
+        child
+            .wait(&context)
+            .unwrap_or_else(|_| panic!("wait for the conversation")),
+        WaitResult::Exited { code: 0 }
+    );
 }
 #[test]
 fn exact_sealed_image_runs_after_original_source_changes_without_ambient_environment() {

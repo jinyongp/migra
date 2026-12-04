@@ -23,6 +23,10 @@ pub struct PipeReader {
     offset: u64,
     consumed: u64,
 }
+pub struct PipeWriter {
+    file: File,
+    written: u64,
+}
 fn admission(request: &LaunchRequest) -> Result<(), PlatformError> {
     arguments(&request.ctx, &request.argv, &request.environment)
 }
@@ -67,13 +71,24 @@ fn arguments(
     Ok(())
 }
 pub fn spawn(request: LaunchRequest) -> SpawnResult<Child> {
-    spawn_with_stdin(request, None)
+    spawn_with_stdin(request, Stdio::null())
 }
 
 /// Supply an exact bounded input without a producer thread or a writable pipe
 /// inherited by the child. The file is rewound and sealed before launch.
 pub fn spawn_with_input(request: LaunchRequest, input: &[u8]) -> SpawnResult<Child> {
-    spawn_with_stdin(request, Some(input))
+    if let Err(error) = admission(&request) {
+        return SpawnResult::Rejected { error };
+    }
+    match stdin(input, &request.ctx) {
+        Ok(input) => spawn_admitted(request, input),
+        Err(error) => SpawnResult::Rejected { error },
+    }
+}
+
+/// Open a bounded request/response transport for a foreground child.
+pub fn spawn_conversation(request: LaunchRequest) -> SpawnResult<Child> {
+    spawn_with_stdin(request, Stdio::piped())
 }
 
 fn stdin(input: &[u8], ctx: &PlatformContext) -> Result<Stdio, PlatformError> {
@@ -101,14 +116,14 @@ fn stdin(input: &[u8], ctx: &PlatformContext) -> Result<Stdio, PlatformError> {
     Ok(Stdio::from(file))
 }
 
-fn spawn_with_stdin(request: LaunchRequest, input: Option<&[u8]>) -> SpawnResult<Child> {
+fn spawn_with_stdin(request: LaunchRequest, input: Stdio) -> SpawnResult<Child> {
     if let Err(error) = admission(&request) {
         return SpawnResult::Rejected { error };
     }
-    let input = match input.map(|bytes| stdin(bytes, &request.ctx)).transpose() {
-        Ok(input) => input.unwrap_or_else(Stdio::null),
-        Err(error) => return SpawnResult::Rejected { error },
-    };
+    spawn_admitted(request, input)
+}
+
+fn spawn_admitted(request: LaunchRequest, input: Stdio) -> SpawnResult<Child> {
     if let Err(error) = live(&request.ctx, PlatformPhase::BeforeOpen) {
         return SpawnResult::Rejected { error };
     }
@@ -230,20 +245,59 @@ impl Child {
                 false,
             )
         })?;
-        let flags =
-            fs::fcntl_getfl(&fd).map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
-        fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)
-            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+        nonblocking(&fd, ctx)?;
         Ok(PipeReader {
             file: fd.into(),
             offset: 0,
             consumed: 0,
         })
     }
+    pub fn take_stdin(&mut self, ctx: &PlatformContext) -> Result<PipeWriter, PlatformError> {
+        live(ctx, PlatformPhase::Opened)?;
+        let fd = self.child.stdin.take().map(OwnedFd::from).ok_or_else(|| {
+            error(
+                ctx,
+                PlatformErrorCode::Missing,
+                PlatformPhase::Opened,
+                false,
+            )
+        })?;
+        nonblocking(&fd, ctx)?;
+        Ok(PipeWriter {
+            file: fd.into(),
+            written: 0,
+        })
+    }
     /// Closing the local handle is not process termination, target rollback,
     /// guard release, or durable detached-run acceptance.
     pub fn close(mut self, ctx: &PlatformContext) -> Result<WaitResult, PlatformError> {
         self.observe(ctx)
+    }
+}
+
+fn nonblocking(fd: &OwnedFd, ctx: &PlatformContext) -> Result<(), PlatformError> {
+    let native = |cause| native_error(ctx, cause, PlatformPhase::Opened, false);
+    let flags = fs::fcntl_getfl(fd).map_err(native)?;
+    fs::fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(native)
+}
+
+impl PipeWriter {
+    /// A short write advances only the bytes accepted by the kernel.
+    pub fn write(&mut self, bytes: &[u8], ctx: &PlatformContext) -> Result<usize, PlatformError> {
+        live(ctx, PlatformPhase::Opened)?;
+        let remaining = ctx.max_write_bytes.saturating_sub(self.written);
+        if bytes.is_empty() || bytes.len() as u64 > remaining {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let length = rustix::io::write(&self.file, bytes)
+            .map_err(|cause| native_error(ctx, cause, PlatformPhase::Opened, false))?;
+        self.written += length as u64;
+        Ok(length)
     }
 }
 impl PipeReader {
