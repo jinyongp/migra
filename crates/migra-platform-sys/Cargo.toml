@@ -9,5 +9,8 @@ description = "Owned native handles for the platform provider"
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "forbid"

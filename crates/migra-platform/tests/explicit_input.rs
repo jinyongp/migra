@@ -107,3 +107,33 @@ fn device_names_and_alternate_streams_reject_as_files() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn explicit_input_does_not_follow_a_directory_junction() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.0.join("target")).unwrap();
+    fs::write(scratch.0.join("target/request.json"), b"12345").unwrap();
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J", "junction", "target"])
+            .current_dir(&scratch.0)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let inputs = ExplicitInputs::new(scratch.0.clone(), Cursor::new([])).unwrap();
+    assert_eq!(
+        inputs
+            .file(std::path::Path::new("target/request.json"), 5)
+            .unwrap(),
+        b"12345"
+    );
+    assert_eq!(
+        inputs
+            .file(std::path::Path::new("junction/request.json"), 5)
+            .unwrap_err()
+            .code,
+        PlatformErrorCode::InvalidPath
+    );
+}

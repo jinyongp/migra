@@ -203,7 +203,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "calcifer-macos-acl",
             "libproc",
         ],
-        "migra-platform-sys" => &["libc"],
+        "migra-platform-sys" => &["libc", "windows-sys"],
         "migra-release" => &["serde", "serde_json", "sha2", "jiff", "semver"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
@@ -344,9 +344,10 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
                 if name == "migra-platform"
                     && dependency_name == "migra-platform-sys"
                     && dependency["target"] != r#"cfg(target_os = "macos")"#
+                    && dependency["target"] != "cfg(windows)"
                 {
                     errors.push(format!(
-                        "native ABI dependency exceeds its reviewed macOS scope: {edge}"
+                        "native ABI dependency exceeds its reviewed target scope: {edge}"
                     ));
                 }
                 let expected_path = root().join("crates").join(dependency_name);

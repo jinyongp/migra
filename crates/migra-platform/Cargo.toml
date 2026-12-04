@@ -23,6 +23,9 @@ calcifer-macos-acl.workspace = true
 libproc.workspace = true
 migra-platform-sys = { path = "../migra-platform-sys" }
 
+[target.'cfg(windows)'.dependencies]
+migra-platform-sys = { path = "../migra-platform-sys" }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["net"] }
 
