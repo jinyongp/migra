@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "strategy": "source-tag",
-  "branch": "develop",
+  "branch": "main",
   "tag-prefix": "v",
   "initial-version": "0.1.0",
   "bump": "auto",

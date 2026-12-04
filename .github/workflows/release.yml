@@ -9,7 +9,7 @@ on:
         default: false
         type: boolean
       verification-run-id:
-        description: Successful Verify migra run for this exact source commit
+        description: Successful Verify migra run for this exact main commit
         required: false
         type: string
       prerelease-id:
@@ -32,6 +32,11 @@ jobs:
       source: ${{ steps.plan.outputs.source }}
       version: ${{ steps.plan.outputs.version }}
     steps:
+      - name: Require main for publication
+        if: inputs.publish && github.ref != 'refs/heads/main'
+        run: |
+          echo 'Dispatch release.yml on main to publish a release.' >&2
+          exit 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -43,6 +48,11 @@ jobs:
           release-config: .github/releaseway.json
           prerelease-id: ${{ inputs.prerelease-id }}
           plan-path: ${{ runner.temp }}/release-plan.json
+      - name: Bind the release plan to the dispatched commit
+        env:
+          RELEASE_SOURCE: ${{ steps.plan.outputs.source }}
+        run: |
+          [[ "$RELEASE_SOURCE" == "$GITHUB_SHA" ]]
       - id: archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -64,11 +74,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.verification-run-id }}
           RELEASE_SOURCE: ${{ needs.plan.outputs.source }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
-            jq -e --arg sha "$RELEASE_SOURCE" --arg repository "$GITHUB_REPOSITORY" '
+            jq -e --arg sha "$RELEASE_SOURCE" --arg branch "$RELEASE_BRANCH" --arg repository "$GITHUB_REPOSITORY" '
               .status == "completed" and .conclusion == "success" and .head_sha == $sha and
+              .head_branch == $branch and
               .path == ".github/workflows/verify.yml" and .head_repository.full_name == $repository and
               (.event == "push" or .event == "workflow_dispatch")'
 
@@ -151,7 +163,7 @@ jobs:
 
   publish:
     needs: [plan, verify]
-    if: inputs.publish && github.ref == 'refs/heads/develop'
+    if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
