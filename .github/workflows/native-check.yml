@@ -31,6 +31,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY: "1"
         run: |
           rustc -vV | grep -Fx "host: $TARGET"
           if [[ "$TARGET" == *-apple-darwin ]]; then

@@ -528,6 +528,7 @@ impl StagedFile {
         if let Err(cause) = migra_platform_sys::windows::private_owner(&root.handle, true) {
             return reject(io_failure(ctx, phase, cause));
         }
+        let durable = migra_platform_sys::windows::ntfs_write_through(&self.file).unwrap_or(false);
         if let Err(cause) =
             migra_platform_sys::windows::rename_no_replace(&self.file, &root.handle, utf16)
         {
@@ -553,9 +554,15 @@ impl StagedFile {
                 identity: Identity(synced.identity.clone()),
                 kind: StageKind::RegularFile,
             },
-            durability: NativeDurability::Unknown {
-                profile_id: b"windows-nt-handle".to_vec(),
-                phase: PlatformPhase::NameChanged,
+            durability: if durable {
+                NativeDurability::Confirmed {
+                    profile_id: b"windows-ntfs-write-through".to_vec(),
+                }
+            } else {
+                NativeDurability::Unknown {
+                    profile_id: b"windows-nt-handle".to_vec(),
+                    phase: PlatformPhase::NameChanged,
+                }
             },
         }
     }

@@ -9,10 +9,13 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF,
-        FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-        FILE_WRITE_THROUGH, FileRenameInformation, NtCreateFile, NtOpenFile, NtSetInformationFile,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_MODE_INFORMATION, FILE_NON_DIRECTORY_FILE,
+        FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
+        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, FileFsDeviceInformation,
+        FileModeInformation, FileRenameInformation, NtCreateFile, NtOpenFile,
+        NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetInformationFile,
     },
+    System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -21,10 +24,10 @@ use windows_sys::Win32::{
     },
     Security::SECURITY_DESCRIPTOR,
     Storage::FileSystem::{
-        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DEVICE_DISK, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         FILE_STANDARD_INFO, FILE_TRAVERSE, FileIdInfo, FileStandardInfo,
-        GetFileInformationByHandleEx, SYNCHRONIZE,
+        GetFileInformationByHandleEx, GetVolumeInformationByHandleW, SYNCHRONIZE,
     },
     System::IO::IO_STATUS_BLOCK,
 };
@@ -202,6 +205,63 @@ pub fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
+/// Admit the local NTFS write-through rename guarantee only for the actual
+/// synchronous file handle used to submit the rename.
+pub fn ntfs_write_through(file: &File) -> io::Result<bool> {
+    let handle = file.as_raw_handle();
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut device = FILE_FS_DEVICE_INFORMATION::default();
+    // SAFETY: The borrowed handle is live and both native output slots are writable.
+    let result = unsafe {
+        NtQueryVolumeInformationFile(
+            handle,
+            &mut status,
+            ptr::from_mut(&mut device).cast(),
+            size_of::<FILE_FS_DEVICE_INFORMATION>() as u32,
+            FileFsDeviceInformation,
+        )
+    };
+    check_status(result)?;
+    if device.DeviceType != FILE_DEVICE_DISK || device.Characteristics & FILE_REMOTE_DEVICE != 0 {
+        return Ok(false);
+    }
+
+    let mut fs_name = [0u16; 32];
+    // SAFETY: Only filesystem name is requested and fs_name has the given capacity.
+    let result = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if !fs_name.iter().take(5).copied().eq("NTFS\0".encode_utf16()) {
+        return Ok(false);
+    }
+
+    let mut mode = FILE_MODE_INFORMATION::default();
+    // SAFETY: The borrowed handle is live and both native output slots are writable.
+    let result = unsafe {
+        NtQueryInformationFile(
+            handle,
+            &mut status,
+            ptr::from_mut(&mut mode).cast(),
+            size_of::<FILE_MODE_INFORMATION>() as u32,
+            FileModeInformation,
+        )
+    };
+    check_status(result)?;
+    Ok(mode.Mode & FILE_WRITE_THROUGH != 0)
+}
+
 /// Publish the retained file at one name under the retained parent. Existing
 /// names are rejected by the same kernel operation that publishes the name.
 pub fn rename_no_replace(file: &File, parent: &File, name: &[u16]) -> io::Result<()> {
@@ -233,13 +293,16 @@ pub fn rename_no_replace(file: &File, parent: &File, name: &[u16]) -> io::Result
             FileRenameInformation,
         )
     };
-    if result < 0 {
-        // SAFETY: The converter accepts any status returned by the kernel.
-        let code = unsafe { RtlNtStatusToDosError(result) };
-        Err(io::Error::from_raw_os_error(code as i32))
-    } else {
-        Ok(())
+    check_status(result)
+}
+
+fn check_status(status: i32) -> io::Result<()> {
+    if status == 0 {
+        return Ok(());
     }
+    // SAFETY: The converter accepts any status returned by the kernel.
+    let code = unsafe { RtlNtStatusToDosError(status) };
+    Err(io::Error::from_raw_os_error(code as i32))
 }
 
 pub fn file_links(file: &File) -> io::Result<u32> {

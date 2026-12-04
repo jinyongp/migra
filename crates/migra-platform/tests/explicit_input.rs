@@ -330,9 +330,13 @@ Set-Acl -LiteralPath 'request.json' -AclObject $acl
     use migra_platform::{FsMutation, NativeDurability};
     match staged(b"original-output", b"original").publish(&first, output()) {
         FsMutation::Applied {
+            durability: NativeDurability::Confirmed { profile_id },
+            ..
+        } => assert_eq!(profile_id, b"windows-ntfs-write-through"),
+        FsMutation::Applied {
             durability: NativeDurability::Unknown { .. },
             ..
-        } => {}
+        } if std::env::var_os("MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY").is_none() => {}
         FsMutation::Rejected { error } => {
             panic!(
                 "publish rejected: {:?}, OS code {:?}",
