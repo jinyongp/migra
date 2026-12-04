@@ -259,6 +259,50 @@ Set-Acl -LiteralPath 'request.json' -AclObject $acl
     let first = open_private();
     assert_eq!(first.object_key(), open_private().object_key());
 
+    let subject = "ab".repeat(32);
+    let mut guard_context = context();
+    guard_context.max_write_bytes = 16;
+    let other = open_private();
+    let writer = first
+        .acquire_resource_guard(&subject, true, &guard_context)
+        .unwrap_or_else(|cause| {
+            panic!(
+                "writer guard: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+    assert!(matches!(
+        other.acquire_resource_guard(&subject, false, &guard_context),
+        Err(cause) if cause.code == PlatformErrorCode::Busy
+    ));
+    drop(writer);
+    let reader = first
+        .acquire_resource_guard(&subject, false, &guard_context)
+        .unwrap_or_else(|cause| {
+            panic!(
+                "reader guard: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+    let second_reader = other
+        .acquire_resource_guard(&subject, false, &context())
+        .unwrap_or_else(|cause| {
+            panic!(
+                "second reader guard: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+    assert!(matches!(
+        other.acquire_resource_guard(&subject, true, &guard_context),
+        Err(cause) if cause.code == PlatformErrorCode::Busy
+    ));
+    drop((reader, second_reader));
+    assert!(
+        other
+            .acquire_resource_guard(&subject, true, &guard_context)
+            .is_ok()
+    );
+
     let output = || RelativePath {
         segments: vec![NativePath::Windows {
             utf16: "result".encode_utf16().collect(),

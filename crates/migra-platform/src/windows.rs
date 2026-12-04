@@ -54,6 +54,11 @@ pub struct StagedFile {
     ctx: PlatformContext,
 }
 
+pub struct ResourceGuard {
+    _handle: File,
+}
+impl RootMutationGuard for ResourceGuard {}
+
 fn failure(ctx: &PlatformContext, phase: PlatformPhase, code: PlatformErrorCode) -> PlatformError {
     PlatformError {
         code,
@@ -253,6 +258,67 @@ impl Directory {
 
     pub fn object_key(&self) -> &NativeObjectKey {
         &self.key
+    }
+
+    pub fn acquire_resource_guard(
+        &self,
+        subject_digest: &str,
+        exclusive: bool,
+        ctx: &PlatformContext,
+    ) -> Result<ResourceGuard, PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
+        live(ctx, phase)?;
+        if exclusive && !self.writable {
+            return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
+        }
+        let create = self.writable && ctx.max_write_bytes != 0;
+        if ctx.max_entries == 0 || (exclusive && !create) {
+            return Err(failure(ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        if subject_digest.len() != 64
+            || !subject_digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(failure(ctx, phase, PlatformErrorCode::InvalidPath));
+        }
+        let native = &self.handle;
+        if create {
+            migra_platform_sys::windows::private_owner(native, true)
+                .map_err(|cause| io_failure(ctx, phase, cause))?;
+        }
+        let name: Vec<_> = format!(".migra-object-{subject_digest}.guard")
+            .encode_utf16()
+            .collect();
+        let (file, created) = migra_platform_sys::windows::open_guard_file(native, &name, create)
+            .map_err(|cause| io_failure(ctx, phase, cause))?;
+        let phase = PlatformPhase::Opened;
+        let check = || {
+            let io = |cause| io_failure(ctx, phase, cause);
+            let metadata = attribute_check(&file).map_err(io)?;
+            if !metadata.is_file()
+                || metadata.file_size() != 0
+                || migra_platform_sys::windows::file_links(&file).map_err(io)? != 1
+            {
+                return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+            }
+            migra_platform_sys::windows::private_owner(&file, true).map_err(io)?;
+            let result = if exclusive {
+                file.try_lock()
+            } else {
+                file.try_lock_shared()
+            };
+            result.map_err(|cause| match cause {
+                std::fs::TryLockError::WouldBlock => failure(ctx, phase, PlatformErrorCode::Busy),
+                std::fs::TryLockError::Error(cause) => io(cause),
+            })?;
+            live(ctx, phase)
+        };
+        check().map_err(|mut cause| {
+            cause.may_have_mutated |= created;
+            cause
+        })?;
+        Ok(ResourceGuard { _handle: file })
     }
 
     pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {

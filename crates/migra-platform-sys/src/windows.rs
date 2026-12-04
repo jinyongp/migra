@@ -33,27 +33,47 @@ mod security;
 pub use process::{ChildProcess, spawn};
 pub use security::private_owner;
 
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    DirectoryWrite,
+    Stage,
+    Guard,
+}
+
 /// Open exactly one segment relative to an already opened directory. No NT
 /// object namespace, volume prefix, stream name or traversal is allowed here.
 pub fn open_relative(root: &File, name: &[u16], directory: bool) -> io::Result<File> {
-    open_at(root, name, directory, false, None).map(|(file, _)| file)
+    open_at(root, name, directory, Access::Read, None).map(|(file, _)| file)
 }
 
 pub fn open_writable_directory(root: &File, name: &[u16]) -> io::Result<File> {
-    open_at(root, name, true, true, None).map(|(file, _)| file)
+    open_at(root, name, true, Access::DirectoryWrite, None).map(|(file, _)| file)
 }
 
 pub fn create_private_directory(root: &File, name: &[u16]) -> io::Result<(File, bool)> {
     security::with_private_descriptor(|descriptor| {
-        open_at(root, name, true, true, Some(descriptor))
+        open_at(root, name, true, Access::DirectoryWrite, Some(descriptor))
     })
 }
 
 pub fn create_private_file(root: &File, name: &[u16]) -> io::Result<File> {
     security::with_private_descriptor(|descriptor| {
-        open_at(root, name, false, false, Some(descriptor))
+        open_at(root, name, false, Access::Stage, Some(descriptor))
     })
     .map(|(file, _)| file)
+}
+
+/// A persistent guard permits other opens for lock arbitration and denies
+/// deletion or replacement while any participant keeps its handle.
+pub fn open_guard_file(root: &File, name: &[u16], create: bool) -> io::Result<(File, bool)> {
+    if create {
+        security::with_private_descriptor(|descriptor| {
+            open_at(root, name, false, Access::Guard, Some(descriptor))
+        })
+    } else {
+        open_at(root, name, false, Access::Guard, None)
+    }
 }
 
 fn valid_segment(name: &[u16]) -> bool {
@@ -68,7 +88,7 @@ fn open_at(
     root: &File,
     name: &[u16],
     directory: bool,
-    writable_directory: bool,
+    mode: Access,
     create: Option<&SECURITY_DESCRIPTOR>,
 ) -> io::Result<(File, bool)> {
     if !valid_segment(name) {
@@ -90,25 +110,28 @@ fn open_at(
     };
     let mut status = IO_STATUS_BLOCK::default();
     let mut handle: HANDLE = ptr::null_mut();
-    let (access, share, kind) = if directory {
+    let (share, kind) = if directory {
         (
-            if writable_directory {
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE
-            } else {
-                FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
-            },
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_DIRECTORY_FILE,
         )
+    } else if matches!(mode, Access::Guard) {
+        (FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_NON_DIRECTORY_FILE)
     } else {
-        (FILE_GENERIC_READ, FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE)
+        (FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE)
+    };
+    let access = match mode {
+        Access::Read if directory => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        Access::Read => FILE_GENERIC_READ,
+        Access::DirectoryWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        Access::Stage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        Access::Guard if create.is_some() => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        Access::Guard => FILE_GENERIC_READ,
     };
     // SAFETY: The root handle, UTF-16 buffer, and initialized object record
     // live through the synchronous open. The two output slots are writable.
     let result = unsafe {
         if create.is_some() {
-            let access =
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE | if directory { 0 } else { DELETE };
             NtCreateFile(
                 &mut handle,
                 access,
@@ -117,7 +140,11 @@ fn open_at(
                 ptr::null(),
                 FILE_ATTRIBUTE_NORMAL,
                 share,
-                if directory { FILE_OPEN_IF } else { FILE_CREATE },
+                if directory || matches!(mode, Access::Guard) {
+                    FILE_OPEN_IF
+                } else {
+                    FILE_CREATE
+                },
                 kind | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH,
                 ptr::null(),
                 0,
