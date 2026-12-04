@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 def invoke(binary, *arguments):
@@ -27,6 +28,12 @@ def main():
     assert identity["executable_digest"] == "sha256:" + hashlib.sha256(migra.read_bytes()).hexdigest(), identity
     assert b"migra-install" in invoke(installer, "--help")
     assert invoke(installer, "--version").startswith(b"migra-install ")
+    with TemporaryDirectory(prefix="migra-native-document-") as scratch:
+        config = Path(scratch) / "migra.toml"
+        config.write_text('kind = "migra.project"\nproject_id = "native-smoke"\nstore_ref = "local"\n', encoding="utf-8")
+        document = json.loads(invoke(migra, "document", "check", "--source-file", config, "--output", "json"))
+        assert document["data"]["kind"] == "migra.project", document
+        assert document["data"]["gate"]["checked_layers"] == ["toml.syntax", "document.schema", "document.normalization"], document
 
 
 if __name__ == "__main__":

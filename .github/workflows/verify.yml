@@ -109,9 +109,13 @@ jobs:
           done
 
   installation:
-    name: Signed offline installer and adapter integration (Linux x86_64)
-    runs-on: ubuntu-24.04
+    name: Signed offline installer and adapter integration (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,7 +124,7 @@ jobs:
         with:
           enable-cache: false
       - run: rustup show
-      - run: python3 scripts/test-native-installation.py --packaging
+      - run: python3 scripts/test-native-installation.py
       - run: python3 scripts/test-postgres-first-migration.py --adapter-cli
       - run: python3 scripts/test-run-history.py
 
