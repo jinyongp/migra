@@ -284,17 +284,30 @@ Set-Acl -LiteralPath 'request.json' -AclObject $acl
         stage
     };
     use migra_platform::{FsMutation, NativeDurability};
-    let published = staged(b"original-output", b"original").publish(&first, output());
-    assert!(matches!(
-        published,
+    match staged(b"original-output", b"original").publish(&first, output()) {
         FsMutation::Applied {
             durability: NativeDurability::Unknown { .. },
             ..
+        } => {}
+        FsMutation::Rejected { error } => {
+            panic!(
+                "publish rejected: {:?}, OS code {:?}",
+                error.code, error.os_code
+            )
         }
-    ));
-    let duplicate = staged(b"conflicting-output", b"conflict").publish(&first, output());
-    assert!(
-        matches!(duplicate, FsMutation::Rejected { error } if error.code == PlatformErrorCode::AlreadyExists)
-    );
+        FsMutation::Unknown { phase, .. } => panic!("publish outcome unknown at {phase:?}"),
+        _ => panic!("publish did not preserve the expected durability state"),
+    }
+    match staged(b"conflicting-output", b"conflict").publish(&first, output()) {
+        FsMutation::Rejected { error } => {
+            assert_eq!(
+                error.code,
+                PlatformErrorCode::AlreadyExists,
+                "OS code {:?}",
+                error.os_code
+            );
+        }
+        _ => panic!("publish did not reject an existing destination"),
+    }
     assert_eq!(fs::read(private_root.join("result")).unwrap(), b"original");
 }

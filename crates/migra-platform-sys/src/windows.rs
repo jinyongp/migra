@@ -9,8 +9,9 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
-        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, NtCreateFile, NtOpenFile,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF,
+        FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_WRITE_THROUGH, FileRenameInformation, NtCreateFile, NtOpenFile, NtSetInformationFile,
     },
 };
 use windows_sys::Win32::{
@@ -20,20 +21,13 @@ use windows_sys::Win32::{
     },
     Security::SECURITY_DESCRIPTOR,
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
+        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         FILE_STANDARD_INFO, FILE_TRAVERSE, FileIdInfo, FileStandardInfo,
         GetFileInformationByHandleEx, SYNCHRONIZE,
     },
     System::IO::IO_STATUS_BLOCK,
 };
-use windows_sys::{
-    Wdk::Storage::FileSystem::FILE_CREATE,
-    Win32::Storage::FileSystem::{
-        DELETE, FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
-    },
-};
-
 mod process;
 mod security;
 pub use process::{ChildProcess, spawn};
@@ -187,33 +181,35 @@ pub fn rename_no_replace(file: &File, parent: &File, name: &[u16]) -> io::Result
     if !valid_segment(name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let offset = offset_of!(FILE_RENAME_INFO, FileName);
+    let offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
     let byte_length = std::mem::size_of_val(name);
-    let size = (offset + byte_length).max(size_of::<FILE_RENAME_INFO>());
+    let size = size_of::<FILE_RENAME_INFORMATION>() + byte_length;
     let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
-    let pointer = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    let mut info = FILE_RENAME_INFO::default();
-    info.Anonymous.ReplaceIfExists = false;
-    info.RootDirectory = parent.as_raw_handle();
-    info.FileNameLength = byte_length as u32;
+    let pointer = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    let mut status = IO_STATUS_BLOCK::default();
     // SAFETY: The aligned buffer holds the fixed record and the complete
-    // UTF-16 name. Both handles stay live for the synchronous call.
-    let valid = unsafe {
-        pointer.write(info);
+    // UTF-16 name. The zeroed union means do not replace an existing name.
+    // Both handles and the status slot stay live for the synchronous call.
+    let result = unsafe {
+        (*pointer).RootDirectory = parent.as_raw_handle();
+        (*pointer).FileNameLength = byte_length as u32;
         ptr::copy_nonoverlapping(
             name.as_ptr(),
             pointer.cast::<u8>().add(offset).cast(),
             name.len(),
         );
-        SetFileInformationByHandle(
+        NtSetInformationFile(
             file.as_raw_handle(),
-            FileRenameInfo,
+            &mut status,
             pointer.cast(),
             size as u32,
+            FileRenameInformation,
         )
     };
-    if valid == 0 {
-        Err(io::Error::last_os_error())
+    if result < 0 {
+        // SAFETY: The converter accepts any status returned by the kernel.
+        let code = unsafe { RtlNtStatusToDosError(result) };
+        Err(io::Error::from_raw_os_error(code as i32))
     } else {
         Ok(())
     }
