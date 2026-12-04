@@ -26,7 +26,6 @@ impl SelectedProgram {
 impl InstallCatalog {
     pub fn selected_program(
         &self,
-        entry_path: &Path,
         image: &RunningImage,
         ctx: &PlatformContext,
     ) -> Result<SelectedProgram, Error> {
@@ -37,7 +36,7 @@ impl InstallCatalog {
             .one(&selection_key(), &operation)?
             .ok_or(Error::Unavailable)?;
         let selected = self.decode_selection(selected, ctx)?;
-        if selected.entry_path != absolute(entry_path)? {
+        if !image.matches_path(Path::new(&selected.entry_path.0), ctx)? {
             return Err(Error::Integrity);
         }
         let journal = self

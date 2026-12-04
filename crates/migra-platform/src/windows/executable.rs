@@ -144,6 +144,7 @@ impl AdmittedProgram {
 
 pub struct RunningImage {
     sha256: Sha256Bytes,
+    identity: NativeObjectKey,
 }
 
 impl RunningImage {
@@ -170,11 +171,25 @@ impl RunningImage {
         if !migra_platform_sys::windows::matches_running_module(&file.handle).map_err(io)? {
             return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
         }
-        Ok(Self { sha256 })
+        Ok(Self {
+            sha256,
+            identity: file.initial.identity,
+        })
     }
 
     pub fn sha256(&self) -> &Sha256Bytes {
         &self.sha256
+    }
+
+    /// Confirm that a registered executable names this running file, including
+    /// native aliases which spell its path differently.
+    pub fn matches_path(&self, path: &Path, ctx: &PlatformContext) -> Result<bool, PlatformError> {
+        let phase = PlatformPhase::Opened;
+        live(ctx, phase)?;
+        let io = |cause| io_failure(ctx, phase, cause);
+        let file = open_input(path).map_err(io)?;
+        let actual = file_state(&file, ctx)?;
+        Ok(actual.identity == self.identity)
     }
 }
 

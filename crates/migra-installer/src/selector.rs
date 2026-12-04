@@ -41,10 +41,9 @@ fn forward() -> Result<i32, ()> {
     .map_err(|_| ())?;
     let root = ManagedDirectory::admit(root, &context()).map_err(|_| ())?;
     let catalog = InstallCatalog::open(Arc::new(root), false, false, &context()).map_err(|_| ())?;
-    let path = std::env::current_exe().map_err(|_| ())?;
     let image = RunningImage::observe(&context()).map_err(|_| ())?;
     let program = catalog
-        .selected_program(&path, &image, &context())
+        .selected_program(&image, &context())
         .map_err(|_| ())?;
     program.forward(std::env::args_os().skip(1)).map_err(|_| ())
 }
