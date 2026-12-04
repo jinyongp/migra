@@ -189,7 +189,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         .as_str()
         .expect("second registered target");
     let invocation = OpaqueId("signed-cli-fixture-setup".into());
-    let call = initialization_command::call(&invocation).unwrap();
+    let mut call = initialization_command::call(&invocation).unwrap();
+    // The fixture keeps one storage context while independent CLI processes
+    // run their own bounded invocations. Match the outer journey budget.
+    call.deadline = Some(Instant::now() + Duration::from_secs(360));
     let catalog = Arc::new(DiagnosticCatalog::builtin().unwrap());
     let mut facts = catalog.input_facts(
         invocation,
