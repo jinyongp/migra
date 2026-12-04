@@ -108,7 +108,7 @@ impl<'a, E: Fn(CodecFailure) -> CodecError> EventStream<'a, E> {
         Ok(Self {
             codec,
             policy,
-            context: context.clone(),
+            context: *context,
             run: request.body.run_id.clone(),
             facts,
             max_event_bytes,

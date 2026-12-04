@@ -69,6 +69,16 @@ impl ApplicationReportFailure {
     }
 }
 
+pub struct Presentation<'a> {
+    pub invocation_id: OpaqueId,
+    pub context: &'a TextPresentationContext,
+}
+
+pub struct ApplicationPresentation {
+    pub transcript: Option<crate::text::Transcript>,
+    pub result_receipt: Option<ArtifactRef>,
+}
+
 /// Convert an already assessed application outcome into the same framing and
 /// sink-delivery path as static queries. The use-case owner supplies its typed
 /// human projection; there is no generic raw-data fallback or second dispatch.
@@ -76,13 +86,19 @@ pub fn prepare_application<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
     invocation: &ParsedInvocation,
-    invocation_id: OpaqueId,
     outcome: migra_app::foundation::UseCaseResult<CommandData>,
-    transcript: Option<crate::text::Transcript>,
-    result_receipt: Option<ArtifactRef>,
-    context: &TextPresentationContext,
+    rendered: ApplicationPresentation,
+    presentation: Presentation<'_>,
     engine: &classifier::AssessmentEngine,
 ) -> Result<StaticResult, Box<ApplicationReportFailure>> {
+    let Presentation {
+        invocation_id,
+        context,
+    } = presentation;
+    let ApplicationPresentation {
+        transcript,
+        result_receipt,
+    } = rendered;
     let prepare = || -> Result<StaticResult, ParseFailure> {
         let header = invocation.request.header();
         if header.api_version != 1
@@ -182,7 +198,7 @@ pub fn prepare_application<E: Fn(CodecFailure) -> CodecError>(
             directive,
             facts,
             policy,
-            presentation: context.clone(),
+            presentation: *context,
         })
     };
     match prepare() {
@@ -205,11 +221,10 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
     spec: &commands::CommandSpec,
-    invocation_id: OpaqueId,
     failure: &ParseFailure,
     boundary: crate::diagnostics::AdmissionBoundary,
     options: &cli::InvocationOptions,
-    context: &TextPresentationContext,
+    presentation: Presentation<'_>,
 ) -> Result<StaticResult, ParseFailure> {
     if registry.lookup(&spec.key, 1)? != spec || !spec.output_modes.contains(&options.output) {
         return Err(invalid(CodecErrorCode::InvalidValue));
@@ -217,14 +232,15 @@ pub fn reject_selected<E: Fn(CodecFailure) -> CodecError>(
     prepare_rejection(
         registry,
         codec,
-        Some(spec),
-        invocation_id,
-        failure,
-        boundary,
-        options,
-        context,
-        selected_format(options.output),
-        None,
+        presentation,
+        Rejection {
+            spec: Some(spec),
+            failure,
+            boundary,
+            options,
+            selection: selected_format(options.output),
+            request_id: None,
+        },
     )
 }
 /// Failed command selection retains no unrecognized argv as a command identity.
@@ -239,14 +255,18 @@ pub fn reject_unselected<E: Fn(CodecFailure) -> CodecError>(
     prepare_rejection(
         registry,
         codec,
-        None,
-        invocation_id,
-        failure,
-        crate::diagnostics::AdmissionBoundary::CommandSelection,
-        options,
-        context,
-        selected_format(options.output),
-        None,
+        Presentation {
+            invocation_id,
+            context,
+        },
+        Rejection {
+            spec: None,
+            failure,
+            boundary: crate::diagnostics::AdmissionBoundary::CommandSelection,
+            options,
+            selection: selected_format(options.output),
+            request_id: None,
+        },
     )
 }
 fn selected_format(mode: OutputMode) -> FormatSelection {
@@ -265,10 +285,10 @@ pub fn reject_admission<E: Fn(CodecFailure) -> CodecError>(
     failure: &crate::parse::AdmissionFailure<'_>,
     context: &TextPresentationContext,
 ) -> Result<StaticResult, ParseFailure> {
-    if let Some(spec) = failure.command {
-        if registry.lookup(&spec.key, 1)? != spec {
-            return Err(invalid(CodecErrorCode::InvalidValue));
-        }
+    if let Some(spec) = failure.command
+        && registry.lookup(&spec.key, 1)? != spec
+    {
+        return Err(invalid(CodecErrorCode::InvalidValue));
     }
     let options = cli::InvocationOptions {
         output: match failure.format {
@@ -287,14 +307,18 @@ pub fn reject_admission<E: Fn(CodecFailure) -> CodecError>(
     prepare_rejection(
         registry,
         codec,
-        failure.command,
-        invocation_id,
-        &failure.error,
-        failure.boundary,
-        &options,
-        context,
-        failure.format,
-        None,
+        Presentation {
+            invocation_id,
+            context,
+        },
+        Rejection {
+            spec: failure.command,
+            failure: &failure.error,
+            boundary: failure.boundary,
+            options: &options,
+            selection: failure.format,
+            request_id: None,
+        },
     )
 }
 /// Host service admission after parsing, before any use-case dispatch. Keep the
@@ -328,28 +352,46 @@ pub fn reject_runtime_admission<E: Fn(CodecFailure) -> CodecError>(
     prepare_rejection(
         registry,
         codec,
-        Some(spec),
-        invocation_id,
-        failure,
-        crate::diagnostics::AdmissionBoundary::StaticQuery,
-        &invocation.options,
-        context,
-        selected_format(invocation.options.output),
-        header.request_id.cloned(),
+        Presentation {
+            invocation_id,
+            context,
+        },
+        Rejection {
+            spec: Some(spec),
+            failure,
+            boundary: crate::diagnostics::AdmissionBoundary::StaticQuery,
+            options: &invocation.options,
+            selection: selected_format(invocation.options.output),
+            request_id: header.request_id.cloned(),
+        },
     )
+}
+struct Rejection<'a> {
+    spec: Option<&'a commands::CommandSpec>,
+    failure: &'a ParseFailure,
+    boundary: crate::diagnostics::AdmissionBoundary,
+    options: &'a cli::InvocationOptions,
+    selection: FormatSelection,
+    request_id: Option<OpaqueId>,
 }
 fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
-    spec: Option<&commands::CommandSpec>,
-    invocation_id: OpaqueId,
-    failure: &ParseFailure,
-    boundary: crate::diagnostics::AdmissionBoundary,
-    options: &cli::InvocationOptions,
-    context: &TextPresentationContext,
-    selection: FormatSelection,
-    request_id: Option<OpaqueId>,
+    presentation: Presentation<'_>,
+    rejection: Rejection<'_>,
 ) -> Result<StaticResult, ParseFailure> {
+    let Presentation {
+        invocation_id,
+        context,
+    } = presentation;
+    let Rejection {
+        spec,
+        failure,
+        boundary,
+        options,
+        selection,
+        request_id,
+    } = rejection;
     let assessment = crate::admission::assess(
         &classifier::AssessmentEngine::builtin()?,
         &failure.cause,
@@ -459,7 +501,7 @@ fn prepare_rejection<E: Fn(CodecFailure) -> CodecError>(
         directive,
         facts,
         policy,
-        presentation: context.clone(),
+        presentation: *context,
     })
 }
 fn invalid(code: CodecErrorCode) -> ParseFailure {
@@ -563,6 +605,6 @@ pub fn execute_static<E: Fn(CodecFailure) -> CodecError>(
         directive,
         facts,
         policy,
-        presentation: context.clone(),
+        presentation: *context,
     })))
 }

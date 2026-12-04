@@ -189,11 +189,15 @@ fn application_unknown_effect_reaches_wire_and_failed_delivery_without_reclassif
         &registry,
         &codec,
         &invocation,
-        OpaqueId("invocation-original".into()),
         outcome,
-        None,
-        None,
-        &context(),
+        ApplicationPresentation {
+            transcript: None,
+            result_receipt: None,
+        },
+        Presentation {
+            invocation_id: OpaqueId("invocation-original".into()),
+            context: &context(),
+        },
         &engine,
     ) {
         Ok(prepared) => prepared,
@@ -244,11 +248,15 @@ fn application_encoding_or_projection_failure_retains_the_original_outcome_and_r
             &registry,
             &codec,
             &invocation,
-            OpaqueId("invocation-original".into()),
             outcome,
-            None,
-            Some(receipt.clone()),
-            &context(),
+            ApplicationPresentation {
+                transcript: None,
+                result_receipt: Some(receipt.clone()),
+            },
+            Presentation {
+                invocation_id: OpaqueId("invocation-original".into()),
+                context: &context(),
+            },
             &engine,
         ) {
             Err(failure) => failure,
@@ -425,11 +433,13 @@ fn rejected_selected_requests_preserve_typed_exits_and_never_invent_requests_or_
             &registry,
             &codec,
             selected.spec,
-            OpaqueId("invocation-original".into()),
             &failure,
             crate::diagnostics::AdmissionBoundary::RequestDocument,
             &options,
-            &context(),
+            Presentation {
+                invocation_id: OpaqueId("invocation-original".into()),
+                context: &context(),
+            },
         )
         .unwrap();
         assert_eq!(rejected.exit.code, expected);

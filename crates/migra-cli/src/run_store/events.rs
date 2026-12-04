@@ -6,13 +6,15 @@ use migra_contracts::{
 };
 use std::time::{Duration, Instant};
 
+pub(crate) type EventObserver<'a> = &'a mut dyn FnMut(&[RunEvent]) -> bool;
+
 pub(crate) async fn read_events<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     input: &RunEventsInput,
     call: &CallContext,
     publications: &Publications,
-    mut observe: Option<&mut dyn FnMut(&[RunEvent]) -> bool>,
+    mut observe: Option<EventObserver<'_>>,
 ) -> Result<RunEventsData, PortError> {
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.event-history");
     let deadline = call.deadline.unwrap_or_else(Instant::now);

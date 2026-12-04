@@ -289,40 +289,42 @@ pub fn admit<'a>(
     inputs: &impl InvocationInputs,
     arguments: &[OsString],
     limits: CodecLimits,
-) -> Result<ParsedInvocation, AdmissionFailure<'a>> {
+) -> Result<ParsedInvocation, Box<AdmissionFailure<'a>>> {
     use crate::diagnostics::AdmissionBoundary as Boundary;
     let format = output_selection(arguments);
     if !arguments_bounded(arguments) {
-        return Err(AdmissionFailure {
+        return Err(Box::new(AdmissionFailure {
             command: None,
             format,
             boundary: Boundary::Arguments,
             error: Box::new(invalid(CodecErrorCode::ResourceLimit)),
-        });
+        }));
     }
     if format == FormatSelection::Ambiguous {
-        return Err(AdmissionFailure {
+        return Err(Box::new(AdmissionFailure {
             command: None,
             format,
             boundary: Boundary::Arguments,
             error: Box::new(invalid(CodecErrorCode::InvalidValue)),
-        });
+        }));
     }
-    let selected = select(registry, arguments).map_err(|error| AdmissionFailure {
-        command: None,
-        format,
-        boundary: Boundary::CommandSelection,
-        error: Box::new(error),
+    let selected = select(registry, arguments).map_err(|error| {
+        Box::new(AdmissionFailure {
+            command: None,
+            format,
+            boundary: Boundary::CommandSelection,
+            error: Box::new(error),
+        })
     })?;
     let command = selected.spec;
     let mut boundary = Boundary::Arguments;
     parse_selected(codec, inputs, selected, limits, &mut boundary).map_err(|error| {
-        AdmissionFailure {
+        Box::new(AdmissionFailure {
             command: Some(command),
             format,
             boundary,
             error: Box::new(error),
-        }
+        })
     })
 }
 fn parse_selected(

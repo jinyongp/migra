@@ -288,11 +288,12 @@ fn start() -> Result<u8, ()> {
                             codec_ref,
                             inputs_ref,
                             input,
-                            id,
                             Arc::clone(catalog_ref),
-                            presentation_ref,
-                            _stdout,
-                            _stderr,
+                            migra_cli::pipeline::Presentation {
+                                invocation_id: id,
+                                context: presentation_ref,
+                            },
+                            (_stdout, _stderr),
                         ),
                     ));
                 }

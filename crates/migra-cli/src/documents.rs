@@ -461,11 +461,15 @@ fn prepare_format<E: Fn(CodecFailure) -> CodecError>(
         registry,
         codec,
         invocation,
-        invocation_id,
         outcome,
-        Some(transcript),
-        None,
-        presentation,
+        pipeline::ApplicationPresentation {
+            transcript: Some(transcript),
+            result_receipt: None,
+        },
+        pipeline::Presentation {
+            invocation_id,
+            context: presentation,
+        },
         &engine,
     )
     .map_err(DocumentFailure::Reporting)
@@ -526,11 +530,15 @@ fn prepare<E: Fn(CodecFailure) -> CodecError>(
         registry,
         codec,
         invocation,
-        invocation_id,
         outcome,
-        Some(transcript),
-        None,
-        presentation,
+        pipeline::ApplicationPresentation {
+            transcript: Some(transcript),
+            result_receipt: None,
+        },
+        pipeline::Presentation {
+            invocation_id,
+            context: presentation,
+        },
         &engine,
     )
     .map_err(DocumentFailure::Reporting)

@@ -185,11 +185,13 @@ where
                     registry,
                     codec,
                     spec,
-                    invocation_id,
                     &original,
                     crate::diagnostics::AdmissionBoundary::StaticQuery,
                     &options,
-                    presentation,
+                    pipeline::Presentation {
+                        invocation_id,
+                        context: presentation,
+                    },
                 ),
                 Err(reporting) => Err(reporting.into()),
             };

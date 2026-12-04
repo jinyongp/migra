@@ -88,6 +88,64 @@ pub fn target_entries(
         .collect()
 }
 
+impl<R, D: Fn(&str, &InputIssue) -> Vec<migra_contracts::CommandDiagnostic>> NativeInputs<R, D> {
+    fn reported(&self, path: &str, issue: InputIssue) -> ParseFailure {
+        let diagnostics = (self.diagnostics)(path, &issue);
+        ParseFailure {
+            cause: crate::parse::AdmissionCause::Input(issue),
+            diagnostics,
+        }
+    }
+}
+impl<R: Read + Send, D: Fn(&str, &InputIssue) -> Vec<migra_contracts::CommandDiagnostic>>
+    InvocationInputs for NativeInputs<R, D>
+{
+    fn request(&self, path: &str, limits: &CodecLimits) -> Result<Vec<u8>, ParseFailure> {
+        let cap = maximum(limits)?;
+        if path == "-" {
+            self.native.standard_input(cap)
+        } else {
+            self.native.file(Path::new(path), cap)
+        }
+        .map_err(|issue| self.reported(path, InputIssue::Native(issue)))
+    }
+    fn targets(&self, path: &str, limits: &CodecLimits) -> Result<Value, ParseFailure> {
+        if path == "-" {
+            return Err(failure(CodecErrorCode::InvalidValue).into());
+        }
+        let cap = maximum(limits)?;
+        let bytes = self
+            .native
+            .file(Path::new(path), cap)
+            .map_err(|issue| self.reported(path, InputIssue::Native(issue)))?;
+        let defaults = migra_authoring::toml::ReadLimits::default();
+        let read_limits = migra_authoring::toml::ReadLimits {
+            max_bytes: usize::try_from(cap)
+                .map_err(|_| failure(CodecErrorCode::ResourceLimit))?
+                .min(defaults.max_bytes),
+            max_nodes: limits
+                .max_items
+                .0
+                .parse::<usize>()
+                .map_err(|_| failure(CodecErrorCode::ResourceLimit))?
+                .min(defaults.max_nodes),
+            max_depth: (limits.max_depth as usize).min(defaults.max_depth),
+            ..defaults
+        };
+        let parsed = migra_authoring::toml::read(&bytes, read_limits)
+            .map_err(|issue| self.reported(path, InputIssue::Document(issue)))?;
+        let AuthoredDocument::Targets(document) = parsed.document else {
+            return Err(failure(CodecErrorCode::InvalidType).into());
+        };
+        let path = self
+            .native
+            .path(Path::new(path))
+            .map_err(|issue| self.reported(path, InputIssue::Native(issue)))?;
+        serde_json::to_value(target_entries(document, &path)?)
+            .map_err(|_| failure(CodecErrorCode::InvalidValue).into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,62 +236,5 @@ values_file = "params/west.toml"
         };
         assert_eq!(retained.kind, kind);
         assert_eq!(retained.range, range);
-    }
-}
-impl<R, D: Fn(&str, &InputIssue) -> Vec<migra_contracts::CommandDiagnostic>> NativeInputs<R, D> {
-    fn reported(&self, path: &str, issue: InputIssue) -> ParseFailure {
-        let diagnostics = (self.diagnostics)(path, &issue);
-        ParseFailure {
-            cause: crate::parse::AdmissionCause::Input(issue),
-            diagnostics,
-        }
-    }
-}
-impl<R: Read + Send, D: Fn(&str, &InputIssue) -> Vec<migra_contracts::CommandDiagnostic>>
-    InvocationInputs for NativeInputs<R, D>
-{
-    fn request(&self, path: &str, limits: &CodecLimits) -> Result<Vec<u8>, ParseFailure> {
-        let cap = maximum(limits)?;
-        if path == "-" {
-            self.native.standard_input(cap)
-        } else {
-            self.native.file(Path::new(path), cap)
-        }
-        .map_err(|issue| self.reported(path, InputIssue::Native(issue)))
-    }
-    fn targets(&self, path: &str, limits: &CodecLimits) -> Result<Value, ParseFailure> {
-        if path == "-" {
-            return Err(failure(CodecErrorCode::InvalidValue).into());
-        }
-        let cap = maximum(limits)?;
-        let bytes = self
-            .native
-            .file(Path::new(path), cap)
-            .map_err(|issue| self.reported(path, InputIssue::Native(issue)))?;
-        let defaults = migra_authoring::toml::ReadLimits::default();
-        let read_limits = migra_authoring::toml::ReadLimits {
-            max_bytes: usize::try_from(cap)
-                .map_err(|_| failure(CodecErrorCode::ResourceLimit))?
-                .min(defaults.max_bytes),
-            max_nodes: limits
-                .max_items
-                .0
-                .parse::<usize>()
-                .map_err(|_| failure(CodecErrorCode::ResourceLimit))?
-                .min(defaults.max_nodes),
-            max_depth: (limits.max_depth as usize).min(defaults.max_depth),
-            ..defaults
-        };
-        let parsed = migra_authoring::toml::read(&bytes, read_limits)
-            .map_err(|issue| self.reported(path, InputIssue::Document(issue)))?;
-        let AuthoredDocument::Targets(document) = parsed.document else {
-            return Err(failure(CodecErrorCode::InvalidType).into());
-        };
-        let path = self
-            .native
-            .path(Path::new(path))
-            .map_err(|issue| self.reported(path, InputIssue::Native(issue)))?;
-        serde_json::to_value(target_entries(document, &path)?)
-            .map_err(|_| failure(CodecErrorCode::InvalidValue).into())
     }
 }

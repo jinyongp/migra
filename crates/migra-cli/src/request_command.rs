@@ -304,11 +304,15 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         registry,
         codec,
         &invocation,
-        invocation_id,
         outcome,
-        Some(transcript),
-        receipt,
-        presentation,
+        pipeline::ApplicationPresentation {
+            transcript: Some(transcript),
+            result_receipt: receipt,
+        },
+        pipeline::Presentation {
+            invocation_id,
+            context: presentation,
+        },
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)

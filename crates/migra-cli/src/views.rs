@@ -41,8 +41,7 @@ pub fn preview(
         .map(|(name, _)| UnicodeWidthStr::width(name.as_str()))
         .max()
         .unwrap_or(0)
-        .min(32)
-        .max(1);
+        .clamp(1, 32);
     if columns >= 48 {
         let second_width = columns.saturating_sub(first_width + 4).max(1);
         for (name, detail) in &rows_safe {

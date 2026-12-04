@@ -22,7 +22,6 @@ use migra_contracts::{
     diagnostic_archive::DiagnosticArchive,
     diagnostics::DiagnosticCatalog,
     registry::BuiltinRegistry,
-    text::TextPresentationContext,
     *,
 };
 use migra_core as c;
@@ -38,12 +37,11 @@ pub async fn execute_live<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     codec: &w::protocol::ProtocolCodec<'_, E>,
     inputs: &ExplicitInputs<R>,
     invocation: ParsedInvocation,
-    invocation_id: OpaqueId,
     catalog: Arc<DiagnosticCatalog>,
-    presentation: &TextPresentationContext,
-    stdout: &mut impl Write,
-    stderr: &mut impl Write,
+    presentation: pipeline::Presentation<'_>,
+    sinks: (&mut impl Write, &mut impl Write),
 ) -> Result<crate::session::RuntimeOutput, RuntimeFailure> {
+    let (stdout, stderr) = sinks;
     use crate::session::RuntimeOutput;
     let following = match &invocation.request {
         CommandInput::RunEvents(request)
@@ -59,7 +57,6 @@ pub async fn execute_live<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             codec,
             inputs,
             invocation,
-            invocation_id,
             catalog,
             presentation,
             None,
@@ -74,7 +71,7 @@ pub async fn execute_live<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &policy,
         request,
         &invocation.options,
-        presentation,
+        presentation.context,
         1024 * 1024,
     )
     .map_err(RuntimeFailure::Delivery)?;
@@ -104,7 +101,6 @@ pub async fn execute_live<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         codec,
         inputs,
         invocation,
-        invocation_id,
         catalog,
         presentation,
         Some(&mut observe),
@@ -125,11 +121,14 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     codec: &impl ContractCodec,
     inputs: &ExplicitInputs<R>,
     mut invocation: ParsedInvocation,
-    invocation_id: OpaqueId,
     catalog: Arc<DiagnosticCatalog>,
-    presentation: &TextPresentationContext,
-    event_observer: Option<&mut dyn FnMut(&[RunEvent]) -> bool>,
+    presentation: pipeline::Presentation<'_>,
+    event_observer: Option<crate::run_store::events::EventObserver<'_>>,
 ) -> Result<pipeline::StaticResult, RuntimeFailure> {
+    let pipeline::Presentation {
+        invocation_id,
+        context: presentation,
+    } = presentation;
     let prepare = || -> Result<_, CodecFailure> {
         let (size, cursor, name) = match &invocation.request {
             request if crate::documents::mutation::handles(request) => (0, None, None),
@@ -2335,11 +2334,15 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         registry,
         codec,
         &invocation,
-        invocation_id,
         outcome,
-        Some(transcript),
-        None,
-        presentation,
+        pipeline::ApplicationPresentation {
+            transcript: Some(transcript),
+            result_receipt: None,
+        },
+        pipeline::Presentation {
+            invocation_id,
+            context: presentation,
+        },
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
