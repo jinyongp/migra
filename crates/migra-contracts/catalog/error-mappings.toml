@@ -138,7 +138,7 @@ RevisionConflict = { candidates = ["migra.storage.transition_conflict"], require
 
 [[families]]
 id = "release_unix_bundle"
-source = "crates/migra-release/src/unix_bundle.rs"
+source = "crates/migra-release/src/bundle_directory.rs"
 item = "OfflineBundleError"
 required_facts = ["responsibility_scope","phase","original_identity","dispatch_boundary","effect_knowledge","supplier_claim_evidence"]
 [families.policy]

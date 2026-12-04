@@ -266,6 +266,11 @@ fn reviewed_product_target(package: &str, target: &Value, manifest: &Path) -> bo
             ("migra-cli", Some("migra")) | ("migra-installer", Some("migra-install"))
         );
     }
+    if package == "migra-installer" && kinds == &[json!("bin")] {
+        return target["name"] == "migra-selector"
+            && source == Some(directory.join("src/selector.rs").as_path())
+            && target["required-features"] == json!(["native-install"]);
+    }
     package == "migra-cli"
         && kinds == &[json!("custom-build")]
         && target["name"] == "build-script-build"
