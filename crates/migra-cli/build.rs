@@ -20,13 +20,18 @@ fn git(arguments: &[&str]) -> Option<String> {
 }
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(migra_native_local)");
+    let target_os = env::var("CARGO_CFG_TARGET_OS");
     if env::var_os("CARGO_FEATURE_NATIVE_LOCAL").is_some()
-        && matches!(
-            env::var("CARGO_CFG_TARGET_OS").as_deref(),
-            Ok("linux" | "macos" | "windows")
-        )
+        && matches!(target_os.as_deref(), Ok("linux" | "macos" | "windows"))
     {
         println!("cargo::rustc-cfg=migra_native_local");
+    }
+    if target_os.as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // Native dispatch constructs larger async frames than the default
+        // Windows main stack. Match the 8 MiB reserve used on our Unix runners.
+        println!("cargo::rustc-link-arg-bin=migra=/STACK:8388608");
     }
     println!("cargo::rerun-if-env-changed=MIGRA_SOURCE_COMMIT");
     println!(
