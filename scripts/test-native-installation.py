@@ -155,10 +155,16 @@ def windows_installation(args):
         descriptor = assets / f"{target}-bundle.json"
         manual_home = root / "native-installer"
         manual_home.mkdir()
-        installed = check(installer, manual_home, [
-            "install", "--bundle", descriptor,
-            "--bundle-sha256", "sha256:" + sha256(descriptor.read_bytes()).hexdigest(),
-        ])["data"]
+        try:
+            installed = check(installer, manual_home, [
+                "install", "--bundle", descriptor,
+                "--bundle-sha256", "sha256:" + sha256(descriptor.read_bytes()).hexdigest(),
+            ])["data"]
+        except AssertionError:
+            state = manual_home / ".migra"
+            if state.is_dir():
+                print("Installer runtime fixture entries:", sorted(path.name for path in state.iterdir()), flush=True)
+            raise
         assert installed["installation_status"] == "installed"
         assert installed["activation_status"] == "not_requested"
         assert Path(installed["executable_path"]).read_bytes() == executable.read_bytes()

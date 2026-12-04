@@ -172,6 +172,50 @@ fn native_creation_replay_and_readonly_namespace_are_preserved() {
 }
 
 #[test]
+fn native_creation_registers_the_runtime_catalog() {
+    let fixture = Fixture::new();
+    let owner = OpaqueId(format!("local-host:{}", "a".repeat(64)));
+    let original = format!("runtime-create:{}", "b".repeat(64));
+    let request = |id: &str| {
+        let mut open = fixture.request(id);
+        open.location.relative_name = "runtime.sqlite".into();
+        open.view = CatalogViewKind::Runtime {
+            owner: owner.clone(),
+        };
+        open.ctx.budget.limits = [
+            ("catalog.records".into(), 8192),
+            ("catalog.bytes".into(), 16 * 1024 * 1024),
+            ("catalog.operations".into(), 16_384),
+        ]
+        .into();
+        open
+    };
+    let view = match fixture.catalog.create_new(CatalogCreateRequest {
+        open: request(&original),
+        operation_id: operation(&original),
+        expected: Absent,
+    }) {
+        CatalogCommitOutcome::Committed { value, .. } => value,
+        CatalogCommitOutcome::Rejected { error } => panic!(
+            "runtime creation rejected: {:?} {:?}",
+            error.code, error.phase
+        ),
+        CatalogCommitOutcome::Unknown { .. } => panic!(
+            "runtime creation outcome unknown at {:?}",
+            names(&fixture.path)
+        ),
+        CatalogCommitOutcome::Unchanged { .. } => panic!("fresh runtime catalog was reused"),
+    };
+    view.close().unwrap();
+    fixture
+        .catalog
+        .open_existing_read_only(request("read-runtime"))
+        .unwrap()
+        .close()
+        .unwrap();
+}
+
+#[test]
 fn catalog_reopen_recovers_an_original_commit_after_acknowledgement_loss() {
     struct InterruptAcknowledgement {
         access: Option<Box<dyn super::super::AccessGuard>>,

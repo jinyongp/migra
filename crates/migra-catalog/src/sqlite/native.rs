@@ -342,7 +342,11 @@ impl SqliteCatalog {
         })();
         match result {
             Ok(value) => value,
-            Err(_) => unknown(),
+            Err(_error) => {
+                #[cfg(test)]
+                eprintln!("native creation could not be confirmed: {_error:?}");
+                unknown()
+            }
         }
     }
 }

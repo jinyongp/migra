@@ -49,7 +49,7 @@ jobs:
           cargo test --locked -p migra-platform --lib --test private_input --test explicit_input
           if [[ "$TARGET" == *-windows-msvc ]]; then
             cargo test --locked -p migra-catalog --features sqlite-bundled --lib \
-              sqlite::native::tests::native_creation_replay_and_readonly_namespace_are_preserved -- --exact
+              sqlite::native::tests::native_creation_
           fi
       - name: Exercise the Windows installer and selector
         if: inputs.windows-installation && runner.os == 'Windows'
