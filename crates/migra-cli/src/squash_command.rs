@@ -180,9 +180,7 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
         key(&id),
         &artifact,
         c::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     progress.completed = true;
@@ -370,9 +368,7 @@ pub(crate) async fn transition<E: Fn(CodecFailure) -> CodecError>(
         key(id),
         &artifact,
         c::ExpectedRevision::Exact { revision: expected },
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     progress.effect = Some(w::EffectStatus::Complete);
@@ -775,9 +771,7 @@ where
         restore_key(&operation),
         &result,
         c::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     progress.effect = Some(if recovered.is_empty() {

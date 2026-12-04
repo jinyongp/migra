@@ -942,9 +942,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &detached,
             None,
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -971,9 +969,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &queued,
             &assignment,
             &generation,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -992,9 +988,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &detached,
             Some(&queued),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -1006,9 +1000,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &later,
             &assignment,
             true,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -1029,9 +1021,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &cancelled,
             None,
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -1044,9 +1034,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &cancelled,
             Some(&before_cancel),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -1058,9 +1046,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         &cancelled,
         Some(&before_cancel),
         vec![],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await;
     assert!(matches!(stale, Err(error) if error.code == ErrorCode::Conflict));
@@ -1095,9 +1081,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &run,
             Some(&reserved),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -1180,9 +1164,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         &changed,
         Some(&original),
         vec![],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await;
     assert!(matches!(invalid, Err(error) if error.code == ErrorCode::Conflict));
@@ -1195,9 +1177,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &pending_cancel,
             Some(&original),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,
@@ -1211,9 +1191,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         &run,
         Some(&original),
         vec![],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await;
     assert!(matches!(stale, Err(error) if error.code == ErrorCode::Conflict));
@@ -1224,9 +1202,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
             &run,
             Some(&pending_cancel),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await,
         publications,

@@ -262,10 +262,13 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
     run: &RetainedRun,
     original: Option<&StoredRun>,
     additional_fences: Vec<ProjectReadCondition>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<StoredRun, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     store_with_activation(
         registry,
         stores,
@@ -273,9 +276,7 @@ pub(crate) async fn store<E: Fn(CodecFailure) -> CodecError>(
         original,
         additional_fences,
         false,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
 }
@@ -296,9 +297,7 @@ pub(crate) async fn reserve<E: Fn(CodecFailure) -> CodecError>(
         None,
         fences,
         true,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
 }
@@ -310,10 +309,13 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
     original: Option<&StoredRun>,
     additional_fences: Vec<ProjectReadCondition>,
     new_activation: bool,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<StoredRun, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.record-publication");
     if run.project_id.0 != stores.project_id().as_str() || run_id(&run.request_id) != run.run_id {
         return Err(invalid());

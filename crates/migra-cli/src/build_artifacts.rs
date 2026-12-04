@@ -241,9 +241,7 @@ pub async fn publish_candidate<E: Fn(CodecFailure) -> CodecError>(
         operation,
         &candidate.objects,
         vec![candidate.bundle.candidate.clone(), candidate.compilation],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     Ok((root, compilation))
@@ -255,10 +253,13 @@ pub(crate) async fn publish_fixed<E: Fn(CodecFailure) -> CodecError>(
     operation: &c::OperationId,
     fixed: &[migra_authoring::SchemaValidationBytes],
     mut queue: Vec<c::ArtifactRef>,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(), PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "build.candidate-closure");
     let objects: BTreeMap<_, _> = fixed
         .iter()

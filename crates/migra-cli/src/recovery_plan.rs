@@ -384,9 +384,7 @@ where
             key.clone(),
             &prepared,
             c::ExpectedRevision::Absent,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         c::ExpectedRevision::Exact {
@@ -463,9 +461,7 @@ where
         key,
         &receipt,
         expected,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     progress.effect = Some(w::EffectStatus::None);

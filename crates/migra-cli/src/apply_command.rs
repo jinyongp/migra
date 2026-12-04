@@ -163,9 +163,7 @@ where
                 original,
                 request,
                 queue,
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await;
         }
@@ -199,9 +197,7 @@ where
                 &original,
                 request,
                 queue,
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await;
         }
@@ -240,9 +236,7 @@ where
                 &request_key,
                 &meaning,
                 &original,
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
         } else if original.run.meaning_digest != meaning {
@@ -254,9 +248,7 @@ where
             &original,
             request,
             queue,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await;
     }
@@ -308,9 +300,7 @@ where
                 &request_key,
                 &meaning,
                 &original,
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
             return replay_activation(
@@ -319,9 +309,7 @@ where
                 &original,
                 request,
                 queue,
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await;
         }
@@ -976,9 +964,7 @@ where
                             &request_key,
                             &run.meaning_digest,
                             &winner,
-                            call,
-                            publications,
-                            progress,
+                            progress.reporting(call, publications),
                         )
                         .await?;
                     } else if winner.run.meaning_digest != run.meaning_digest {
@@ -990,9 +976,7 @@ where
                         &winner,
                         request,
                         queue,
-                        call,
-                        publications,
-                        progress,
+                        progress.reporting(call, publications),
                     )
                     .await;
                 }
@@ -1007,9 +991,7 @@ where
             &reserved,
             assignment,
             false,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await;
     }
@@ -1021,9 +1003,7 @@ where
         &run,
         Some(&reserved),
         fences,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
     {
@@ -1060,9 +1040,7 @@ where
             &run,
             Some(&pending),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         return original_result(
@@ -1149,9 +1127,7 @@ where
         &run,
         Some(&original),
         vec![],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await;
     let stored = match stored {
@@ -1178,9 +1154,7 @@ where
                                 &run,
                                 Some(&winner),
                                 vec![],
-                                call,
-                                publications,
-                                progress,
+                                progress.reporting(call, publications),
                             )
                             .await
                         }
@@ -1589,10 +1563,13 @@ async fn replay_activation<E: Fn(CodecFailure) -> CodecError>(
     original: &run_store::StoredRun,
     request: &ApplyInput,
     queue: bool,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<RunData, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     if queue {
         let run = &original.run;
         let assignment = crate::worker_command::original_assignment(
@@ -1619,9 +1596,7 @@ async fn replay_activation<E: Fn(CodecFailure) -> CodecError>(
             original,
             &assignment,
             true,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await;
     }

@@ -72,6 +72,13 @@ pub(crate) fn condition_diagnostic(
         .map_err(|_| publications.error(ErrorCode::Internal, "project.condition-diagnostic"))
 }
 
+#[cfg(all(target_os = "linux", feature = "native-local"))]
+pub(crate) struct OperationContext<'a> {
+    pub call: &'a migra_app::foundation::CallContext,
+    pub publications: &'a crate::initialization_command::Publications,
+    pub progress: &'a mut Progress,
+}
+
 #[derive(Default)]
 pub(crate) struct Progress {
     pub effect: Option<EffectStatus>,
@@ -80,6 +87,19 @@ pub(crate) struct Progress {
     pub observing_original: bool,
 }
 impl Progress {
+    #[cfg(all(target_os = "linux", feature = "native-local"))]
+    pub fn reporting<'a>(
+        &'a mut self,
+        call: &'a migra_app::foundation::CallContext,
+        publications: &'a crate::initialization_command::Publications,
+    ) -> OperationContext<'a> {
+        OperationContext {
+            call,
+            publications,
+            progress: self,
+        }
+    }
+
     pub fn assess_acceptance(facts: &mut TypedFailureFacts, durable: bool) {
         facts.contract = CompletionContract::Acceptance;
         if facts.effect == EffectStatus::Unknown {

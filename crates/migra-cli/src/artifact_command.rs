@@ -228,9 +228,7 @@ pub(crate) async fn import<E: Fn(CodecFailure) -> CodecError>(
             intent_key,
             &intent,
             c::ExpectedRevision::Absent,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         was_indexed
@@ -244,9 +242,7 @@ pub(crate) async fn import<E: Fn(CodecFailure) -> CodecError>(
         &operation,
         root,
         ArtifactOrigin::Imported,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     let revision = row.revision.clone();
@@ -329,9 +325,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         key,
         &reference,
         expected,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     if row.payload != *reference.artifact() {
@@ -359,10 +353,13 @@ pub(crate) async fn index<E: Fn(CodecFailure) -> CodecError>(
     operation: &c::OperationId,
     artifact: &ArtifactRef,
     origin: ArtifactOrigin,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<ProjectRecord, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let key = ProjectRecordKey::ArtifactIndex {
         artifact: artifact.clone(),
     };
@@ -394,9 +391,7 @@ pub(crate) async fn index<E: Fn(CodecFailure) -> CodecError>(
         key.clone(),
         &doc,
         c::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
     {
@@ -528,10 +523,13 @@ pub(crate) async fn put<E: Fn(CodecFailure) -> CodecError>(
     key: ProjectRecordKey,
     artifact: &FrozenProtocolArtifact,
     expected: c::ExpectedRevision,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<ProjectRecord, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     objects::publish(
         stores,
         registry,

@@ -332,9 +332,7 @@ where
             key("intent"),
             &intent,
             migra_core::ExpectedRevision::Absent,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         (present, prior.payload)
@@ -400,9 +398,7 @@ where
         key("result"),
         &result,
         migra_core::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     data.receipt_ref = Nullable::Value(saved.payload);

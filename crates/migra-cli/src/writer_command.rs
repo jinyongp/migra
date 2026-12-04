@@ -220,9 +220,7 @@ where
         operation,
         &candidate.objects,
         vec![candidate.compilation.clone()],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     objects::publish(
@@ -244,9 +242,7 @@ where
         key.clone(),
         &record,
         c::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     let launch = objects::address(operation, "external-writer", &record.attempt_id.0);
@@ -410,9 +406,7 @@ where
         key,
         &record,
         revision(&started, publications)?,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
     .map_err(|_| unknown(publications, progress))?;
@@ -510,10 +504,13 @@ async fn put<E: Fn(CodecFailure) -> CodecError>(
     key: ProjectRecordKey,
     record: &d::CompileAttemptRecord,
     expected: c::ExpectedRevision,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<ProjectRecord, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "writer.attempt-publication");
     let artifact = objects::freeze(
         registry,
@@ -590,9 +587,7 @@ async fn confirmed_failure<E: Fn(CodecFailure) -> CodecError>(
         key,
         &record,
         revision(&started, publications)?,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await
     .map_err(|_| unknown(publications, progress))?;

@@ -429,9 +429,7 @@ where
         result_key(&run),
         &receipt,
         c::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     let mut data = completed(registry, stores, &run, plan, call, publications)

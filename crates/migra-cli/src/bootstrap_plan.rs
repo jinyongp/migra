@@ -393,9 +393,7 @@ where
             &run,
             Some(started),
             fences,
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         &dispatched
@@ -431,9 +429,7 @@ where
                 &run,
                 Some(source),
                 vec![],
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await;
             let stored = match result {
@@ -476,9 +472,7 @@ where
                 &run,
                 Some(source),
                 vec![],
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
             progress.effect = Some(w::EffectStatus::None);

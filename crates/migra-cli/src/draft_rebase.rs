@@ -152,12 +152,10 @@ where
         let (snapshot, observed) = drafts::freeze_for_build(
             stores,
             roots,
-            call,
             &operation,
             &draft.working_source.entry,
             None,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await?;
         if observed != prior.source_digest {

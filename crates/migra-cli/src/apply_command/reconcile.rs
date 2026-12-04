@@ -232,9 +232,7 @@ where
         &reconciled,
         Some(&original),
         vec![],
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await;
     let stored = match result {
@@ -252,9 +250,7 @@ where
                     &reconciled,
                     Some(&winner),
                     vec![],
-                    call,
-                    publications,
-                    progress,
+                    progress.reporting(call, publications),
                 )
                 .await?
             } else {

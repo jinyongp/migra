@@ -1,7 +1,7 @@
 //! One immutable activation per plan, with durable request aliases.
 use super::{StoredRun, read, same_attempt};
 use crate::{
-    build_artifacts as objects, build_command, environment_outcome::Progress, history_query,
+    build_artifacts as objects, build_command, history_query,
     initialization_command::Publications,
 };
 use migra_app::{
@@ -218,10 +218,13 @@ pub(crate) async fn record_alias<E: Fn(CodecFailure) -> CodecError>(
     request: &c::RequestId,
     meaning: &Digest,
     original: &StoredRun,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(), PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     if original.run.meaning_digest != *meaning {
         return Err(publications.error(ErrorCode::Conflict, "apply.activation-meaning"));
     }

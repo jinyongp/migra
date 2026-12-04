@@ -610,9 +610,7 @@ where
         result_key(&operation),
         &document,
         c::ExpectedRevision::Absent,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     progress.completed = true;

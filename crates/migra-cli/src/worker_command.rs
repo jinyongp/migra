@@ -360,10 +360,13 @@ pub(crate) async fn acknowledge<E: Fn(CodecFailure) -> CodecError>(
     run: &run_store::StoredRun,
     assignment: &Assignment,
     generation: &Revision,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(), PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     if read_acceptance(registry, stores, assignment, call, publications)
         .await?
         .is_some()
@@ -451,10 +454,13 @@ pub(crate) async fn accepted_result<E: Fn(CodecFailure) -> CodecError>(
     stored: &run_store::StoredRun,
     assignment: &Assignment,
     replayed: bool,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<w::cli::RunData, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     use w::cli::{OutputAvailability, RunData, RunStatus, RunSummary};
     let stop = std::time::Instant::now() + Duration::from_secs(3);
     let stop = call.deadline.map_or(stop, |deadline| deadline.min(stop));
@@ -709,9 +715,7 @@ where
                 &stored,
                 &assignment,
                 &generation,
-                &call,
-                &current_output,
-                &mut current_progress,
+                current_progress.reporting(&call, &current_output),
             )
             .await
             {
@@ -768,9 +772,7 @@ where
                         &rejected,
                         Some(&stored),
                         vec![],
-                        &call,
-                        &current_output,
-                        &mut current_progress,
+                        current_progress.reporting(&call, &current_output),
                     )
                     .await
                     {

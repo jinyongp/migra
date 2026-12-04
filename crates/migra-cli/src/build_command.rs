@@ -136,12 +136,10 @@ where
             let (snapshot, fingerprint) = drafts::freeze_for_build(
                 stores,
                 host.roots(),
-                call,
                 &operation,
                 &working.working_source.entry,
                 values,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
             let captured =
@@ -327,9 +325,7 @@ where
         operation,
         &candidate,
         w::cli::ArtifactOrigin::Built,
-        call,
-        publications,
-        progress,
+        progress.reporting(call, publications),
     )
     .await?;
     let receipt = StaticBuildResult {

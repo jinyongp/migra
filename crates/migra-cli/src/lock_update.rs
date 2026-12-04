@@ -450,9 +450,7 @@ where
                 &intent,
                 &bytes,
                 protection.clone(),
-                call,
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
         }
@@ -628,10 +626,13 @@ async fn write_file(
     intent: &RuntimePinIntent,
     bytes: &[u8],
     protection: c::PinId,
-    call: &CallContext,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(), PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let writer = stores
         .source_writes
         .as_ref()

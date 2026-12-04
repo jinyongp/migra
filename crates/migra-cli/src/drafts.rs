@@ -361,13 +361,16 @@ pub(crate) async fn read_entry(
 pub(crate) async fn freeze_for_build(
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
-    call: &CallContext,
     operation: &c::OperationId,
     source_path: &VirtualPath,
     values_path: Option<&str>,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(CapturedSourceSnapshot, w::Digest), PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let invalid = || publications.error(c::ErrorCode::InvalidInput, "build.source-path");
     let entry = path(&source_path.0).ok_or_else(invalid)?;
     let first = capture(
@@ -439,13 +442,16 @@ pub(crate) async fn freeze_for_build(
 async fn scaffold(
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
-    call: &CallContext,
     operation: &c::OperationId,
     entry: SourcePath,
     change_id: &str,
-    publications: &Publications,
-    progress: &mut Progress,
+    reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<w::Digest, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
     let writer = stores
         .source_writes
         .as_ref()
@@ -545,12 +551,10 @@ pub async fn register(
             let digest = scaffold(
                 stores,
                 roots,
-                call,
                 operation,
                 entry.clone(),
                 &format!("change_{suffix}"),
-                publications,
-                progress,
+                progress.reporting(call, publications),
             )
             .await?;
             (entry, Some(digest))

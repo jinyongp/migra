@@ -168,9 +168,7 @@ where
             &replacement,
             Some(&original),
             vec![],
-            call,
-            publications,
-            progress,
+            progress.reporting(call, publications),
         )
         .await
         {
