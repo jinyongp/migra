@@ -22,7 +22,7 @@ use migra_host::{
     authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault,
     local_roots::RegisteredLocalRoots,
 };
-use migra_platform::{NativePath, RelativePath, input::ExplicitInputs};
+use migra_platform::{RelativePath, input::ExplicitInputs, paths::native_path};
 use migra_store::management::LocalManagementStore;
 use std::path::PathBuf;
 
@@ -558,9 +558,7 @@ fn registered_revision(
         segments: path
             .segments
             .iter()
-            .map(|value| NativePath::Unix {
-                bytes: value.as_bytes().to_vec(),
-            })
+            .map(|value| native_path(value.as_ref()))
             .collect(),
     };
     let file = roots

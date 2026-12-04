@@ -576,7 +576,7 @@ where
         &self,
         diagnostics: Arc<E>,
         locator: migra_core::OutputRootId,
-        directory: Arc<migra_platform::unix::source::SourceDirectory>,
+        directory: Arc<migra_platform::local::source::SourceDirectory>,
     ) -> Result<impl migra_app::storage::ExplicitOutputPort, LocalProjectReadFailure> {
         use LocalProjectReadFailure as F;
         if !matches!(

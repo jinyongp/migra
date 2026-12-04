@@ -157,10 +157,10 @@ fn capture<R: Read + Send>(
 ) -> Result<(Vec<u8>, Revision, [u8; 32]), ParseFailure> {
     use migra_platform::{
         self as p,
-        unix::{Directory, source::SourceDirectory},
+        local::{Directory, source::SourceDirectory},
+        paths::native_path,
         *,
     };
-    use std::os::unix::ffi::OsStrExt;
     let failed = |cause: p::PlatformError| ParseFailure {
         cause: AdmissionCause::Input(InputIssue::Native(p::input::InputFailure {
             code: cause.code,
@@ -178,7 +178,7 @@ fn capture<R: Read + Send>(
     let name = path
         .file_name()
         .ok_or_else(|| invalid(CodecErrorCode::InvalidValue))?;
-    let deadline = p::unix::monotonic_ns().saturating_add(5_000_000_000);
+    let deadline = p::startup::monotonic_ns().saturating_add(5_000_000_000);
     let native = || PlatformContext {
         operation_id: NativeOperationId(invocation.0.as_bytes().to_vec()),
         deadline_monotonic_ns: Some(deadline),
@@ -188,9 +188,7 @@ fn capture<R: Read + Send>(
         max_processes: 0,
     };
     let root = Directory::open(RootOpen {
-        path: NativePath::Unix {
-            bytes: parent.as_os_str().as_bytes().to_vec(),
-        },
+        path: native_path(parent.as_os_str()),
         mode: RootMode::ExistingReadOnly,
         ctx: native(),
     })
@@ -199,9 +197,7 @@ fn capture<R: Read + Send>(
     let file = root
         .read(
             RelativePath {
-                segments: vec![NativePath::Unix {
-                    bytes: name.as_bytes().to_vec(),
-                }],
+                segments: vec![native_path(name)],
             },
             1_048_576,
             native(),

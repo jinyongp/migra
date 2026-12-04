@@ -18,7 +18,7 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_host::local_roots::RegisteredLocalRoots;
-use migra_platform::{NativePath, NativeReadRange, RelativePath};
+use migra_platform::{NativeReadRange, RelativePath, paths::native_path};
 use migra_store::management::LocalManagementStore;
 
 const ENTRY_LIMIT: u64 = 1_048_576;
@@ -137,9 +137,7 @@ pub(crate) fn observe(
                     segments: path
                         .segments
                         .iter()
-                        .map(|part| NativePath::Unix {
-                            bytes: part.as_bytes().to_vec(),
-                        })
+                        .map(|part| native_path(part.as_ref()))
                         .collect(),
                 },
                 if role == SourceRole::Change {

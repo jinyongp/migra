@@ -17,7 +17,9 @@ use migra_host::{
     cached_release::{CachedReleaseError, verify_cached_release},
     local_roots::RegisteredLocalRoots,
 };
-use migra_platform::{NativePath, PlatformErrorCode, RelativePath, unix::executable::RunningImage};
+use migra_platform::{
+    PlatformErrorCode, RelativePath, local::executable::RunningImage, paths::native_path,
+};
 use migra_store::management::LocalManagementStore;
 
 pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
@@ -181,9 +183,7 @@ pub(crate) fn file_status(
     context.max_write_bytes = 0;
     let source = roots.source().read(
         RelativePath {
-            segments: vec![NativePath::Unix {
-                bytes: b"migra.lock.json".to_vec(),
-            }],
+            segments: vec![native_path("migra.lock.json".as_ref())],
         },
         context.max_read_bytes,
         context,

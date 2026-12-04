@@ -67,7 +67,7 @@ pub struct LocalInitializationHost<S, P> {
     builtin_profile: BuiltinCatalogProfile,
     call: CallContext,
     read_only: bool,
-    _worktree_fence: Option<migra_platform::unix::source::SourceReaderGuard>,
+    _worktree_fence: Option<migra_platform::local::source::SourceReaderGuard>,
 }
 enum HostOpenMode {
     Initialize,
@@ -85,7 +85,7 @@ pub(crate) fn native(call: &CallContext) -> PlatformContext {
     PlatformContext {
         operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|deadline| {
-            migra_platform::unix::monotonic_ns().saturating_add(
+            migra_platform::startup::monotonic_ns().saturating_add(
                 deadline
                     .saturating_duration_since(std::time::Instant::now())
                     .as_nanos()

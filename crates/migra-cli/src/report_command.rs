@@ -17,7 +17,7 @@ use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_platform::{
     RootMode, RootOpen,
-    unix::{Directory, source::SourceDirectory},
+    local::{Directory, source::SourceDirectory},
 };
 use migra_store::management::LocalManagementStore;
 use std::{path::Path, sync::Arc};

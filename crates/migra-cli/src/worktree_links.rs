@@ -8,9 +8,12 @@ use migra_contracts::{
 use migra_core::ErrorCode;
 use migra_host::local_roots::RegisteredLocalRoots;
 use migra_platform::{
-    FsMutation, NativeDurability, NativePath, NativeReadRange, PlatformError, PlatformErrorCode,
-    RelativePath, Sha256Bytes,
-    unix::source::{SourceDirectory, SourceExpected, SourcePublishRequest, SourceReaderGuard},
+    FsMutation, NativeDurability, NativeReadRange, PlatformError, PlatformErrorCode, RelativePath,
+    Sha256Bytes,
+    local::source::{
+        SourceDirectory, SourceExpected, SourceFile, SourcePublishRequest, SourceReaderGuard,
+    },
+    paths::native_path,
 };
 
 const BYTES: u64 = 524_288;
@@ -252,7 +255,7 @@ fn read(
     Ok((catalog, Some(observation.revision)))
 }
 
-fn read_all(source: &migra_platform::unix::source::SourceFile) -> Result<Vec<u8>, ErrorCode> {
+fn read_all(source: &SourceFile) -> Result<Vec<u8>, ErrorCode> {
     let mut bytes = Vec::with_capacity(source.byte_length() as usize);
     while (bytes.len() as u64) < source.byte_length() {
         let chunk = source
@@ -278,9 +281,7 @@ pub(crate) fn match_project(
         .source()
         .read(
             RelativePath {
-                segments: vec![NativePath::Unix {
-                    bytes: b"migra.toml".to_vec(),
-                }],
+                segments: vec![native_path("migra.toml".as_ref())],
             },
             BYTES,
             native(call),
@@ -318,9 +319,7 @@ pub(crate) fn initialization_fence(
 
 fn path() -> RelativePath {
     RelativePath {
-        segments: vec![NativePath::Unix {
-            bytes: FILE.as_bytes().to_vec(),
-        }],
+        segments: vec![native_path(FILE.as_ref())],
     }
 }
 

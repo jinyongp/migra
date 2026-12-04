@@ -23,7 +23,7 @@ fn main() {
     if env::var_os("CARGO_FEATURE_NATIVE_LOCAL").is_some()
         && matches!(
             env::var("CARGO_CFG_TARGET_OS").as_deref(),
-            Ok("linux" | "macos")
+            Ok("linux" | "macos" | "windows")
         )
     {
         println!("cargo::rustc-cfg=migra_native_local");

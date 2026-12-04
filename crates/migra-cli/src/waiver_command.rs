@@ -26,7 +26,7 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_platform::{
-    NativePath, ReadOpen, RelativePath, RootMode, unix::catalog::ManagedDirectory,
+    ReadOpen, RelativePath, RootMode, local::catalog::ManagedDirectory, paths::native_path,
 };
 use migra_store::management::LocalManagementStore;
 
@@ -512,9 +512,7 @@ fn approval(
     let mut source = directory
         .private_input(ReadOpen {
             relative: RelativePath {
-                segments: vec![NativePath::Unix {
-                    bytes: name.into_bytes(),
-                }],
+                segments: vec![native_path(name.as_ref())],
             },
             expected_identity: None,
             max_bytes: 65_536,

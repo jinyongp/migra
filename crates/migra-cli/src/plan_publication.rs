@@ -24,7 +24,7 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ErrorCode};
 use migra_store::management::LocalManagementStore;
-#[cfg(all(test, feature = "bundled-sqlite"))]
+#[cfg(all(test, unix, feature = "bundled-sqlite"))]
 pub(crate) mod tests;
 
 macro_rules! wire {

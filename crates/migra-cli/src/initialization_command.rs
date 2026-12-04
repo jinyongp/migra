@@ -20,7 +20,7 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
-use migra_platform::{NativePath, input::ExplicitInputs};
+use migra_platform::{NativePath, input::ExplicitInputs, paths::native_path};
 use migra_store::{
     coordinator::StoreCoordinator,
     diagnostics::{PublishedStoreDiagnostics, StoreDiagnosticOrigin, StoreDiagnosticRequest},
@@ -29,7 +29,6 @@ use migra_store::{
 use std::{
     collections::BTreeMap,
     io::Read,
-    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -402,9 +401,7 @@ pub(crate) fn absolute(path: PathBuf) -> Option<PathBuf> {
     Some(result)
 }
 pub(crate) fn native(path: &Path) -> NativePath {
-    NativePath::Unix {
-        bytes: path.as_os_str().as_bytes().to_vec(),
-    }
+    native_path(path.as_os_str())
 }
 pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
     Ok(CallContext {

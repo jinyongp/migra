@@ -27,11 +27,12 @@ use migra_host::{
     local_authorization::LocalAuthorizationFault, local_roots::RegisteredLocalRoots,
 };
 use migra_platform::{
-    NativePath, PlatformContext, PlatformError, ReadOpen, RelativePath, RootMode,
-    unix::{
+    PlatformContext, PlatformError, ReadOpen, RelativePath, RootMode,
+    local::{
         catalog::ManagedDirectory,
         ipc::{ControlChannel, ControlListener},
     },
+    paths::native_path,
 };
 use migra_store::management::LocalManagementStore;
 use std::{
@@ -128,11 +129,18 @@ impl Worker {
             runner: runner.clone(),
             policy: policy.digest,
         };
+        #[cfg(unix)]
+        let principal = format!("local-euid:{}", owner.effective_uid);
+        #[cfg(windows)]
+        let principal = format!(
+            "local-windows-sid:{}",
+            &w::codec::sha256(&owner.owner_sid).0[7..]
+        );
         Ok(Self {
             registration,
             probe,
             address,
-            owner: OpaqueId(format!("local-euid:{}", owner.effective_uid)),
+            owner: OpaqueId(principal),
         })
     }
 
@@ -879,7 +887,7 @@ fn native_code(error: &PlatformError) -> ErrorCode {
 fn transport() -> PlatformContext {
     PlatformContext {
         operation_id: migra_platform::NativeOperationId(b"migra.worker.control".to_vec()),
-        deadline_monotonic_ns: Some(migra_platform::unix::monotonic_ns() + 700_000_000),
+        deadline_monotonic_ns: Some(migra_platform::startup::monotonic_ns() + 700_000_000),
         max_read_bytes: 16_384,
         max_write_bytes: 16_384,
         max_entries: 8,
@@ -890,9 +898,7 @@ fn transport() -> PlatformContext {
 fn policy(root: &ManagedDirectory) -> Result<Vec<u8>, PlatformError> {
     let mut file = root.private_input(ReadOpen {
         relative: RelativePath {
-            segments: vec![NativePath::Unix {
-                bytes: b"enrollment.json".to_vec(),
-            }],
+            segments: vec![native_path("enrollment.json".as_ref())],
         },
         expected_identity: None,
         max_bytes: 16_384,

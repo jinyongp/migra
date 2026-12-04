@@ -25,7 +25,9 @@ use migra_host::{
     credential_files::{CredentialEvidence, CredentialFileBinding, CredentialFiles},
     secrets::{GatedSecrets, MonotonicSecretClock},
 };
-use migra_platform::{NativePath, RelativePath, unix::private_input::PrivateFileObservation};
+use migra_platform::{
+    RelativePath, local::private_input::PrivateFileObservation, paths::native_path,
+};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -339,9 +341,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
             purpose: purpose.clone(),
             directory: credential_directory,
             relative: RelativePath {
-                segments: vec![NativePath::Unix {
-                    bytes: b"password".to_vec(),
-                }],
+                segments: vec![native_path("password".as_ref())],
             },
         }],
         1,

@@ -32,8 +32,8 @@ use migra_host::{
     },
 };
 use migra_platform::{
-    FsMutation, NativeDurability, NativePath, RelativePath, RootMode, StageEntry, StageKind,
-    WaitResult, unix::Directory,
+    FsMutation, NativeDurability, RelativePath, RootMode, StageEntry, StageKind, WaitResult,
+    local::Directory, paths::native_path,
 };
 use migra_store::management::LocalManagementStore;
 use std::{collections::BTreeSet, sync::Arc};
@@ -808,9 +808,7 @@ pub(crate) fn materialize(
     let path = |segments: &[&str]| RelativePath {
         segments: segments
             .iter()
-            .map(|value| NativePath::Unix {
-                bytes: value.as_bytes().to_vec(),
-            })
+            .map(|value| native_path(value.as_ref()))
             .collect(),
     };
     for file in snapshot.into_iter().flat_map(|snapshot| &snapshot.files) {

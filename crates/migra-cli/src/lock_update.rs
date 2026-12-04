@@ -39,7 +39,7 @@ use migra_host::{
     authorization::AuthorizationFault, cached_release::verify_cached_release,
     local_authorization::LocalAuthorizationFault,
 };
-use migra_platform::{NativePath, RelativePath, input::ExplicitInputs};
+use migra_platform::{RelativePath, input::ExplicitInputs, paths::native_path};
 use migra_store::management::LocalManagementStore;
 use std::{io::Read, path::Path};
 
@@ -597,9 +597,7 @@ fn source_revision(
         .source()
         .read(
             RelativePath {
-                segments: vec![NativePath::Unix {
-                    bytes: b"migra.lock.json".to_vec(),
-                }],
+                segments: vec![native_path("migra.lock.json".as_ref())],
             },
             native.max_read_bytes,
             native,
