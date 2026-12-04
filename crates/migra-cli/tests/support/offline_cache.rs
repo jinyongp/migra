@@ -12,10 +12,7 @@ use std::{
 };
 
 const VERSION: &str = "1.2.3";
-#[cfg(target_arch = "x86_64")]
-pub(crate) const NATIVE_TARGET: &str = "x86_64-unknown-linux-gnu";
-#[cfg(target_arch = "aarch64")]
-pub(crate) const NATIVE_TARGET: &str = "aarch64-unknown-linux-gnu";
+pub(crate) const NATIVE_TARGET: &str = env!("MIGRA_BUILD_TARGET");
 
 fn blob(bytes: &[u8]) -> w::BlobRef {
     w::BlobRef {

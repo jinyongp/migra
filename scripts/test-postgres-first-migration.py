@@ -1,11 +1,13 @@
 """Provision an isolated TLS PostgreSQL fixture and run the adapter journey."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -31,12 +33,12 @@ def make_tls(directory):
         )
 
     openssl(
-        "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "2",
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
         "-subj", "/CN=Migra test CA", "-keyout", "ca.key", "-out", "ca.pem",
         "-addext", "basicConstraints=critical,CA:TRUE",
     )
     openssl(
-        "req", "-new", "-newkey", "rsa:2048", "-noenc",
+        "req", "-new", "-newkey", "rsa:2048", "-nodes",
         "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr",
         "-addext", "subjectAltName=DNS:localhost",
     )
@@ -72,6 +74,102 @@ def copy_pinned_cli(cli, directory):
     return str(native)
 
 
+@contextmanager
+def hosted_postgres(directory, bin_dir, password):
+    def binary(name):
+        return bin_dir / (name + (".exe" if os.name == "nt" else ""))
+
+    data = directory / "database"
+    run([binary("initdb"), "-D", data, "--locale=C", "--encoding=UTF8",
+         "--auth=scram-sha-256", "--username=migra_fixture", "--pwfile", password],
+        stdout=subprocess.DEVNULL)
+    with socket.socket() as port_probe:
+        port_probe.bind(("127.0.0.1", 0))
+        port = port_probe.getsockname()[1]
+    port = str(port)
+    client = os.environ | {
+        "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1", "PGPORT": port,
+        "PGPASSWORD": password.read_text(encoding="ascii"),
+        "PGSSLMODE": "require", "PGCONNECT_TIMEOUT": "5",
+    }
+
+    def execute(name, *args):
+        run([binary(name), *args], env=client)
+
+    log = directory / "postgres.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen([binary("postgres"), "-D", data, "-p", port,
+                                    "-c", "listen_addresses=127.0.0.1", "-c", "ssl=on",
+                                    "-c", "unix_socket_directories=",
+                                    "-c", f"ssl_cert_file={directory / 'server.pem'}",
+                                    "-c", f"ssl_key_file={directory / 'server.key'}"],
+                                   stdout=output, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 30
+            while process.poll() is None and time.monotonic() < deadline:
+                probe = subprocess.run([binary("pg_isready"), "-U", "migra_fixture", "-d", "postgres"],
+                                       env=client, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                if probe.returncode == 0:
+                    identity = run([binary("psql"), "-XAt", "-U", "migra_fixture", "-d", "postgres",
+                                    "-c", "SHOW data_directory"], env=client, text=True, stdout=subprocess.PIPE)
+                    if Path(identity.stdout.strip()).resolve() != data.resolve():
+                        raise RuntimeError("The listening PostgreSQL is outside the disposable fixture")
+                    execute("createdb", "-U", "migra_fixture", "migra_fixture")
+                    yield f"127.0.0.1:{port}", execute
+                    return
+                time.sleep(0.2)
+            raise RuntimeError(f"Native PostgreSQL fixture did not become ready. {log.read_text(encoding='utf-8', errors='replace')[-4000:]}")
+        finally:
+            if process.poll() is None:
+                try:
+                    run([binary("pg_ctl"), "stop", "-D", data, "-m", "fast", "-w", "-t", "10"],
+                        stdout=subprocess.DEVNULL)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=10)
+
+
+@contextmanager
+def docker_postgres(directory, major):
+    image = capture(["docker", "image", "inspect", f"postgres:{major}-alpine", "--format", "{{.Id}}"])
+    container = "migra-test-" + secrets.token_hex(12)
+    try:
+        capture([
+            "docker", "run", "--detach", "--rm", "--pull", "never",
+            "--name", container, "--publish", "127.0.0.1::5432",
+            "--mount", f"type=bind,source={directory},target=/fixture,readonly",
+            "--env", "POSTGRES_USER=migra_fixture",
+            "--env", "POSTGRES_DB=migra_fixture",
+            "--env", "POSTGRES_PASSWORD_FILE=/fixture/password",
+            "--env", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256",
+            "--entrypoint", "sh", image, "-ec",
+            "install -o postgres -g postgres -m 600 /fixture/server.key /tmp/server.key;"
+            "install -o postgres -g postgres -m 644 /fixture/server.pem /tmp/server.pem;"
+            "exec docker-entrypoint.sh postgres -c ssl=on"
+            " -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key",
+        ])
+        wait_for_postgres(container)
+        bindings = json.loads(capture([
+            "docker", "inspect", "--format",
+            '{{json (index .NetworkSettings.Ports "5432/tcp")}}', container,
+        ]))
+        if len(bindings) != 1 or bindings[0]["HostIp"] != "127.0.0.1":
+            raise RuntimeError("Fixture must have one loopback-only binding")
+
+        def execute(name, *args):
+            run(["docker", "exec", container, name, *args])
+
+        yield "127.0.0.1:" + bindings[0]["HostPort"], execute
+    finally:
+        live = subprocess.run(
+            ["docker", "container", "inspect", container],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+        )
+        if live.returncode == 0:
+            run(["docker", "stop", "--time", "5", container], stdout=subprocess.DEVNULL)
+
+
 def main():
     parser = argparse.ArgumentParser()
     cases = parser.add_mutually_exclusive_group()
@@ -89,6 +187,7 @@ def main():
     cases.add_argument("--scenario-cli", action="store_true")
     cases.add_argument("--adapter-cli", action="store_true")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
+    parser.add_argument("--native-bin", type=Path, help="Use these PostgreSQL binaries in place of Docker")
     options = parser.parse_args()
     test = "schema_effect_and_original_result_survive_new_sessions"
     if options.inspection:
@@ -158,50 +257,25 @@ def main():
                 }
                 run_ignored_test(command, journey, env=env, timeout=120)
         return
-    image = capture(
-        ["docker", "image", "inspect", f"postgres:{options.major}-alpine", "--format", "{{.Id}}"]
-    )
     with tempfile.TemporaryDirectory(prefix="migra-first-postgres-") as tmp:
         directory = Path(tmp).resolve()
         make_tls(directory)
         password = directory / "password"
         password.touch(mode=0o600)
         password.write_text(secrets.token_hex(32), encoding="ascii")
-        container = "migra-test-" + secrets.token_hex(12)
-        try:
-            capture([
-                "docker", "run", "--detach", "--rm", "--pull", "never",
-                "--name", container, "--publish", "127.0.0.1::5432",
-                "--mount", f"type=bind,source={directory},target=/fixture,readonly",
-                "--env", "POSTGRES_USER=migra_fixture",
-                "--env", "POSTGRES_DB=migra_fixture",
-                "--env", "POSTGRES_PASSWORD_FILE=/fixture/password",
-                "--env", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256",
-                "--entrypoint", "sh", image, "-ec",
-                "install -o postgres -g postgres -m 600 /fixture/server.key /tmp/server.key;"
-                "install -o postgres -g postgres -m 644 /fixture/server.pem /tmp/server.pem;"
-                "exec docker-entrypoint.sh postgres -c ssl=on"
-                " -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key",
-            ])
-            wait_for_postgres(container)
+        backend = (hosted_postgres(directory, options.native_bin.resolve(), password)
+                   if options.native_bin else docker_postgres(directory, options.major))
+        with backend as (address, execute):
             if options.scope_removal_cli:
-                run(["docker", "exec", container, "psql", "-U", "migra_fixture",
-                     "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
-                     "CREATE SCHEMA unused_fixture_scope"])
+                execute("psql", "-U", "migra_fixture", "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
+                        "CREATE SCHEMA unused_fixture_scope")
             if options.cli_journey or options.squash_cli or options.scenario_cli or options.atomic_cli:
-                run(["docker", "exec", container, "createdb", "-U", "migra_fixture", "migra_second_fixture"])
+                execute("createdb", "-U", "migra_fixture", "migra_second_fixture")
             if options.scenario_cli or options.atomic_cli:
-                run(["docker", "exec", container, "psql", "-U", "migra_fixture",
-                     "-d", "migra_second_fixture", "-v", "ON_ERROR_STOP=1", "-c",
-                     "REVOKE CONNECT ON DATABASE migra_second_fixture FROM PUBLIC"])
-            bindings = json.loads(capture([
-                "docker", "inspect", "--format",
-                '{{json (index .NetworkSettings.Ports "5432/tcp")}}', container,
-            ]))
-            if len(bindings) != 1 or bindings[0]["HostIp"] != "127.0.0.1":
-                raise RuntimeError("Fixture must have one loopback-only binding")
+                execute("psql", "-U", "migra_fixture", "-d", "migra_second_fixture", "-v", "ON_ERROR_STOP=1", "-c",
+                        "REVOKE CONNECT ON DATABASE migra_second_fixture FROM PUBLIC")
             env = os.environ | {
-                "MIGRA_PG_FIXTURE_ADDRESS": "127.0.0.1:" + bindings[0]["HostPort"],
+                "MIGRA_PG_FIXTURE_ADDRESS": address,
                 "MIGRA_PG_FIXTURE_FILES": str(directory),
                 "MIGRA_PG_FIXTURE_MAJOR": str(options.major),
             }
@@ -218,13 +292,6 @@ def main():
                     180 if options.squash_cli or options.scenario_cli else 60
                 ),
             )
-        finally:
-            live = subprocess.run(
-                ["docker", "container", "inspect", container],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-            )
-            if live.returncode == 0:
-                run(["docker", "stop", "--time", "5", container], stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
