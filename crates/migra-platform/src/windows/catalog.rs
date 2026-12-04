@@ -3,6 +3,9 @@ use super::*;
 use migra_platform_sys::windows as native;
 use std::sync::Arc;
 
+mod directory_stage;
+pub use directory_stage::StagedDirectory;
+
 const PROFILE: &str = "windows-ntfs-write-through";
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -122,6 +125,43 @@ impl ManagedDirectory {
     ) -> Result<PrivateFileRead, PlatformError> {
         self.observe_owner(&request.ctx)?;
         self.root.private_input(request)
+    }
+
+    pub fn open_directory(
+        &self,
+        relative: RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Directory, PlatformError> {
+        use std::os::windows::ffi::OsStringExt;
+        let phase = PlatformPhase::BeforeOpen;
+        self.observe_owner(ctx)?;
+        paths::validate_relative(&relative, paths::Encoding::Windows)
+            .map_err(|_| failure(ctx, phase, PlatformErrorCode::InvalidPath))?;
+        if relative.segments.len() as u64 > ctx.max_entries {
+            return Err(failure(ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let io = |cause| io_failure(ctx, phase, cause);
+        let mut handle = self.root.handle.try_clone().map_err(io)?;
+        let mut path = self.root.path.clone();
+        for part in relative.segments {
+            let NativePath::Windows { utf16 } = part else {
+                return Err(failure(ctx, phase, PlatformErrorCode::InvalidPath));
+            };
+            live(ctx, phase)?;
+            handle = native::open_metadata(&handle, &utf16, true).map_err(io)?;
+            attribute_check(&handle).map_err(io)?;
+            if native::private_owner(&handle, true).map_err(io)? != self.sid {
+                return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
+            }
+            path.push(std::ffi::OsString::from_wide(&utf16));
+        }
+        let key = identity(&handle, ctx)?;
+        Ok(Directory {
+            handle,
+            path,
+            key,
+            writable: false,
+        })
     }
 
     pub fn open_private_child(

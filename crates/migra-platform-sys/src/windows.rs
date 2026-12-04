@@ -43,6 +43,7 @@ enum Access {
     MetadataPin,
     DirectoryPin,
     DirectoryWrite,
+    DirectoryStage,
     Stage,
     Guard,
 }
@@ -86,6 +87,13 @@ pub fn create_private_directory(root: &File, name: &[u16]) -> io::Result<(File, 
 pub fn create_private_file(root: &File, name: &[u16]) -> io::Result<File> {
     security::with_private_descriptor(|descriptor| {
         open_at(root, name, false, Access::Stage, Some(descriptor))
+    })
+    .map(|(file, _)| file)
+}
+
+pub fn create_staged_directory(root: &File, name: &[u16]) -> io::Result<File> {
+    security::with_private_descriptor(|descriptor| {
+        open_at(root, name, true, Access::DirectoryStage, Some(descriptor))
     })
     .map(|(file, _)| file)
 }
@@ -160,10 +168,15 @@ fn open_at(
     let access = match mode {
         Access::Read if directory => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::Read => FILE_GENERIC_READ,
-        Access::Metadata | Access::MetadataPin => FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+        Access::Metadata | Access::MetadataPin => {
+            FILE_READ_ATTRIBUTES
+                | READ_CONTROL
+                | SYNCHRONIZE
+                | if directory { FILE_TRAVERSE } else { 0 }
+        }
         Access::DirectoryPin => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         Access::DirectoryWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-        Access::Stage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+        Access::Stage | Access::DirectoryStage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
         Access::Guard if create.is_some() => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         Access::Guard => FILE_GENERIC_READ,
     };
@@ -179,7 +192,7 @@ fn open_at(
                 ptr::null(),
                 FILE_ATTRIBUTE_NORMAL,
                 share,
-                if directory || matches!(mode, Access::Guard) {
+                if matches!(mode, Access::DirectoryWrite | Access::Guard) {
                     FILE_OPEN_IF
                 } else {
                     FILE_CREATE

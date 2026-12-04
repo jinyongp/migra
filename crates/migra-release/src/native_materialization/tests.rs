@@ -4,15 +4,15 @@ use crate::{
     archive::tests::{archive, blob, member},
 };
 use migra_contracts::{ArtifactRef, release::*};
-use migra_platform::{NativeOperationId, RootOpen, unix::Directory};
-use std::{
-    fs,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, PermissionsExt},
-    },
-    path::PathBuf,
+use migra_platform::{NativeOperationId, NativePath, RootOpen, read_only::Directory};
+#[cfg(unix)]
+use std::os::unix::{
+    ffi::OsStrExt,
+    fs::{DirBuilderExt, PermissionsExt},
 };
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+use std::{fs, path::PathBuf};
 
 #[test]
 fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
@@ -21,6 +21,7 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
         std::process::id(),
         jiff::Timestamp::now().as_nanosecond()
     )));
+    #[cfg(unix)]
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&temporary.0)
@@ -35,10 +36,25 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
     };
     let root = ManagedDirectory::admit(
         Directory::open(RootOpen {
-            path: NativePath::Unix {
-                bytes: temporary.0.as_os_str().as_bytes().to_vec(),
+            path: {
+                #[cfg(unix)]
+                {
+                    NativePath::Unix {
+                        bytes: temporary.0.as_os_str().as_bytes().to_vec(),
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    NativePath::Windows {
+                        utf16: temporary.0.as_os_str().encode_wide().collect(),
+                    }
+                }
             },
-            mode: RootMode::ExistingReadWrite,
+            mode: if cfg!(windows) {
+                RootMode::CreatePrivateIfAbsent
+            } else {
+                RootMode::ExistingReadWrite
+            },
             ctx: ctx(),
         })
         .map_err(|error| error.code)
@@ -52,6 +68,7 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
     let archive = blob(&bytes);
     let executable = blob(payload);
     fs::write(temporary.0.join("archive.tar"), &bytes).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(
         temporary.0.join("archive.tar"),
         fs::Permissions::from_mode(0o600),
@@ -124,6 +141,7 @@ fn publishes_durable_members_reuses_exact_install_and_refuses_corruption() {
     let installed = temporary.0.join(&original.directory_name);
     let binary = installed.join("bin/migra");
     assert_eq!(fs::read(&binary).unwrap(), payload);
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(&binary).unwrap().permissions().mode() & 0o777,
         0o700

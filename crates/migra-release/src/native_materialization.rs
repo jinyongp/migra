@@ -1,4 +1,4 @@
-//! Publish the exact signed member inventory beneath an owner-only installation root.
+//! Publish the exact SHA-256-verified member inventory beneath an owner-only installation root.
 #[cfg(test)]
 mod tests;
 use crate::{ArchiveError, VerifiedReleaseToken, unpack_ustar};
@@ -7,10 +7,17 @@ use migra_contracts::{
     codec::{canonical_json, sha256},
     release::{ArchiveMember, VerifiedReleaseSummary},
 };
+#[cfg(unix)]
+use migra_platform::unix::{OpenFile, StagedDirectory, catalog::ManagedDirectory};
+#[cfg(windows)]
+use migra_platform::windows::{
+    OpenFile,
+    catalog::{ManagedDirectory, StagedDirectory},
+};
 use migra_platform::{
-    FsMutation, NativeDurability, NativePath, NativeReadRange, PlatformContext, PlatformError,
+    FsMutation, NativeDurability, NativeReadRange, PlatformContext, PlatformError,
     PlatformErrorCode, ReadOpen, RelativePath, RootMode, StageEntry, StageKind,
-    unix::{OpenFile, catalog::ManagedDirectory, read_only::ReadOnlyTypes},
+    read_only::ReadOnlyTypes,
 };
 use std::{
     collections::BTreeSet,
@@ -207,7 +214,7 @@ pub(crate) fn installation_name(
 }
 
 pub(crate) fn stage_member(
-    stage: &mut migra_platform::unix::StagedDirectory,
+    stage: &mut StagedDirectory,
     directories: &mut BTreeSet<String>,
     name: &str,
     executable: bool,
@@ -321,9 +328,7 @@ pub(crate) fn relative(path: &str) -> RelativePath {
     RelativePath {
         segments: path
             .split('/')
-            .map(|name| NativePath::Unix {
-                bytes: name.as_bytes().to_vec(),
-            })
+            .map(crate::bundle_directory::native_segment)
             .collect(),
     }
 }

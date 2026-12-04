@@ -232,7 +232,7 @@ fn native_context(
     })
 }
 
-fn native_segment(name: &str) -> NativePath {
+pub(crate) fn native_segment(name: &str) -> NativePath {
     #[cfg(unix)]
     {
         NativePath::Unix {

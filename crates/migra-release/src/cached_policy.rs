@@ -8,10 +8,15 @@ use migra_contracts::{
     codec::sha256,
     release::{ExactVersion, NativeTarget},
 };
+#[cfg(unix)]
+use migra_platform::unix::catalog::ManagedDirectory;
+#[cfg(windows)]
+use migra_platform::windows::catalog::ManagedDirectory;
 use migra_platform::{
-    FsMutation, NativeOperationId, NativePath, PlatformContext, PlatformErrorCode, ReadOpen,
-    RelativePath, RootMode, StageEntry, StageKind,
-    unix::{Directory, catalog::ManagedDirectory, read_only::ReadOnlyTypes},
+    FsMutation, NativeOperationId, PlatformContext, PlatformErrorCode, ReadOpen, RelativePath,
+    RootMode, StageEntry, StageKind,
+    read_only::{Directory, ReadOnlyTypes},
+    startup::monotonic_ns,
 };
 use std::time::Instant;
 
@@ -214,9 +219,7 @@ fn relative<'a>(paths: impl IntoIterator<Item = &'a str>) -> RelativePath {
     RelativePath {
         segments: paths
             .into_iter()
-            .map(|path| NativePath::Unix {
-                bytes: path.as_bytes().to_vec(),
-            })
+            .map(crate::bundle_directory::native_segment)
             .collect(),
     }
 }
@@ -267,7 +270,7 @@ fn context(call: &ReleaseContext) -> Result<PlatformContext, CachedReleaseError>
     Ok(PlatformContext {
         operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|deadline| {
-            migra_platform::unix::monotonic_ns().saturating_add(
+            monotonic_ns().saturating_add(
                 deadline
                     .saturating_duration_since(Instant::now())
                     .as_nanos()

@@ -286,6 +286,82 @@ Set-Acl -LiteralPath 'request.json' -AclObject $acl
             durability,
             migra_platform::NativeDurability::Confirmed { .. }
         ));
+        use migra_platform::{StageEntry, StageKind};
+        let relative = |names: &[&str]| RelativePath {
+            segments: names
+                .iter()
+                .map(|name| NativePath::Windows {
+                    utf16: name.encode_utf16().collect(),
+                })
+                .collect(),
+        };
+        let mut write_context = context();
+        write_context.max_write_bytes = 16;
+        let mut tree = managed
+            .stage_directory(write_context)
+            .unwrap_or_else(|cause| {
+                panic!(
+                    "stage directory: {:?}, OS code {:?}",
+                    cause.code, cause.os_code
+                )
+            });
+        tree.create_entry(StageEntry {
+            relative: relative(&["bin"]),
+            kind: StageKind::Directory,
+            private_executable: false,
+        })
+        .unwrap_or_else(|cause| {
+            panic!(
+                "stage child directory: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+        let file = relative(&["bin", "fixture"]);
+        tree.create_entry(StageEntry {
+            relative: relative(&["bin", "fixture"]),
+            kind: StageKind::RegularFile,
+            private_executable: false,
+        })
+        .unwrap_or_else(|cause| {
+            panic!(
+                "stage child file: {:?}, OS code {:?}",
+                cause.code, cause.os_code
+            )
+        });
+        assert_eq!(
+            tree.append(&file, 0, b"tree")
+                .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
+            4
+        );
+        use sha2::{Digest, Sha256};
+        let expected: migra_platform::Sha256Bytes = Sha256::digest(b"tree").into();
+        assert_eq!(
+            tree.digest_registered(&file)
+                .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
+            expected
+        );
+        let synced = tree.sync().unwrap_or_else(|cause| {
+            panic!("tree sync: {:?}, OS code {:?}", cause.code, cause.os_code)
+        });
+        assert!(matches!(
+            synced,
+            migra_platform::NativeDurability::Confirmed { .. }
+        ));
+        match managed.publish_directory(tree, relative(&["published"])) {
+            migra_platform::FsMutation::Applied {
+                durability: migra_platform::NativeDurability::Confirmed { .. },
+                ..
+            } => {}
+            migra_platform::FsMutation::Rejected { error } => panic!(
+                "tree publish: {:?}, OS code {:?}",
+                error.code, error.os_code
+            ),
+            _ => panic!("tree publication durability was unconfirmed"),
+        }
+        assert_eq!(
+            fs::read(private_root.join("published/bin/fixture")).unwrap(),
+            b"tree"
+        );
     }
 
     let subject = "ab".repeat(32);

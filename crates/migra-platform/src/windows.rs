@@ -664,6 +664,34 @@ fn file_state(file: &File, ctx: &PlatformContext) -> Result<Change, PlatformErro
 }
 
 impl OpenFile {
+    pub fn require_private_mode(&self, _executable: bool) -> Result<(), PlatformError> {
+        private_owner(self)?;
+        self.observe().map(|_| ())
+    }
+
+    pub fn duplicate_reader(
+        &self,
+        ctx: PlatformContext,
+        maximum: u64,
+    ) -> Result<Self, PlatformError> {
+        let observed = self.observe()?;
+        let phase = PlatformPhase::Opened;
+        live(&ctx, phase)?;
+        if observed.byte_length > maximum || observed.byte_length > ctx.max_read_bytes {
+            return Err(failure(&ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let handle = self
+            .handle
+            .try_clone()
+            .map_err(|cause| io_failure(&ctx, phase, cause))?;
+        Ok(Self {
+            handle,
+            initial: observed.change,
+            ctx,
+            consumed: Cell::new(0),
+        })
+    }
+
     pub(crate) fn require_unchanged(&self, change: &Change) -> Result<(), PlatformError> {
         if change != &self.initial {
             return Err(failure(
@@ -761,7 +789,7 @@ impl OpenFile {
         })
     }
 
-    fn digest(&self) -> Result<Sha256Bytes, PlatformError> {
+    pub fn digest(&self) -> Result<Sha256Bytes, PlatformError> {
         let mut hash = Sha256::new();
         let mut offset = 0;
         loop {

@@ -7,9 +7,13 @@ use crate::{
     },
 };
 use migra_contracts::{BlobRef, codec::sha256};
+#[cfg(unix)]
+use migra_platform::unix::catalog::ManagedDirectory;
+#[cfg(windows)]
+use migra_platform::windows::catalog::ManagedDirectory;
 use migra_platform::{
     FsMutation, NativeDurability, PlatformContext, PlatformErrorCode, ReadOpen, RootMode,
-    unix::{catalog::ManagedDirectory, read_only::ReadOnlyTypes},
+    read_only::ReadOnlyTypes,
 };
 use std::{collections::BTreeSet, io::Read};
 
