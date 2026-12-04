@@ -1,0 +1,36 @@
+name: Check native builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Type-check ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the product entry points on the native SDK
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+          SDKROOT=$(xcrun --show-sdk-path)
+          export SDKROOT
+          cargo check --locked -p migra-cli -p migra-installer \
+            --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
+          cargo test --locked -p migra-platform --lib --test private_input
