@@ -55,6 +55,16 @@ fn signed_cli_releases_an_unused_scope_member() {
 }
 
 #[test]
+#[ignore = "devtools run test:postgres-atomic-cli provisions a signed disposable database"]
+fn signed_cli_commits_a_table_pair_as_one_atomic_effect() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::AtomicPair));
+}
+
+#[test]
 #[ignore = "devtools run test:postgres-squash-cli provisions a signed disposable database"]
 fn signed_cli_preserves_published_squash_lineage() {
     tokio::runtime::Builder::new_current_thread()
@@ -79,6 +89,7 @@ enum Journey {
     LocalStore,
     Scope,
     ScopeRemoval,
+    AtomicPair,
     Squash,
     Scenario,
     Complete,
@@ -225,7 +236,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             "adapter_id":"migra.postgres","provider_id":"fixture-postgres","package":runtime.artifact(),
             "roles":["inspect","execute","bootstrap"],
             "operations":[{"key":{"namespace":"postgresql.schema","name":"transactional","semantic_revision":1},
-                "payload_schema":payload_schema.0,"roles":["execute"],"supports_atomic_group":false,
+                "payload_schema":payload_schema.0,"roles":["execute"],"supports_atomic_group":mode == Journey::AtomicPair,
                 "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_schema.0}],
             "profiles":[{"profile_id":"fixture-reader","runtime_manifest":runtime.artifact(),
                 "operations":[{"namespace":"postgresql.schema","name":"transactional","semantic_revision":1}],
@@ -486,11 +497,16 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         (second_target, "migra_second_fixture"),
     ]
     .into_iter()
-    .take(if matches!(mode, Journey::Scope | Journey::ScopeRemoval) {
-        1
-    } else {
-        2
-    }) {
+    .take(
+        if matches!(
+            mode,
+            Journey::Scope | Journey::ScopeRemoval | Journey::AtomicPair
+        ) {
+            1
+        } else {
+            2
+        },
+    ) {
         let row = must(
             stores
                 .projects
@@ -518,6 +534,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             primary_schemas,
         )
         .await;
+    }
+    if mode == Journey::AtomicPair {
+        check_atomic_table_pair(&cli, &selection);
+        return;
     }
     if mode == Journey::ScopeRemoval {
         let configuration = source.join("migra.toml");
@@ -1572,6 +1592,103 @@ recovery = { strategy = "transaction_receipt", receipt_schema = "migra.plan_run_
 payload = { file = "payload.json", bindings = {} }
 "#;
 const PAYLOAD: &[u8] = br#"{"kind":"create_table","table":{"schema":"public","name":"cli_journey_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
+
+fn check_atomic_table_pair(cli: &FixtureCli<'_>, selection: &SelectionInput) {
+    let (header, create) = EDIT.split_once("[[steps]]").unwrap();
+    let create = create.replace("[steps.operation]", "[steps.steps.operation]");
+    let add = create
+        .replace("id = \"first\"", "id = \"second\"")
+        .replace("needs = []", "needs = [\"first\"]")
+        .replace("payload.json", "add.json");
+    fs::write(cli.source.join("change.toml"), format!(
+        "{header}[[steps]]\nid = \"table-group\"\nkind = \"atomic\"\nresource = \"database\"\nneeds = []\nbindings = {{}}\noutputs = {{}}\n[[steps.steps]]{create}[[steps.steps]]{add}",
+    )).unwrap();
+    fs::write(cli.source.join("payload.json"), PAYLOAD).unwrap();
+    fs::write(cli.source.join("add.json"), br#"{"kind":"add_nullable_column","table":{"schema":"public","name":"cli_journey_table"},"name":"label","scalar":"text"}"#).unwrap();
+    let draft = cli.invoke(&[
+        "change",
+        "new",
+        "--name",
+        "Atomic table",
+        "--source-file",
+        "change.toml",
+    ]);
+    let id = draft["data"]["resource"]["id"].as_str().unwrap();
+    let draft = cli.invoke(&["change", "show", id]);
+    let built = cli.invoke(&[
+        "change",
+        "build",
+        id,
+        "--if-revision",
+        draft["data"]["revision"].as_str().unwrap(),
+    ]);
+    let candidate = &built["data"]["candidate"];
+    let input = cli.source.join("atomic-table-plan.json");
+    let plan_args = ["plan", "create", "--input", input.to_str().unwrap()];
+    fs::write(
+        &input,
+        serde_json::to_vec(&json!({
+            "api_version":1,"command":["plan","create"],"request_id":"journey-atomic-plan",
+            "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate}},
+                "selection":{"type":"scalar","selection":selection}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plan = cli.invoke(&plan_args);
+    let plan_id = plan["data"]["plan"]["id"].as_str().unwrap();
+    let apply = [
+        "apply",
+        "--plan",
+        plan_id,
+        "--request-id",
+        "journey-atomic-apply",
+    ];
+    let receipt = cli.invoke(&apply);
+    assert_eq!(receipt["data"]["run"]["status"], "succeeded");
+    assert_eq!(
+        cli.invoke(&apply)["data"]["receipt_ref"],
+        receipt["data"]["receipt_ref"]
+    );
+    let status = inspect_live_status(cli, selection);
+    assert_eq!(status["frontier"], json!([candidate]));
+    let squash = cli.invoke(&[
+        "squash", "create", "--mode", "optimize", "--from", plan_id, "--to", plan_id,
+    ]);
+    let id = squash["data"]["id"].as_str().unwrap();
+    let check = cli.invoke(&["squash", "check", id]);
+    assert!(
+        check["data"]["unchecked_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| {
+                layer["layer"] == "squash.bootstrap_rewrite"
+                    && layer["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("committed in one transaction")
+            })
+    );
+
+    // Whole-table reversal uses the witness recorded after the last member.
+    fs::write(
+        &input,
+        serde_json::to_vec(&json!({
+            "api_version":1,"command":["plan","create"],"request_id":"journey-atomic-reverse-plan",
+            "body":{"intent":{"type":"down"},"selection":{"type":"scalar","selection":selection}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let reverse = cli.invoke(&plan_args);
+    let reversed = cli.invoke(&[
+        "apply",
+        "--plan",
+        reverse["data"]["plan"]["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(reversed["data"]["run"]["status"], "succeeded");
+}
 
 fn check_scenario(
     cli: &FixtureCli<'_>,

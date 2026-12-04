@@ -113,6 +113,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--scope-removal"
 [commands."test:postgres-scope-removal-cli"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--scope-removal-cli"]
 
+[commands."test:postgres-atomic-cli"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--atomic-cli"]
+
 [commands."test:postgres-squash-cli"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--squash-cli"]
 

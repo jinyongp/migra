@@ -466,21 +466,31 @@ async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(
             "rule": CREATE_ADD_RULE, "rule_version": 1, "reason": reason, "executable": false,
         })
     };
-    let [first, second] = range.originals.as_slice() else {
-        return Ok(evidence("requires_two_original_operations"));
+    let (steps, atomic_origin) = match range.originals.as_slice() {
+        [original] => match atomic_pair(original) {
+            Some(steps) => ([(original, steps[0]), (original, steps[1])], Some(original)),
+            None => return Ok(evidence("requires_two_original_operations")),
+        },
+        [first, second] => {
+            let ([d::Step::Invoke(create)], [d::Step::Invoke(add)]) = (
+                first.execution.recipe.steps.as_slice(),
+                second.execution.recipe.steps.as_slice(),
+            ) else {
+                return Ok(evidence("original_operation_boundary"));
+            };
+            ([(first, create.as_ref()), (second, add.as_ref())], None)
+        }
+        _ => return Ok(evidence("requires_two_original_operations")),
     };
     let mut inputs = Vec::with_capacity(2);
-    for original in [first, second] {
+    for (original, step) in steps {
         let recipe = &original.execution.recipe;
-        let [d::Step::Invoke(step)] = recipe.steps.as_slice() else {
-            return Ok(evidence("original_operation_boundary"));
-        };
         if !recipe.inputs.is_empty()
             || !recipe.secrets.is_empty()
             || !recipe.obligations.is_empty()
             || !recipe.reverse.is_empty()
             || !original.manifest.obligations.is_empty()
-            || !step.header.needs.is_empty()
+            || (atomic_origin.is_none() && !step.header.needs.is_empty())
             || !step.operation.payload.bindings.is_empty()
             || step.operation.r#type.0 != "postgresql.schema.transactional"
             || step.operation.version.0 != 1
@@ -516,5 +526,64 @@ async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(
     let mut review = evidence("empty_isolated_entry_and_boundary_proof_required");
     review["inputs"] = serde_json::json!([inputs[0].0, inputs[1].0]);
     review["replacement"] = replacement;
+    if let Some(original) = atomic_origin {
+        review["reason"] = serde_json::json!(
+            "The original pair committed in one transaction. Bootstrap still requires proof of an isolated empty target."
+        );
+        review["atomic_source"] = serde_json::json!({
+            "plan": original.plan,
+            "receipt": original.receipt,
+            "authority_revision": original.record.authority_revision,
+        });
+    }
     Ok(review)
+}
+
+fn atomic_pair(original: &crate::squash_history::Original) -> Option<[&d::InvokeStep; 2]> {
+    use w::execution::{AtomicMember, ExecutionUnit, UnitTemplate};
+    let [d::Step::Atomic(group)] = original.execution.recipe.steps.as_slice() else {
+        return None;
+    };
+    let [
+        d::AtomicMemberStep::Invoke(first),
+        d::AtomicMemberStep::Invoke(second),
+    ] = group.steps.as_slice()
+    else {
+        return None;
+    };
+    let [planned] = original.execution.units.as_slice() else {
+        return None;
+    };
+    let UnitTemplate::Fixed {
+        unit: ExecutionUnit::AtomicGroup {
+            members,
+            resource_name,
+        },
+        effect_id,
+    } = &planned.template
+    else {
+        return None;
+    };
+    let [
+        AtomicMember::Invoke { operation: create },
+        AtomicMember::Invoke { operation: add },
+    ] = members.as_slice()
+    else {
+        return None;
+    };
+    (planned.step.0.as_slice() == std::slice::from_ref(&group.header.id)
+        && planned.needs.is_empty()
+        && group.header.needs.is_empty()
+        && group.bindings.is_empty()
+        && group.outputs.is_empty()
+        && &group.resource == resource_name
+        && first.header.needs.is_empty()
+        && second.header.needs.as_slice() == std::slice::from_ref(&first.header.id)
+        && &first.operation.resource == resource_name
+        && &second.operation.resource == resource_name
+        && create.operation == first.operation
+        && add.operation == second.operation
+        && original.record.effect_id.as_ref() == Some(effect_id)
+        && original.record.authority_revision.is_some())
+    .then_some([first.as_ref(), second.as_ref()])
 }

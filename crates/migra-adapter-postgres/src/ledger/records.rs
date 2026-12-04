@@ -221,25 +221,6 @@ impl PgSession {
         require_empty: bool,
         deadline: Instant,
     ) -> Result<bool, DriverFailure> {
-        const ISOLATED: &str = r#"SELECT
-            d.datdba = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = SESSION_USER)
-            AND NOT EXISTS (
-                SELECT FROM pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) acl
-                WHERE acl.grantee <> d.datdba AND acl.privilege_type = 'CONNECT'
-            )
-            AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.roleid = d.datdba)
-            AND NOT EXISTS (
-                SELECT FROM pg_catalog.pg_stat_activity a
-                WHERE a.datid = d.oid AND a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid()
-            )
-            AND NOT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)
-            AND (NOT $1 OR NOT EXISTS (
-                SELECT FROM pg_catalog.pg_class c
-                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname NOT IN ('_migra', 'information_schema')
-                AND pg_catalog.left(n.nspname, 3) <> 'pg_'
-            ))
-            FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()"#;
         let pid = self.facts().backend_pid;
         let mut transaction = self.transaction(mode(true), deadline).await?;
         let metadata = observe_metadata(&mut transaction, deadline).await?;
@@ -257,19 +238,7 @@ impl PgSession {
             )
             .await?
         {
-            let stmt = transaction
-                .prepare(ISOLATED, &[Type::BOOL], deadline)
-                .await?;
-            let rows = transaction
-                .query(&stmt, &[&require_empty], READ_LIMITS, deadline)
-                .await?;
-            eligible = match rows.rows() {
-                [row] => match row.as_slice() {
-                    [QueryValue::Boolean(value)] => *value,
-                    _ => return Err(invalid()),
-                },
-                _ => return Err(invalid()),
-            };
+            eligible = private_database(&mut transaction, require_empty, deadline).await?;
         }
         transaction.commit(deadline).await.map_err(end_error)?;
         Ok(eligible)
@@ -382,6 +351,49 @@ impl PgSession {
             .await
             .map_err(BootstrapFailure::Finalization)?;
         Ok(observation)
+    }
+}
+
+async fn private_database(
+    transaction: &mut PgTransaction<'_>,
+    require_empty: bool,
+    deadline: Instant,
+) -> Result<bool, DriverFailure> {
+    const ISOLATED: &str = r#"SELECT
+        d.datdba = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = SESSION_USER)
+        AND NOT EXISTS (
+            SELECT FROM pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) acl
+            WHERE acl.grantee <> d.datdba AND acl.privilege_type = 'CONNECT'
+        )
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.roleid = d.datdba)
+        AND NOT EXISTS (
+            SELECT FROM pg_catalog.pg_stat_activity a
+            WHERE a.datid = d.oid AND a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid()
+        )
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)
+        AND (NOT $1 OR NOT EXISTS (
+            SELECT FROM pg_catalog.pg_namespace n
+            WHERE n.nspname NOT IN ('_migra', 'information_schema')
+            AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+            AND (
+                EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid)
+                OR EXISTS (
+                    SELECT FROM pg_catalog.pg_depend dep
+                    WHERE dep.refclassid = 'pg_catalog.pg_namespace'::pg_catalog.regclass
+                      AND dep.refobjid = n.oid
+                )
+            )
+        ))
+        FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()"#;
+    let stmt = transaction
+        .prepare(ISOLATED, &[Type::BOOL], deadline)
+        .await?;
+    let rows = transaction
+        .query(&stmt, &[&require_empty], READ_LIMITS, deadline)
+        .await?;
+    match rows.rows() {
+        [row] if let [QueryValue::Boolean(value)] = row.as_slice() => Ok(*value),
+        _ => Err(invalid()),
     }
 }
 
@@ -613,6 +625,33 @@ impl DatabaseGuard {
         }
         self.prepare_mutation(original, Some(expected), None, false, false, deadline)
             .await
+    }
+
+    pub async fn prepare_scoped_bootstrap_table(
+        &mut self,
+        original: LedgerMutation,
+        expected: ScopedLedgerTarget<'_>,
+        deadline: Instant,
+    ) -> Result<LedgerPreparation<'_>, DriverFailure> {
+        if original.expected_authority_revision != 1
+            || expected.absent_relations.len() != 1
+            || !matches!(original.key, LedgerRecordKey::Effect { .. })
+        {
+            return Err(invalid());
+        }
+        match self
+            .prepare_scoped_mutation(original, expected, deadline)
+            .await?
+        {
+            LedgerPreparation::Ready(mut pending) => {
+                if private_database(&mut pending.transaction.transaction, true, deadline).await? {
+                    Ok(LedgerPreparation::Ready(pending))
+                } else {
+                    rollback_conflict(pending.transaction, deadline).await
+                }
+            }
+            prior => Ok(prior),
+        }
     }
 
     /// Metadata adoption compares catalog state after acquiring a relation lock.
@@ -1026,6 +1065,48 @@ impl PreparedLedgerMutation<'_> {
     pub fn original(&self) -> &LedgerMutation {
         &self.original
     }
+
+    /// Execute the original pair under one authority CAS. The reverse witness
+    /// describes the final table, and both statements share the effect receipt.
+    pub async fn execute_atomic_table_pair(
+        &mut self,
+        statements: [&GeneratedStatement; 2],
+        deadline: Instant,
+    ) -> Result<(), DriverFailure> {
+        if let Some(error) = &self.execution_failure {
+            return Err(error.clone());
+        }
+        let result = async {
+            let [first, second] = statements;
+            let table = crate::sql::atomic_table_creation(first, second).ok_or_else(invalid)?;
+            if self.schema_reverse.is_some()
+                || self.metadata_only
+                || self.table_restore.is_some()
+                || self.column_guard.is_some()
+                || !matches!(self.original.key, LedgerRecordKey::Effect { .. })
+            {
+                return Err(invalid());
+            }
+            self.footprint
+                .admit_statement(&mut self.transaction.transaction, first, deadline)
+                .await?;
+            // This evidence covers both statements only while they are scoped,
+            // address the same table and can run without DDL event hooks.
+            if !matches!(self.footprint, Footprint::Proven(_)) {
+                return Err(invalid());
+            }
+            self.transaction.execute_schema(first, deadline).await?;
+            self.transaction.execute_schema(second, deadline).await?;
+            self.remember_schema_witness(table.schema.as_str(), table.name.as_str(), None, deadline)
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            self.execution_failure = Some(error.clone());
+        }
+        result
+    }
+
     pub async fn execute_schema(
         &mut self,
         statement: &GeneratedStatement,

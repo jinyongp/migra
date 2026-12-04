@@ -739,20 +739,30 @@ where
                 {
                     return Err(invalid(publications));
                 }
-                let x::UnitTemplate::Fixed {
-                    effect_id,
-                    unit: x::ExecutionUnit::Single { operation },
-                } = &unit.template
-                else {
+                let x::UnitTemplate::Fixed { effect_id, unit } = &unit.template else {
                     return Err(invalid(publications));
                 };
-                Some((
-                    effect_id.clone(),
-                    DispatchInput::Forward {
+                let dispatch = match unit {
+                    x::ExecutionUnit::Single { operation } => DispatchInput::Forward {
                         template: operation.operation.payload.template.clone(),
                         column,
                     },
-                ))
+                    x::ExecutionUnit::AtomicGroup { members, .. } if column.is_none() => {
+                        let [
+                            x::AtomicMember::Invoke { operation: first },
+                            x::AtomicMember::Invoke { operation: second },
+                        ] = members.as_slice()
+                        else {
+                            return Err(invalid(publications));
+                        };
+                        DispatchInput::AtomicPair(Box::new([
+                            first.operation.payload.template.clone(),
+                            second.operation.payload.template.clone(),
+                        ]))
+                    }
+                    _ => return Err(invalid(publications)),
+                };
+                Some((effect_id.clone(), dispatch))
             }
             _ => return Err(invalid(publications)),
         }
@@ -794,25 +804,34 @@ where
     let statements = if let Some((id, input)) = effect
         && !queue
     {
+        let decode = |bytes: &[u8]| {
+            PayloadCodec
+                .decode(
+                    PayloadClass::Transactional,
+                    bytes,
+                    objects::limits(),
+                    SqlBuildLimits {
+                        statement_bytes: 65_536,
+                        columns: 1600,
+                    },
+                )
+                .map_err(|_| invalid(publications))
+        };
         let statement = match input {
             DispatchInput::Forward { template, column } => {
                 let bytes = objects::read(stores, &template, call, publications).await?;
-                let statement = PayloadCodec
-                    .decode(
-                        PayloadClass::Transactional,
-                        &bytes,
-                        objects::limits(),
-                        SqlBuildLimits {
-                            statement_bytes: 65_536,
-                            columns: 1600,
-                        },
-                    )
-                    .map_err(|_| invalid(publications))?;
+                let statement = decode(&bytes)?;
                 if let Some(witness) = column {
                     DispatchStatement::NullableColumn { statement, witness }
                 } else {
                     DispatchStatement::Forward(statement)
                 }
+            }
+            DispatchInput::AtomicPair(templates) => {
+                let [first, second] = *templates;
+                let first = decode(&objects::read(stores, &first, call, publications).await?)?;
+                let second = decode(&objects::read(stores, &second, call, publications).await?)?;
+                DispatchStatement::AtomicPair(Box::new([first, second]))
             }
             DispatchInput::Reverse { witness, origin } => {
                 DispatchStatement::Reverse { witness, origin }
@@ -1234,6 +1253,7 @@ enum DispatchInput {
         template: w::ArtifactRef,
         column: Option<AbsentColumnWitness>,
     },
+    AtomicPair(Box<[w::ArtifactRef; 2]>),
     Adopt(Vec<crate::squash_adoption::Table>),
     Baseline(serde_json::Value),
     Restore(migra_adapter_postgres::restore::TableRestore),
@@ -1249,6 +1269,7 @@ enum DispatchInput {
 
 enum DispatchStatement {
     Forward(migra_adapter_postgres::sql::GeneratedStatement),
+    AtomicPair(Box<[migra_adapter_postgres::sql::GeneratedStatement; 2]>),
     NullableColumn {
         statement: migra_adapter_postgres::sql::GeneratedStatement,
         witness: AbsentColumnWitness,
@@ -1310,7 +1331,7 @@ async fn dispatch(
     let scope = scoped_target(&prepared).ok_or_else(invalid)?;
     let original = {
         let admission = match &statement {
-            DispatchStatement::Forward(_) => {
+            DispatchStatement::Forward(_) | DispatchStatement::AtomicPair(_) => {
                 guarded
                     .prepare_scoped_mutation(mutation, scope, deadline)
                     .await
@@ -1415,6 +1436,12 @@ async fn dispatch(
                     DispatchStatement::Forward(statement)
                     | DispatchStatement::NullableColumn { statement, .. } => {
                         let _ = transaction.execute_schema(&statement, deadline).await;
+                    }
+                    DispatchStatement::AtomicPair(statements) => {
+                        let [first, second] = statements.as_ref();
+                        let _ = transaction
+                            .execute_atomic_table_pair([first, second], deadline)
+                            .await;
                     }
                     DispatchStatement::Reverse { witness, origin } => {
                         let _ = transaction

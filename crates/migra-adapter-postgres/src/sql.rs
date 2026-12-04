@@ -174,6 +174,28 @@ pub struct GeneratedStatement {
     command: SchemaCommand,
     sql: String,
 }
+
+/// An atomic pair may only append a new nullable column to the table it creates.
+pub fn atomic_table_creation<'a>(
+    first: &'a GeneratedStatement,
+    second: &GeneratedStatement,
+) -> Option<&'a QualifiedName> {
+    let SchemaCommand::CreateTable(create) = first.command() else {
+        return None;
+    };
+    let SchemaCommand::AddNullableColumn(add) = second.command() else {
+        return None;
+    };
+    (create.table == add.table
+        && add.column.nullable
+        && create.columns.len() < 1600
+        && !create
+            .columns
+            .iter()
+            .any(|column| column.name == add.column.name))
+    .then_some(&create.table)
+}
+
 impl GeneratedStatement {
     /// A syntax-level minimum requirement. Actual relation kind, partitioning,
     /// permissions and supported execution profile still require live admission.

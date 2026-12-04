@@ -18,26 +18,23 @@ impl PayloadCodec {
         sql_limits: sql::SqlBuildLimits,
     ) -> Result<Option<serde_json::Value>, PayloadCause> {
         let class = PayloadClass::Transactional;
-        let typed = |bytes: &[u8]| -> Result<TransactionalPayload, PayloadCause> {
-            self.decode(class, bytes, limits.clone(), sql_limits)?;
-            serde_json::from_slice(bytes)
-                .map_err(|_| CodecFailure::from(CodecErrorCode::InvalidType).into())
+        let typed = |bytes: &[u8]| -> Result<_, PayloadCause> {
+            let statement = self.decode(class, bytes, limits.clone(), sql_limits)?;
+            let payload = serde_json::from_slice(bytes)
+                .map_err(|_| CodecFailure::from(CodecErrorCode::InvalidType))?;
+            Ok((payload, statement))
         };
-        let TransactionalPayload::CreateTable { table, mut columns } = typed(first)? else {
-            return Ok(None);
-        };
-        let TransactionalPayload::AddNullableColumn {
-            table: changed,
-            name,
-            scalar,
-        } = typed(second)?
+        let (TransactionalPayload::CreateTable { table, mut columns }, creation) = typed(first)?
         else {
             return Ok(None);
         };
-        if table.schema.0 != changed.schema.0
-            || table.name.0 != changed.name.0
-            || columns.len() >= sql_limits.columns.min(1600)
-            || columns.iter().any(|column| column.name.0 == name.0)
+        let (TransactionalPayload::AddNullableColumn { name, scalar, .. }, addition) =
+            typed(second)?
+        else {
+            return Ok(None);
+        };
+        if sql::atomic_table_creation(&creation, &addition).is_none()
+            || columns.len() >= sql_limits.columns
         {
             return Ok(None);
         }

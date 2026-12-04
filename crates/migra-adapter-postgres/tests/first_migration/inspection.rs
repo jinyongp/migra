@@ -707,12 +707,23 @@ async fn bootstrap_scenario(fixture: Fixture) {
         absent_relations: &prerequisites,
         codec: &codec,
     };
-    let change = PayloadCodec.decode(
-        PayloadClass::Transactional,
+    let sql_limits = migra_adapter_postgres::sql::SqlBuildLimits {
+        statement_bytes: 4096,
+        columns: 16,
+    };
+    let folded = PayloadCodec.fold_bootstrap_table(
         br#"{"kind":"create_table","table":{"schema":"public","name":"planned_transactional_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#,
-        limits(),
-        migra_adapter_postgres::sql::SqlBuildLimits { statement_bytes: 4096, columns: 16 },
-    ).expect("typed first migration statement");
+        br#"{"kind":"add_nullable_column","table":{"schema":"public","name":"planned_transactional_table"},"name":"label","scalar":"text"}"#,
+        limits(), sql_limits,
+    ).unwrap().unwrap();
+    let change = PayloadCodec
+        .decode(
+            PayloadClass::Transactional,
+            &serde_json::to_vec(&folded).unwrap(),
+            limits(),
+            sql_limits,
+        )
+        .expect("typed folded table statement");
     let mutation = LedgerMutation {
         request_id: id("apply-planned-table"),
         meaning_digest: digest("fixture/meaning", change.sql().as_bytes()),
@@ -743,8 +754,64 @@ async fn bootstrap_scenario(fixture: Fixture) {
             .unwrap(),
         LedgerPreparation::Conflict
     ));
+    assert!(matches!(
+        guard
+            .prepare_scoped_bootstrap_table(
+                mutation.clone(),
+                destination(&binding.context),
+                deadline
+            )
+            .await
+            .unwrap(),
+        LedgerPreparation::Conflict
+    ));
+    guard.release(deadline).await.unwrap();
+    let mut private = fixture.connect(deadline).await;
+    for sql in [
+        "REVOKE CONNECT ON DATABASE migra_fixture FROM PUBLIC",
+        "CREATE FUNCTION public.bootstrap_fixture_marker() RETURNS integer LANGUAGE SQL AS 'SELECT 1'",
+    ] {
+        let statement = private.prepare(sql, &[], deadline).await.unwrap();
+        private.execute(&statement, &[], deadline).await.unwrap();
+    }
+    drop(private);
+    let Some(mut guard) = DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+        .await
+        .unwrap()
+    else {
+        panic!("private fixture guard was busy");
+    };
+    assert!(matches!(
+        guard
+            .prepare_scoped_bootstrap_table(
+                mutation.clone(),
+                destination(&binding.context),
+                deadline
+            )
+            .await
+            .unwrap(),
+        LedgerPreparation::Conflict
+    ));
+    guard.release(deadline).await.unwrap();
+    let mut empty = fixture.connect(deadline).await;
+    let statement = empty
+        .prepare(
+            "DROP FUNCTION public.bootstrap_fixture_marker()",
+            &[],
+            deadline,
+        )
+        .await
+        .unwrap();
+    empty.execute(&statement, &[], deadline).await.unwrap();
+    drop(empty);
+    let Some(mut guard) = DatabaseGuard::acquire(fixture.connect(deadline).await, deadline)
+        .await
+        .unwrap()
+    else {
+        panic!("empty fixture guard was busy");
+    };
     let LedgerPreparation::Ready(mut pending) = guard
-        .prepare_scoped_mutation(mutation.clone(), destination(&binding.context), deadline)
+        .prepare_scoped_bootstrap_table(mutation.clone(), destination(&binding.context), deadline)
         .await
         .unwrap()
     else {
@@ -763,7 +830,7 @@ async fn bootstrap_scenario(fixture: Fixture) {
         panic!("fixture guard was busy on replay");
     };
     assert!(matches!(
-        replay.prepare_scoped_mutation(mutation, destination(&binding.context), deadline).await.unwrap(),
+        replay.prepare_scoped_bootstrap_table(mutation, destination(&binding.context), deadline).await.unwrap(),
         LedgerPreparation::Original(original) if original.record == receipt.record
     ));
     replay.release(deadline).await.unwrap();

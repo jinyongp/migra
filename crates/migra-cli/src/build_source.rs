@@ -200,46 +200,54 @@ pub async fn compile(
     }
     // Typed static operations take their payload contract from the locked
     // operation registration. No file extension or source text selects a schema.
+    let mut operations = Vec::new();
     for step in &change.steps {
-        if let SourceStep::Invoke { operation, .. } = step {
-            let op = lowering
-                .operations
-                .get(&(operation.operation_type.0.clone(), operation.version))
-                .ok_or_else(|| {
-                    publications.error(c::ErrorCode::Unsupported, "build.operation-pin")
-                })?;
-            let (path, bytes) = assets.get(&operation.payload.file.0).ok_or_else(|| {
-                publications.error(c::ErrorCode::InvalidInput, "build.payload-file")
-            })?;
-            let json = w::codec::parse_json(bytes, &build_artifacts::limits()).map_err(|_| {
-                publications.error(c::ErrorCode::InvalidInput, "build.payload-json")
-            })?;
-            let doc = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &json)
-                .map_err(|_| malformed())?;
-            let reference = w::raw_core::artifact(&w::ArtifactRef {
-                kind: "migra.data".into(),
-                format_revision: 1,
-                digest: doc.digest,
-                byte_length: w::UInt64Decimal(doc.bytes.len().to_string()),
-            })
-            .map_err(|_| malformed())?;
-            let payload = FixedPayload {
-                template: reference.clone(),
-                schema: op.payload_schema.clone(),
-            };
-            if lowering
-                .payloads
-                .insert(operation.payload.file.0.clone(), payload.clone())
-                .is_some_and(|prior| prior.schema != payload.schema)
-            {
-                return Err(publications.error(c::ErrorCode::Conflict, "build.payload-schema"));
+        match step {
+            SourceStep::Invoke { operation, .. } => operations.push(operation),
+            SourceStep::Atomic { steps, .. } => {
+                operations.extend(steps.iter().filter_map(|step| match step {
+                    w::documents::SourceLeafStep::Invoke { operation, .. } => Some(operation),
+                    _ => None,
+                }))
             }
-            fixed.push(SchemaValidationBytes {
-                reference,
-                bytes: doc.bytes,
-            });
-            debug_assert_eq!(path.role, SourceRole::NativeAsset);
+            _ => {}
         }
+    }
+    for operation in operations {
+        let op = lowering
+            .operations
+            .get(&(operation.operation_type.0.clone(), operation.version))
+            .ok_or_else(|| publications.error(c::ErrorCode::Unsupported, "build.operation-pin"))?;
+        let (path, bytes) = assets
+            .get(&operation.payload.file.0)
+            .ok_or_else(|| publications.error(c::ErrorCode::InvalidInput, "build.payload-file"))?;
+        let json = w::codec::parse_json(bytes, &build_artifacts::limits())
+            .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "build.payload-json"))?;
+        let doc = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &json)
+            .map_err(|_| malformed())?;
+        let reference = w::raw_core::artifact(&w::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: doc.digest,
+            byte_length: w::UInt64Decimal(doc.bytes.len().to_string()),
+        })
+        .map_err(|_| malformed())?;
+        let payload = FixedPayload {
+            template: reference.clone(),
+            schema: op.payload_schema.clone(),
+        };
+        if lowering
+            .payloads
+            .insert(operation.payload.file.0.clone(), payload.clone())
+            .is_some_and(|prior| prior.schema != payload.schema)
+        {
+            return Err(publications.error(c::ErrorCode::Conflict, "build.payload-schema"));
+        }
+        fixed.push(SchemaValidationBytes {
+            reference,
+            bytes: doc.bytes,
+        });
+        debug_assert_eq!(path.role, SourceRole::NativeAsset);
     }
     let invalid_values = || publications.error(c::ErrorCode::InvalidInput, "build.parameters");
     let values = match &request.params {
