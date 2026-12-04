@@ -612,6 +612,8 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         graph: Some(OpaqueId("fixture-graph".into())),
         ..warehouse_selection
     };
+    let pending_forward = (mode == Journey::Scope)
+        .then(|| check_interleaved_scopes(&cli, &source, &selection, &restore_selection));
     fs::write(&request, serde_json::to_vec(&json!({
         "api_version":1,"command":["plan","create"],"request_id":"journey-restore-backup",
         "body":{"intent":{"type":"restore","backup":backup.artifact(),"new_writes_policy":restore_policy.artifact()},
@@ -626,7 +628,21 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         cli.invoke(&["apply", "--plan", restore_id])["data"]["receipt_ref"],
         recorded["data"]["receipt_ref"]
     );
-    if mode == Journey::Scope {
+    if let Some(pending_forward) = pending_forward {
+        // This restore advances the authority but supplies no typed
+        // single-table creation footprint. The next plan must treat the gap
+        // as unresolved even though the physical schemas are disjoint.
+        let refused = cli.invoke_status(
+            &[
+                "plan",
+                "create",
+                "--input",
+                pending_forward.to_str().unwrap(),
+            ],
+            4,
+        );
+        assert_eq!(refused["effect_status"], "none");
+        assert!(refused["data"].is_null());
         return;
     }
     let diagnosed = cli.invoke(&[
@@ -1700,6 +1716,100 @@ fn check_local_prune(
     write("journey-after-prune", target);
     let refused = cli.invoke_status(&arguments, 4);
     assert!(refused["data"].is_null());
+}
+
+fn check_interleaved_scopes(
+    cli: &FixtureCli<'_>,
+    source: &Path,
+    primary: &SelectionInput,
+    secondary: &SelectionInput,
+) -> PathBuf {
+    fs::write(source.join("change.toml"), EDIT).unwrap();
+    fs::write(source.join("payload.json"), PAYLOAD).unwrap();
+    let draft = cli.invoke(&[
+        "change",
+        "new",
+        "--name",
+        "Interleaved scope fixture",
+        "--source-file",
+        "change.toml",
+    ]);
+    let draft_id = draft["data"]["resource"]["id"].as_str().unwrap();
+    let request = source.join("interleaved-scope-plan.json");
+    let write_plan = |id, candidate: &Value, selection: &SelectionInput| {
+        fs::write(
+            &request,
+            serde_json::to_vec(&json!({
+                "api_version":1,"command":["plan","create"],"request_id":id,
+                "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate}},
+                    "selection":{"type":"scalar","selection":selection}},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    let plan_args = ["plan", "create", "--input", request.to_str().unwrap()];
+    let build = || {
+        let draft = cli.invoke(&["change", "show", draft_id]);
+        cli.invoke(&[
+            "change",
+            "build",
+            draft_id,
+            "--if-revision",
+            draft["data"]["revision"].as_str().unwrap(),
+        ])["data"]["candidate"]
+            .clone()
+    };
+    let apply = |id, candidate: &Value, selection: &SelectionInput| {
+        write_plan(id, candidate, selection);
+        let plan = cli.invoke(&plan_args);
+        let plan_id = plan["data"]["plan"]["id"].as_str().unwrap();
+        let result = cli.invoke(&["apply", "--plan", plan_id]);
+        assert_eq!(result["data"]["run"]["status"], "succeeded");
+        (plan_id.to_owned(), result["data"]["receipt_ref"].clone())
+    };
+    let payload = std::str::from_utf8(PAYLOAD).unwrap();
+    let base = build();
+    let (first, receipt) = apply("scope-primary-base", &base, primary);
+    fs::write(
+        source.join("payload.json"),
+        payload
+            .replace("public", "warehouse")
+            .replace("cli_journey_table", "scope_other"),
+    )
+    .unwrap();
+    apply("scope-secondary-change", &build(), secondary);
+
+    let next = |id, table, onto: &Value| {
+        fs::write(
+            source.join("payload.json"),
+            payload.replace("cli_journey_table", table),
+        )
+        .unwrap();
+        let draft = cli.invoke(&["change", "show", draft_id]);
+        let rebase = source.join("interleaved-scope-rebase.json");
+        fs::write(
+            &rebase,
+            serde_json::to_vec(&json!({
+                "api_version":1,"command":["change","rebase"],"request_id":id,
+                "body":{"draft":draft_id,"if_revision":draft["data"]["revision"],
+                    "onto":{"type":"exact","artifact":onto}},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        cli.invoke(&["change", "rebase", "--input", rebase.to_str().unwrap()]);
+        build()
+    };
+    let child = next("scope-primary-rebase", "scope_child", &base);
+    apply("scope-primary-after-secondary", &child, primary);
+    assert_eq!(
+        cli.invoke(&["apply", "--plan", &first])["data"]["receipt_ref"],
+        receipt
+    );
+    let grandchild = next("scope-primary-next-rebase", "scope_grandchild", &child);
+    write_plan("scope-primary-after-unattributed", &grandchild, primary);
+    request
 }
 
 fn check_rebase_authoring(cli: &FixtureCli<'_>, source: &Path) {

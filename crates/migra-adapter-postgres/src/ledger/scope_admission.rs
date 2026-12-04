@@ -39,7 +39,7 @@ fn key(project: &str, scope: &str) -> String {
     format!("{PREFIX}{}", &digest.0[7..])
 }
 
-fn valid_members(schemas: &[String]) -> bool {
+pub(super) fn valid_members(schemas: &[String]) -> bool {
     !schemas.is_empty()
         && schemas.len() <= 128
         && schemas.iter().all(|schema| {

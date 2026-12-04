@@ -190,7 +190,12 @@ def main():
                 env["MIGRA_JOURNEY_CLI"] = copy_signed_cli(cli, directory)
             subprocess.run(
                 [*command, test, "--", "--ignored", "--exact"],
-                env=env, timeout=360 if options.cli_journey else 120 if options.squash_cli or options.scenario_cli else 60,
+                env=env,
+                timeout=(
+                    360 if options.cli_journey else
+                    150 if options.scope_cli else
+                    120 if options.squash_cli or options.scenario_cli else 60
+                ),
                 check=True,
             )
         finally:

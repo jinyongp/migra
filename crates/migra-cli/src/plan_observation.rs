@@ -553,6 +553,74 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     })
 }
 
+pub(crate) async fn verify_disjoint_history<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    target: TargetBoundary<'_>,
+    observed: &TargetObservation,
+    base: i64,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    use migra_adapter_postgres::ledger::AuthorityIdentity;
+    let conflict = || publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current");
+    let through = observed.authority_revision.ok_or_else(conflict)?;
+    if base == through {
+        return Ok(());
+    }
+    if base <= 0 || base > through {
+        return Err(conflict());
+    }
+    let IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity else {
+        return Err(conflict());
+    };
+    let ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: Some(incarnation),
+        authority_presence: AuthorityPresence::Present,
+    } = value.as_ref()
+    else {
+        return Err(conflict());
+    };
+    let authority = AuthorityIdentity {
+        physical_target_id: physical_target_id.clone(),
+        target_incarnation: incarnation.clone(),
+    };
+    let (prepared, lease) = prepare(
+        policy,
+        identity,
+        target,
+        vec![],
+        Access::Observe,
+        call,
+        publications,
+    )
+    .await?;
+    let failure = |cause, _: &CallContext| {
+        publications.error(
+            migra_adapter_postgres::inspection::InspectionFailure::Driver(cause).code(),
+            "plan.scope-history",
+        )
+    };
+    let target = crate::apply_command::scoped_target(&prepared).ok_or_else(conflict)?;
+    let (mut session, deadline) = crate::apply_command::connect(&prepared, lease, &failure).await?;
+    let proven = session
+        .scope_history_is_disjoint(
+            &authority,
+            target,
+            base..=through,
+            crate::history_query::entry_budget(call),
+            deadline,
+        )
+        .await
+        .map_err(|error| failure(error, call))?;
+    prepared.revalidate_observation(publications).await?;
+    if !proven {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,

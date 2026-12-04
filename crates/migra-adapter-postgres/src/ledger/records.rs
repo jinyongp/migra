@@ -1,5 +1,6 @@
 //! Fixed record CAS and original-result journal. Payload semantics belong to the
 //! authenticated record codec; no opaque bytes are promoted to validated reports.
+use super::scope_history::Footprint;
 use super::*;
 use crate::{
     observation::relations_absent, record_codec::PostgresRecordCodec, sql::GeneratedStatement,
@@ -124,6 +125,7 @@ pub struct PreparedLedgerMutation<'a> {
     metadata_only: bool,
     column_guard: Option<(AbsentColumnWitness, bool)>,
     table_restore: Option<(migra_contracts::Digest, bool)>,
+    footprint: Footprint,
 }
 pub enum LedgerWriteOutcome {
     Committed(LedgerRecordReceipt),
@@ -152,6 +154,57 @@ pub enum LedgerRecordObservation {
     },
 }
 impl PgSession {
+    /// Verify every intervening revision in one read-only authority snapshot.
+    /// The fixed plan still has to fence this global revision at dispatch.
+    pub async fn scope_history_is_disjoint(
+        &mut self,
+        authority: &AuthorityIdentity,
+        target: ScopedLedgerTarget<'_>,
+        revisions: std::ops::RangeInclusive<i64>,
+        revision_budget: u32,
+        deadline: Instant,
+    ) -> Result<bool, DriverFailure> {
+        let (&base, &through) = (revisions.start(), revisions.end());
+        if base < 1 || through < base {
+            return Ok(false);
+        }
+        if through - base > i64::from(revision_budget) {
+            return Err(failure(
+                DriverFailureCode::BudgetExceeded,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        let pid = self.facts().backend_pid;
+        let mut transaction = self.transaction(mode(true), deadline).await?;
+        let current = observe_metadata(&mut transaction, deadline).await?;
+        let proven = if let AuthorityMetadataObservation::Found(metadata) = current
+            && metadata.revision == through
+            && scoped_authority_matches(
+                &mut transaction,
+                pid,
+                &metadata,
+                authority,
+                &target,
+                false,
+                deadline,
+            )
+            .await?
+        {
+            super::scope_history::disjoint(
+                &mut transaction,
+                base,
+                through,
+                target.schemas,
+                deadline,
+            )
+            .await?
+        } else {
+            false
+        };
+        transaction.commit(deadline).await.map_err(end_error)?;
+        Ok(proven)
+    }
+
     /// A registered fixture must use its private database owner connection.
     /// Superusers and the owner remain trusted database administrators.
     pub async fn inspect_private_fixture(
@@ -741,6 +794,7 @@ impl DatabaseGuard {
                 )
                 .await?;
                 pending.metadata_only = true;
+                pending.footprint.prove_scope_metadata();
                 Ok(LedgerPreparation::Ready(pending))
             }
             prior => Ok(prior),
@@ -861,6 +915,12 @@ impl DatabaseGuard {
         if current.as_ref().map(|(revision, _)| *revision) != original.expected_record_revision {
             return rollback_conflict(transaction, deadline).await;
         }
+        let footprint = match (&expected, &original.key) {
+            (Some(scope), LedgerRecordKey::Effect { .. }) => {
+                Footprint::Scoped(scope.schemas.to_vec())
+            }
+            _ => Footprint::Unknown,
+        };
         Ok(LedgerPreparation::Ready(Box::new(PreparedLedgerMutation {
             transaction,
             original,
@@ -869,6 +929,7 @@ impl DatabaseGuard {
             metadata_only: false,
             column_guard: None,
             table_restore: None,
+            footprint,
         })))
     }
 }
@@ -909,6 +970,14 @@ impl PreparedLedgerMutation<'_> {
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,
             );
+            self.execution_failure = Some(error.clone());
+            return Err(error);
+        }
+        if let Err(error) = self
+            .footprint
+            .admit_statement(&mut self.transaction.transaction, statement, deadline)
+            .await
+        {
             self.execution_failure = Some(error.clone());
             return Err(error);
         }
@@ -1083,7 +1152,13 @@ impl PreparedLedgerMutation<'_> {
         {
             return Err(invalid());
         }
-        Ok(())
+        self.footprint
+            .write(
+                &mut self.transaction.transaction,
+                result_authority,
+                deadline,
+            )
+            .await
     }
     pub async fn commit(mut self: Box<Self>, deadline: Instant) -> LedgerWriteOutcome {
         let failure = match self.execution_failure.take() {

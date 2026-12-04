@@ -617,12 +617,27 @@ where
     if matches!(&input.intent, PlanIntentInput::Forward { .. })
         && let Some(base) = &candidate.base_candidate
     {
-        crate::reverse_plan::check_current_base(
+        let base_revision = crate::reverse_plan::retained_base_revision(
             registry,
             stores,
             &admitted,
             &observed,
             base,
+            call,
+            publications,
+        )
+        .await?;
+        crate::plan_observation::verify_disjoint_history(
+            target_policy.clone(),
+            host.shared_policy_source(),
+            crate::plan_observation::TargetBoundary {
+                project: stores.project_id(),
+                registration: &admitted,
+                scope: scope.artifact(),
+                profile,
+            },
+            &observed,
+            base_revision,
             call,
             publications,
         )

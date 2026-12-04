@@ -196,7 +196,7 @@ async fn versions<E: Fn(CodecFailure) -> CodecError>(
     Ok(versions)
 }
 
-pub(crate) async fn check_current_base<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn retained_base_revision<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     selected: &RegisteredSelection,
@@ -204,7 +204,7 @@ pub(crate) async fn check_current_base<E: Fn(CodecFailure) -> CodecError>(
     base: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
-) -> Result<(), PortError> {
+) -> Result<i64, PortError> {
     let versions = versions(registry, stores, selected, call, publications).await?;
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
@@ -218,21 +218,17 @@ pub(crate) async fn check_current_base<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(publications.error(ErrorCode::Unavailable, "plan.base-authority"));
     };
-    let latest_matches = versions.last().is_some_and(|latest| {
+    versions.last().filter(|latest| {
         latest.manifest.candidate == *base
             && latest.run.run.effect_id.is_some()
             && matches!(latest.manifest.intent, d::PlanIntent::Forward { .. } | d::PlanIntent::Adopt { .. })
-            && i64::try_from(latest.revision).ok() == observed.authority_revision
             && matches!(&latest.execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { history, .. }
                 if history.project_id.0 == stores.project_id().as_str()
                     && history.physical_target_id.0 == physical_target_id.as_str()
                     && history.target_incarnation.0 == incarnation.as_str())
-    });
-    if latest_matches {
-        Ok(())
-    } else {
-        Err(publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current"))
-    }
+    })
+    .and_then(|latest| i64::try_from(latest.revision).ok())
+    .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current"))
 }
 
 async fn original_intent<E: Fn(CodecFailure) -> CodecError>(

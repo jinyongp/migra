@@ -15,6 +15,7 @@ use std::{future::Future, time::Instant};
 use tokio_postgres::types::{ToSql, Type};
 mod records;
 pub(crate) mod scope_admission;
+mod scope_history;
 pub use records::*;
 pub use scope_admission::{ScopeAdmission, ScopeTransitionObservation};
 
