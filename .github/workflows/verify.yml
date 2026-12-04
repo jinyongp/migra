@@ -104,7 +104,7 @@ jobs:
         run: |
           fixture=scripts/test-postgres-first-migration.py
           python3 "$fixture" --major "$MAJOR"
-          for journey in inspection bootstrap apply-cli cli-journey scope-cli scope-removal \
+          for journey in inspection bootstrap apply-cli adoption cli-journey scope-cli scope-removal \
               scope-removal-cli atomic-cli squash-cli rewrite scenario-cli; do
             python3 "$fixture" --major "$MAJOR" "--$journey"
           done

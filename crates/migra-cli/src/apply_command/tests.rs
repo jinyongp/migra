@@ -72,8 +72,12 @@ fn private_file(path: &Path, bytes: &[u8]) {
         .write_all(bytes)
         .unwrap();
 }
+#[track_caller]
 fn must<T>(result: Result<T, PortError>, publications: &Publications) -> T {
-    result.unwrap_or_else(|error| panic!("{:?} {:?}", error.code, publications.wire(&error)))
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{:?} {:?}", error.code, publications.wire(&error)),
+    }
 }
 
 #[test]
@@ -83,7 +87,17 @@ fn foreground_dispatch_replays_original_guarded_table_receipt() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(foreground(false));
+        .block_on(foreground(ForegroundCase::Reverse));
+}
+
+#[test]
+#[ignore = "devtools run test:postgres-adoption provisions a disposable TLS database"]
+fn metadata_adoption_reuses_the_guarded_original() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(foreground(ForegroundCase::Adoption));
 }
 
 #[test]
@@ -93,10 +107,18 @@ fn scope_removal_checks_current_empty_members_under_guard() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(foreground(true));
+        .block_on(foreground(ForegroundCase::ScopeRemoval));
 }
 
-async fn foreground(removal: bool) {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ForegroundCase {
+    Reverse,
+    Adoption,
+    ScopeRemoval,
+}
+
+async fn foreground(case: ForegroundCase) {
+    let removal = case == ForegroundCase::ScopeRemoval;
     let files = PathBuf::from(std::env::var_os("MIGRA_PG_FIXTURE_FILES").unwrap());
     let address = std::env::var("MIGRA_PG_FIXTURE_ADDRESS")
         .unwrap()
@@ -589,54 +611,57 @@ async fn foreground(removal: bool) {
     document["dispatch_graphs"] = serde_json::json!(["fixture-graph"]);
     fs::write(&policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
 
-    let adoption = |bytes: &[u8]| {
-        DispatchStatement::Adopt(vec![crate::squash_adoption::Table {
-            run: id(&run.run_id.0),
-            effect: id(&effect_id.0),
-            receipt: bytes.to_vec(),
-            schema: "public".into(),
-            table: "foreground_planned_table".into(),
-        }])
-    };
-    let mut metadata_run = run.clone();
-    metadata_run.request_id = OpaqueId("fixture-adopt-apply".into());
-    metadata_run.run_id = run_store::run_id(&metadata_run.request_id);
-    metadata_run.attempt_id = OpaqueId("fixture-adopt-attempt".into());
-    let metadata_effect = OpaqueId("fixture-adopt-effect".into());
-    metadata_run.effect_id = Some(metadata_effect.clone());
-    let metadata_receipt = must(
-        freeze_receipt(&registry, &metadata_run, Some(3), &publications),
-        &publications,
-    );
-    let adopt = |statement| async {
-        let (mut admitted, lease) = must(prepare(true).await, &publications);
-        admitted
-            .registration
-            .scope
-            .as_mut()
-            .unwrap()
-            .absent_relations
-            .clear();
-        dispatch(
-            (admitted, lease),
-            binding.clone(),
-            statement,
-            DispatchEffect {
-                run: &metadata_run,
-                receipt: &metadata_receipt,
-                revision: 2,
-                request: id(&metadata_run.request_id.0),
-                effect_id: metadata_effect.clone(),
-            },
+    if case == ForegroundCase::Adoption {
+        let adoption = |bytes: &[u8]| {
+            DispatchStatement::Adopt(vec![crate::squash_adoption::Table {
+                run: id(&run.run_id.0),
+                effect: id(&effect_id.0),
+                receipt: bytes.to_vec(),
+                schema: "public".into(),
+                table: "foreground_planned_table".into(),
+            }])
+        };
+        let mut metadata_run = run.clone();
+        metadata_run.request_id = OpaqueId("fixture-adopt-apply".into());
+        metadata_run.run_id = run_store::run_id(&metadata_run.request_id);
+        metadata_run.attempt_id = OpaqueId("fixture-adopt-attempt".into());
+        let metadata_effect = OpaqueId("fixture-adopt-effect".into());
+        metadata_run.effect_id = Some(metadata_effect.clone());
+        let metadata_receipt = must(
+            freeze_receipt(&registry, &metadata_run, Some(3), &publications),
             &publications,
-        )
-        .await
-    };
-    assert!(
-        matches!(adopt(adoption(b"a substituted receipt")).await, Err(error) if error.code == ErrorCode::Conflict)
-    );
-    must(adopt(adoption(receipt.bytes())).await, &publications);
-    must(adopt(adoption(receipt.bytes())).await, &publications);
+        );
+        let adopt = |statement| async {
+            let (mut admitted, lease) = must(prepare(true).await, &publications);
+            admitted
+                .registration
+                .scope
+                .as_mut()
+                .unwrap()
+                .absent_relations
+                .clear();
+            dispatch(
+                (admitted, lease),
+                binding.clone(),
+                statement,
+                DispatchEffect {
+                    run: &metadata_run,
+                    receipt: &metadata_receipt,
+                    revision: 2,
+                    request: id(&metadata_run.request_id.0),
+                    effect_id: metadata_effect.clone(),
+                },
+                &publications,
+            )
+            .await
+        };
+        assert!(
+            matches!(adopt(adoption(b"a substituted receipt")).await, Err(error) if error.code == ErrorCode::Conflict)
+        );
+        must(adopt(adoption(receipt.bytes())).await, &publications);
+        must(adopt(adoption(receipt.bytes())).await, &publications);
+        return;
+    }
 
     let mut reverse = run.clone();
     reverse.request_id = OpaqueId("fixture-reverse-apply".into());
@@ -645,7 +670,7 @@ async fn foreground(removal: bool) {
     let reverse_effect = OpaqueId("fixture-reverse-effect".into());
     reverse.effect_id = Some(reverse_effect.clone());
     let reverse_receipt = must(
-        freeze_receipt(&registry, &reverse, Some(4), &publications),
+        freeze_receipt(&registry, &reverse, Some(3), &publications),
         &publications,
     );
     let reverse_table = || DispatchStatement::Reverse {
@@ -654,7 +679,7 @@ async fn foreground(removal: bool) {
             request: id(&run.request_id.0),
             run: id(&run.run_id.0),
             effect: id(&effect_id.0),
-            revision: 3,
+            revision: 2,
         },
     };
     let apply_reverse = || async {
@@ -673,7 +698,7 @@ async fn foreground(removal: bool) {
             DispatchEffect {
                 run: &reverse,
                 receipt: &reverse_receipt,
-                revision: 3,
+                revision: 2,
                 request: id(&reverse.request_id.0),
                 effect_id: reverse_effect.clone(),
             },
@@ -753,7 +778,7 @@ async fn foreground(removal: bool) {
         .inspect_absent_column(
             scoped_target(&observer).unwrap(),
             &authority,
-            4,
+            3,
             ("public", "column_fixture"),
             "label",
             deadline,
@@ -768,7 +793,7 @@ async fn foreground(removal: bool) {
     let column_effect = OpaqueId("fixture-column-effect".into());
     column.effect_id = Some(column_effect.clone());
     let column_receipt = must(
-        freeze_receipt(&registry, &column, Some(5), &publications),
+        freeze_receipt(&registry, &column, Some(4), &publications),
         &publications,
     );
     let apply_column = |witness| async {
@@ -790,7 +815,7 @@ async fn foreground(removal: bool) {
             DispatchEffect {
                 run: &column,
                 receipt: &column_receipt,
-                revision: 4,
+                revision: 3,
                 request: id(&column.request_id.0),
                 effect_id: column_effect.clone(),
             },
@@ -866,7 +891,7 @@ async fn foreground(removal: bool) {
     let rollback_effect = OpaqueId("fixture-reverse-column-effect".into());
     rollback.effect_id = Some(rollback_effect.clone());
     let receipt = must(
-        freeze_receipt(&registry, &rollback, Some(6), &publications),
+        freeze_receipt(&registry, &rollback, Some(5), &publications),
         &publications,
     );
     let reverse_column = || async {
@@ -887,13 +912,13 @@ async fn foreground(removal: bool) {
                     request: id(&column.request_id.0),
                     run: id(&column.run_id.0),
                     effect: id(&column_effect.0),
-                    revision: 5,
+                    revision: 4,
                 },
             },
             DispatchEffect {
                 run: &rollback,
                 receipt: &receipt,
-                revision: 5,
+                revision: 4,
                 request: id(&rollback.request_id.0),
                 effect_id: rollback_effect.clone(),
             },
@@ -962,7 +987,7 @@ async fn foreground(removal: bool) {
     let baseline_effect = OpaqueId("fixture-existing-baseline-effect".into());
     baseline.effect_id = Some(baseline_effect.clone());
     let receipt = must(
-        freeze_receipt(&registry, &baseline, Some(7), &publications),
+        freeze_receipt(&registry, &baseline, Some(6), &publications),
         &publications,
     );
     let record_baseline = |columns| async {
@@ -981,7 +1006,7 @@ async fn foreground(removal: bool) {
             DispatchEffect {
                 run: &baseline,
                 receipt: &receipt,
-                revision: 6,
+                revision: 5,
                 request: id(&baseline.request_id.0),
                 effect_id: baseline_effect.clone(),
             },
@@ -1083,7 +1108,7 @@ async fn foreground(removal: bool) {
         .unwrap()
         .unwrap();
     assert!(proposed.eligible && proposed.previous.is_none());
-    assert_eq!(proposed.authority_revision, 7);
+    assert_eq!(proposed.authority_revision, 6);
     let original = LedgerMutation {
         authority: authority.clone(),
         request_id: id("fixture-warehouse-scope"),
@@ -1092,7 +1117,7 @@ async fn foreground(removal: bool) {
             crate::plan_publication::MEANING,
         )
         .unwrap(),
-        expected_authority_revision: 7,
+        expected_authority_revision: 6,
         expected_record_revision: None,
         key: LedgerRecordKey::Effect {
             run_id: id("fixture-warehouse-run"),
@@ -1135,11 +1160,11 @@ async fn foreground(removal: bool) {
     let LedgerWriteOutcome::Committed(receipt) = pending.commit(deadline).await else {
         panic!("scope commit");
     };
-    assert_eq!(receipt.authority_revision, 8);
+    assert_eq!(receipt.authority_revision, 7);
     assert!(
         matches!(guarded.prepare_scope_transition(original, target(&desired_extent, &desired.schemas),
         None, &desired, deadline).await.unwrap(), LedgerPreparation::Original(receipt)
-        if receipt.authority_revision == 8 && receipt.record == b"warehouse scope receipt")
+        if receipt.authority_revision == 7 && receipt.record == b"warehouse scope receipt")
     );
     let active = observer
         .inspect_scope_transition(
@@ -1192,7 +1217,7 @@ async fn foreground(removal: bool) {
         let effect = OpaqueId(format!("fixture-restore-effect:{table_name}"));
         run.effect_id = Some(effect.clone());
         let receipt = must(
-            freeze_receipt(&registry, &run, Some(9), &publications),
+            freeze_receipt(&registry, &run, Some(8), &publications),
             &publications,
         );
         dispatch(
@@ -1202,7 +1227,7 @@ async fn foreground(removal: bool) {
             DispatchEffect {
                 run: &run,
                 receipt: &receipt,
-                revision: 8,
+                revision: 7,
                 request: id(&run.request_id.0),
                 effect_id: effect,
             },

@@ -76,6 +76,7 @@ def main():
     cases.add_argument("--inspection", action="store_true")
     cases.add_argument("--bootstrap", action="store_true")
     cases.add_argument("--apply-cli", action="store_true")
+    cases.add_argument("--adoption", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
     cases.add_argument("--scope-cli", action="store_true")
     cases.add_argument("--scope-removal", action="store_true")
@@ -99,7 +100,7 @@ def main():
         "--features", "native-crypto", "--test", "first_migration",
     ]
     signed = options.cli_journey or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
-    if options.apply_cli or options.scope_removal or signed:
+    if options.apply_cli or options.adoption or options.scope_removal or signed:
         test = (
             "apply_command::tests::journey::signed_cli_retains_first_plan_and_run"
             if options.cli_journey
@@ -115,6 +116,8 @@ def main():
             if options.scenario_cli
             else "apply_command::tests::journey::signed_fixture_admits_locked_builtin_adapter_bundle"
             if options.adapter_cli
+            else "apply_command::tests::metadata_adoption_reuses_the_guarded_original"
+            if options.adoption
             else "apply_command::tests::scope_removal_checks_current_empty_members_under_guard"
             if options.scope_removal
             else "apply_command::tests::foreground_dispatch_replays_original_guarded_table_receipt"
