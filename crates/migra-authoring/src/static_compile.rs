@@ -107,19 +107,30 @@ impl StaticCandidate {
     }
 }
 
+pub struct StaticCompileRequest<'a> {
+    pub reader: c::ReaderProfile,
+    pub change: FrozenChange,
+    pub fixed: Vec<SchemaValidationBytes>,
+    pub lowering: &'a FixedInputs,
+    pub context: CallContext,
+}
+
 pub fn compile(
     frontend: &impl TomlFrontend,
-    reader: c::ReaderProfile,
-    change: FrozenChange,
-    mut fixed: Vec<SchemaValidationBytes>,
-    lowering: &FixedInputs,
-    context: CallContext,
+    request: StaticCompileRequest<'_>,
     diagnostics: impl Fn(&c::Diagnostics) -> Result<domain::Diagnostics, SemanticBridgeError>
     + Send
     + Sync,
     failure: impl Fn(CompileFailure) -> PortError + Send + Sync,
     domain_error: impl Fn(c::DomainViolation) -> PortError,
 ) -> Result<StaticCandidate, PortError> {
+    let StaticCompileRequest {
+        reader,
+        change,
+        mut fixed,
+        lowering,
+        context,
+    } = request;
     fixed.push(SchemaValidationBytes {
         reference: change.lock.artifact.clone(),
         bytes: change.lock.bytes.clone(),

@@ -806,26 +806,28 @@ fn frozen_static_compilation_uses_the_unmodified_initial_lock() {
         };
         static_compile::compile(
             &frontend,
-            frontend.reader().clone(),
-            FrozenChange {
-                entry: entry.clone(),
-                files: vec![FrozenFile {
-                    path: entry.clone(),
-                    role: c::SourceRole::Document,
-                    bytes: bytes.into_bytes(),
-                }],
-                source_revision: StandardScalars.revision("capture:original".into()).unwrap(),
-                lock: lock.clone(),
-                graph_id: StandardScalars.identity("migration-graph".into()).unwrap(),
-                build_inputs,
-                base_candidate: None,
-            },
-            template.fixed_bytes(),
-            &lowering,
-            CallContext {
-                correlation_id: StandardScalars.identity("static-build".into()).unwrap(),
-                deadline: None,
-                budget: budget(),
+            static_compile::StaticCompileRequest {
+                reader: frontend.reader().clone(),
+                change: FrozenChange {
+                    entry: entry.clone(),
+                    files: vec![FrozenFile {
+                        path: entry.clone(),
+                        role: c::SourceRole::Document,
+                        bytes: bytes.into_bytes(),
+                    }],
+                    source_revision: StandardScalars.revision("capture:original".into()).unwrap(),
+                    lock: lock.clone(),
+                    graph_id: StandardScalars.identity("migration-graph".into()).unwrap(),
+                    build_inputs,
+                    base_candidate: None,
+                },
+                fixed: template.fixed_bytes(),
+                lowering: &lowering,
+                context: CallContext {
+                    correlation_id: StandardScalars.identity("static-build".into()).unwrap(),
+                    deadline: None,
+                    budget: budget(),
+                },
             },
             export,
             compile_error,

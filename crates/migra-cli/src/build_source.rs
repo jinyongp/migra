@@ -306,23 +306,25 @@ pub async fn compile(
     }
     static_compile::compile(
         &frontend,
-        frontend.reader().clone(),
-        FrozenChange {
-            entry: path(source)?,
-            files,
-            source_revision: w::raw_core::revision(&source.source_revision)
-                .map_err(|_| malformed())?,
-            lock,
-            graph_id: w::raw_core::identity(graph_id).map_err(|_| malformed())?,
-            build_inputs,
-            base_candidate: base_candidate
-                .map(w::raw_core::artifact)
-                .transpose()
-                .map_err(|_| malformed())?,
+        static_compile::StaticCompileRequest {
+            reader: frontend.reader().clone(),
+            change: FrozenChange {
+                entry: path(source)?,
+                files,
+                source_revision: w::raw_core::revision(&source.source_revision)
+                    .map_err(|_| malformed())?,
+                lock,
+                graph_id: w::raw_core::identity(graph_id).map_err(|_| malformed())?,
+                build_inputs,
+                base_candidate: base_candidate
+                    .map(w::raw_core::artifact)
+                    .transpose()
+                    .map_err(|_| malformed())?,
+            },
+            fixed,
+            lowering: &lowering,
+            context: call,
         },
-        fixed,
-        &lowering,
-        call,
         |diagnostics| {
             if diagnostics.is_empty() {
                 Ok(vec![])

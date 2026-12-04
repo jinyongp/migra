@@ -463,13 +463,8 @@ mod tests {
             bytes: document.bytes,
         }
     }
-    fn request(
-        schema: Value,
-        subject: Value,
-    ) -> (
-        BuiltinSchemaValidator<fn(SchemaFailure) -> PortError>,
-        SchemaValidationRequest,
-    ) {
+    type FixtureValidator = BuiltinSchemaValidator<fn(SchemaFailure) -> PortError>;
+    fn request(schema: Value, subject: Value) -> (FixtureValidator, SchemaValidationRequest) {
         let validator = BuiltinSchemaValidator::new(issue as fn(SchemaFailure) -> PortError);
         let schema = fixed("migra.schema", schema);
         let schema_ref = c::SchemaRef {

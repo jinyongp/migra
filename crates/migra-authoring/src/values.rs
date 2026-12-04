@@ -153,13 +153,8 @@ mod tests {
             .collect(),
         }
     }
-    fn fixture(
-        value: serde_json::Value,
-        nodes: u64,
-    ) -> (
-        TypedValues<fn(SchemaFailure) -> c::DomainViolation>,
-        c::TypeRef,
-    ) {
+    type FixtureValues = TypedValues<fn(SchemaFailure) -> c::DomainViolation>;
+    fn fixture(value: serde_json::Value, nodes: u64) -> (FixtureValues, c::TypeRef) {
         let canonical =
             migra_contracts::codec::canonical_json(schema::SCHEMA_DOMAIN, &value).unwrap();
         let reference = schema::artifact("migra.schema", &canonical);
