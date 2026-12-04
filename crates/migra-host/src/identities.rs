@@ -17,7 +17,7 @@ pub fn allocate_invocation(
     ctx: &PlatformContext,
 ) -> Result<migra_core::InvocationId, PlatformError> {
     let mut entropy = [0; 32];
-    migra_platform::unix::random_bytes(&mut entropy, ctx)?;
+    migra_platform::startup::random_bytes(&mut entropy, ctx)?;
     Ok(StandardScalars
         .identity(encode("inv", &entropy))
         .expect("opaque encoded invocation identity"))
@@ -65,7 +65,7 @@ impl<E: Fn(PlatformError, &CallContext) -> PortError + Send + Sync> IdentitySour
             // never a newly invented durable migration operation identity.
             operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
             deadline_monotonic_ns: call.deadline.map(|deadline| {
-                migra_platform::unix::monotonic_ns().saturating_add(
+                migra_platform::startup::monotonic_ns().saturating_add(
                     deadline
                         .saturating_duration_since(std::time::Instant::now())
                         .as_nanos()
@@ -79,7 +79,7 @@ impl<E: Fn(PlatformError, &CallContext) -> PortError + Send + Sync> IdentitySour
             max_processes: 0,
         };
         let mut entropy = [0; 32];
-        migra_platform::unix::random_bytes(&mut entropy, &ctx)
+        migra_platform::startup::random_bytes(&mut entropy, &ctx)
             .map_err(|error| (self.diagnostics)(error, call))?;
         let value = encode(prefix(&purpose), &entropy);
         Ok(match purpose {

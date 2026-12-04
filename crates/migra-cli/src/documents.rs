@@ -266,7 +266,28 @@ fn capture<R: Read + Send>(
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "macos", windows))]
+fn capture<R: Read + Send>(
+    input: &migra_platform::input::ExplicitInputs<R>,
+    path: &str,
+    _: &OpaqueId,
+) -> Result<(Vec<u8>, Revision, [u8; 32]), ParseFailure> {
+    let bytes = input
+        .file(Path::new(path), 1_048_576)
+        .map_err(|cause| ParseFailure {
+            cause: AdmissionCause::Input(InputIssue::Native(cause)),
+            diagnostics: vec![],
+        })?;
+    let digest = w::codec::sha256(&bytes);
+    // Standalone read revisions have no write authority.
+    Ok((
+        bytes,
+        Revision(format!("document:{}", &digest.0[7..])),
+        [0; 32],
+    ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     registry: &BuiltinRegistry<E>,
     codec: &impl ContractCodec,
@@ -276,7 +297,7 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     catalog: Arc<w::diagnostics::DiagnosticCatalog>,
     presentation: &w::text::TextPresentationContext,
 ) -> Result<Option<pipeline::StaticResult>, DocumentFailure> {
-    #[cfg(feature = "native-local")]
+    #[cfg(all(target_os = "linux", feature = "native-local"))]
     if matches!(&invocation.request, CommandInput::DocumentFormat(request) if matches!(request.body.mode, DocumentFormatMode::Write { .. }))
     {
         return Ok(None);
@@ -306,7 +327,7 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    #[cfg(not(feature = "native-local"))]
+    #[cfg(not(all(target_os = "linux", feature = "native-local")))]
     if matches!(&invocation.request,CommandInput::DocumentFormat(request) if matches!(request.body.mode,DocumentFormatMode::Write { .. }))
     {
         return Err(ParseFailure {

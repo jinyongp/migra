@@ -47,6 +47,64 @@ fn bounded(reader: &mut impl Read, maximum: u64) -> Result<Vec<u8>, InputFailure
     }
     Ok(bytes)
 }
+
+#[cfg(unix)]
+pub(crate) fn open_explicit(path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    // A replaced FIFO must not block, and children must not inherit the input.
+    open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(Into::into)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_explicit(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::{
+        fs::OpenOptions,
+        os::windows::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+        path::{Component, Prefix},
+    };
+    const SHARE_READ: u32 = 1;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const REPARSE_POINT: u32 = 0x0000_0400;
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let mut components = path.components();
+    if !matches!(components.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        || components.next() != Some(Component::RootDir)
+    {
+        return Err(invalid());
+    }
+    for component in components {
+        let Component::Normal(segment) = component else {
+            return Err(invalid());
+        };
+        crate::paths::validate_relative(
+            &crate::RelativePath {
+                segments: vec![crate::NativePath::Windows {
+                    utf16: segment.encode_wide().collect(),
+                }],
+            },
+            crate::paths::Encoding::Windows,
+        )
+        .map_err(|_| invalid())?;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    if file.metadata()?.file_attributes() & REPARSE_POINT != 0 {
+        return Err(invalid());
+    }
+    Ok(file)
+}
 pub struct ExplicitInputs<R> {
     cwd: Result<PathBuf, std::io::Error>,
     stdin: Mutex<Option<R>>,
@@ -98,28 +156,18 @@ impl<R: Read + Send> ExplicitInputs<R> {
             .ok_or_else(|| failed(PlatformErrorCode::Busy))?;
         bounded(&mut reader, maximum)
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn file(&self, path: &Path, maximum: u64) -> Result<Vec<u8>, InputFailure> {
-        use rustix::fs::{Mode, OFlags, open};
         if maximum == 0 || maximum > 16 * 1024 * 1024 {
             return Err(failed(PlatformErrorCode::BudgetExceeded));
         }
-        // NONBLOCK prevents a replaced FIFO from hanging open. CLOEXEC keeps
-        // explicit input descriptors out of later writer/adapter processes.
-        let path = self.path(path)?;
-        let fd = open(
-            &path,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(|error| io(error.into()))?;
-        let mut file = std::fs::File::from(fd);
+        let mut file = open_explicit(&self.path(path)?).map_err(io)?;
         if !file.metadata().map_err(io)?.is_file() {
             return Err(failed(PlatformErrorCode::InvalidPath));
         }
         bounded(&mut file, maximum)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub fn file(&self, _: &Path, _: u64) -> Result<Vec<u8>, InputFailure> {
         Err(failed(PlatformErrorCode::Unsupported))
     }
@@ -136,9 +184,14 @@ mod tests {
             Cursor::new(b"{}"),
         );
         assert_eq!(inputs.standard_input(2).unwrap(), b"{}");
+        let absolute = if cfg!(windows) {
+            r"C:\absolute\input.json"
+        } else {
+            "/absolute/input.json"
+        };
         assert_eq!(
-            inputs.path(Path::new("/absolute/input.json")).unwrap(),
-            Path::new("/absolute/input.json")
+            inputs.path(Path::new(absolute)).unwrap(),
+            Path::new(absolute)
         );
         let first = inputs.path(Path::new("relative.json")).unwrap_err();
         let second = inputs.path(Path::new("other.json")).unwrap_err();

@@ -19,12 +19,12 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn start() -> Result<u8, ()> {
     Err(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn start() -> Result<u8, ()> {
     use migra_cli::{
         diagnostics::InvocationDiagnostics,
@@ -35,12 +35,12 @@ fn start() -> Result<u8, ()> {
         codec::CodecFailure, commands::*, diagnostics::DiagnosticCatalog, protocol::ProtocolCodec,
         registry::BuiltinRegistry, text::TextPresentationContext, *,
     };
-    use migra_platform::{NativeOperationId, PlatformContext};
+    use migra_platform::{NativeOperationId, PlatformContext, startup};
     use std::{io::IsTerminal, sync::Arc};
 
     let context = |label: &'static [u8], max_read_bytes, duration| PlatformContext {
         operation_id: NativeOperationId(label.to_vec()),
-        deadline_monotonic_ns: Some(migra_platform::unix::monotonic_ns().saturating_add(duration)),
+        deadline_monotonic_ns: Some(startup::monotonic_ns().saturating_add(duration)),
         max_read_bytes,
         max_write_bytes: 0,
         max_entries: 0,
@@ -70,8 +70,8 @@ fn start() -> Result<u8, ()> {
     let presentation = TextPresentationContext {
         stdout_is_terminal: io::stdout().is_terminal(),
         stderr_is_terminal: io::stderr().is_terminal(),
-        stdout_columns: migra_platform::unix::terminal_columns(io::stdout()),
-        stderr_columns: migra_platform::unix::terminal_columns(io::stderr()),
+        stdout_columns: startup::terminal_columns(io::stdout()),
+        stderr_columns: startup::terminal_columns(io::stderr()),
         no_color: std::env::var_os("NO_COLOR").is_some(),
     };
     let version = || {
@@ -95,7 +95,7 @@ fn start() -> Result<u8, ()> {
             })
         };
         let error = || publish().unwrap_or_else(|cause| cause);
-        let digest = migra_platform::unix::executable::running_image_digest(&context(
+        let digest = startup::local_image_digest(&context(
             b"observe-running-image",
             512 * 1024 * 1024,
             5_000_000_000,
@@ -149,7 +149,7 @@ fn start() -> Result<u8, ()> {
                         return std::future::ready(Err(RuntimeFailure::Reporting(failure)));
                     }
                 }
-                #[cfg(feature = "native-local")]
+                #[cfg(all(target_os = "linux", feature = "native-local"))]
                 if matches!(
                     input.request,
                     migra_contracts::cli::CommandInput::Init(_)
@@ -334,7 +334,7 @@ fn start() -> Result<u8, ()> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn runtime_unavailable<
     E: Fn(migra_contracts::codec::CodecFailure) -> migra_contracts::commands::CodecError,
 >(

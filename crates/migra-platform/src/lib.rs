@@ -2,6 +2,8 @@
 
 pub mod input;
 pub mod paths;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod startup;
 #[cfg(unix)]
 pub mod unix;
 
