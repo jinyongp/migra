@@ -193,7 +193,14 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "sha2",
             "serde_json_canonicalizer",
         ],
-        "migra-platform" => &["serde", "schemars", "sha2", "rustix", "getrandom"],
+        "migra-platform" => &[
+            "serde",
+            "schemars",
+            "sha2",
+            "rustix",
+            "getrandom",
+            "calcifer-macos-acl",
+        ],
         "migra-release" => &["serde", "serde_json", "sha2", "jiff", "semver"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
@@ -351,6 +358,16 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
                 {
                     errors.push(format!(
                         "platform entropy dependency exceeds its reviewed scope: {edge}"
+                    ));
+                }
+                if name == "migra-platform"
+                    && dependency_name == "calcifer-macos-acl"
+                    && (dependency["target"] != r#"cfg(target_os = "macos")"#
+                        || dependency["uses_default_features"] != false
+                        || dependency["features"] != json!([]))
+                {
+                    errors.push(format!(
+                        "descriptor ACL dependency exceeds its reviewed macOS scope: {edge}"
                     ));
                 }
                 if dependency["source"].as_str()
