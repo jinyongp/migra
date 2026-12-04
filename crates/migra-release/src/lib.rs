@@ -2,13 +2,16 @@
 #![forbid(unsafe_code)]
 
 mod archive;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cached_policy;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_cache;
-#[cfg(all(target_os = "linux", feature = "native-install"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "native-install"
+))]
 pub mod native_installation;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_materialization;
 mod release_admission;
 mod release_assets;
@@ -18,14 +21,14 @@ mod runtime;
 mod unix_bundle;
 
 pub use archive::{ArchiveError, unpack_ustar};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use cached_policy::{
     CachedReleaseError, LocalReleaseSource, verify_bootstrap_release, verify_cached_release,
     verify_release_for_install,
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use native_cache::retain_verified_bundle;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use native_materialization::{
     NativeInstallRequest, NativeMaterialization, NativeMaterializationError,
     materialize_native_release,

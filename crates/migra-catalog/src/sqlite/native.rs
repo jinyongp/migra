@@ -1,4 +1,4 @@
-//! Linux native catalog composition. Only host-registered opened roots resolve
+//! Unix native catalog composition. Only host-registered opened roots resolve
 //! locators. Repository-controlled strings never create new root authority.
 use super::*;
 #[cfg(test)]
@@ -86,6 +86,12 @@ fn connect(
     // Never use CREATE, URI, immutable=1 or OPEN_EXCLUSIVE here.
     let connection = Connection::open_with_flags(file.sqlite_path(), flags)
         .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+    #[cfg(target_os = "macos")]
+    if !read_only {
+        connection
+            .pragma_update(None, "fullfsync", true)
+            .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+    }
     if connection
         .is_readonly(rusqlite::MAIN_DB)
         .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?
@@ -431,6 +437,10 @@ impl CatalogOpen for SqliteCatalog {
                     | rusqlite::OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
             )
             .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+            #[cfg(target_os = "macos")]
+            connection
+                .pragma_update(None, "fullfsync", true)
+                .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
             SqliteView::initialize(
                 &mut connection,
                 &open.view,

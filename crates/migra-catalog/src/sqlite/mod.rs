@@ -2,7 +2,7 @@
 //! Filesystem scope, publication and WAL sidecar admission belong to that opener;
 //! constructing an engine is not evidence of native filesystem conformance.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod native;
 mod rows;
 #[cfg(test)]
