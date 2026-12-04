@@ -1,0 +1,118 @@
+name: Distribute Migra installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact published stable tag to serve at the unversioned install URLs
+        required: true
+        type: string
+      publish:
+        description: Publish the verified installer scripts to GitHub Pages
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migra-installer-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      sh-digest: ${{ steps.check.outputs.sh-digest }}
+      ps1-digest: ${{ steps.check.outputs.ps1-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select published scripts and an explicit stable alias
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_TAG: ${{ inputs.tag }}
+        run: |
+          stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [[ "$APPROVED_TAG" =~ $stable ]]
+          releases="$RUNNER_TEMP/migra-published-releases.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases"
+          jq --exit-status --arg tag "$APPROVED_TAG" '
+            any(.[][]; .tag_name == $tag and .draft == false and .prerelease == false)
+          ' "$releases"
+          versions=$(jq --raw-output '
+            .[][] | select(.draft == false)
+            | select(any(.assets[]; .name == "install.sh" or .name == "install.ps1"))
+            | .tag_name | select(startswith("v")) | ltrimstr("v")
+          ' "$releases")
+          retained=()
+          while IFS= read -r version; do
+            [[ -z "$version" ]] || retained+=(--retain "$version")
+          done <<< "$versions"
+          python3 scripts/release-assets.py site-policy "${retained[@]}" \
+            --alias "${APPROVED_TAG#v}" --output .migra-release-set.json
+
+      - name: Stage verified Release assets
+        id: site
+        uses: releaseway/actions/distribute@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
+        with:
+          config: .migra-release-set.json
+          verification: digest
+
+      - name: Check exact aliases and parse the POSIX script
+        id: check
+        env:
+          SITE: ${{ steps.site.outputs.path }}
+          APPROVED_TAG: ${{ inputs.tag }}
+        run: |
+          cmp "$SITE/install.sh" "$SITE/$APPROVED_TAG/install.sh"
+          cmp "$SITE/install.ps1" "$SITE/$APPROVED_TAG/install.ps1"
+          sh -n "$SITE/install.sh"
+          for format in sh ps1; do
+            digest=$(sha256sum < "$SITE/install.$format")
+            printf '%s-digest=%s\n' "$format" "${digest%% *}" >> "$GITHUB_OUTPUT"
+          done
+          touch "$SITE/.nojekyll"
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: inputs.publish && github.ref == 'refs/heads/develop'
+        with:
+          path: ${{ steps.site.outputs.path }}
+
+  publish:
+    needs: prepare
+    if: inputs.publish && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Verify the published installer bytes
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          APPROVED_TAG: ${{ inputs.tag }}
+          SH_DIGEST: ${{ needs.prepare.outputs.sh-digest }}
+          PS1_DIGEST: ${{ needs.prepare.outputs.ps1-digest }}
+        run: |
+          base="${PAGE_URL%/}"
+          base="https://${base#*://}"
+          received="$RUNNER_TEMP/migra-served-installer"
+          for prefix in '' "$APPROVED_TAG/"; do
+            for format in sh ps1; do
+              digest="$SH_DIGEST"
+              if [[ "$format" == ps1 ]]; then digest="$PS1_DIGEST"; fi
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --max-time 15 --retry 3 --retry-all-errors --max-filesize 1048576 \
+                --output "$received" "$base/${prefix}install.$format"
+              printf '%s  %s\n' "$digest" "$received" | sha256sum --check --status
+            done
+          done

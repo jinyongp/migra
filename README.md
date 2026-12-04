@@ -2,6 +2,20 @@
 
 Migra is a migration CLI for teams and agents that need to review an exact change, apply it to a selected target, and recover the original result after a retry. Each environment can name its own resources, database targets, and managed schemas. Worktree contexts can select different environments in the same project.
 
+## Install a published release
+
+The following commands become available after a stable release and its installer scripts are published. Platform availability follows the selected release.
+
+```sh
+curl -fsSL https://jinyongp.dev/migra/install.sh | sh
+```
+
+```powershell
+irm https://jinyongp.dev/migra/install.ps1 | iex
+```
+
+The scripts install the approved version and select it on a fresh home directory. On Linux, add `$HOME/.local/bin` to your `PATH` if needed. For a fixed version, add its tag to the URL before the filename, for example `/migra/v1.2.3/install.sh`.
+
 ## Try the development build
 
 The checkout builds the `0.0.0` development version. The native project and PostgreSQL paths currently run on Linux, including WSL. The first example needs no database or credentials.
