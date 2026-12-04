@@ -1,0 +1,180 @@
+name: Verify migra
+
+on:
+  push:
+    branches: [develop, 'codex/**']
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migra-verify-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  contracts:
+    name: Contracts, schemas, architecture and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - run: sh scripts/check-contracts.sh
+      - run: cargo run -p migra-adapter-postgres --features schema --example export_payload_schemas --locked -- --check
+
+  native:
+    name: Native CLI and platform (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ! command -v rustup >/dev/null; then
+            echo 'The standard runner image does not supply rustup.' >&2
+            exit 1
+          fi
+          rustup show
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: Test platform contracts
+        run: cargo test --locked -p migra-platform --all-features
+      - name: Build both native entry points
+        run: cargo build --locked -p migra-cli -p migra-installer --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
+      - name: Exercise the shipped entry points
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: python scripts/check-native-entrypoints.py "$TARGET"
+
+  postgres:
+    name: PostgreSQL ${{ matrix.major }} integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        major: [17, 18]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: rustup show
+      - name: Pull the fixture database
+        env:
+          MAJOR: ${{ matrix.major }}
+        run: docker pull "postgres:$MAJOR-alpine"
+      - name: Run live and signed fixture journeys
+        env:
+          MAJOR: ${{ matrix.major }}
+        run: |
+          fixture=scripts/test-postgres-first-migration.py
+          python3 "$fixture" --major "$MAJOR"
+          for journey in inspection bootstrap apply-cli cli-journey scope-cli scope-removal \
+              scope-removal-cli atomic-cli squash-cli rewrite scenario-cli; do
+            python3 "$fixture" --major "$MAJOR" "--$journey"
+          done
+
+  installation:
+    name: Signed offline installer and adapter integration (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: rustup show
+      - run: python3 scripts/test-native-installation.py --packaging
+      - run: python3 scripts/test-postgres-first-migration.py --adapter-cli
+      - run: python3 scripts/test-run-history.py
+
+  release-plan:
+    name: Releaseway candidate plan
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.plan.outputs.source }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare the exact branch policy for a read-only plan
+        run: |
+          jq --arg branch "$GITHUB_REF_NAME" '.branch = $branch' .github/releaseway.json > .github/releaseway-verification.json
+      - id: plan
+        uses: releaseway/actions/prepare@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
+        with:
+          mode: plan
+          release-config: .github/releaseway-verification.json
+          prerelease-id: rc
+          plan-path: ${{ runner.temp }}/migra-release-plan.json
+      - name: Check the generated plan identity
+        env:
+          RELEASE_PLAN: ${{ steps.plan.outputs.plan-path }}
+        run: |
+          jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" \
+            '.source == $sha and .commit == $sha and .config.branch == $branch and .strategy == "source-tag"' \
+            "$RELEASE_PLAN"
+
+  release-candidate:
+    name: Build and verify the exact Releaseway candidate (Linux x86_64)
+    needs: release-plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: rustup show
+      - name: Build and exercise the planned candidate with ephemeral fixture trust
+        env:
+          RELEASE_SOURCE: ${{ needs.release-plan.outputs.source }}
+          RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
+        run: |
+          out="$RUNNER_TEMP/migra-release-candidate"
+          python3 scripts/release-build.py --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION" \
+            --target x86_64-unknown-linux-gnu --out "$out"
+          python3 scripts/test-native-installation.py --packaging --built-directory "$out" \
+            --version "$RELEASE_VERSION" --source "$RELEASE_SOURCE"
