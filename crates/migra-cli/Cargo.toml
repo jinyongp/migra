@@ -26,7 +26,7 @@ migra-host = { path = "../migra-host" }
 migra-release = { path = "../migra-release", optional = true }
 tokio.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 migra-adapter-postgres = { path = "../migra-adapter-postgres", features = ["native-crypto"], optional = true }
 
 [[bin]]

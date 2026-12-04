@@ -30,12 +30,12 @@ pub struct RuntimeReleaseIdentity {
 
 /// Runtime evidence for the current invocation, backed by a verified release,
 /// the kernel's executing image and the exact project lock.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub struct AdmittedCliRuntime<'a> {
     release: &'a RuntimeReleaseIdentity,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl AdmittedCliRuntime<'_> {
     pub fn release(&self) -> &RuntimeReleaseIdentity {
         self.release
@@ -172,7 +172,7 @@ impl RuntimeReleaseIdentity {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn verify_running_image(
         &self,
         image: &migra_platform::unix::executable::RunningImage,
@@ -187,7 +187,7 @@ impl RuntimeReleaseIdentity {
         self.check_image(target, image.sha256())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn admit_running_image(
         &self,
         lock: &LockDocument,
@@ -198,7 +198,7 @@ impl RuntimeReleaseIdentity {
         Ok(AdmittedCliRuntime { release: self })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn check_image(&self, target: NativeTarget, sha256: &[u8; 32]) -> Result<(), RuntimePinError> {
         if target != self.version.target {
             return Err(RuntimePinError::UnsupportedTarget);

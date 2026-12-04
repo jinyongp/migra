@@ -58,10 +58,7 @@ pub(crate) fn host(failure: &crate::local_initialization::InitializationHostFail
     }
 }
 
-#[cfg_attr(
-    not(all(target_os = "linux", feature = "native-local")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(migra_native_local), allow(dead_code))]
 pub(crate) fn catalog(code: &migra_contracts::storage::CatalogErrorCode) -> ErrorCode {
     use migra_contracts::storage::CatalogErrorCode as K;
     match code {

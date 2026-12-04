@@ -49,7 +49,12 @@ const ASSIGNMENT: &str = "migra.worker_assignment";
 pub(crate) const PROFILE_ID: &str = "migra.local-runner-v1";
 
 pub(crate) fn profile_document() -> serde_json::Value {
-    serde_json::json!({"kind":"migra.local_runner","version":1,"control":"linux.owner_socket"})
+    let control = if cfg!(target_os = "macos") {
+        "macos.owner_socket"
+    } else {
+        "linux.owner_socket"
+    };
+    serde_json::json!({"kind":"migra.local_runner","version":1,"control":control})
 }
 
 pub(crate) struct Worker {

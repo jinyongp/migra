@@ -2,133 +2,133 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod adapter_command;
 pub mod admission;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod apply_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod archive_file;
 pub mod argv;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod artifact_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod bootstrap_plan;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod build_artifacts;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod build_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod build_source;
 mod clap_backend;
 pub mod completion;
 pub mod diagnostics;
 pub mod discovery;
 pub mod documents;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod draft_edit;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod draft_rebase;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod draft_split;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod drafts;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub mod environment_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod environment_mutation;
 mod environment_outcome;
 pub mod event_stream;
 mod help;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod history_query;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub mod initialization_command;
 mod initialization_outcome;
 pub mod inputs;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod live_status;
-#[cfg(target_os = "linux")]
-#[cfg_attr(not(feature = "native-local"), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(migra_native_local), allow(dead_code))]
 mod local_errors;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub mod local_initialization;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub mod local_project;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod local_project_session;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod lock_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod lock_update;
 pub mod output;
 pub mod parse;
 pub mod pipeline;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod plan_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod plan_lowering;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod plan_observation;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod plan_publication;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod plan_selection;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod plan_set;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod policy_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod project_config;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod prune_apply;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod prune_plan;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod recovery_plan;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod report_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub mod request_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod restore_plan;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod reverse_plan;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod run_store;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod scenario_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod scope_plan;
 pub mod session;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod source_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod squash_adoption;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod squash_bootstrap;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod squash_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod squash_history;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod squash_package;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod state_query;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod target_registration;
 pub use migra_presentation as text;
 pub mod version;
 pub mod views;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod waiver_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod worker_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod worktree_command;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod worktree_links;
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 mod writer_command;
 
 use migra_contracts::CommandDiagnostic;

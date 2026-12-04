@@ -36,7 +36,7 @@ pub use native_materialization::{
 pub use release_admission::{OfflineReleaseError, OfflineReleaseVerifier};
 pub use release_assets::ReleaseAssetError;
 pub use release_selection::{ReleaseSelection, ReleaseSelectionError};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use runtime::AdmittedCliRuntime;
 pub use runtime::{PreparedRuntimePin, RuntimePinError, RuntimeReleaseIdentity};
 #[cfg(unix)]

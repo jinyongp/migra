@@ -1,12 +1,9 @@
 //! Pure projection of actual environment command responsibility, not authority.
-#![cfg_attr(
-    not(all(target_os = "linux", feature = "native-local")),
-    allow(dead_code)
-)]
+#![cfg_attr(not(migra_native_local), allow(dead_code))]
 use migra_contracts::*;
 use migra_core::ErrorCode;
 
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub(crate) fn condition_diagnostic(
     check: &cli::CheckResult,
     reference: &ArtifactRef,
@@ -72,7 +69,7 @@ pub(crate) fn condition_diagnostic(
         .map_err(|_| publications.error(ErrorCode::Internal, "project.condition-diagnostic"))
 }
 
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub(crate) struct OperationContext<'a> {
     pub call: &'a migra_app::foundation::CallContext,
     pub publications: &'a crate::initialization_command::Publications,
@@ -87,7 +84,7 @@ pub(crate) struct Progress {
     pub observing_original: bool,
 }
 impl Progress {
-    #[cfg(all(target_os = "linux", feature = "native-local"))]
+    #[cfg(migra_native_local)]
     pub fn reporting<'a>(
         &'a mut self,
         call: &'a migra_app::foundation::CallContext,

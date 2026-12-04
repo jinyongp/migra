@@ -12,7 +12,7 @@ use migra_contracts::{
 };
 use std::{io::Read, path::Path, sync::Arc};
 
-#[cfg(all(target_os = "linux", feature = "native-local"))]
+#[cfg(migra_native_local)]
 pub(crate) mod mutation;
 #[cfg(test)]
 mod tests;
@@ -149,7 +149,7 @@ pub fn format(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn capture<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
@@ -266,7 +266,7 @@ fn capture<R: Read + Send>(
     ))
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 fn capture_read<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
@@ -293,7 +293,7 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     catalog: Arc<w::diagnostics::DiagnosticCatalog>,
     presentation: &w::text::TextPresentationContext,
 ) -> Result<Option<pipeline::StaticResult>, DocumentFailure> {
-    #[cfg(all(target_os = "linux", feature = "native-local"))]
+    #[cfg(migra_native_local)]
     if matches!(&invocation.request, CommandInput::DocumentFormat(request) if matches!(request.body.mode, DocumentFormatMode::Write { .. }))
     {
         return Ok(None);
@@ -323,7 +323,7 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    #[cfg(not(all(target_os = "linux", feature = "native-local")))]
+    #[cfg(not(migra_native_local))]
     if matches!(&invocation.request,CommandInput::DocumentFormat(request) if matches!(request.body.mode,DocumentFormatMode::Write { .. }))
     {
         return Err(ParseFailure {
@@ -336,9 +336,9 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (bytes, revision, _) = capture(inputs, &source_file.0, &invocation_id)?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(windows)]
     let (bytes, revision) = capture_read(inputs, &source_file.0, &invocation_id)?;
     match &invocation.request {
         CommandInput::DocumentCheck(_) => {

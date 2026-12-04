@@ -19,6 +19,15 @@ fn git(arguments: &[&str]) -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(migra_native_local)");
+    if env::var_os("CARGO_FEATURE_NATIVE_LOCAL").is_some()
+        && matches!(
+            env::var("CARGO_CFG_TARGET_OS").as_deref(),
+            Ok("linux" | "macos")
+        )
+    {
+        println!("cargo::rustc-cfg=migra_native_local");
+    }
     println!("cargo::rerun-if-env-changed=MIGRA_SOURCE_COMMIT");
     println!(
         "cargo::rustc-env=MIGRA_BUILD_TARGET={}",

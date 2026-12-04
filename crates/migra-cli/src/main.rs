@@ -152,7 +152,7 @@ fn start() -> Result<u8, ()> {
                         return std::future::ready(Err(RuntimeFailure::Reporting(failure)));
                     }
                 }
-                #[cfg(all(target_os = "linux", feature = "native-local"))]
+                #[cfg(migra_native_local)]
                 if matches!(
                     input.request,
                     migra_contracts::cli::CommandInput::Init(_)

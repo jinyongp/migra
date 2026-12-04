@@ -3,19 +3,13 @@
 use migra_contracts::*;
 use migra_core::ErrorCode;
 
-#[cfg_attr(
-    not(all(target_os = "linux", feature = "native-local")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(migra_native_local), allow(dead_code))]
 pub(crate) enum InitializationKnowledge {
     Completed { original_replay: bool },
     StoppedBeforeEffects { cause: ErrorCode },
     Unresolved,
 }
-#[cfg_attr(
-    not(all(target_os = "linux", feature = "native-local")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(migra_native_local), allow(dead_code))]
 impl InitializationKnowledge {
     pub fn facts(self, reporting_failed: bool) -> TypedFailureFacts {
         let failure = |basis, category, phase, causal_rank| TypedFailureFact {
