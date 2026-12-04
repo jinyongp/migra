@@ -5,11 +5,9 @@ use migra_contracts::{
     storage::RuntimeRequirement,
 };
 use serde_json::{Value, json};
-use std::{
-    fs,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::Path,
-};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::{fs, path::Path};
 
 const VERSION: &str = "1.2.3";
 pub(crate) const NATIVE_TARGET: &str = env!("MIGRA_BUILD_TARGET");
@@ -22,19 +20,42 @@ fn blob(bytes: &[u8]) -> w::BlobRef {
 }
 
 fn private_dir(path: &Path) {
+    #[cfg(unix)]
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    #[cfg(windows)]
+    {
+        use migra_platform::{
+            NativeOperationId, PlatformContext, RootMode, RootOpen, local::Directory,
+            paths::native_path,
+        };
+        Directory::open(RootOpen {
+            path: native_path(path.as_os_str()),
+            mode: RootMode::CreatePrivateIfAbsent,
+            ctx: PlatformContext {
+                operation_id: NativeOperationId(b"offline-cache-fixture".to_vec()),
+                deadline_monotonic_ns: None,
+                max_read_bytes: 0,
+                max_write_bytes: 1,
+                max_entries: 128,
+                max_processes: 0,
+            },
+        })
+        .unwrap_or_else(|error| {
+            panic!(
+                "offline fixture directory: {:?} {:?}",
+                error.code, error.os_code
+            )
+        });
+    }
 }
 
 fn private_file(path: &Path, bytes: &[u8]) {
     use std::io::Write;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap()
-        .write_all(bytes)
-        .unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).unwrap().write_all(bytes).unwrap();
 }
 
 pub(crate) fn cache(state: &Path, fixture: &Value) -> RuntimeRequirement {
@@ -47,6 +68,18 @@ pub(crate) fn cache(state: &Path, fixture: &Value) -> RuntimeRequirement {
     }
     let mut manifest = fixture["manifest"].clone();
     manifest["platforms"][0]["target"] = json!(NATIVE_TARGET);
+    #[cfg(windows)]
+    {
+        let platform = &mut manifest["platforms"][0];
+        let members = platform["members"].as_array_mut().expect("fixture members");
+        members[0]["path"] = json!("migra.exe");
+        members.push(json!({
+            "path": "migra-selector.exe", "role": "selector", "blob": blob(b"fixture selector"),
+            "executable": true,
+        }));
+        platform["executable_member"] = json!("migra.exe");
+        platform["selector_member"] = json!("migra-selector.exe");
+    }
     let canonical = canonical_json("migra/release/1/jcs-rfc8785-v1", &manifest).unwrap();
     let manifest_ref = w::ArtifactRef {
         kind: "migra.release".into(),
