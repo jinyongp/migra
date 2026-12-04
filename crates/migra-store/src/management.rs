@@ -37,12 +37,7 @@ pub enum ManagementStoreFailure {
     Catalog(CatalogError),
     Port(PortError),
 }
-/// This attenuates the project port. Artifact/pin capabilities additionally
-/// depend on the actual opened native owners and use-case authorization.
-pub enum ProjectPortAccess {
-    ReadOnly,
-    Write { owner: PinOwner },
-}
+pub use crate::projects::ProjectPortAccess;
 
 /// Registration contains opened owners, never repository-selected paths. The
 /// supplied authority and lock owner must already have been authenticated by

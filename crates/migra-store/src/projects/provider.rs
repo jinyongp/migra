@@ -1,11 +1,16 @@
 //! Complete project port composition over the existing retained catalog path.
 use super::*;
 use crate::admission::ContextualArtifactAdmission;
-use crate::management::ProjectPortAccess;
 use migra_app::storage::{StoreOperationObservation, UploadChunk};
 use migra_app::{project_requests::ProjectRequestCodec, storage::*};
 use migra_core::{self as core, ScalarSemantics, StandardScalars};
 use wire::{codec::CodecFailure, commands::CodecError, diagnostic_archive::DiagnosticArchive};
+
+/// Project mutations require an exact pin owner as well as storage access.
+pub enum ProjectPortAccess {
+    ReadOnly,
+    Write { owner: PinOwner },
+}
 
 pub struct LocalProjects<P, R, E, S, N, F, M> {
     records: ProjectRecords<P, R, E>,

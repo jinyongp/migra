@@ -22,8 +22,8 @@ pub struct PrivateFileVersion {
     owner_uid: u32,
     mode: u32,
 }
-fn private(owner: u32, current: u32, mode: u32, links: u64) -> bool {
-    owner == current && links == 1 && matches!(mode & 0o7777, 0o400 | 0o600)
+fn private(owner: u32, current: u32, mode: u32, single_link: bool) -> bool {
+    owner == current && single_link && matches!(mode & 0o7777, 0o400 | 0o600)
 }
 impl Directory {
     pub fn private_input(
@@ -38,7 +38,7 @@ impl Directory {
             stat.st_uid,
             rustix::process::geteuid().as_raw(),
             stat.st_mode,
-            stat.st_nlink,
+            stat.st_nlink == 1,
         ) {
             return Err(error(
                 &reader.ctx,
@@ -174,7 +174,7 @@ impl PrivateFileRead {
             stat.st_uid,
             rustix::process::geteuid().as_raw(),
             stat.st_mode,
-            stat.st_nlink,
+            stat.st_nlink == 1,
         ) {
             return Err(error(
                 ctx,
@@ -205,13 +205,12 @@ mod tests {
     use super::*;
     #[test]
     fn private_file_policy_rejects_other_owners_links_permissions_and_executable_bits() {
-        assert!(private(1000, 1000, 0o100600, 1));
-        assert!(private(1000, 1000, 0o100400, 1));
+        assert!(private(1000, 1000, 0o100600, true));
+        assert!(private(1000, 1000, 0o100400, true));
         for mode in [0o644, 0o640, 0o604, 0o700, 0o4600, 0o1600, 0] {
-            assert!(!private(1000, 1000, mode, 1));
+            assert!(!private(1000, 1000, mode, true));
         }
-        assert!(!private(1001, 1000, 0o600, 1));
-        assert!(!private(1000, 1000, 0o600, 2));
-        assert!(!private(1000, 1000, 0o600, 0));
+        assert!(!private(1001, 1000, 0o600, true));
+        assert!(!private(1000, 1000, 0o600, false));
     }
 }

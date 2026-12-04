@@ -17,7 +17,7 @@ use migra_app::{
 use migra_catalog::CatalogView;
 use migra_contracts::{self as wire, storage::*, storage_codec};
 use migra_core as core;
-pub use provider::LocalProjects;
+pub use provider::{LocalProjects, ProjectPortAccess};
 use std::{collections::HashSet, sync::Arc};
 
 pub struct ProjectRecords<P, R, E> {

@@ -177,6 +177,14 @@ impl<R: Read + Send> ExplicitInputs<R> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn invocation_path() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"C:\invocation")
+        } else {
+            PathBuf::from("/invocation")
+        }
+    }
     #[test]
     fn unavailable_cwd_only_blocks_relative_paths_and_preserves_os_cause() {
         let inputs = ExplicitInputs::captured(
@@ -209,8 +217,7 @@ mod tests {
     }
     #[test]
     fn failed_stdin_read_is_still_consumed_and_bound_to_one_invocation() {
-        let inputs =
-            ExplicitInputs::new(PathBuf::from("/invocation"), Cursor::new(b"12345")).unwrap();
+        let inputs = ExplicitInputs::new(invocation_path(), Cursor::new(b"12345")).unwrap();
         assert_eq!(
             inputs.standard_input(4).unwrap_err().code,
             PlatformErrorCode::BudgetExceeded
@@ -221,16 +228,14 @@ mod tests {
         );
         assert_eq!(
             inputs.path(Path::new("input.json")).unwrap(),
-            PathBuf::from("/invocation/input.json")
+            invocation_path().join("input.json")
         );
     }
     #[test]
     fn stdin_boundaries_include_exact_limit_and_do_not_accept_unbounded_reads() {
-        let inputs =
-            ExplicitInputs::new(PathBuf::from("/invocation"), Cursor::new(b"1234")).unwrap();
+        let inputs = ExplicitInputs::new(invocation_path(), Cursor::new(b"1234")).unwrap();
         assert_eq!(inputs.standard_input(4).unwrap(), b"1234");
-        let inputs =
-            ExplicitInputs::new(PathBuf::from("/invocation"), Cursor::new(b"1234")).unwrap();
+        let inputs = ExplicitInputs::new(invocation_path(), Cursor::new(b"1234")).unwrap();
         assert_eq!(
             inputs.standard_input(0).unwrap_err().code,
             PlatformErrorCode::BudgetExceeded
