@@ -27,8 +27,7 @@ struct SchemaSource {
     source: SchemaIndex,
 }
 impl SchemaSource {
-    fn canonical(&self, schema: &Value) -> Result<CanonicalDocument, JsonBoundaryError> {
-        let document = canonical_json(&self.domain, schema)?;
+    fn checked(&self, document: CanonicalDocument) -> Result<CanonicalDocument, JsonBoundaryError> {
         if document.digest != self.reference.digest {
             return Err(native(CodecErrorCode::NoncanonicalValue));
         }
@@ -249,26 +248,25 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
             .ok_or_else(|| native(CodecErrorCode::UnresolvedSchema))
     }
 
-    fn schema_slice(&self, source: &SchemaSource) -> Result<Value, JsonBoundaryError> {
+    fn schema_root(&self, source: &SchemaSource) -> Result<&Value, JsonBoundaryError> {
         let (slot, bytes) = match source.source {
             SchemaIndex::Cli => (0, include_str!("../schemas/cli-v1.schema.json")),
             SchemaIndex::Artifact => (1, include_str!("../schemas/commands-v1.schema.json")),
             SchemaIndex::Installer => (2, include_str!("../schemas/installer-v1.schema.json")),
             SchemaIndex::Documents => (3, include_str!("../schemas/documents-v1.schema.json")),
         };
-        let root = self.metadata.roots[slot]
+        self.metadata.roots[slot]
             .get_or_init(|| {
                 serde_json::from_str(bytes).map_err(|_| native(CodecErrorCode::InvalidJson))
             })
             .as_ref()
-            .map_err(Clone::clone)?;
-        schema_slice(root, &source.definition)
+            .map_err(Clone::clone)
     }
 
     pub fn schema_value(&self, reference: &SchemaRef) -> Result<Value, JsonBoundaryError> {
         let source = self.schema_source(reference)?;
-        let schema = self.schema_slice(source)?;
-        source.canonical(&schema)?;
+        let schema = schema_slice(self.schema_root(source)?, &source.definition)?;
+        source.checked(canonical_json(&source.domain, &schema)?)?;
         Ok(schema)
     }
 
@@ -283,8 +281,12 @@ impl<E: Fn(CodecFailure) -> CodecError> BuiltinRegistry<E> {
         &self,
         source: &SchemaSource,
     ) -> Result<SchemaDocument, JsonBoundaryError> {
-        let schema = self.schema_slice(source)?;
-        let bytes = source.canonical(&schema)?.bytes;
+        let document = canonical_schema_slice(
+            &source.domain,
+            self.schema_root(source)?,
+            &source.definition,
+        )?;
+        let bytes = source.checked(document)?.bytes;
         Ok(SchemaDocument {
             schema: source.reference.clone(),
             dialect: SchemaDialect::Draft202012,

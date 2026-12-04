@@ -9,7 +9,7 @@ use serde::{
 };
 use serde_json::{Map, Number, Value};
 use sha2::{Digest as _, Sha256};
-use std::{cell::Cell, fmt};
+use std::{cell::Cell, collections::BTreeMap, fmt};
 
 /// Input errors never include a source excerpt, arbitrary key or provider text.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -276,6 +276,40 @@ pub fn offline_validator(schema: &Value) -> Result<jsonschema::Validator, JsonBo
 /// Materialize only reachable definitions from a supplied builtin schema index.
 /// The exact resulting bytes are bound by the generated registry reference.
 pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryError> {
+    serde_json::to_value(reachable_schema(source, root)?)
+        .map_err(|_| error(CodecErrorCode::NoncanonicalValue))
+}
+
+#[derive(serde::Serialize)]
+struct BorrowedSchema<'a> {
+    #[serde(rename = "$schema")]
+    dialect: &'static str,
+    #[serde(rename = "$ref")]
+    entry: String,
+    #[serde(rename = "$defs")]
+    definitions: BTreeMap<&'a str, &'a Value>,
+}
+
+pub(crate) fn canonical_schema_slice(
+    domain: &str,
+    source: &Value,
+    root: &str,
+) -> Result<CanonicalDocument, JsonBoundaryError> {
+    let schema = reachable_schema(source, root)?;
+    for definition in schema.definitions.values() {
+        // An individual definition is nested beneath the root and $defs.
+        canonical_numbers(definition, 3)?;
+    }
+    let bytes = serde_json_canonicalizer::to_vec(&schema)
+        .map_err(|_| error(CodecErrorCode::NoncanonicalValue))?;
+    let digest = domain_digest(domain, &bytes)?;
+    Ok(CanonicalDocument { bytes, digest })
+}
+
+fn reachable_schema<'a>(
+    source: &'a Value,
+    root: &str,
+) -> Result<BorrowedSchema<'a>, JsonBoundaryError> {
     fn references<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
         match value {
             Value::Object(fields) => {
@@ -294,8 +328,13 @@ pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryErr
             _ => {}
         }
     }
-    let mut definitions = Map::new();
+    let mut definitions = BTreeMap::new();
     let entry = format!("#/$defs/{root}");
+    // Resolve the supplied name against owned schema keys so returned borrows
+    // are always tied to the immutable root document.
+    let index = source["$defs"]
+        .as_object()
+        .ok_or_else(|| error(CodecErrorCode::UnresolvedSchema))?;
     let mut pending = vec![entry.as_str()];
     while let Some(reference) = pending.pop() {
         let name = reference
@@ -305,20 +344,17 @@ pub fn schema_slice(source: &Value, root: &str) -> Result<Value, JsonBoundaryErr
         if definitions.contains_key(name) {
             continue;
         }
-        let definition = source["$defs"]
-            .get(name)
+        let (name, definition) = index
+            .get_key_value(name)
             .ok_or_else(|| error(CodecErrorCode::UnresolvedSchema))?;
         references(definition, &mut pending);
-        definitions.insert(name.into(), definition.clone());
+        definitions.insert(name.as_str(), definition);
     }
-    Ok(Value::Object(Map::from_iter([
-        (
-            "$schema".into(),
-            Value::String("https://json-schema.org/draft/2020-12/schema".into()),
-        ),
-        ("$ref".into(), Value::String(entry)),
-        ("$defs".into(), Value::Object(definitions)),
-    ])))
+    Ok(BorrowedSchema {
+        dialect: "https://json-schema.org/draft/2020-12/schema",
+        entry,
+        definitions,
+    })
 }
 
 #[cfg(test)]
