@@ -137,3 +137,164 @@ fn explicit_input_does_not_follow_a_directory_junction() {
         PlatformErrorCode::InvalidPath
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_root_reads_the_named_file_and_checks_its_native_identity() {
+    use migra_platform::{
+        NativeOperationId, NativePath, NativeReadRange, PlatformContext, ReadOpen, RelativePath,
+        RootMode, RootOpen, windows::Directory,
+    };
+    use std::os::windows::ffi::OsStrExt;
+
+    let scratch = Scratch::new();
+    let file = scratch.0.join("request.json");
+    fs::write(&file, b"one").unwrap();
+    let context = || PlatformContext {
+        operation_id: NativeOperationId(b"windows-file-id-test".to_vec()),
+        deadline_monotonic_ns: None,
+        max_read_bytes: 16,
+        max_write_bytes: 0,
+        max_entries: 32,
+        max_processes: 0,
+    };
+    let root = Directory::open(RootOpen {
+        path: NativePath::Windows {
+            utf16: scratch.0.as_os_str().encode_wide().collect(),
+        },
+        mode: RootMode::ExistingReadOnly,
+        ctx: context(),
+    })
+    .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    let request = |expected_identity| ReadOpen {
+        relative: RelativePath {
+            segments: vec![NativePath::Windows {
+                utf16: "request.json".encode_utf16().collect(),
+            }],
+        },
+        expected_identity,
+        max_bytes: 16,
+        ctx: context(),
+    };
+    let opened = root
+        .read(request(None))
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    let observed = opened
+        .observe()
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    assert_eq!(
+        opened
+            .read_chunk(NativeReadRange {
+                offset: 0,
+                max_bytes: 16
+            })
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code))
+            .bytes,
+        b"one"
+    );
+    drop(opened);
+    fs::rename(&file, scratch.0.join("former.json")).unwrap();
+    fs::write(&file, b"two").unwrap();
+    assert!(matches!(root.read(request(Some(observed.identity))),
+        Err(cause) if cause.code == PlatformErrorCode::IdentityChanged));
+
+    let acl = r#"
+$ErrorActionPreference = 'Stop'
+$acl = Get-Acl -LiteralPath 'request.json'
+$acl.SetAccessRuleProtection($true, $false)
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.SetOwner($owner)
+$acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner, 'FullControl', 'Allow'))
+if ($env:MIGRA_FIXTURE_SHARED -eq '1') {
+    $others = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($others, 'Read', 'Allow'))
+}
+Set-Acl -LiteralPath 'request.json' -AclObject $acl
+"#;
+    let set_acl = |share: &str| {
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", acl])
+            .current_dir(&scratch.0)
+            .env("MIGRA_FIXTURE_SHARED", share)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    set_acl("0");
+    let mut private = root
+        .private_input(request(None))
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    let mut bytes = [0u8; 3];
+    assert_eq!(
+        private
+            .read_into(&mut bytes)
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
+        3
+    );
+    assert_eq!(&bytes, b"two");
+    private
+        .finish()
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    set_acl("1");
+    assert!(matches!(root.private_input(request(None)),
+        Err(cause) if cause.code == PlatformErrorCode::PermissionDenied));
+
+    let private_root = scratch.0.join("private");
+    let open_private = || {
+        let mut ctx = context();
+        ctx.max_write_bytes = 16;
+        Directory::open(RootOpen {
+            path: NativePath::Windows {
+                utf16: private_root.as_os_str().encode_wide().collect(),
+            },
+            mode: RootMode::CreatePrivateIfAbsent,
+            ctx,
+        })
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code))
+    };
+    let first = open_private();
+    assert_eq!(first.object_key(), open_private().object_key());
+
+    let output = || RelativePath {
+        segments: vec![NativePath::Windows {
+            utf16: "result".encode_utf16().collect(),
+        }],
+    };
+    let staged = |operation: &[u8], bytes: &[u8]| {
+        use sha2::{Digest, Sha256};
+        let mut ctx = context();
+        ctx.operation_id = NativeOperationId(operation.to_vec());
+        ctx.max_write_bytes = 16;
+        let mut stage = first
+            .stage_file(ctx)
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+        assert_eq!(
+            stage
+                .append(0, bytes)
+                .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
+            bytes.len() as u64
+        );
+        stage
+            .sync_verified(&Sha256::digest(bytes).into())
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+        stage
+    };
+    use migra_platform::{FsMutation, NativeDurability};
+    let published = staged(b"original-output", b"original").publish(&first, output());
+    assert!(matches!(
+        published,
+        FsMutation::Applied {
+            durability: NativeDurability::Unknown { .. },
+            ..
+        }
+    ));
+    let duplicate = staged(b"conflicting-output", b"conflict").publish(&first, output());
+    assert!(
+        matches!(duplicate, FsMutation::Rejected { error } if error.code == PlatformErrorCode::AlreadyExists)
+    );
+    assert_eq!(fs::read(private_root.join("result")).unwrap(), b"original");
+}

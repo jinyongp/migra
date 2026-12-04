@@ -63,71 +63,7 @@ pub(crate) fn open_explicit(path: &Path) -> std::io::Result<std::fs::File> {
 
 #[cfg(windows)]
 pub(crate) fn open_explicit(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::{
-        fs::OpenOptions,
-        os::windows::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
-        path::{Component, Prefix},
-    };
-    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const SHARE_READ: u32 = 1;
-    const SHARE_WRITE: u32 = 2;
-    const SHARE_DELETE: u32 = 4;
-    const TRAVERSE_ATTRIBUTES_SYNC: u32 = 0x0010_00a0;
-    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const REPARSE_POINT: u32 = 0x0000_0400;
-    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
-    let mut components = path.components().peekable();
-    let Some(Component::Prefix(drive)) = components.next() else {
-        return Err(invalid());
-    };
-    if !matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        || components.next() != Some(Component::RootDir)
-        || components.peek().is_none()
-    {
-        return Err(invalid());
-    }
-    let mut segments = Vec::new();
-    for component in components {
-        let Component::Normal(segment) = component else {
-            return Err(invalid());
-        };
-        let relative = crate::RelativePath {
-            segments: vec![crate::NativePath::Windows {
-                utf16: segment.encode_wide().collect(),
-            }],
-        };
-        crate::paths::validate_relative(&relative, crate::paths::Encoding::Windows)
-            .map_err(|_| invalid())?;
-        let Some(crate::NativePath::Windows { utf16 }) = relative.segments.into_iter().next()
-        else {
-            return Err(invalid());
-        };
-        segments.push(utf16);
-    }
-    let mut drive_root = drive.as_os_str().to_os_string();
-    drive_root.push("\\");
-    let mut current = OpenOptions::new()
-        .access_mode(TRAVERSE_ATTRIBUTES_SYNC)
-        .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
-        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-        .open(drive_root)?;
-    if current.metadata()?.file_attributes() & REPARSE_POINT != 0 {
-        return Err(invalid());
-    }
-    for (index, segment) in segments.iter().enumerate() {
-        current = migra_platform_sys::windows::open_relative(
-            &current,
-            segment,
-            index + 1 < segments.len(),
-        )?;
-        if current.metadata()?.file_attributes() & REPARSE_POINT != 0 {
-            return Err(invalid());
-        }
-    }
-    Ok(current)
+    crate::windows::open_input(path)
 }
 pub struct ExplicitInputs<R> {
     cwd: Result<PathBuf, std::io::Error>,
