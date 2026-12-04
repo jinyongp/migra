@@ -149,7 +149,11 @@ pub fn format(
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(windows, migra_native_local)
+))]
 fn capture<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
@@ -262,7 +266,7 @@ fn capture<R: Read + Send>(
     ))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(migra_native_local)))]
 fn capture_read<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
@@ -332,9 +336,13 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(windows, migra_native_local)
+    ))]
     let (bytes, revision, _) = capture(inputs, &source_file.0, &invocation_id)?;
-    #[cfg(windows)]
+    #[cfg(all(windows, not(migra_native_local)))]
     let (bytes, revision) = capture_read(inputs, &source_file.0, &invocation_id)?;
     match &invocation.request {
         CommandInput::DocumentCheck(_) => {

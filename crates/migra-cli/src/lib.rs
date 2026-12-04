@@ -48,7 +48,7 @@ mod initialization_outcome;
 pub mod inputs;
 #[cfg(migra_native_local)]
 mod live_status;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[cfg_attr(not(migra_native_local), allow(dead_code))]
 mod local_errors;
 #[cfg(migra_native_local)]

@@ -50,6 +50,27 @@ pub struct CatalogStage {
 }
 
 impl ManagedDirectory {
+    pub fn owned_files(
+        &self,
+        ctx: &PlatformContext,
+    ) -> Result<super::source::SourceDirectory, PlatformError> {
+        self.observe_owner(ctx)?;
+        let root = &self.root;
+        let handle = root
+            .handle
+            .try_clone()
+            .map_err(|cause| io_failure(ctx, PlatformPhase::Opened, cause))?;
+        super::source::SourceDirectory::admit(
+            Directory {
+                handle,
+                key: root.key.clone(),
+                path: root.path.clone(),
+                writable: root.writable,
+            },
+            ctx,
+        )
+    }
+
     pub fn admit(root: Directory, ctx: &PlatformContext) -> Result<Self, PlatformError> {
         let phase = PlatformPhase::Opened;
         live(ctx, phase)?;
