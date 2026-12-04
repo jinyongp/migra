@@ -4,17 +4,19 @@ Migra is a CLI for planning, applying, and tracking database migrations. Review 
 
 ## Install
 
-**Linux and WSL**
+**Linux, macOS, and WSL**
 
 ```sh
 curl -fsSL https://jinyongp.dev/migra/install.sh | sh
 ```
 
-**PowerShell on Linux**
+**PowerShell on Windows, Linux, and macOS**
 
 ```powershell
 irm https://jinyongp.dev/migra/install.ps1 | iex
 ```
+
+Both installers support x86-64 and ARM64 on their respective platforms. If your shell cannot find `migra`, use the executable path printed by the installer.
 
 ## First migration draft
 
