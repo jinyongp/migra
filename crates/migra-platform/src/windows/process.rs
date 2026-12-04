@@ -96,8 +96,10 @@ fn pair(direction: pipes::Direction, ctx: &PlatformContext) -> Result<(File, Fil
     random_bytes(&mut id, ctx)?;
     let parent = pipes::listen(&id, direction).map_err(io)?;
     let child = pipes::connect(&id, direction).map_err(io)?;
-    if !pipes::accept(&parent).map_err(io)?
-        || pipes::peer_process(&parent, true).map_err(io)? != std::process::id()
+    if !matches!(
+        pipes::accept(&parent).map_err(io)?,
+        pipes::Acceptance::Connected
+    ) || pipes::peer_process(&parent, true).map_err(io)? != std::process::id()
     {
         return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
     }
@@ -318,5 +320,101 @@ impl PipeWriter {
             .map_err(|cause| io_failure(ctx, phase, cause))?;
         self.written += length as u64;
         Ok(length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn echo_fixture() {
+        if std::env::var_os("MIGRA_WINDOWS_PROCESS_TEST").is_none() {
+            return;
+        }
+        let mut input = String::new();
+        std::io::stdin()
+            .read_to_string(&mut input)
+            .expect("bounded standard input");
+        println!("test input: {input}");
+        eprintln!("test stderr");
+    }
+
+    #[test]
+    fn native_launch_feeds_exact_input_and_drains_both_output_streams() {
+        let ctx = PlatformContext {
+            operation_id: NativeOperationId(b"native-windows-process-test".to_vec()),
+            deadline_monotonic_ns: Some(monotonic_ns() + 10_000_000_000),
+            max_entries: 128,
+            max_read_bytes: 128 * 1024 * 1024,
+            max_write_bytes: 128 * 1024 * 1024,
+            max_processes: 1,
+        };
+        let mut nonce = [0; 16];
+        random_bytes(&mut nonce, &ctx).unwrap_or_else(|_| panic!("nonce"));
+        let root = std::env::temp_dir().join(format!(
+            "migra-native-program-{:032x}",
+            u128::from_be_bytes(nonce),
+        ));
+        let result = (|| {
+            let context = || catalog::copy_context(&ctx);
+            let cwd = Directory::open(RootOpen {
+                path: paths::native_path(root.as_os_str()),
+                mode: RootMode::CreatePrivateIfAbsent,
+                ctx: context(),
+            })?;
+            let image = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+            std::fs::write(root.join("test.exe"), &image).unwrap();
+            let executable = cwd.seal_executable(ExecutableOpen {
+                relative: RelativePath {
+                    segments: vec![paths::native_path("test.exe".as_ref())],
+                },
+                expected_sha256: Sha256::digest(&image).into(),
+                expected_length: image.len() as u64,
+                ctx: context(),
+            })?;
+            let request = LaunchRequest {
+                executable,
+                cwd,
+                argv: [
+                    "--exact",
+                    "windows::process::tests::echo_fixture",
+                    "--nocapture",
+                ]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+                environment: [(
+                    OsString::from("MIGRA_WINDOWS_PROCESS_TEST"),
+                    OsString::from("1"),
+                )]
+                .into(),
+                ctx: context(),
+            };
+            let mut child = match spawn_with_input(request, b"exact fixture bytes") {
+                SpawnResult::Spawned { child, .. } => child,
+                SpawnResult::Rejected { error } => return Err(error),
+                SpawnResult::Unknown { .. } => panic!("child launch outcome unknown"),
+            };
+            assert_eq!(child.wait(&ctx)?, WaitResult::Exited { code: 0 });
+            let mut read = |kind| -> Result<String, PlatformError> {
+                let mut stream = child.take_pipe(kind, &ctx)?;
+                let mut bytes = Vec::new();
+                loop {
+                    let block = stream.read(32768, &ctx)?;
+                    bytes.extend_from_slice(&block.bytes);
+                    if block.end {
+                        return Ok(String::from_utf8(bytes).unwrap());
+                    }
+                }
+            };
+            assert!(read(PipeName::Stdout)?.contains("test input: exact fixture bytes"));
+            assert!(read(PipeName::Stderr)?.contains("test stderr"));
+            Ok::<_, PlatformError>(())
+        })();
+        std::fs::remove_dir_all(root).expect("remove test directory");
+        result
+            .unwrap_or_else(|cause| panic!("native launch: {:?} {:?}", cause.code, cause.os_code));
     }
 }

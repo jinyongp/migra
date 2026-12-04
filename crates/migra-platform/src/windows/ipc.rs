@@ -89,13 +89,19 @@ impl ControlListener {
             .waiting
             .lock()
             .map_err(|_| failure(ctx, phase, PlatformErrorCode::Internal))?;
-        if !pipes::accept(&waiting).map_err(|cause| io(ctx, cause))? {
+        let outcome = pipes::accept(&waiting).map_err(|cause| io(ctx, cause))?;
+        if matches!(outcome, pipes::Acceptance::Listening) {
             return Ok(None);
         }
         let next = pipes::next_instance(&self.endpoint).map_err(|cause| io(ctx, cause))?;
         let file = std::mem::replace(&mut *waiting, next);
         drop(waiting);
-        ControlChannel::authenticate(file, true, &self.owner, ctx).map(Some)
+        match outcome {
+            pipes::Acceptance::Connected => {
+                ControlChannel::authenticate(file, true, &self.owner, ctx).map(Some)
+            }
+            pipes::Acceptance::Closed | pipes::Acceptance::Listening => Ok(None),
+        }
     }
 }
 

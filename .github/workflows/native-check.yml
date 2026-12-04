@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
 jobs:
   check:
     name: Type-check ${{ matrix.target }}
@@ -43,7 +48,7 @@ jobs:
             SDKROOT=$(xcrun --show-sdk-path)
             export SDKROOT
           fi
-          cargo check --locked -p migra-cli -p migra-installer \
+          cargo check --locked --tests -p migra-cli -p migra-installer \
             --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
           cargo test --locked -p migra-platform-sys --lib
           cargo test --locked -p migra-platform --lib --test private_input --test explicit_input
@@ -52,7 +57,7 @@ jobs:
               sqlite::native::tests::native_creation_
           fi
       - name: Exercise the Windows installer and selector
-        if: inputs.windows-installation && runner.os == 'Windows'
+        if: ${{ !cancelled() && inputs.windows-installation && runner.os == 'Windows' }}
         env:
           MIGRA_TEST_NATIVE_CATALOG: "1"
         run: python scripts/test-native-installation.py --packaging

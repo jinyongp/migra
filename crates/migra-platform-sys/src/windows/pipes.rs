@@ -32,6 +32,12 @@ pub enum Direction {
     Duplex,
 }
 
+pub enum Acceptance {
+    Listening,
+    Connected,
+    Closed,
+}
+
 fn endpoint(id: &[u8; 16]) -> Vec<u16> {
     format!(r"\\.\pipe\migra-{:032x}", u128::from_be_bytes(*id))
         .encode_utf16()
@@ -128,15 +134,16 @@ pub fn make_nonblocking(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub fn accept(file: &File) -> io::Result<bool> {
+pub fn accept(file: &File) -> io::Result<Acceptance> {
     // SAFETY: The handle is a synchronous named pipe.
     if unsafe { ConnectNamedPipe(file.as_raw_handle(), ptr::null_mut()) } != 0 {
-        return Ok(true);
+        return Ok(Acceptance::Connected);
     }
     let cause = io::Error::last_os_error();
     match cause.raw_os_error().map(|code| code as u32) {
-        Some(ERROR_PIPE_CONNECTED) => Ok(true),
-        Some(ERROR_PIPE_LISTENING) => Ok(false),
+        Some(ERROR_PIPE_CONNECTED) => Ok(Acceptance::Connected),
+        Some(ERROR_PIPE_LISTENING) => Ok(Acceptance::Listening),
+        Some(ERROR_NO_DATA) => Ok(Acceptance::Closed),
         _ => Err(cause),
     }
 }
