@@ -23,7 +23,13 @@ TARGETS = {
 }
 MAX_ASSETS = 128
 MAX_BYTES = 512 * 1024 * 1024
-INSTALL_TARGETS = {target for target in TARGETS if target.endswith('-linux-gnu')}
+INSTALL_RUNNERS = {
+    "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+    "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
+    "x86_64-apple-darwin": "macos-15-intel",
+    "aarch64-apple-darwin": "macos-15",
+}
+INSTALL_TARGETS = set(INSTALL_RUNNERS)
 
 
 def require(condition, message):
@@ -47,6 +53,10 @@ def require_stable_installers():
 def check_publication(args):
     if "-" not in args.version:
         require_stable_installers()
+
+
+def build_matrix(_args):
+    print(json.dumps({"include": [{"target": target, "runner": runner} for target, runner in INSTALL_RUNNERS.items()]}))
 
 
 def artifact(path):
@@ -324,6 +334,8 @@ def site_policy(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
+    matrix = modes.add_parser("build-matrix")
+    matrix.set_defaults(run=build_matrix)
     publication = modes.add_parser("check-publication")
     publication.set_defaults(run=check_publication)
     publication.add_argument("--version", required=True, type=exact_version)

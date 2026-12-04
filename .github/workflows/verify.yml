@@ -131,6 +131,38 @@ jobs:
       - run: python3 scripts/test-postgres-first-migration.py --adapter-cli
       - run: python3 scripts/test-run-history.py
 
+  macos-installation:
+    name: macOS installer and PostgreSQL integration (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify offline installation and selection
+        run: |
+          SDKROOT=$(xcrun --show-sdk-path)
+          export SDKROOT
+          python3 scripts/test-native-installation.py --packaging
+      - name: Run the CLI migration journey with native PostgreSQL 18
+        run: |
+          SDKROOT=$(xcrun --show-sdk-path)
+          export SDKROOT
+          image="$RUNNER_TEMP/postgres-2.9.7-18.dmg"
+          mount=$(mktemp -d "$RUNNER_TEMP/postgresql.XXXXXXXX")
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --output "$image" 'https://github.com/PostgresApp/PostgresApp/releases/download/v2.9.7/Postgres-2.9.7-18.dmg'
+          printf '%s  %s\n' 'e00a4a45e322bb966253bab691c83fac06ec8eacf6833da27c98d4179f5052f6' "$image" \
+            | shasum -a 256 -c
+          hdiutil attach "$image" -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          python3 scripts/test-postgres-first-migration.py --native-bin "$mount/Postgres.app/Contents/Versions/18/bin" \
+            --major 18 --cli-journey
+
   release-plan:
     name: Releaseway candidate plan
     if: github.event_name != 'pull_request'

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Focused Linux installer journey with a pinned SHA-256 bundle and disposable home."""
+"""Focused native Unix installer journey with a pinned SHA-256 bundle and disposable home."""
 import argparse
 import json
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import os
 from pathlib import Path
 import runpy
@@ -51,7 +51,10 @@ def packaging(home, files, version, executable, target):
     assert subprocess.run([*promotion, "--alias", "2.0.0-rc.0"], capture_output=True).returncode == 2
 
     assert json.loads((files / "distribution.json").read_bytes())["targets"] == [target]
-    subprocess.run(["sha256sum", "--check", "--strict", "SHA256SUMS"], cwd=files, check=True, capture_output=True)
+    for line in (files / "SHA256SUMS").read_text(encoding="ascii").splitlines():
+        expected, filename = line.split("  ", 1)
+        with (files / filename).open("rb") as asset:
+            assert file_digest(asset, "sha256").hexdigest() == expected, filename
     shell = files / "install.sh"
     subprocess.run(["sh", "-n", shell], check=True)
     fresh = home / "fresh"
@@ -92,7 +95,7 @@ esac
         assert (powershell_home / ".local/bin/migra").read_bytes() == executable.read_bytes()
         assert powershell.stderr.splitlines()[1:4] == progress, powershell.stderr
         assert all(line not in powershell.stdout for line in progress), powershell.stdout
-        print("PowerShell in-memory bootstrap passed on the Linux installer fixture.")
+        print("PowerShell in-memory bootstrap passed on the native Unix installer fixture.")
 
     checksum = files / f"migra-install-{target}"
     payload = checksum.read_bytes()
@@ -125,9 +128,10 @@ def main():
     else:
         built = args.built_directory.resolve(strict=True)
     source = args.source or "a" * 40
-    target = f"{platform.machine()}-unknown-linux-gnu"
+    architecture = "aarch64" if platform.machine() == "arm64" else platform.machine()
+    target = f"{architecture}-{'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'}"
     with TemporaryDirectory(prefix="migra-install-fixture-") as directory:
-        home = Path(directory)
+        home = Path(directory).resolve()
         staged = home / "built"
         staged.mkdir()
         installer = staged / "migra-install"

@@ -65,8 +65,8 @@ def build(args):
         for name in ("migra", "migra-install"):
             executable = name + suffix
             shutil.copy2(output / executable, args.out / executable)
-        if args.target.endswith("-linux-gnu"):
-            packaging = runpy.run_path(Path(__file__).with_name("release-assets.py"))
+        packaging = runpy.run_path(Path(__file__).with_name("release-assets.py"))
+        if args.target in packaging["INSTALL_TARGETS"]:
             completion = packaging["check_product"](args.out / "migra", args.out / "migra-install",
                                                     args.version, args.source, args.target)
             completion_path = args.out / "completion.sh"
