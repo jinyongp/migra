@@ -11,9 +11,6 @@ use migra_contracts::cli::SelectionInput;
 use serde_json::{Value, json};
 use std::process::Command;
 
-#[path = "../../tests/support/offline_cache.rs"]
-mod offline_cache;
-
 #[test]
 #[ignore = "devtools run test:postgres-cli-journey provides a pinned disposable fixture"]
 fn pinned_cli_retains_first_plan_and_run() {

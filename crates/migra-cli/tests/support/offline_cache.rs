@@ -19,7 +19,7 @@ fn blob(bytes: &[u8]) -> w::BlobRef {
     }
 }
 
-fn private_dir(path: &Path) {
+pub(super) fn private_dir(path: &Path) {
     #[cfg(unix)]
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     #[cfg(windows)]
@@ -49,13 +49,62 @@ fn private_dir(path: &Path) {
     }
 }
 
-fn private_file(path: &Path, bytes: &[u8]) {
+#[cfg(unix)]
+pub(super) fn private_file(path: &Path, bytes: &[u8]) {
     use std::io::Write;
     let mut options = fs::OpenOptions::new();
     options.create_new(true).write(true);
-    #[cfg(unix)]
     options.mode(0o600);
     options.open(path).unwrap().write_all(bytes).unwrap();
+}
+
+#[cfg(windows)]
+pub(super) fn private_file(path: &Path, bytes: &[u8]) {
+    use migra_platform::{
+        FsMutation, NativeDurability, NativeOperationId, PlatformContext, RelativePath, RootMode,
+        RootOpen, local::Directory, paths::native_path,
+    };
+    let file = path.file_name().expect("fixture filename");
+    let context = || PlatformContext {
+        operation_id: NativeOperationId(file.to_string_lossy().as_bytes().to_vec()),
+        deadline_monotonic_ns: None,
+        max_read_bytes: bytes.len().max(1) as u64,
+        max_write_bytes: bytes.len().max(1) as u64,
+        max_entries: 128,
+        max_processes: 0,
+    };
+    let native_ok = |error: migra_platform::PlatformError| -> ! {
+        panic!("private fixture file: {:?} {:?}", error.code, error.os_code)
+    };
+    let directory = Directory::open(RootOpen {
+        path: native_path(path.parent().expect("fixture parent").as_os_str()),
+        mode: RootMode::ExistingReadWrite,
+        ctx: context(),
+    })
+    .unwrap_or_else(|error| native_ok(error));
+    let mut stage = directory
+        .stage_file(context())
+        .unwrap_or_else(|error| native_ok(error));
+    stage
+        .append(0, bytes)
+        .unwrap_or_else(|error| native_ok(error));
+    let digest = w::raw_core::blob(&blob(bytes)).expect("fixture digest");
+    stage
+        .sync_verified(digest.digest.bytes())
+        .unwrap_or_else(|error| native_ok(error));
+    match stage.publish(
+        &directory,
+        RelativePath {
+            segments: vec![native_path(file)],
+        },
+    ) {
+        FsMutation::Applied {
+            durability: NativeDurability::Confirmed { .. },
+            ..
+        } => {}
+        FsMutation::Rejected { error } => native_ok(error),
+        _ => panic!("fixture file publication was not confirmed"),
+    }
 }
 
 pub(crate) fn cache(state: &Path, fixture: &Value) -> RuntimeRequirement {

@@ -26,15 +26,16 @@ use migra_platform::{
     NativeOperationId, PlatformContext, RootMode, RootOpen,
     local::{Directory, catalog::ManagedDirectory},
 };
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     fs,
-    io::Write,
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[path = "../../tests/support/offline_cache.rs"]
+mod offline_cache;
+use offline_cache::{private_dir, private_file};
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[path = "journey.rs"]
@@ -59,35 +60,6 @@ fn artifact(value: serde_json::Value) -> (w::ArtifactRef, ArtifactRef) {
     };
     let core = w::raw_core::artifact(&wire).unwrap();
     (wire, core)
-}
-fn private_dir(path: &Path) {
-    #[cfg(unix)]
-    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    #[cfg(windows)]
-    {
-        let directory = Directory::open(RootOpen {
-            path: initialization_command::native(path),
-            mode: RootMode::CreatePrivateIfAbsent,
-            ctx: PlatformContext {
-                operation_id: NativeOperationId(b"private-fixture-directory".to_vec()),
-                deadline_monotonic_ns: None,
-                max_read_bytes: 0,
-                max_write_bytes: 1,
-                max_entries: 128,
-                max_processes: 0,
-            },
-        });
-        directory.unwrap_or_else(|error| {
-            panic!("fixture directory: {:?} {:?}", error.code, error.os_code)
-        });
-    }
-}
-fn private_file(path: &Path, bytes: &[u8]) {
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    options.open(path).unwrap().write_all(bytes).unwrap();
 }
 #[track_caller]
 fn must<T>(result: Result<T, PortError>, publications: &Publications) -> T {
