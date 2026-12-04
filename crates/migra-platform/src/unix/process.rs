@@ -1,11 +1,17 @@
 //! Foreground native child ownership. No shell, ambient environment, process
 //! group control, sandbox, detached recovery or target-effect claims.
 use super::{executable::SealedExecutable, *};
+use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::{
-    collections::BTreeMap,
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
     process::{Child as StdChild, Command, Stdio},
 };
+
+#[cfg(target_os = "macos")]
+mod apple;
+#[cfg(target_os = "macos")]
+pub use apple::{Child, spawn, spawn_conversation, spawn_with_input};
 
 pub struct LaunchRequest {
     pub executable: SealedExecutable,
@@ -14,6 +20,7 @@ pub struct LaunchRequest {
     pub environment: BTreeMap<OsString, OsString>,
     pub ctx: PlatformContext,
 }
+#[cfg(target_os = "linux")]
 pub struct Child {
     child: StdChild,
     pidfd: Option<OwnedFd>,
@@ -70,12 +77,14 @@ fn arguments(
     }
     Ok(())
 }
+#[cfg(target_os = "linux")]
 pub fn spawn(request: LaunchRequest) -> SpawnResult<Child> {
     spawn_with_stdin(request, Stdio::null())
 }
 
 /// Supply an exact bounded input without a producer thread or a writable pipe
 /// inherited by the child. The file is rewound and sealed before launch.
+#[cfg(target_os = "linux")]
 pub fn spawn_with_input(request: LaunchRequest, input: &[u8]) -> SpawnResult<Child> {
     if let Err(error) = admission(&request) {
         return SpawnResult::Rejected { error };
@@ -87,10 +96,12 @@ pub fn spawn_with_input(request: LaunchRequest, input: &[u8]) -> SpawnResult<Chi
 }
 
 /// Open a bounded request/response transport for a foreground child.
+#[cfg(target_os = "linux")]
 pub fn spawn_conversation(request: LaunchRequest) -> SpawnResult<Child> {
     spawn_with_stdin(request, Stdio::piped())
 }
 
+#[cfg(target_os = "linux")]
 fn stdin(input: &[u8], ctx: &PlatformContext) -> Result<Stdio, PlatformError> {
     live(ctx, PlatformPhase::Staged)?;
     if input.len() as u64 > ctx.max_write_bytes {
@@ -116,6 +127,7 @@ fn stdin(input: &[u8], ctx: &PlatformContext) -> Result<Stdio, PlatformError> {
     Ok(Stdio::from(file))
 }
 
+#[cfg(target_os = "linux")]
 fn spawn_with_stdin(request: LaunchRequest, input: Stdio) -> SpawnResult<Child> {
     if let Err(error) = admission(&request) {
         return SpawnResult::Rejected { error };
@@ -123,6 +135,7 @@ fn spawn_with_stdin(request: LaunchRequest, input: Stdio) -> SpawnResult<Child> 
     spawn_admitted(request, input)
 }
 
+#[cfg(target_os = "linux")]
 fn spawn_admitted(request: LaunchRequest, input: Stdio) -> SpawnResult<Child> {
     if let Err(error) = live(&request.ctx, PlatformPhase::BeforeOpen) {
         return SpawnResult::Rejected { error };
@@ -169,6 +182,7 @@ fn spawn_admitted(request: LaunchRequest, input: Stdio) -> SpawnResult<Child> {
         },
     }
 }
+#[cfg(target_os = "linux")]
 fn status(value: std::process::ExitStatus) -> WaitResult {
     if let Some(code) = value.code() {
         WaitResult::Exited { code }
@@ -178,6 +192,7 @@ fn status(value: std::process::ExitStatus) -> WaitResult {
         WaitResult::Unknown
     }
 }
+#[cfg(target_os = "linux")]
 impl Child {
     pub fn supports_stop(&self) -> bool {
         self.pidfd.is_some()
@@ -331,7 +346,7 @@ impl PipeReader {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[test]

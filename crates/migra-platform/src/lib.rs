@@ -508,7 +508,7 @@ pub struct ProcessObservation {
     pub executable_sha256: Sha256Bytes,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitResult {
     Exited { code: i32 },
     Signaled { signal: i32 },

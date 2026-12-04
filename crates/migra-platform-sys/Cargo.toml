@@ -1,0 +1,13 @@
+[package]
+name = "migra-platform-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Owned native handles for the platform provider"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "forbid"

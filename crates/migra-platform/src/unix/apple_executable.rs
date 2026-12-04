@@ -6,6 +6,285 @@ use libproc::{
     proc_pid::{PIDInfo, PidInfoFlavor, pidinfo},
 };
 use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
+
+pub struct SealedExecutable {
+    pub(super) stage: LaunchStage,
+    image: File,
+    change: Change,
+    digest: Sha256Bytes,
+    length: u64,
+}
+
+pub(super) struct LaunchStage {
+    root: Directory,
+    pub(super) retain: bool,
+}
+
+fn staging_context(ctx: &PlatformContext) -> PlatformContext {
+    PlatformContext {
+        operation_id: NativeOperationId(ctx.operation_id.0.clone()),
+        deadline_monotonic_ns: ctx.deadline_monotonic_ns,
+        max_read_bytes: ctx.max_read_bytes,
+        max_write_bytes: ctx.max_write_bytes,
+        max_entries: ctx.max_entries,
+        max_processes: ctx.max_processes,
+    }
+}
+
+impl LaunchStage {
+    fn create(ctx: &PlatformContext) -> Result<Self, PlatformError> {
+        let mut random = [0; 16];
+        crate::startup::random_bytes(&mut random, ctx)?;
+        let token = u128::from_le_bytes(random);
+        // Darwin's world-writable sticky temp directory permits creating our
+        // own name, but other users cannot rename the resulting private root.
+        let path = std::path::PathBuf::from(format!("/private/tmp/migra-{token:032x}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|cause| io_error(ctx, cause, PlatformPhase::Staged, false))?;
+        let root = Directory::open(RootOpen {
+            path: NativePath::Unix {
+                bytes: path.as_os_str().as_bytes().to_vec(),
+            },
+            mode: RootMode::ExistingReadWrite,
+            ctx: staging_context(ctx),
+        });
+        match root {
+            Ok(root) => {
+                let stage = Self {
+                    root,
+                    retain: false,
+                };
+                catalog::root_current(&stage.root, ctx)?;
+                Ok(stage)
+            }
+            Err(error) => {
+                let _ = std::fs::remove_dir(path);
+                Err(error)
+            }
+        }
+    }
+
+    fn new_file(&self, name: &str, ctx: &PlatformContext) -> Result<File, PlatformError> {
+        let fd = fs::openat(
+            &self.root.fd,
+            name,
+            OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDWR,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|cause| native_error(ctx, cause, PlatformPhase::Staged, false))?;
+        super::apple::private_acl(&fd, ctx)?;
+        Ok(fd.into())
+    }
+
+    pub(super) fn stdin(
+        &self,
+        bytes: &[u8],
+        ctx: &PlatformContext,
+    ) -> Result<OwnedFd, PlatformError> {
+        live(ctx, PlatformPhase::Staged)?;
+        if bytes.len() as u64 > ctx.max_write_bytes {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        let file = self.new_file("input", ctx)?;
+        file.write_all_at(bytes, 0)
+            .map_err(|cause| io_error(ctx, cause, PlatformPhase::Staged, false))?;
+        let reader = fs::openat(
+            &self.root.fd,
+            "input",
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|cause| native_error(ctx, cause, PlatformPhase::Staged, false))?;
+        let named = fs::fstat(&reader)
+            .map_err(|cause| native_error(ctx, cause, PlatformPhase::Staged, false))?;
+        let held = fs::fstat(&file)
+            .map_err(|cause| native_error(ctx, cause, PlatformPhase::Staged, false))?;
+        if named.st_dev != held.st_dev || named.st_ino != held.st_ino || named.st_nlink != 1 {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        fs::unlinkat(&self.root.fd, "input", fs::AtFlags::empty())
+            .map_err(|cause| native_error(ctx, cause, PlatformPhase::Staged, false))?;
+        Ok(reader)
+    }
+}
+
+impl Drop for LaunchStage {
+    fn drop(&mut self) {
+        if self.retain {
+            return;
+        }
+        for name in ["image", "input"] {
+            let _ = fs::unlinkat(&self.root.fd, name, fs::AtFlags::empty());
+        }
+        let held = fs::fstat(&self.root.fd);
+        let named = fs::statat(fs::CWD, &self.root.path, fs::AtFlags::SYMLINK_NOFOLLOW);
+        if matches!((held, named), (Ok(held), Ok(named)) if held.st_dev == named.st_dev && held.st_ino == named.st_ino)
+        {
+            let _ = std::fs::remove_dir(&self.root.path);
+        }
+    }
+}
+
+impl SealedExecutable {
+    pub fn sha256(&self) -> &Sha256Bytes {
+        &self.digest
+    }
+
+    pub fn byte_length(&self) -> u64 {
+        self.length
+    }
+
+    pub(super) fn launch_path(
+        &self,
+        ctx: &PlatformContext,
+    ) -> Result<std::path::PathBuf, PlatformError> {
+        catalog::root_current(&self.stage.root, ctx)?;
+        let name = "image";
+        let named = self.stage.root.read(ReadOpen {
+            relative: RelativePath {
+                segments: vec![NativePath::Unix {
+                    bytes: name.as_bytes().to_vec(),
+                }],
+            },
+            expected_identity: Some(observation(&self.image, ctx)?.identity),
+            max_bytes: self.length,
+            ctx: staging_context(ctx),
+        })?;
+        if named.initial != self.change || observation(&self.image, ctx)?.change != self.change {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(self.stage.root.path.join(name))
+    }
+}
+
+impl Directory {
+    pub fn seal_executable(
+        &self,
+        request: ExecutableOpen,
+    ) -> Result<SealedExecutable, PlatformError> {
+        let ctx = request.ctx;
+        live(&ctx, PlatformPhase::BeforeOpen)?;
+        let length = request.expected_length;
+        if length < 4 || length > ctx.max_read_bytes || length > ctx.max_write_bytes {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let source = self.read(ReadOpen {
+            relative: request.relative,
+            expected_identity: None,
+            max_bytes: length,
+            ctx: staging_context(&ctx),
+        })?;
+        if source.initial.length != length {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        let stage = LaunchStage::create(&ctx)?;
+        let image = stage.new_file("image", &ctx)?;
+        let mut hash = Sha256::new();
+        let mut offset = 0;
+        while offset < length {
+            let chunk = source.read_chunk(NativeReadRange {
+                offset,
+                max_bytes: (length - offset).min(65536),
+            })?;
+            if chunk.offset != offset || chunk.bytes.is_empty() {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::IdentityChanged,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            if offset == 0 && !is_macho(&chunk.bytes) {
+                return Err(error(
+                    &ctx,
+                    PlatformErrorCode::Unsupported,
+                    PlatformPhase::Staged,
+                    false,
+                ));
+            }
+            image
+                .write_all_at(&chunk.bytes, offset)
+                .map_err(|cause| io_error(&ctx, cause, PlatformPhase::Staged, false))?;
+            hash.update(&chunk.bytes);
+            offset += chunk.bytes.len() as u64;
+        }
+        let digest: Sha256Bytes = hash.finalize().into();
+        if digest != request.expected_sha256 {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::Corrupt,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        source.sync_snapshot()?;
+        fs::fchmod(&image, Mode::RUSR | Mode::XUSR)
+            .map_err(|cause| native_error(&ctx, cause, PlatformPhase::Staged, false))?;
+        // Darwin rejects a Mach-O launch if a writable handle is still open.
+        let readonly = fs::openat(
+            &stage.root.fd,
+            "image",
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|cause| native_error(&ctx, cause, PlatformPhase::Staged, false))?;
+        let readonly: File = readonly.into();
+        let observed = observation(&readonly, &ctx)?;
+        if observed.identity.key != observation(&image, &ctx)?.identity.key
+            || observed.change.links != 1
+        {
+            return Err(error(
+                &ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Staged,
+                false,
+            ));
+        }
+        drop(image);
+        Ok(SealedExecutable {
+            stage,
+            image: readonly,
+            change: observed.change,
+            digest,
+            length,
+        })
+    }
+}
+
+fn is_macho(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.get(..4),
+        Some([0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe | 0xbf])
+    )
+}
 
 pub struct RunningImage {
     sha256: Sha256Bytes,

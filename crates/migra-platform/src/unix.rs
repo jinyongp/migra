@@ -34,11 +34,11 @@ pub mod executable;
 pub mod executable;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod flat_removal;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod ipc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod private_input;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod process;
 pub mod read_only;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

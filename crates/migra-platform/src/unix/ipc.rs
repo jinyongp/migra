@@ -1,27 +1,33 @@
-//! Same-owner Linux control channels with native peer credentials and bounded frames.
+//! Same-owner control channels with native peer credentials and bounded frames.
 use super::{catalog::ManagedDirectory, error, io_error, live, monotonic_ns, native_error};
 use crate::{
     PeerMechanism, PeerObservation, PlatformContext, PlatformError, PlatformErrorCode,
     PlatformPhase,
 };
 use rustix::{net, process::geteuid};
+#[cfg(target_os = "linux")]
+use std::os::linux::net::SocketAddrExt;
 use std::{
     io::{Read, Write},
-    os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixListener, UnixStream},
     time::Duration,
 };
+
+#[cfg(target_os = "macos")]
+mod apple;
 
 const PREFIX: &[u8] = b"migra.control.v1.";
 const MAX_FRAME: u64 = 65_536;
 
 pub struct ControlListener {
     listener: UnixListener,
+    #[cfg(target_os = "macos")]
+    _socket: apple::BoundSocket,
 }
 
 pub struct ControlChannel {
     stream: UnixStream,
-    peer: net::UCred,
+    peer: (u32, u32),
     sent: bool,
     received: bool,
 }
@@ -53,7 +59,13 @@ impl ControlListener {
             return Err(failure(ctx, PlatformErrorCode::PermissionDenied));
         }
         let name = address(key, ctx)?;
+        #[cfg(target_os = "linux")]
         let address = SocketAddr::from_abstract_name(name)
+            .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
+        #[cfg(target_os = "macos")]
+        let endpoint = apple::Endpoint::open(&owner, &name, true, ctx)?;
+        #[cfg(target_os = "macos")]
+        let address = SocketAddr::from_pathname(endpoint.path())
             .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
         let listener = UnixListener::bind_addr(&address).map_err(|cause| {
             if cause.kind() == std::io::ErrorKind::AddrInUse {
@@ -62,10 +74,16 @@ impl ControlListener {
                 io_error(ctx, cause, PlatformPhase::Ipc, false)
             }
         })?;
+        #[cfg(target_os = "macos")]
+        let socket = endpoint.bound(ctx)?;
         listener
             .set_nonblocking(true)
             .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))?;
-        Ok(Self { listener })
+        Ok(Self {
+            listener,
+            #[cfg(target_os = "macos")]
+            _socket: socket,
+        })
     }
 
     pub fn accept(&self, ctx: &PlatformContext) -> Result<Option<ControlChannel>, PlatformError> {
@@ -85,10 +103,16 @@ impl ControlChannel {
         ctx: &PlatformContext,
     ) -> Result<Self, PlatformError> {
         live(ctx, PlatformPhase::Ipc)?;
-        root.observe_owner(ctx)?;
+        let _owner = root.observe_owner(ctx)?;
         let name = address(key, ctx)?;
+        #[cfg(target_os = "linux")]
         let addr = net::SocketAddrUnix::new_abstract_name(&name)
             .map_err(|cause| native_error(ctx, cause, PlatformPhase::Ipc, false))?;
+        #[cfg(target_os = "macos")]
+        let endpoint = apple::Endpoint::open(&_owner, &name, false, ctx)?;
+        #[cfg(target_os = "macos")]
+        let (fd, addr) = endpoint.connect_inputs(ctx)?;
+        #[cfg(target_os = "linux")]
         let fd = net::socket_with(
             net::AddressFamily::UNIX,
             net::SocketType::STREAM,
@@ -102,9 +126,8 @@ impl ControlChannel {
     }
 
     fn authenticate(stream: UnixStream, ctx: &PlatformContext) -> Result<Self, PlatformError> {
-        let peer = net::sockopt::socket_peercred(&stream)
-            .map_err(|cause| native_error(ctx, cause, PlatformPhase::Ipc, false))?;
-        if peer.uid != geteuid() {
+        let peer = peer(&stream, ctx)?;
+        if peer.0 != geteuid().as_raw() {
             return Err(failure(ctx, PlatformErrorCode::PermissionDenied));
         }
         stream
@@ -120,15 +143,8 @@ impl ControlChannel {
 
     pub fn peer(&self) -> PeerObservation {
         PeerObservation {
-            owner_identity: self.peer.uid.as_raw().to_string().into_bytes(),
-            process_identity: Some(
-                self.peer
-                    .pid
-                    .as_raw_nonzero()
-                    .get()
-                    .to_string()
-                    .into_bytes(),
-            ),
+            owner_identity: self.peer.0.to_string().into_bytes(),
+            process_identity: Some(self.peer.1.to_string().into_bytes()),
             mechanism: PeerMechanism::UnixPeerCredentials,
         }
     }
@@ -204,6 +220,23 @@ impl ControlChannel {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn peer(stream: &UnixStream, ctx: &PlatformContext) -> Result<(u32, u32), PlatformError> {
+    let credentials = net::sockopt::socket_peercred(stream)
+        .map_err(|cause| native_error(ctx, cause, PlatformPhase::Ipc, false))?;
+    Ok((
+        credentials.uid.as_raw(),
+        credentials.pid.as_raw_nonzero().get() as u32,
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn peer(stream: &UnixStream, ctx: &PlatformContext) -> Result<(u32, u32), PlatformError> {
+    use std::os::fd::AsFd;
+    migra_platform_sys::macos::unix_peer(stream.as_fd())
+        .map_err(|cause| io_error(ctx, cause, PlatformPhase::Ipc, false))
+}
+
 fn timeout(ctx: &PlatformContext) -> Result<Duration, PlatformError> {
     live(ctx, PlatformPhase::Ipc)?;
     let remaining = ctx
@@ -237,7 +270,10 @@ mod tests {
     #[test]
     fn framed_control_checks_the_native_peer_and_honors_message_bounds() {
         let identity = format!("{}-{}", std::process::id(), monotonic_ns());
-        let temp = std::env::temp_dir().join(format!("migra-control-{identity}"));
+        let temp = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("migra-control-{identity}"));
         let root = Directory::open(RootOpen {
             path: NativePath::Unix {
                 bytes: temp.as_os_str().as_bytes().to_vec(),
@@ -291,6 +327,7 @@ mod tests {
                 .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
             b"ready"
         );
+        drop(listener);
         drop(root);
         std::fs::remove_dir(temp).unwrap();
     }

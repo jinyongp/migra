@@ -61,7 +61,8 @@ fn declarations() -> &'static Value {
 fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
         ("migra-core", [].as_slice()),
-        ("migra-platform", [].as_slice()),
+        ("migra-platform", ["migra-platform-sys"].as_slice()),
+        ("migra-platform-sys", [].as_slice()),
         ("migra-contracts", ["migra-core"].as_slice()),
         ("migra-presentation", ["migra-contracts"].as_slice()),
         ("migra-app", ["migra-core", "migra-contracts"].as_slice()),
@@ -202,6 +203,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "calcifer-macos-acl",
             "libproc",
         ],
+        "migra-platform-sys" => &["libc"],
         "migra-release" => &["serde", "serde_json", "sha2", "jiff", "semver"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
@@ -338,6 +340,14 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
                     dev && name != "migra-test-support" && dependency_name == "migra-test-support";
                 if !internal.contains(&dependency_name) && !harness {
                     errors.push(format!("forbidden internal dependency: {edge}"));
+                }
+                if name == "migra-platform"
+                    && dependency_name == "migra-platform-sys"
+                    && dependency["target"] != r#"cfg(target_os = "macos")"#
+                {
+                    errors.push(format!(
+                        "native ABI dependency exceeds its reviewed macOS scope: {edge}"
+                    ));
                 }
                 let expected_path = root().join("crates").join(dependency_name);
                 if !dependency["source"].is_null()
