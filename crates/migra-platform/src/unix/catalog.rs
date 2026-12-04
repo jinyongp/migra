@@ -1,4 +1,4 @@
-//! Private Linux catalog admission and no-replace creation. The standard SQLite
+//! Private Unix catalog admission and no-replace creation. The standard SQLite
 //! VFS still owns its SQL locks. File guards protect cooperating namespace
 //! writers; same-UID hostile code is not an OS security boundary.
 use super::*;
@@ -78,6 +78,8 @@ fn private(file: &File, directory: bool, ctx: &PlatformContext) -> Result<(), Pl
             false,
         ));
     }
+    #[cfg(target_os = "macos")]
+    super::apple::private_acl(file, ctx)?;
     Ok(())
 }
 
@@ -105,6 +107,7 @@ fn regular(root: &Directory, name: &OsStr, ctx: &PlatformContext) -> Result<File
     Ok(file)
 }
 
+#[cfg(target_os = "linux")]
 fn regular_key(
     root: &Directory,
     name: &OsStr,
@@ -155,6 +158,24 @@ fn regular_key(
         device: fs::makedev(stat.stx_dev_major, stat.stx_dev_minor),
         inode: stat.stx_ino,
         birthtime_ns: Some(birthtime_ns),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn regular_key(
+    root: &Directory,
+    name: &OsStr,
+    ctx: &PlatformContext,
+) -> Result<NativeObjectKey, PlatformError> {
+    let file = regular(root, name, ctx)?;
+    let meta = file
+        .metadata()
+        .map_err(|cause| io_error(ctx, cause, PlatformPhase::Opened, false))?;
+    let (device, inode, birth) = super::apple::identity(&meta, ctx)?;
+    Ok(NativeObjectKey::Posix {
+        device,
+        inode,
+        birthtime_ns: Some(birth),
     })
 }
 
@@ -300,6 +321,8 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
             false,
         ));
     }
+    #[cfg(target_os = "macos")]
+    super::apple::private_acl(&root.fd, ctx)?;
     Ok(())
 }
 
@@ -458,58 +481,15 @@ impl ManagedDirectory {
                 false,
             ));
         }
-        let required = fs::StatxFlags::UID
-            | fs::StatxFlags::GID
-            | fs::StatxFlags::MODE
-            | fs::StatxFlags::INO
-            | fs::StatxFlags::BTIME;
-        let stat = fs::statx(
-            &self.root.fd,
-            "",
-            fs::AtFlags::EMPTY_PATH | fs::AtFlags::SYMLINK_NOFOLLOW,
-            required,
-        )
-        .map_err(|cause| native_error(ctx, cause, PlatformPhase::Opened, false))?;
-        if stat.stx_mask & required.bits() != required.bits() {
-            return Err(error(
-                ctx,
-                PlatformErrorCode::Unsupported,
-                PlatformPhase::Opened,
-                false,
-            ));
-        }
         let uid = rustix::process::geteuid().as_raw();
         let gid = rustix::process::getegid().as_raw();
-        if stat.stx_uid != uid {
-            return Err(error(
-                ctx,
-                PlatformErrorCode::PermissionDenied,
-                PlatformPhase::Opened,
-                false,
-            ));
-        }
-        let birthtime_ns = u64::try_from(stat.stx_btime.tv_sec)
-            .ok()
-            .and_then(|seconds| seconds.checked_mul(1_000_000_000))
-            .and_then(|seconds| seconds.checked_add(u64::from(stat.stx_btime.tv_nsec)))
-            .ok_or_else(|| {
-                error(
-                    ctx,
-                    PlatformErrorCode::Unsupported,
-                    PlatformPhase::Opened,
-                    false,
-                )
-            })?;
+        let (directory, owner_permissions) = owner_key(&self.root, uid, ctx)?;
         let value = OwnerObservation {
             effective_uid: uid,
             effective_gid: gid,
-            directory: NativeObjectKey::Posix {
-                device: fs::makedev(stat.stx_dev_major, stat.stx_dev_minor),
-                inode: stat.stx_ino,
-                birthtime_ns: Some(birthtime_ns),
-            },
+            directory,
             writable_handle: self.root.writable,
-            owner_permissions: u32::from(stat.stx_mode) & 0o700,
+            owner_permissions,
             filesystem_profile,
         };
         root_current(&self.root, ctx)?;
@@ -890,6 +870,7 @@ impl ManagedExecutableLink {
 
 /// Observation shared by private managed storage and ordinary source roots.
 /// Source admission does not inherit private-directory or durability claims.
+#[cfg(target_os = "linux")]
 pub(super) fn local_profile(
     root: &Directory,
     ctx: &PlatformContext,
@@ -921,6 +902,91 @@ pub(super) fn local_profile(
         ));
     }
     Ok(profile)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) use super::apple::local_profile;
+
+#[cfg(target_os = "linux")]
+fn owner_key(
+    root: &Directory,
+    uid: u32,
+    ctx: &PlatformContext,
+) -> Result<(NativeObjectKey, u32), PlatformError> {
+    let required = fs::StatxFlags::UID
+        | fs::StatxFlags::GID
+        | fs::StatxFlags::MODE
+        | fs::StatxFlags::INO
+        | fs::StatxFlags::BTIME;
+    let stat = fs::statx(
+        &root.fd,
+        "",
+        fs::AtFlags::EMPTY_PATH | fs::AtFlags::SYMLINK_NOFOLLOW,
+        required,
+    )
+    .map_err(|cause| native_error(ctx, cause, PlatformPhase::Opened, false))?;
+    if stat.stx_mask & required.bits() != required.bits() {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::Unsupported,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    if stat.stx_uid != uid {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    let birthtime_ns = u64::try_from(stat.stx_btime.tv_sec)
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        .and_then(|seconds| seconds.checked_add(u64::from(stat.stx_btime.tv_nsec)))
+        .ok_or_else(|| {
+            error(
+                ctx,
+                PlatformErrorCode::Unsupported,
+                PlatformPhase::Opened,
+                false,
+            )
+        })?;
+    Ok((
+        NativeObjectKey::Posix {
+            device: fs::makedev(stat.stx_dev_major, stat.stx_dev_minor),
+            inode: stat.stx_ino,
+            birthtime_ns: Some(birthtime_ns),
+        },
+        u32::from(stat.stx_mode) & 0o700,
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn owner_key(
+    root: &Directory,
+    uid: u32,
+    ctx: &PlatformContext,
+) -> Result<(NativeObjectKey, u32), PlatformError> {
+    let meta = super::apple::root_metadata(root, ctx)?;
+    if meta.uid() != uid {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    let (device, inode, birth) = super::apple::identity(&meta, ctx)?;
+    Ok((
+        NativeObjectKey::Posix {
+            device,
+            inode,
+            birthtime_ns: Some(birth),
+        },
+        meta.mode() & 0o700,
+    ))
 }
 
 impl CatalogFile {
@@ -1029,7 +1095,7 @@ impl CatalogStage {
                 Err(e) => return reject(native_error(ctx, e, PlatformPhase::Staged, false)),
             }
         }
-        if let Err(e) = self.main.sync_all() {
+        if let Err(e) = sync_file(&self.main) {
             return reject(io_error(ctx, e, PlatformPhase::Staged, false));
         }
         if let Err(e) = fs::renameat_with(

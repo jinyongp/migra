@@ -22,21 +22,23 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+mod apple;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod catalog;
 mod directory_stage;
 #[cfg(target_os = "linux")]
 pub mod executable;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod flat_removal;
 #[cfg(target_os = "linux")]
 pub mod ipc;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod private_input;
 #[cfg(target_os = "linux")]
 pub mod process;
 pub mod read_only;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod source;
 pub use directory_stage::StagedDirectory;
 
@@ -60,6 +62,13 @@ fn stat_device(stat: &fs::Stat) -> u64 {
     {
         stat.st_dev
     }
+}
+
+fn sync_file(file: &File) -> std::io::Result<()> {
+    file.sync_all()?;
+    #[cfg(target_os = "macos")]
+    fs::fcntl_fullfsync(file)?;
+    Ok(())
 }
 impl RootHandle for Directory {}
 
@@ -472,7 +481,7 @@ impl Directory {
     pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
         self.stage_file_kind(ctx, false)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn stage_owned_file(
         &self,
         ctx: PlatformContext,
@@ -536,21 +545,21 @@ impl Directory {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn recover_owned_file(
         &self,
         ctx: PlatformContext,
     ) -> Result<StagedFile, PlatformError> {
         self.recover_owned_file_kind(ctx, true)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn recover_owned_replacement(
         &self,
         ctx: PlatformContext,
     ) -> Result<StagedFile, PlatformError> {
         self.recover_owned_file_kind(ctx, false)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn recover_owned_file_kind(
         &self,
         ctx: PlatformContext,
@@ -734,9 +743,7 @@ impl OpenFile {
                 false,
             ));
         }
-        self.file
-            .sync_all()
-            .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Synced, true))?;
+        sync_file(&self.file).map_err(|e| io_error(&self.ctx, e, PlatformPhase::Synced, true))?;
         if self.observe()?.change != self.initial {
             return Err(error(
                 &self.ctx,
@@ -925,7 +932,7 @@ impl OpenFile {
 }
 
 impl StagedFile {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn publish_replacing(
         self,
         root: &Directory,
@@ -955,7 +962,7 @@ impl StagedFile {
             }
             let source = fs::statat(&self.parent, &self.name, fs::AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(|e| native_error(&self.ctx, e, PlatformPhase::Staged, false))?;
-            if !matches!(&current.identity.key, NativeObjectKey::Posix { device, inode, .. } if source.st_dev == *device && source.st_ino == *inode)
+            if !matches!(&current.identity.key, NativeObjectKey::Posix { device, inode, .. } if stat_device(&source) == *device && source.st_ino == *inode)
             {
                 return Err(error(
                     &self.ctx,
@@ -968,7 +975,7 @@ impl StagedFile {
             let target = fs::statat(&parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(|e| native_error(&self.ctx, e, PlatformPhase::Opened, false))?;
             let old = expected.file.observe()?;
-            if !matches!(&old.identity.key, NativeObjectKey::Posix { device, inode, .. } if target.st_dev == *device && target.st_ino == *inode)
+            if !matches!(&old.identity.key, NativeObjectKey::Posix { device, inode, .. } if stat_device(&target) == *device && target.st_ino == *inode)
             {
                 return Err(error(
                     &self.ctx,
@@ -1006,7 +1013,7 @@ impl StagedFile {
         let retained = fs::statat(&self.parent, &self.name, fs::AtFlags::SYMLINK_NOFOLLOW);
         let original = expected.file.observe();
         if !matches!((retained, original), (Ok(retained), Ok(original)) if matches!(original.identity.key,
-            NativeObjectKey::Posix { device, inode, .. } if retained.st_dev == device && retained.st_ino == inode))
+            NativeObjectKey::Posix { device, inode, .. } if stat_device(&retained) == device && retained.st_ino == inode))
         {
             return FsMutation::Unknown {
                 operation_id: self.ctx.operation_id,
@@ -1014,7 +1021,7 @@ impl StagedFile {
             };
         }
         let named = fs::statat(&parent, &name, fs::AtFlags::SYMLINK_NOFOLLOW);
-        if !named.is_ok_and(|stat| matches!(&identity.key, NativeObjectKey::Posix { device, inode, .. } if stat.st_dev == *device && stat.st_ino == *inode))
+        if !named.is_ok_and(|stat| matches!(&identity.key, NativeObjectKey::Posix { device, inode, .. } if stat_device(&stat) == *device && stat.st_ino == *inode))
             || fs::fsync(&parent).and_then(|_| fs::fsync(&self.parent)).is_err() {
             return FsMutation::Unknown { operation_id: self.ctx.operation_id, phase: PlatformPhase::NameChanged };
         }
@@ -1095,7 +1102,7 @@ impl StagedFile {
     pub fn remaining_read_bytes(&self) -> u64 {
         self.ctx.max_read_bytes.saturating_sub(self.read)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn object_identity(&self) -> Result<Sha256Bytes, PlatformError> {
         source::identity_digest(observation(&self.file, &self.ctx)?.identity, &self.ctx)
     }
@@ -1196,8 +1203,7 @@ impl StagedFile {
                 false,
             ));
         }
-        self.file
-            .sync_all()
+        sync_file(&self.file)
             .and_then(|_| fs::fsync(&self.parent).map_err(Into::into))
             .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, true))?;
         let after = observation(&self.file, &self.ctx)?;

@@ -18,6 +18,9 @@ sha2.workspace = true
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 getrandom.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+calcifer-macos-acl.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["net"] }
 

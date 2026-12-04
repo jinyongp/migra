@@ -78,7 +78,7 @@ impl StagedDirectory {
     ) -> Result<Self, PlatformError> {
         Self::create_kind(root, ctx, profile, false)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn create_owned(
         root: &Directory,
         ctx: PlatformContext,
@@ -102,7 +102,7 @@ impl StagedDirectory {
                 false,
             ));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if profile.is_some() {
             super::catalog::root_current(root, &ctx)?;
         }
@@ -154,7 +154,7 @@ impl StagedDirectory {
     /// Reopen only the fixed two-file object stage of this original operation.
     /// This validates native structure; the owner must still verify the exact
     /// expected marker and complete payload before syncing or publishing it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn recover_owned_payload(
         root: &Directory,
         ctx: PlatformContext,
@@ -169,7 +169,6 @@ impl StagedDirectory {
                 false,
             ));
         }
-        #[cfg(target_os = "linux")]
         super::catalog::root_current(root, &ctx)?;
         let name = Self::owned_name(&ctx);
         let directory = directory_at(&root.fd, &name, &ctx)?;
@@ -667,8 +666,7 @@ impl StagedDirectory {
         self.check_tree(false)?;
         for entry in self.entries.values_mut() {
             if let Entry::File { file, synced, .. } = entry {
-                file.sync_all()
-                    .map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, true))?;
+                sync_file(file).map_err(|e| io_error(&self.ctx, e, PlatformPhase::Staged, true))?;
                 *synced = Some(observation(file, &self.ctx)?.change);
             }
         }
@@ -707,7 +705,7 @@ impl StagedDirectory {
         relative: RelativePath,
     ) -> FsMutation<PublishedEntry<Identity>> {
         let reject = |error| FsMutation::Rejected { error };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.profile.is_some()
             && let Err(e) = super::catalog::root_current(root, &self.ctx)
         {
@@ -795,7 +793,7 @@ impl StagedDirectory {
                 phase: PlatformPhase::NameChanged,
             };
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.profile.is_some() && super::catalog::root_current(root, &self.ctx).is_err() {
             return FsMutation::Unknown {
                 operation_id: self.ctx.operation_id,

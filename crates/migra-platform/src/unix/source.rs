@@ -74,7 +74,10 @@ pub(super) fn identity_digest(
         ));
     };
     let mut hash = Sha256::new();
+    #[cfg(target_os = "linux")]
     hash.update(b"migra/source-file-identity/1/linux\0");
+    #[cfg(target_os = "macos")]
+    hash.update(b"migra/source-file-identity/1/macos\0");
     hash.update(device.to_le_bytes());
     hash.update(inode.to_le_bytes());
     hash.update(birth.to_le_bytes());
@@ -84,6 +87,7 @@ fn field(hash: &mut Sha256, value: &[u8]) {
     hash.update((value.len() as u64).to_le_bytes());
     hash.update(value);
 }
+#[cfg(target_os = "linux")]
 fn root_identity(
     root: &Directory,
     ctx: &PlatformContext,
@@ -110,6 +114,21 @@ fn root_identity(
     hash.update(stat.stx_ino.to_le_bytes());
     hash.update(stat.stx_btime.tv_sec.to_le_bytes());
     hash.update(stat.stx_btime.tv_nsec.to_le_bytes());
+    Ok((hash.finalize().into(), device))
+}
+
+#[cfg(target_os = "macos")]
+fn root_identity(
+    root: &Directory,
+    ctx: &PlatformContext,
+) -> Result<(Sha256Bytes, u64), PlatformError> {
+    let meta = super::apple::root_metadata(root, ctx)?;
+    let (device, inode, birth) = super::apple::identity(&meta, ctx)?;
+    let mut hash = Sha256::new();
+    hash.update(b"migra/source-root-identity/1/macos\0");
+    hash.update(device.to_le_bytes());
+    hash.update(inode.to_le_bytes());
+    hash.update(birth.to_le_bytes());
     Ok((hash.finalize().into(), device))
 }
 impl SourceDirectory {

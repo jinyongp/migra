@@ -32,13 +32,15 @@ impl Directory {
     ) -> Result<PrivateFileRead, PlatformError> {
         catalog::source_root_current(self, &request.ctx)?;
         let reader = self.read(request)?;
-        let stat = fs::fstat(&reader.file)
-            .map_err(|e| native_error(&reader.ctx, e, PlatformPhase::Opened, false))?;
+        let stat = reader
+            .file
+            .metadata()
+            .map_err(|e| io_error(&reader.ctx, e, PlatformPhase::Opened, false))?;
         if !private(
-            stat.st_uid,
+            stat.uid(),
             rustix::process::geteuid().as_raw(),
-            stat.st_mode,
-            stat.st_nlink == 1,
+            stat.mode(),
+            stat.nlink() == 1,
         ) {
             return Err(error(
                 &reader.ctx,
@@ -47,6 +49,8 @@ impl Directory {
                 false,
             ));
         }
+        #[cfg(target_os = "macos")]
+        super::apple::private_acl(&reader.file, &reader.ctx)?;
         let length = reader.initial.length;
         Ok(PrivateFileRead {
             reader,
@@ -168,13 +172,16 @@ impl PrivateFileRead {
 
     fn version(&self) -> Result<PrivateFileVersion, PlatformError> {
         let ctx = &self.reader.ctx;
-        let stat = fs::fstat(&self.reader.file)
-            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+        let stat = self
+            .reader
+            .file
+            .metadata()
+            .map_err(|e| io_error(ctx, e, PlatformPhase::Opened, false))?;
         if !private(
-            stat.st_uid,
+            stat.uid(),
             rustix::process::geteuid().as_raw(),
-            stat.st_mode,
-            stat.st_nlink == 1,
+            stat.mode(),
+            stat.nlink() == 1,
         ) {
             return Err(error(
                 ctx,
@@ -192,11 +199,13 @@ impl PrivateFileRead {
                 false,
             ));
         }
+        #[cfg(target_os = "macos")]
+        super::apple::private_acl(&self.reader.file, ctx)?;
         Ok(PrivateFileVersion {
             identity: observation.identity.key,
             change: observation.change,
-            owner_uid: stat.st_uid,
-            mode: stat.st_mode & 0o7777,
+            owner_uid: stat.uid(),
+            mode: stat.mode() & 0o7777,
         })
     }
 }

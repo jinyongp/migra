@@ -1,5 +1,5 @@
 //! Native private-input fixtures, reserved for final grouped integration checks.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use migra_platform::{unix::Directory, *};
 use std::{
     fs,
@@ -23,7 +23,7 @@ impl Scratch {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("credential"), b"value").unwrap();
         fs::set_permissions(path.join("credential"), fs::Permissions::from_mode(0o600)).unwrap();
-        Self(path)
+        Self(path.canonicalize().unwrap())
     }
     fn root(&self) -> Directory {
         Directory::open(RootOpen {
@@ -35,6 +35,34 @@ impl Scratch {
         })
         .unwrap_or_else(|_| panic!("open fixture root"))
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn extended_acl_cannot_grant_access_to_an_owner_only_credential() {
+    let scratch = Scratch::new();
+    let root = scratch.root();
+    let path = scratch.0.join("credential");
+    let mut reader = root
+        .private_input(request(5))
+        .unwrap_or_else(|_| panic!("private read"));
+    reader
+        .read_into(&mut [0u8; 5])
+        .unwrap_or_else(|_| panic!("capture complete input"));
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        matches!(root.private_input(request(5)), Err(e) if e.code == PlatformErrorCode::PermissionDenied)
+    );
+    assert!(
+        matches!(reader.finish(), Err(e) if matches!(e.code, PlatformErrorCode::PermissionDenied | PlatformErrorCode::IdentityChanged))
+    );
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
