@@ -34,7 +34,9 @@ use windows_sys::{
     },
 };
 
+mod process;
 mod security;
+pub use process::{ChildProcess, spawn};
 pub use security::private_owner;
 
 /// Open exactly one segment relative to an already opened directory. No NT

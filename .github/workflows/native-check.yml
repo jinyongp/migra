@@ -39,4 +39,5 @@ jobs:
           fi
           cargo check --locked -p migra-cli -p migra-installer \
             --features migra-cli/bundled-sqlite,migra-installer/bundled-sqlite
+          cargo test --locked -p migra-platform-sys --lib
           cargo test --locked -p migra-platform --lib --test private_input --test explicit_input
