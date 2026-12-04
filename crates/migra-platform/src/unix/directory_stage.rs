@@ -78,6 +78,7 @@ impl StagedDirectory {
     ) -> Result<Self, PlatformError> {
         Self::create_kind(root, ctx, profile, false)
     }
+    #[cfg(target_os = "linux")]
     pub(super) fn create_owned(
         root: &Directory,
         ctx: PlatformContext,
@@ -153,6 +154,7 @@ impl StagedDirectory {
     /// Reopen only the fixed two-file object stage of this original operation.
     /// This validates native structure; the owner must still verify the exact
     /// expected marker and complete payload before syncing or publishing it.
+    #[cfg(target_os = "linux")]
     pub(super) fn recover_owned_payload(
         root: &Directory,
         ctx: PlatformContext,
@@ -615,7 +617,7 @@ impl StagedDirectory {
                         let held = observation(file, &self.ctx)?;
                         let same = match held.identity.key {
                             NativeObjectKey::Posix { device, inode, .. } => {
-                                device == named.st_dev && inode == named.st_ino
+                                device == stat_device(&named) && inode == named.st_ino
                             }
                             _ => false,
                         };
@@ -819,7 +821,7 @@ impl StagedDirectory {
                 relative,
                 identity: Identity {
                     key: NativeObjectKey::Posix {
-                        device: held.st_dev,
+                        device: stat_device(&held),
                         inode: held.st_ino,
                         birthtime_ns,
                     },

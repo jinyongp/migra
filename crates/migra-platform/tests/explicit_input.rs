@@ -1,5 +1,5 @@
 //! Native I/O fixtures, reserved for the final integration verification group.
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 use migra_platform::{PlatformErrorCode, input::ExplicitInputs};
 use std::{
     fs,
@@ -55,15 +55,25 @@ fn explicit_files_are_bound_to_the_invocation_directory_and_byte_limit() {
         PlatformErrorCode::Missing
     );
 }
+#[cfg(unix)]
 #[test]
 fn fifo_and_directory_inputs_reject_without_blocking_for_a_writer() {
     let scratch = Scratch::new();
+    #[cfg(target_os = "linux")]
     rustix::fs::mkfifoat(
         rustix::fs::CWD,
         scratch.0.join("pipe"),
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
     )
     .unwrap();
+    #[cfg(not(target_os = "linux"))]
+    assert!(
+        std::process::Command::new("/usr/bin/mkfifo")
+            .arg(scratch.0.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
     let inputs = ExplicitInputs::new(scratch.0.clone(), Cursor::new(Vec::<u8>::new())).unwrap();
     assert_eq!(
         inputs
@@ -76,4 +86,24 @@ fn fifo_and_directory_inputs_reject_without_blocking_for_a_writer() {
         inputs.file(&scratch.0, 1024).unwrap_err().code,
         PlatformErrorCode::InvalidPath
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn device_names_and_alternate_streams_reject_as_files() {
+    let scratch = Scratch::new();
+    let inputs = ExplicitInputs::new(scratch.0.clone(), Cursor::new([])).unwrap();
+    for path in [
+        r"NUL.json",
+        r"request.json:stream",
+        r"\\.\pipe\migra-fixture",
+    ] {
+        assert_eq!(
+            inputs
+                .file(std::path::Path::new(path), 16)
+                .unwrap_err()
+                .code,
+            PlatformErrorCode::InvalidPath
+        );
+    }
 }

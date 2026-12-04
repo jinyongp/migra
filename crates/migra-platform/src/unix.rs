@@ -50,6 +50,17 @@ pub struct Directory {
     writable: bool,
     path: std::path::PathBuf,
 }
+
+fn stat_device(stat: &fs::Stat) -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        stat.st_dev as u64
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        stat.st_dev
+    }
+}
 impl RootHandle for Directory {}
 
 /// A process-local observation, not authority recovered from a serialized key.
@@ -461,6 +472,7 @@ impl Directory {
     pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {
         self.stage_file_kind(ctx, false)
     }
+    #[cfg(target_os = "linux")]
     pub(super) fn stage_owned_file(
         &self,
         ctx: PlatformContext,
@@ -524,18 +536,21 @@ impl Directory {
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn recover_owned_file(
         &self,
         ctx: PlatformContext,
     ) -> Result<StagedFile, PlatformError> {
         self.recover_owned_file_kind(ctx, true)
     }
+    #[cfg(target_os = "linux")]
     pub(super) fn recover_owned_replacement(
         &self,
         ctx: PlatformContext,
     ) -> Result<StagedFile, PlatformError> {
         self.recover_owned_file_kind(ctx, false)
     }
+    #[cfg(target_os = "linux")]
     fn recover_owned_file_kind(
         &self,
         ctx: PlatformContext,
@@ -585,7 +600,7 @@ impl Directory {
             || (private && stat.uid() != rustix::process::geteuid().as_raw())
             || (private && stat.mode() & 0o777 != 0o600)
             || (private && stat.mode() & 0o7000 != 0)
-            || stat.dev() != root.st_dev
+            || stat.dev() != stat_device(&root)
             || stat.len()
                 > if private {
                     ctx.max_write_bytes
@@ -1245,7 +1260,7 @@ impl StagedFile {
         };
         let same = match &identity.key {
             NativeObjectKey::Posix { device, inode, .. } => {
-                source.st_dev == *device && source.st_ino == *inode
+                stat_device(&source) == *device && source.st_ino == *inode
             }
             _ => false,
         };

@@ -267,11 +267,11 @@ fn capture<R: Read + Send>(
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn capture<R: Read + Send>(
+fn capture_read<R: Read + Send>(
     input: &migra_platform::input::ExplicitInputs<R>,
     path: &str,
     _: &OpaqueId,
-) -> Result<(Vec<u8>, Revision, [u8; 32]), ParseFailure> {
+) -> Result<(Vec<u8>, Revision), ParseFailure> {
     let bytes = input
         .file(Path::new(path), 1_048_576)
         .map_err(|cause| ParseFailure {
@@ -280,11 +280,7 @@ fn capture<R: Read + Send>(
         })?;
     let digest = w::codec::sha256(&bytes);
     // Standalone read revisions have no write authority.
-    Ok((
-        bytes,
-        Revision(format!("document:{}", &digest.0[7..])),
-        [0; 32],
-    ))
+    Ok((bytes, Revision(format!("document:{}", &digest.0[7..]))))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -340,7 +336,10 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         }
         .into());
     }
+    #[cfg(target_os = "linux")]
     let (bytes, revision, _) = capture(inputs, &source_file.0, &invocation_id)?;
+    #[cfg(any(target_os = "macos", windows))]
+    let (bytes, revision) = capture_read(inputs, &source_file.0, &invocation_id)?;
     match &invocation.request {
         CommandInput::DocumentCheck(_) => {
             let data = check(registry, &bytes, revision)?;
