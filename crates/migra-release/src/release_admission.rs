@@ -72,7 +72,7 @@ impl OfflineReleaseVerifier {
             summary,
             manifest: request.manifest,
             _assets: request.available_assets,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             bundle: None,
         })
     }

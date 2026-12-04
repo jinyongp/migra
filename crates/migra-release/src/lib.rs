@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod archive;
+#[cfg(any(unix, windows))]
+mod bundle_directory;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cached_policy;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -17,10 +19,10 @@ mod release_admission;
 mod release_assets;
 mod release_selection;
 mod runtime;
-#[cfg(unix)]
-mod unix_bundle;
 
 pub use archive::{ArchiveError, unpack_ustar};
+#[cfg(any(unix, windows))]
+pub use bundle_directory::{OfflineBundleError, bundle_version};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use cached_policy::{
     CachedReleaseError, LocalReleaseSource, verify_bootstrap_release, verify_cached_release,
@@ -39,8 +41,6 @@ pub use release_selection::{ReleaseSelection, ReleaseSelectionError};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use runtime::AdmittedCliRuntime;
 pub use runtime::{PreparedRuntimePin, RuntimePinError, RuntimeReleaseIdentity};
-#[cfg(unix)]
-pub use unix_bundle::{OfflineBundleError, bundle_version};
 
 use migra_contracts::release::*;
 use migra_contracts::{ArtifactRef, BlobRef, Digest, OpaqueId, Revision, SchemaRef};
@@ -171,7 +171,7 @@ pub struct VerifiedReleaseToken<P: PlatformTypes> {
     summary: VerifiedReleaseSummary,
     manifest: ReleaseManifest,
     _assets: Vec<AssetSnapshot<P>>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     bundle: Option<(InstallBundle, Vec<u8>)>,
 }
 

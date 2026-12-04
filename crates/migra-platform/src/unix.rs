@@ -40,7 +40,7 @@ pub mod ipc;
 pub mod private_input;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod process;
-pub mod read_only;
+pub use crate::read_only;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod source;
 pub use directory_stage::StagedDirectory;
@@ -678,6 +678,18 @@ fn observation(file: &File, ctx: &PlatformContext) -> Result<Observation, Platfo
 }
 
 impl OpenFile {
+    pub(crate) fn require_unchanged(&self, change: &Change) -> Result<(), PlatformError> {
+        if change != &self.initial {
+            return Err(error(
+                &self.ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        Ok(())
+    }
+
     /// Check the opened file's current owner and exact private access mode.
     pub fn require_private_mode(&self, executable: bool) -> Result<(), PlatformError> {
         live(&self.ctx, PlatformPhase::Opened)?;

@@ -2,6 +2,8 @@
 
 pub mod input;
 pub mod paths;
+#[cfg(any(unix, windows))]
+pub mod read_only;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod startup;
 #[cfg(unix)]

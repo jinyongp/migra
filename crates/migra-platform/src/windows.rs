@@ -575,16 +575,21 @@ fn file_state(file: &File, ctx: &PlatformContext) -> Result<Change, PlatformErro
 }
 
 impl OpenFile {
-    pub fn observe(&self) -> Result<Observation, PlatformError> {
-        live(&self.ctx, PlatformPhase::Opened)?;
-        let change = file_state(&self.handle, &self.ctx)?;
-        if change != self.initial {
+    pub(crate) fn require_unchanged(&self, change: &Change) -> Result<(), PlatformError> {
+        if change != &self.initial {
             return Err(failure(
                 &self.ctx,
                 PlatformPhase::Opened,
                 PlatformErrorCode::IdentityChanged,
             ));
         }
+        Ok(())
+    }
+
+    pub fn observe(&self) -> Result<Observation, PlatformError> {
+        live(&self.ctx, PlatformPhase::Opened)?;
+        let change = file_state(&self.handle, &self.ctx)?;
+        self.require_unchanged(&change)?;
         Ok(Observation {
             identity: Identity(change.identity.clone()),
             byte_length: change.length,
@@ -632,5 +637,54 @@ impl OpenFile {
             end: range.offset.saturating_add(count as u64) >= self.initial.length,
             bytes,
         })
+    }
+
+    pub fn capture_evidence(
+        &self,
+        generation: Vec<u8>,
+        marker: &Self,
+        marker_relative: RelativePath,
+        expected_sha256: Sha256Bytes,
+    ) -> Result<NativeFileEvidence, PlatformError> {
+        let phase = PlatformPhase::Opened;
+        paths::validate_relative(&marker_relative, paths::Encoding::Windows)
+            .map_err(|_| failure(&self.ctx, phase, PlatformErrorCode::InvalidPath))?;
+        if generation.is_empty() {
+            return Err(failure(&self.ctx, phase, PlatformErrorCode::Unsupported));
+        }
+        let before = self.observe()?;
+        let marker_before = marker.observe()?;
+        let marker_sha256 = marker.digest()?;
+        let content_sha256 = self.digest()?;
+        if content_sha256 != expected_sha256 || marker_before.byte_length == 0 {
+            return Err(failure(&self.ctx, phase, PlatformErrorCode::Corrupt));
+        }
+        self.observe()?;
+        marker.observe()?;
+        Ok(NativeFileEvidence {
+            profile_id: b"windows-nt-handle-unverified".to_vec(),
+            object_key: before.identity.0,
+            managed_generation: generation,
+            marker_relative,
+            marker_sha256,
+            content_sha256,
+            byte_length: before.byte_length,
+        })
+    }
+
+    fn digest(&self) -> Result<Sha256Bytes, PlatformError> {
+        let mut hash = Sha256::new();
+        let mut offset = 0;
+        loop {
+            let chunk = self.read_chunk(NativeReadRange {
+                offset,
+                max_bytes: 65536,
+            })?;
+            offset += chunk.bytes.len() as u64;
+            hash.update(&chunk.bytes);
+            if chunk.end {
+                return Ok(hash.finalize().into());
+            }
+        }
     }
 }

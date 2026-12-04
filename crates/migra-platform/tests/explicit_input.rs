@@ -142,8 +142,8 @@ fn explicit_input_does_not_follow_a_directory_junction() {
 #[test]
 fn windows_root_reads_the_named_file_and_checks_its_native_identity() {
     use migra_platform::{
-        NativeOperationId, NativePath, NativeReadRange, PlatformContext, ReadOpen, RelativePath,
-        RootMode, RootOpen, windows::Directory,
+        NativeOperationId, NativePath, NativeReadRange, PlatformContext, ReadHandle, ReadOpen,
+        RelativePath, RootMode, RootOpen, read_only::Directory,
     };
     use std::os::windows::ffi::OsStrExt;
 
@@ -176,23 +176,23 @@ fn windows_root_reads_the_named_file_and_checks_its_native_identity() {
         max_bytes: 16,
         ctx: context(),
     };
-    let opened = root
+    let mut opened = root
         .read(request(None))
         .unwrap_or_else(|cause| panic!("{:?}", cause.code));
-    let observed = opened
-        .observe()
-        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    let observed = ReadHandle::observe(&opened).unwrap_or_else(|cause| panic!("{:?}", cause.code));
     assert_eq!(
-        opened
-            .read_chunk(NativeReadRange {
+        ReadHandle::read(
+            &mut opened,
+            NativeReadRange {
                 offset: 0,
-                max_bytes: 16
-            })
-            .unwrap_or_else(|cause| panic!("{:?}", cause.code))
-            .bytes,
+                max_bytes: 16,
+            },
+        )
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code))
+        .bytes,
         b"one"
     );
-    drop(opened);
+    ReadHandle::close(opened).unwrap_or_else(|cause| panic!("{:?}", cause.code));
     fs::rename(&file, scratch.0.join("former.json")).unwrap();
     fs::write(&file, b"two").unwrap();
     assert!(matches!(root.read(request(Some(observed.identity))),

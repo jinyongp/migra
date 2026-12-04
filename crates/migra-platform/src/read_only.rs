@@ -1,5 +1,13 @@
-//! Opened Unix file handles for verifiers that cannot stage, spawn or use IPC.
+//! Opened native files for verifiers that cannot stage, spawn or use IPC.
 use super::*;
+#[cfg(unix)]
+pub use crate::unix::Directory;
+#[cfg(unix)]
+use crate::unix::{Change, Identity, OpenFile};
+#[cfg(windows)]
+pub use crate::windows::Directory;
+#[cfg(windows)]
+use crate::windows::{Change, Identity, OpenFile};
 
 pub struct ReadOnlyTypes;
 pub enum Disabled {}
@@ -24,14 +32,7 @@ impl ReadHandle for OpenFile {
 
     fn observe(&self) -> Result<FileObservation<Self::Types>, PlatformError> {
         let current = OpenFile::observe(self)?;
-        if current.change != self.initial {
-            return Err(error(
-                &self.ctx,
-                PlatformErrorCode::IdentityChanged,
-                PlatformPhase::Opened,
-                false,
-            ));
-        }
+        self.require_unchanged(&current.change)?;
         Ok(FileObservation {
             identity: current.identity,
             change: current.change,

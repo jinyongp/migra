@@ -6,10 +6,14 @@ use migra_contracts::{
     Digest,
     codec::{parse_json, sha256},
 };
+#[cfg(windows)]
+use migra_platform::startup::monotonic_ns;
+#[cfg(unix)]
+use migra_platform::unix::monotonic_ns;
 use migra_platform::{
     NativeOperationId, NativePath, NativeReadRange, PlatformContext, PlatformErrorCode, ReadHandle,
     ReadOpen, RelativePath,
-    unix::{Directory, read_only::ReadOnlyTypes},
+    read_only::{Directory, ReadOnlyTypes},
 };
 
 use crate::release_selection::{MAX_METADATA_BYTES, metadata_limits};
@@ -100,14 +104,7 @@ impl OfflineReleaseVerifier {
                 return Err(Error::InvalidAssetInventory);
             }
             let relative = RelativePath {
-                segments: asset
-                    .path
-                    .0
-                    .split('/')
-                    .map(|name| NativePath::Unix {
-                        bytes: name.as_bytes().to_vec(),
-                    })
-                    .collect(),
+                segments: asset.path.0.split('/').map(native_segment).collect(),
             };
             let read = root
                 .read(ReadOpen {
@@ -221,7 +218,7 @@ fn native_context(
     Ok(PlatformContext {
         operation_id: NativeOperationId(context.correlation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: context.deadline.map(|deadline| {
-            migra_platform::unix::monotonic_ns().saturating_add(
+            monotonic_ns().saturating_add(
                 deadline
                     .saturating_duration_since(Instant::now())
                     .as_nanos()
@@ -233,6 +230,21 @@ fn native_context(
         max_processes: 0,
         max_entries: 128,
     })
+}
+
+fn native_segment(name: &str) -> NativePath {
+    #[cfg(unix)]
+    {
+        NativePath::Unix {
+            bytes: name.as_bytes().to_vec(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        NativePath::Windows {
+            utf16: name.encode_utf16().collect(),
+        }
+    }
 }
 
 fn file_error(code: PlatformErrorCode) -> OfflineBundleError {
