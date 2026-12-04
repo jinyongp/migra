@@ -1,9 +1,8 @@
 //! Builtin static query handlers. No runtime provider or project discovery.
-use crate::parse::ParseFailure;
+use crate::{help, parse::ParseFailure, text};
 use migra_contracts::{
     Nullable, Program, cli::*, codec::CodecFailure, commands::*, registry::BuiltinRegistry,
 };
-use std::collections::BTreeSet;
 
 fn rejected(code: CodecErrorCode) -> ParseFailure {
     CodecFailure::from(code).into()
@@ -15,25 +14,6 @@ fn key(path: &[String]) -> CommandKey {
     }
 }
 
-fn scalar_label(value: &ScalarType) -> String {
-    match value.kind {
-        ScalarKind::Enum => value.enum_values.join("|"),
-        ScalarKind::String => "value".into(),
-        ScalarKind::Bool => "bool".into(),
-        ScalarKind::Uint32 => "number".into(),
-        ScalarKind::Duration => "duration".into(),
-        ScalarKind::Id => "id".into(),
-        ScalarKind::Revision => "revision".into(),
-        ScalarKind::Path => "path".into(),
-    }
-}
-fn parameter_label(parameter: &ParameterSpec) -> String {
-    match &parameter.value {
-        ParameterValue::Scalar { scalar } => scalar_label(scalar),
-        ParameterValue::Repeated { item } => scalar_label(item),
-        ParameterValue::JsonOnly { .. } => "JSON input".into(),
-    }
-}
 pub fn help(registry: &impl CommandRegistry, path: &[String]) -> Result<HelpData, ParseFailure> {
     let specs: Vec<_> = registry
         .index()
@@ -44,73 +24,20 @@ pub fn help(registry: &impl CommandRegistry, path: &[String]) -> Result<HelpData
     if specs.is_empty() {
         return Err(rejected(CodecErrorCode::UnsupportedContract));
     }
-    let exact = specs.iter().find(|spec| spec.key.path == path);
-    let mut lines = vec![if path.is_empty() {
-        "migra — migration planning and execution".into()
-    } else {
-        format!("migra {}", path.join(" "))
-    }];
-    if let Some(spec) = exact {
-        lines.push(spec.summary.clone());
-        let usage = crate::clap_backend::usage(spec);
-        lines.extend([String::new(), usage, String::new(), "Options".into()]);
-        for parameter in &spec.parameters {
-            if let ParameterSpelling::Flag { long } = &parameter.spelling {
-                let boolean = matches!(&parameter.value, ParameterValue::Scalar { scalar } if scalar.kind == ScalarKind::Bool);
-                let label = if parameter.field_path == "/options/output" {
-                    let modes: Vec<_> = spec
-                        .output_modes
-                        .iter()
-                        .map(|mode| match mode {
-                            migra_contracts::OutputMode::Text => "text",
-                            migra_contracts::OutputMode::Json => "json",
-                            migra_contracts::OutputMode::Jsonl => "jsonl",
-                        })
-                        .collect();
-                    format!("{long} <{}>", modes.join("|"))
-                } else if boolean {
-                    long.clone()
-                } else {
-                    format!("{long} <{}>", parameter_label(parameter))
-                };
-                lines.push(format!(
-                    "  {label}{}",
-                    if parameter.required {
-                        " (required)"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-        }
-        lines.push("  --help".into());
-    } else {
-        lines.extend([String::new(), "Commands".into()]);
-        let groups: BTreeSet<_> = specs
-            .iter()
-            .map(|spec| spec.key.path[path.len()].clone())
-            .collect();
-        for group in groups {
-            let child_path: Vec<_> = path.iter().cloned().chain([group.clone()]).collect();
-            let summary = specs
-                .iter()
-                .find(|spec| spec.key.path == child_path)
-                .map(|spec| spec.summary.as_str());
-            lines.push(match summary {
-                Some(summary) => format!("  {group}  {summary}"),
-                None => format!("  {group}  Browse commands"),
-            });
-        }
-        let command = if path.is_empty() {
-            "migra <command> --help".into()
-        } else {
-            format!("migra {} <command> --help", path.join(" "))
-        };
-        lines.extend([String::new(), format!("Run {command} for details.")]);
-    }
+    let document = help::document(path, &specs);
     Ok(HelpData {
         path: path.to_vec(),
-        text: lines.join("\n") + "\n",
+        text: text::help(
+            &document,
+            ColorMode::Never,
+            &migra_contracts::text::TextPresentationContext {
+                stdout_is_terminal: false,
+                stderr_is_terminal: false,
+                stdout_columns: None,
+                stderr_columns: None,
+                no_color: true,
+            },
+        ),
         specs,
     })
 }
@@ -262,18 +189,70 @@ mod tests {
     fn help_groups_and_exact_commands_use_only_registered_metadata() {
         let registry = registry();
         let root = help(&registry, &[]).unwrap();
-        assert!(root.text.contains("Commands\n"));
+        assert!(root.text.contains("\nUsage\n  migra <command> [options]\n"));
+        assert!(root.text.contains("\nStart here\n  init"));
+        assert!(root.text.contains("\nMigration workflow\n  change"));
+        assert!(
+            root.text
+                .contains("\nMore help\n  migra <command> --help\n")
+        );
         let group = help(&registry, &["env".into()]).unwrap();
-        assert!(group.text.contains("create"));
+        assert!(group.text.contains("\nEnvironments\n  list"));
+        assert!(group.text.contains("\nResource bindings\n  bind"));
         let leaf = help(&registry, &["env".into(), "create".into()]).unwrap();
         assert!(
             leaf.text
-                .contains("Usage: migra env create [OPTIONS] <name>"),
+                .contains("\nUsage\n  migra env create [OPTIONS] <name>\n"),
             "{}",
             leaf.text
         );
         assert!(leaf.text.contains("--output <text|json>"));
         assert!(help(&registry, &["typo".into()]).is_err());
+    }
+    #[test]
+    fn help_assigns_every_registered_command_to_a_task_section() {
+        let registry = registry();
+        for path in std::iter::once(vec![]).chain(
+            registry
+                .index()
+                .iter()
+                .filter(|spec| spec.key.path.len() > 1)
+                .map(|spec| vec![spec.key.path[0].clone()])
+                .collect::<std::collections::BTreeSet<_>>(),
+        ) {
+            let data = help(&registry, &path).unwrap();
+            assert!(
+                data.text.lines().all(|line| !line.starts_with("    ")),
+                "command index descriptions should fit one line at the default width: {path:?}"
+            );
+            let expected: std::collections::BTreeSet<_> = data
+                .specs
+                .iter()
+                .map(|spec| spec.key.path[path.len()].as_str())
+                .filter(|name| *name != "--help")
+                .collect();
+            let document = help::document(&path, &data.specs);
+            assert!(
+                document
+                    .sections
+                    .iter()
+                    .all(|section| section.title != "Other commands"),
+                "{path:?}"
+            );
+            let actual: Vec<_> = document
+                .sections
+                .iter()
+                .flat_map(|section| section.rows.iter().map(|row| row.name.as_str()))
+                .collect();
+            assert_eq!(actual.len(), expected.len(), "{path:?}");
+            assert_eq!(
+                actual
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected,
+                "{path:?}"
+            );
+        }
     }
     #[test]
     fn command_and_document_schema_queries_select_exact_embedded_definitions() {

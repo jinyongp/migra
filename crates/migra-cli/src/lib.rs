@@ -39,6 +39,7 @@ pub mod environment_command;
 mod environment_mutation;
 mod environment_outcome;
 pub mod event_stream;
+mod help;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod history_query;
 #[cfg(all(target_os = "linux", feature = "native-local"))]

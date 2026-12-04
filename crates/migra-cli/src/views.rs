@@ -72,7 +72,11 @@ pub fn discovery(
 ) -> Option<Transcript> {
     Some(match data {
         CommandData::Help(data) => Transcript {
-            stdout: text::help(&data.text, context),
+            stdout: text::help(
+                &crate::help::document(&data.path, &data.specs),
+                options.color,
+                context,
+            ),
             stderr: String::new(),
         },
         CommandData::Version(data) => text::summary(

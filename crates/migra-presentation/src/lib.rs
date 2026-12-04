@@ -56,6 +56,19 @@ pub struct Row {
     pub detail: String,
 }
 
+pub struct Help {
+    pub title: String,
+    pub summary: Option<String>,
+    pub usage: String,
+    pub sections: Vec<HelpSection>,
+    pub next: Option<String>,
+}
+
+pub struct HelpSection {
+    pub title: &'static str,
+    pub rows: Vec<Row>,
+}
+
 pub struct Action {
     pub message: String,
     /// Advisory only. Unsafe/nonportable argv is described instead of quoted
@@ -259,10 +272,11 @@ fn colored(
     context: &TextPresentationContext,
     stream: TextStream,
 ) -> bool {
-    if options.output != OutputMode::Text {
-        return false;
-    }
-    match options.color {
+    options.output == OutputMode::Text && prefers_color(options.color, context, stream)
+}
+
+fn prefers_color(color: ColorMode, context: &TextPresentationContext, stream: TextStream) -> bool {
+    match color {
         ColorMode::Never => false,
         ColorMode::Always => true,
         ColorMode::Auto => {
@@ -516,24 +530,79 @@ pub fn advisory(action: &Action, width: usize) -> String {
     }
     screen
 }
-/// Help retains paragraph boundaries and metadata indentation, while using the
-/// same terminal-safe Unicode reflow as ordinary summaries.
-pub fn help(value: &str, context: &TextPresentationContext) -> String {
+/// Help uses one description column, with a stacked layout
+/// when the terminal cannot fit the labels and a readable amount of prose.
+pub fn help(document: &Help, color: ColorMode, context: &TextPresentationContext) -> String {
+    let columns = columns(context, TextStream::Stdout);
+    let indent = usize::from(policy().indent_columns);
+    let style = prefers_color(color, context, TextStream::Stdout);
     let mut output = String::new();
-    for line in value.lines() {
-        if line.is_empty() {
-            output.push('\n');
-            continue;
+    let heading = |value| styled_help_lines(wrap(value, columns, 0, &[]), "1", style);
+    output.push_str(&heading(&document.title));
+    if let Some(summary) = &document.summary {
+        output.push_str(&wrap(summary, columns, 0, &[]));
+    }
+    output.push('\n');
+    output.push_str(&heading("Usage"));
+    output.push_str(&help_syntax(&document.usage, columns, indent));
+    let label_width = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.rows)
+        .filter(|row| !row.detail.trim().is_empty())
+        .map(|row| width(&safe(&row.name)))
+        .max()
+        .unwrap_or(0);
+    let description_column = indent + label_width + 2;
+    let aligned = columns >= usize::from(policy().stack_below_columns)
+        && columns.saturating_sub(description_column) >= 26;
+    for section in document
+        .sections
+        .iter()
+        .filter(|section| !section.rows.is_empty())
+    {
+        output.push('\n');
+        output.push_str(&heading(section.title));
+        for row in &section.rows {
+            let name = help_syntax(&row.name, columns, indent);
+            if aligned && !row.detail.trim().is_empty() {
+                let description = wrap(&row.detail, columns, description_column, &[]);
+                output.push_str(&styled_help_lines(name.trim_end().to_owned(), "36", style));
+                output.push_str(&description[width(name.trim_end())..]);
+            } else {
+                output.push_str(&styled_help_lines(name, "36", style));
+                output.push_str(&wrap(&row.detail, columns, indent * 2, &[]));
+            }
         }
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        output.push_str(&wrap(
-            &safe(line.trim_start_matches(' ')),
-            columns(context, TextStream::Stdout),
-            indent,
-            &[],
-        ));
+    }
+    if let Some(next) = &document.next {
+        output.push('\n');
+        output.push_str(&heading("More help"));
+        output.push_str(&help_syntax(next, columns, indent));
     }
     output
+}
+
+fn help_syntax(value: &str, columns: usize, indent: usize) -> String {
+    let tokens: Vec<_> = value.split_whitespace().collect();
+    wrap(value, columns, indent, &tokens)
+}
+
+fn styled_help_lines(value: String, sgr: &str, style: bool) -> String {
+    if !style {
+        return value;
+    }
+    let mut styled = String::new();
+    for line in value.split_inclusive('\n') {
+        let text = line.trim_start_matches(' ').trim_end_matches('\n');
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        styled.push_str(&line[..indent]);
+        styled.push_str(&format!("\x1b[{sgr}m{text}\x1b[0m"));
+        if line.ends_with('\n') {
+            styled.push('\n');
+        }
+    }
+    styled
 }
 
 #[cfg(test)]
@@ -560,6 +629,34 @@ mod tests {
             project: None,
             config: None,
         }
+    }
+    #[test]
+    fn help_aligns_wrapped_descriptions_and_stacks_them_in_narrow_outputs() {
+        let document = Help {
+            title: "migra plan".into(),
+            summary: None,
+            usage: "migra plan <command> [options]".into(),
+            sections: vec![HelpSection {
+                title: "Commands",
+                rows: vec![
+                    Row {
+                        name: "show".into(),
+                        detail: "Read the fixed plan.".into(),
+                    },
+                    Row {
+                        name: "export".into(),
+                        detail: "Export the exact typed plan closure to an absent output path."
+                            .into(),
+                    },
+                ],
+            }],
+            next: None,
+        };
+        let wide = help(&document, ColorMode::Never, &context(51));
+        assert!(wide.contains("  show    Read the fixed plan.\n  export  Export the exact typed plan closure to\n          an absent output path.\n"), "{wide}");
+        let narrow = help(&document, ColorMode::Never, &context(41));
+        assert!(narrow.contains("  show\n    Read the fixed plan.\n  export\n    Export the exact typed plan closure\n    to an absent output path.\n"), "{narrow}");
+        assert!(narrow.lines().all(|line| width(line) <= 40));
     }
     #[test]
     fn accepted_screen_keeps_original_run_action_and_never_claims_completion() {
@@ -606,7 +703,14 @@ mod tests {
             safe("preview/서울\x1b[2J\n\u{202e}"),
             "preview/서울\\u{1b}[2J\\u{a}\\u{202e}"
         );
-        let text = help("Commands\n  환경 설명\n", &context(20));
+        let document = Help {
+            title: "migra env".into(),
+            summary: Some("환경 설명".into()),
+            usage: "migra env <command>".into(),
+            sections: Vec::new(),
+            next: None,
+        };
+        let text = help(&document, ColorMode::Auto, &context(20));
         assert!(text.contains("환경"));
         assert!(!text.contains('\x1b'));
     }

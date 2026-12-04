@@ -60,6 +60,59 @@ fn run_with_home(directory: &Path, arguments: &[&str], home: Option<&Path>) -> O
     child.wait_with_output().unwrap()
 }
 
+#[test]
+fn help_uses_task_order_and_colors_only_when_requested_for_a_pipe() {
+    let fixture = Project::new();
+    let plain = run(&fixture.0, &[]);
+    let explicit = run(&fixture.0, &["--help"]);
+    assert!(plain.status.success() && explicit.status.success());
+    assert!(plain.stderr.is_empty() && explicit.stderr.is_empty());
+    assert_eq!(plain.stdout, explicit.stdout);
+    let text = std::str::from_utf8(&plain.stdout).unwrap();
+    let names: Vec<_> = text
+        .split("\nMigration workflow\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(names, ["change", "plan", "apply", "verify", "run"]);
+    assert!(!text.contains(['\t', '\x1b']));
+
+    let colored = run(&fixture.0, &["plan", "--help", "--color", "always"]);
+    assert!(colored.status.success() && colored.stderr.is_empty());
+    let styled = std::str::from_utf8(&colored.stdout).unwrap();
+    assert!(styled.contains("\x1b[1mCommands\x1b[0m"));
+    assert!(styled.contains("\x1b[36mcreate\x1b[0m"));
+    let group = run(&fixture.0, &["plan", "--help", "--color", "never"]);
+    assert!(group.status.success() && group.stderr.is_empty());
+    let group = std::str::from_utf8(&group.stdout).unwrap();
+    assert_eq!(
+        styled
+            .replace("\x1b[1m", "")
+            .replace("\x1b[36m", "")
+            .replace("\x1b[0m", ""),
+        group
+    );
+    let unexpected_child = run(&fixture.0, &["plan", "--help", "create"]);
+    assert_eq!(unexpected_child.status.code(), Some(2));
+
+    let json = Command::new(env!("CARGO_BIN_EXE_migra"))
+        .current_dir(&fixture.0)
+        .args(["--help", "--output", "json", "--color", "always"])
+        .output()
+        .unwrap();
+    assert!(json.status.success() && json.stderr.is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["data"]["text"], text);
+    assert!(
+        json["data"]["specs"]
+            .as_array()
+            .is_some_and(|specs| !specs.is_empty())
+    );
+}
+
 #[cfg(feature = "native-local")]
 #[test]
 fn plan_show_refuses_missing_plan_in_initialized_project() {

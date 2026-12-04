@@ -170,12 +170,16 @@ pub fn select<'a>(
     }
     let mut path = Vec::<String>::new();
     let mut prefix = vec![];
+    let mut group_help = false;
     let mut index = 0;
     while let Some(raw) = arguments.get(index) {
         let word = raw
             .to_str()
             .ok_or_else(|| invalid(CodecErrorCode::InvalidUtf8))?;
         if word == "--help" {
+            if group_help {
+                return Err(invalid(CodecErrorCode::DuplicateKey));
+            }
             if path.is_empty() {
                 let spec = registry
                     .lookup(
@@ -192,12 +196,8 @@ pub fn select<'a>(
                     arguments: prefix,
                 });
             }
-            if index + 1 != arguments.len() {
-                return Err(invalid(CodecErrorCode::InvalidValue));
-            }
-            return help(registry, &path, prefix);
-        }
-        if word.starts_with('-') {
+            group_help = true;
+        } else if word.starts_with('-') {
             let (flag, attached) = word
                 .split_once('=')
                 .map_or((word, false), |(flag, _)| (flag, true));
@@ -213,6 +213,9 @@ pub fn select<'a>(
                 );
             }
         } else {
+            if group_help {
+                return Err(invalid(CodecErrorCode::InvalidValue));
+            }
             path.push(word.into());
             let matches: Vec<_> = registry
                 .index()
