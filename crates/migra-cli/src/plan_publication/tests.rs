@@ -363,7 +363,7 @@ async fn scenario(cli: Option<&Path>) {
             byte_length: w::UInt64Decimal("15".into()),
         },
         executable_digest: sha256(b"fixture executable"),
-        native_target: "x86_64-unknown-linux-gnu".into(),
+        native_target: env!("MIGRA_BUILD_TARGET").into(),
     };
     let request = id("native-fixed-plan");
     let meaning = |name: &str| {
