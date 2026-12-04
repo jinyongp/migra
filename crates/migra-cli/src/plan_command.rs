@@ -415,6 +415,27 @@ where
     };
     let (candidate_ref, alias) = match &to {
         Some(ArtifactInput::Exact { artifact }) => (artifact.clone(), None),
+        Some(ArtifactInput::Registered {
+            id,
+            expected_revision,
+        }) if matches!(input.intent, PlanIntentInput::Forward { .. })
+            && id.starts_with("squash:") =>
+        {
+            let squash = crate::squash_command::show(
+                registry,
+                stores,
+                &OpaqueId(id.clone()),
+                call,
+                publications,
+            )
+            .await?;
+            if expected_revision.as_ref().is_some_and(|revision| {
+                squash.catalog_revision != w::Nullable::Value(revision.clone())
+            }) {
+                return Err(publications.error(ErrorCode::Conflict, "squash.catalog-revision"));
+            }
+            (squash.manifest, None)
+        }
         Some(reference @ ArtifactInput::Registered { .. }) => {
             let (artifact, observed) =
                 crate::artifact_command::resolve(registry, stores, reference, call, publications)
@@ -431,6 +452,28 @@ where
             None,
         ),
     };
+    let package = if matches!(input.intent, PlanIntentInput::Forward { .. })
+        && candidate_ref.kind == "migra.squash"
+    {
+        let ArtifactDocument::Squash(manifest) =
+            build_artifacts::document(stores, registry, &candidate_ref, call, publications).await?
+        else {
+            return Err(publications.error(ErrorCode::IntegrityFailed, "squash.bootstrap-closure"));
+        };
+        Some((
+            candidate_ref.clone(),
+            crate::squash_bootstrap::route_candidate(&manifest)
+                .cloned()
+                .ok_or_else(|| {
+                    publications.error(ErrorCode::Unsupported, "squash.rewrite-profile")
+                })?,
+        ))
+    } else {
+        None
+    };
+    let candidate_ref = package
+        .as_ref()
+        .map_or(candidate_ref, |(_, candidate)| candidate.clone());
     let ArtifactDocument::Candidate(candidate) =
         build_artifacts::document(stores, registry, &candidate_ref, call, publications).await?
     else {
@@ -450,6 +493,27 @@ where
     };
     if recipe.context != expected {
         return Err(publications.error(ErrorCode::IntegrityFailed, "plan.recipe-graph"));
+    }
+    let bootstrap = if matches!(input.intent, PlanIntentInput::Forward { .. }) {
+        crate::squash_bootstrap::binding(
+            registry,
+            stores,
+            &candidate_ref,
+            &candidate,
+            false,
+            call,
+            publications,
+        )
+        .await?
+    } else {
+        None
+    };
+    if let Some((expected, _)) = &package
+        && bootstrap
+            .as_ref()
+            .is_none_or(|binding| &binding.package != expected)
+    {
+        return Err(publications.error(ErrorCode::IntegrityFailed, "squash.bootstrap-closure"));
     }
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
     if candidate.lock != lock.record.payload
@@ -587,7 +651,11 @@ where
         operation
             .as_ref()
             .filter(|_| original.is_none() && adoption.is_none()),
-        crate::plan_observation::ObservationExtent::RegisteredScope,
+        if bootstrap.is_some() {
+            crate::plan_observation::ObservationExtent::PrivateBootstrap
+        } else {
+            crate::plan_observation::ObservationExtent::RegisteredScope
+        },
         call,
         publications,
     )
@@ -613,6 +681,38 @@ where
             ErrorCode::Conflict,
             "plan.authority-initialization-required",
         ));
+    }
+    if let Some(binding) = &bootstrap {
+        if &binding.profile != profile || &binding.extent != scope.artifact() {
+            return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-target"));
+        }
+        let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
+        else {
+            return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-target"));
+        };
+        let c::ObservedTargetIdentity::Database {
+            physical_target_id,
+            target_incarnation: Some(incarnation),
+            ..
+        } = value.as_ref()
+        else {
+            return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-target"));
+        };
+        crate::squash_bootstrap::require_settled(
+            registry,
+            stores,
+            &w::HistoryKey {
+                physical_target_id: OpaqueId(physical_target_id.as_str().into()),
+                target_incarnation: OpaqueId(incarnation.as_str().into()),
+                project_id: OpaqueId(stores.project_id().as_str().into()),
+                scope_id: admitted.selected.scope.clone(),
+                graph_id: admitted.selected.graph.clone(),
+            },
+            None,
+            call,
+            publications,
+        )
+        .await?;
     }
     if matches!(&input.intent, PlanIntentInput::Forward { .. })
         && let Some(base) = &candidate.base_candidate
@@ -749,6 +849,7 @@ where
             operation: operation.filter(|_| reverse.is_none() && adoption.is_none()),
             reverse,
             adoption,
+            bootstrap: bootstrap.as_ref().map(|binding| &binding.package),
             metadata_intent: None,
             scope_identity: None,
             restore_relation: None,

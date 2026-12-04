@@ -279,6 +279,7 @@ pub(crate) struct ScopeObservation<'a> {
     )>,
     pub(crate) absent_relations: &'a [(String, String)],
     pub(crate) capture_relation_columns: bool,
+    pub(crate) require_private_bootstrap: bool,
 }
 
 pub(crate) async fn read(
@@ -293,6 +294,7 @@ pub(crate) async fn read(
         authority_context,
         absent_relations,
         capture_relation_columns,
+        require_private_bootstrap,
     } = selected;
     let original_pid = session.facts().backend_pid;
     let mut transaction = session
@@ -311,7 +313,7 @@ pub(crate) async fn read(
     } else {
         None
     };
-    let required_relations_absent =
+    let mut required_relations_absent =
         relations_absent(&mut transaction, absent_relations, deadline).await?;
     let relation_columns = match (scope.filter(|_| capture_relation_columns), scope_matches) {
         (Some(schemas), Some(true)) => {
@@ -352,6 +354,11 @@ pub(crate) async fn read(
         Err(error) if denied(&error) => (AuthorityPresence::Unknown, None, None),
         Err(error) => return Err(error),
     };
+    if require_private_bootstrap {
+        required_relations_absent = required_relations_absent
+            && authority_revision == Some(1)
+            && crate::ledger::private_database(&mut transaction, true, deadline).await?;
+    }
     transaction.rollback(deadline).await.map_err(finalize)?;
     Ok(ObservedDatabase {
         physical,

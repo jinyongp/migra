@@ -480,6 +480,59 @@ where
         publications,
     )
     .await?;
+    let bootstrap = if matches!(core.intent, d::PlanIntent::Forward { .. }) {
+        let ArtifactDocument::Candidate(candidate) =
+            objects::document(stores, registry, &core.candidate, call, publications).await?
+        else {
+            return Err(invalid(publications));
+        };
+        let bootstrap = crate::squash_bootstrap::binding(
+            registry,
+            stores,
+            &core.candidate,
+            &candidate,
+            false,
+            call,
+            publications,
+        )
+        .await?;
+        match (&bootstrap, core.guard_contracts.as_slice()) {
+            (None, []) => (),
+            (Some(binding), [package])
+                if package == &binding.package
+                    && binding.extent == observed.management_scope
+                    && &binding.profile == profile
+                    && observed.authority_revision.0 == "1"
+                    && execution.candidate == core.candidate =>
+            {
+                let ArtifactDocument::Ir(recipe) =
+                    objects::document(stores, registry, &candidate.ir, call, publications).await?
+                else {
+                    return Err(invalid(publications));
+                };
+                if *recipe != execution.recipe {
+                    return Err(invalid(publications));
+                }
+                let w::BindingIdentity::DatabaseGraph { history, .. } = &observed.target.identity
+                else {
+                    return Err(invalid(publications));
+                };
+                crate::squash_bootstrap::require_settled(
+                    registry,
+                    stores,
+                    history,
+                    Some(&run_id),
+                    call,
+                    publications,
+                )
+                .await?;
+            }
+            _ => return Err(invalid(publications)),
+        }
+        bootstrap
+    } else {
+        None
+    };
     let mut adoption_fence = None;
     let effect = if let d::PlanIntent::Restore {
         source,
@@ -743,6 +796,14 @@ where
                     return Err(invalid(publications));
                 };
                 let dispatch = match unit {
+                    x::ExecutionUnit::Single { operation }
+                        if bootstrap.is_some() && column.is_none() =>
+                    {
+                        DispatchInput::Bootstrap(Box::new((
+                            bootstrap.ok_or_else(|| invalid(publications))?.templates,
+                            operation.operation.payload.template.clone(),
+                        )))
+                    }
                     x::ExecutionUnit::Single { operation } => DispatchInput::Forward {
                         template: operation.operation.payload.template.clone(),
                         column,
@@ -832,6 +893,14 @@ where
                 let first = decode(&objects::read(stores, &first, call, publications).await?)?;
                 let second = decode(&objects::read(stores, &second, call, publications).await?)?;
                 DispatchStatement::AtomicPair(Box::new([first, second]))
+            }
+            DispatchInput::Bootstrap(documents) => {
+                let ([first, second], replacement) = *documents;
+                let first = decode(&objects::read(stores, &first, call, publications).await?)?;
+                let second = decode(&objects::read(stores, &second, call, publications).await?)?;
+                let replacement =
+                    decode(&objects::read(stores, &replacement, call, publications).await?)?;
+                DispatchStatement::Bootstrap(Box::new(([first, second], replacement)))
             }
             DispatchInput::Reverse { witness, origin } => {
                 DispatchStatement::Reverse { witness, origin }
@@ -1254,6 +1323,7 @@ enum DispatchInput {
         column: Option<AbsentColumnWitness>,
     },
     AtomicPair(Box<[w::ArtifactRef; 2]>),
+    Bootstrap(Box<([w::ArtifactRef; 2], w::ArtifactRef)>),
     Adopt(Vec<crate::squash_adoption::Table>),
     Baseline(serde_json::Value),
     Restore(migra_adapter_postgres::restore::TableRestore),
@@ -1270,6 +1340,7 @@ enum DispatchInput {
 enum DispatchStatement {
     Forward(migra_adapter_postgres::sql::GeneratedStatement),
     AtomicPair(Box<[migra_adapter_postgres::sql::GeneratedStatement; 2]>),
+    Bootstrap(Box<BootstrapStatements>),
     NullableColumn {
         statement: migra_adapter_postgres::sql::GeneratedStatement,
         witness: AbsentColumnWitness,
@@ -1286,6 +1357,11 @@ enum DispatchStatement {
         origin: ScopedEffectOrigin,
     },
 }
+
+type BootstrapStatements = (
+    [migra_adapter_postgres::sql::GeneratedStatement; 2],
+    migra_adapter_postgres::sql::GeneratedStatement,
+);
 
 struct DispatchEffect<'a> {
     pub run: &'a x::RetainedRun,
@@ -1334,6 +1410,18 @@ async fn dispatch(
             DispatchStatement::Forward(_) | DispatchStatement::AtomicPair(_) => {
                 guarded
                     .prepare_scoped_mutation(mutation, scope, deadline)
+                    .await
+            }
+            DispatchStatement::Bootstrap(statements) => {
+                let ([first, second], replacement) = statements.as_ref();
+                guarded
+                    .prepare_scoped_bootstrap_table(
+                        mutation,
+                        scope,
+                        [first, second],
+                        replacement,
+                        deadline,
+                    )
                     .await
             }
             DispatchStatement::NullableColumn { witness, .. } => {
@@ -1442,6 +1530,9 @@ async fn dispatch(
                         let _ = transaction
                             .execute_atomic_table_pair([first, second], deadline)
                             .await;
+                    }
+                    DispatchStatement::Bootstrap(statements) => {
+                        let _ = transaction.execute_schema(&statements.1, deadline).await;
                     }
                     DispatchStatement::Reverse { witness, origin } => {
                         let _ = transaction

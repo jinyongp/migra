@@ -196,7 +196,8 @@ pub fn atomic_table_creation<'a>(
     .then_some(&create.table)
 }
 
-pub(crate) fn matches_folded_table(
+/// Compare the typed replacement with the ordered columns of the source pair.
+pub fn matches_folded_table(
     original: [&GeneratedStatement; 2],
     replacement: &GeneratedStatement,
 ) -> bool {

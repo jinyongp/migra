@@ -81,9 +81,6 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
     progress: &mut Progress,
 ) -> Result<SquashView, PortError> {
     let bad = || invalid(publications);
-    if input.mode == SquashMode::Bootstrap {
-        return Err(publications.error(ErrorCode::Unsupported, "squash.rewrite-profile"));
-    }
     let operation =
         artifact_command::operation(stores, "squash-create", request_id, call, publications)?;
     let id = OpaqueId(format!(
@@ -124,13 +121,15 @@ pub(crate) async fn create<E: Fn(CodecFailure) -> CodecError>(
         stores,
         &range,
         &id,
-        input.mode == SquashMode::Optimize,
+        input.mode,
         call,
         publications,
     )
     .await?;
-    for document in [&package.graph, &package.support, &package.manifest]
-        .into_iter()
+    for document in package
+        .bootstrap
+        .iter()
+        .chain([&package.graph, &package.support, &package.manifest])
         .chain(package.routes.iter().map(|(_, route)| route))
     {
         objects::publish(
@@ -225,7 +224,11 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
         verified_archive(registry, stores, &saved.record, call, publications).await?;
         layers.push("squash.archive".into());
     }
-    if let Some(review) = bootstrap_review(registry, stores, &saved, call, publications).await? {
+    if crate::squash_bootstrap::route_candidate(&saved.manifest).is_some() {
+        layers.push("squash.bootstrap_rewrite".into());
+    } else if let Some(review) =
+        bootstrap_review(registry, stores, &saved, call, publications).await?
+    {
         let reason = if review["atomic_source"].is_object()
             && !squash_package::is_initial_atomic_source(
                 registry,
@@ -1012,9 +1015,21 @@ pub(crate) async fn validate<E: Fn(CodecFailure) -> CodecError>(
         stores,
         &range,
         &saved.record.id,
-        bootstrap_review(registry, stores, saved, call, publications)
+        if saved
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.route, d::SquashRoute::Bootstrap { .. }))
+        {
+            SquashMode::Bootstrap
+        } else if bootstrap_review(registry, stores, saved, call, publications)
             .await?
-            .is_some(),
+            .is_some()
+        {
+            SquashMode::Optimize
+        } else {
+            SquashMode::Package
+        },
         call,
         publications,
     )
@@ -1034,6 +1049,27 @@ pub(crate) async fn validate<E: Fn(CodecFailure) -> CodecError>(
         return Err(invalid(publications));
     }
     Ok(range)
+}
+
+pub(crate) async fn bootstrap_route<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    id: &OpaqueId,
+    retained_execution: bool,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(w::ArtifactRef, w::ArtifactRef, squash_history::Range), PortError> {
+    let saved = require(registry, stores, id, call, publications).await?;
+    if saved.record.lifecycle != SquashLifecycle::Published
+        && !(retained_execution && saved.record.lifecycle == SquashLifecycle::Retired)
+    {
+        return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-publication"));
+    }
+    let candidate = crate::squash_bootstrap::route_candidate(&saved.manifest)
+        .ok_or_else(|| publications.error(ErrorCode::Unsupported, "squash.rewrite-profile"))?;
+    let range = validate(registry, stores, &saved, call, publications).await?;
+    verified_archive(registry, stores, &saved.record, call, publications).await?;
+    Ok((saved.record.manifest, candidate.clone(), range))
 }
 
 async fn bootstrap_review<E: Fn(CodecFailure) -> CodecError>(

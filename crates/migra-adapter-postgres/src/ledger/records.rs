@@ -355,7 +355,7 @@ impl PgSession {
     }
 }
 
-async fn private_database(
+pub(crate) async fn private_database(
     transaction: &mut PgTransaction<'_>,
     require_empty: bool,
     deadline: Instant,

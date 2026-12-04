@@ -41,6 +41,7 @@ pub(crate) struct TargetObservation {
 
 pub(crate) enum ObservationExtent {
     RegisteredScope,
+    PrivateBootstrap,
     RelationColumns,
     Authority,
     AbsentRelation { schema: String, table: String },
@@ -520,23 +521,28 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     };
     let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
         .map_err(|error| issue(error, &call))?;
-    let inspection = inspector
-        .inspect_database(
-            InspectRequest {
-                ctx: &call,
-                auth: &auth,
-                actor: &actor,
-                target,
-                requested_facts: vec![],
-                include_scope: true,
-                credential: Some(CredentialLease {
-                    auth: &secret_auth,
-                    lease,
-                }),
-            },
-            matches!(extent, ObservationExtent::RelationColumns),
-        )
-        .await?;
+    let request = InspectRequest {
+        ctx: &call,
+        auth: &auth,
+        actor: &actor,
+        target,
+        requested_facts: vec![],
+        include_scope: true,
+        credential: Some(CredentialLease {
+            auth: &secret_auth,
+            lease,
+        }),
+    };
+    let inspection = if matches!(extent, ObservationExtent::PrivateBootstrap) {
+        inspector.inspect_bootstrap(request).await?
+    } else {
+        inspector
+            .inspect_database(
+                request,
+                matches!(extent, ObservationExtent::RelationColumns),
+            )
+            .await?
+    };
     let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.credential-evidence");
     let credential_observation = read
         .observation

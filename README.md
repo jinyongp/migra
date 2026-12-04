@@ -63,6 +63,8 @@ Set `plan_id` from the created plan. `apply` uses that fixed plan and reports th
 
 `status --live` observes one explicit PostgreSQL selection and checks the retained frontier against its authority. Unattributed revisions can leave the frontier unknown. Run `status` without `--live` to read retained history offline.
 
+For a PostgreSQL bootstrap from an eligible original atomic plan, create a squash with `squash create --mode bootstrap --from "$original_plan" --to "$original_plan"`. Check it with `squash check`, then use `squash publish` with the returned catalog revision to retain the original closure in the project. Pass the squash ID to `plan create --to "$squash_id"` with the destination target, scope and graph. The destination must be an isolated empty database at its first Migra authority revision. Apply the returned plan through the usual `apply` command.
+
 ## Verify a migration in a fixture
 
 Use a dedicated PostgreSQL database initialized at its first Migra authority revision. The fixture's owner enrolls the database incarnation and exact suite for the current worktree. Revoke public connection access and remove connection grants to roles other than the owner. The built-in forward case runs a pinned candidate through the usual planning and apply commands and keeps the fixture for inspection.

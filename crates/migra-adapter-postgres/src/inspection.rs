@@ -302,6 +302,7 @@ impl<'a> PostgresInspector<'a> {
         request: InspectRequest<'_>,
         credential: &mut Option<CredentialLease<'_>>,
         capture_relation_columns: bool,
+        require_private_bootstrap: bool,
     ) -> Result<PostgresInspection, PortError> {
         use InspectionFailure as F;
         let registered = &self.registration;
@@ -419,6 +420,7 @@ impl<'a> PostgresInspector<'a> {
                     .as_ref()
                     .map_or(&[], |scope| scope.absent_relations.as_slice()),
                 capture_relation_columns,
+                require_private_bootstrap,
             },
             self.records,
             deadline,
@@ -544,8 +546,24 @@ impl PostgresInspector<'_> {
 
     pub fn inspect_database<'a>(
         &'a self,
+        request: InspectRequest<'a>,
+        capture_relation_columns: bool,
+    ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
+        self.inspect_selected(request, capture_relation_columns, false)
+    }
+
+    pub fn inspect_bootstrap<'a>(
+        &'a self,
+        request: InspectRequest<'a>,
+    ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
+        self.inspect_selected(request, false, true)
+    }
+
+    fn inspect_selected<'a>(
+        &'a self,
         mut request: InspectRequest<'a>,
         capture_relation_columns: bool,
+        require_private_bootstrap: bool,
     ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
         Box::pin(async move {
             let ctx = request.ctx;
@@ -561,7 +579,12 @@ impl PostgresInspector<'_> {
             }
             let mut lease = request.credential.take();
             let observed = self
-                .observe(request, &mut lease, capture_relation_columns)
+                .observe(
+                    request,
+                    &mut lease,
+                    capture_relation_columns,
+                    require_private_bootstrap,
+                )
                 .await;
             let Some(lease) = lease else {
                 return observed;

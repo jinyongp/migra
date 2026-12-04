@@ -366,6 +366,7 @@ where
             absent_column: None,
             reverse: None,
             adoption: None,
+            bootstrap: None,
             metadata_intent: Some(intent),
             scope_identity: Some((predecessor, graphs)),
             restore_relation: None,

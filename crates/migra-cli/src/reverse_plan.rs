@@ -218,17 +218,50 @@ pub(crate) async fn retained_base<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(publications.error(ErrorCode::Unavailable, "plan.base-authority"));
     };
-    versions.last().filter(|latest| {
-        latest.manifest.candidate == *base
-            && latest.run.run.effect_id.is_some()
+    let conflict = || publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current");
+    let latest = versions.last().filter(|latest| {
+        latest.run.run.effect_id.is_some()
             && matches!(latest.manifest.intent, d::PlanIntent::Forward { .. } | d::PlanIntent::Adopt { .. })
             && matches!(&latest.execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { history, .. }
                 if history.project_id.0 == stores.project_id().as_str()
                     && history.physical_target_id.0 == physical_target_id.as_str()
                     && history.target_incarnation.0 == incarnation.as_str())
-    })
-    .and_then(|latest| effect_origin(&latest.run.run, latest.revision))
-    .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current"))
+    }).ok_or_else(conflict)?;
+    if latest.manifest.candidate != *base {
+        let [package] = latest.manifest.guard_contracts.as_slice() else {
+            return Err(conflict());
+        };
+        let ArtifactDocument::Candidate(candidate) = objects::document(
+            stores,
+            registry,
+            &latest.manifest.candidate,
+            call,
+            publications,
+        )
+        .await?
+        else {
+            return Err(conflict());
+        };
+        let binding = crate::squash_bootstrap::binding(
+            registry,
+            stores,
+            &latest.manifest.candidate,
+            &candidate,
+            true,
+            call,
+            publications,
+        )
+        .await?
+        .ok_or_else(conflict)?;
+        if &binding.package != package
+            || &binding.original_candidate != base
+            || binding.profile != latest.execution.admission_target.profile
+            || latest.revision != 2
+        {
+            return Err(conflict());
+        }
+    }
+    effect_origin(&latest.run.run, latest.revision).ok_or_else(conflict)
 }
 
 fn effect_origin(

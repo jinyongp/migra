@@ -105,6 +105,8 @@ mod source_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod squash_adoption;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
+mod squash_bootstrap;
+#[cfg(all(target_os = "linux", feature = "native-local"))]
 mod squash_command;
 #[cfg(all(target_os = "linux", feature = "native-local"))]
 mod squash_history;

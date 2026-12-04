@@ -54,6 +54,15 @@ pub trait SquashEvidenceVerifier {
         originals: &[ArtifactRef],
         proofs: &[ValidationProof],
     ) -> Result<SquashOriginalFacts, DomainViolation>;
+    /// A rule-specific verifier may prove that a replacement retains an
+    /// enclosing boundary of the original segment.
+    fn preserves_boundary(
+        &self,
+        _boundary: &PreservedBoundary,
+        _application: &RewriteApplication,
+    ) -> bool {
+        false
+    }
     fn selection(
         &self,
         manifest: &SquashManifest,
@@ -772,11 +781,19 @@ impl<V: SquashEvidenceVerifier> SquashSemantics for StandardSquashSemantics<V> {
                     )
                 })?;
             spend(&mut bounds.items, comparisons)?;
-            if !manifest
+            if manifest
                 .preserved_segments
                 .iter()
                 .flat_map(|s| &s.boundaries)
                 .any(|b| b == required)
+            {
+                continue;
+            }
+            spend(&mut bounds.items, manifest.rewrites.len())?;
+            if !manifest
+                .rewrites
+                .iter()
+                .any(|application| self.verifier.preserves_boundary(required, application))
             {
                 return Err(fail(
                     DomainViolationCode::ScopeViolation,

@@ -9,7 +9,7 @@ use migra_adapter_postgres::{
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w, OpaqueId,
-    cli::SquashOriginalRecord,
+    cli::{SquashMode, SquashOriginalRecord},
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     domain as d,
@@ -26,17 +26,21 @@ pub(crate) struct Package {
     pub support: FrozenProtocolArtifact,
     pub versions: Vec<SquashOriginalRecord>,
     pub routes: Vec<(String, FrozenProtocolArtifact)>,
+    pub bootstrap: Vec<FrozenProtocolArtifact>,
 }
 
-struct PackageFacts(c::SquashOriginalFacts);
-impl c::SquashEvidenceVerifier for PackageFacts {
+struct PackageFacts<'a> {
+    originals: c::SquashOriginalFacts,
+    bootstrap: Option<&'a crate::squash_bootstrap::Bootstrap>,
+}
+impl c::SquashEvidenceVerifier for PackageFacts<'_> {
     fn originals(
         &self,
         _: &c::SquashManifest,
         _: &[c::ArtifactRef],
         _: &[c::ValidationProof],
     ) -> Result<c::SquashOriginalFacts, c::DomainViolation> {
-        let facts = &self.0;
+        let facts = &self.originals;
         Ok(c::SquashOriginalFacts {
             operations: facts.operations.clone(),
             obligations: facts.obligations.clone(),
@@ -46,6 +50,14 @@ impl c::SquashEvidenceVerifier for PackageFacts {
             boundaries: facts.boundaries.clone(),
             source_catalog_revision: facts.source_catalog_revision.clone(),
         })
+    }
+    fn preserves_boundary(
+        &self,
+        boundary: &c::PreservedBoundary,
+        application: &c::RewriteApplication,
+    ) -> bool {
+        self.bootstrap
+            .is_some_and(|bootstrap| bootstrap.preserves_boundary(boundary, application))
     }
     fn selection(
         &self,
@@ -80,7 +92,7 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     range: &Range,
     id: &OpaqueId,
-    optimize: bool,
+    mode: SquashMode,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Package, PortError> {
@@ -108,10 +120,36 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
         "kind":"migra.squash_support", "mode":"preserve_original",
         "originals_required":true, "can_replace_target_history":false, "retire_requires_evidence":true
     });
-    if optimize {
+    if mode != SquashMode::Package {
         policy["bootstrap_review"] =
             bootstrap_review(registry, stores, range, call, publications).await?;
     }
+    let bootstrap = if mode == SquashMode::Bootstrap {
+        let review = &policy["bootstrap_review"];
+        if !review["atomic_source"].is_object()
+            || !is_initial_atomic_source(registry, stores, range, call, publications).await?
+        {
+            return Err(publications.error(ErrorCode::Unsupported, "squash.rewrite-profile"));
+        }
+        let value = review["replacement"].clone();
+        policy["mode"] = serde_json::json!("bootstrap");
+        policy["bootstrap_review"]["reason"] =
+            serde_json::json!("The bootstrap replacement requires an isolated empty target.");
+        Some(
+            crate::squash_bootstrap::construct(
+                registry,
+                stores,
+                original,
+                id,
+                value,
+                call,
+                publications,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let support = freeze("migra.data", policy)?;
     let reference = |value: &w::ArtifactRef| w::raw_core::artifact(value).map_err(|_| bad());
     let profile = w::raw_core::runtime_profile(&original.execution.admission_target.profile)
@@ -370,7 +408,7 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
             })
         })
         .collect::<Result<Vec<_>, PortError>>()?;
-    let manifest = c::SquashManifest {
+    let mut manifest = c::SquashManifest {
         kind: c::SquashKind::MigraSquash,
         format_version: StandardScalars.positive_int(1).map_err(|_| bad())?,
         squash_id: w::raw_core::identity(id).map_err(|_| bad())?,
@@ -404,7 +442,7 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
         retained_assets: available.clone(),
         provenance: reference(graph.artifact())?,
     };
-    let facts = c::SquashOriginalFacts {
+    let mut facts = c::SquashOriginalFacts {
         operations: manifest
             .operations
             .iter()
@@ -417,8 +455,16 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
         boundaries,
         source_catalog_revision: source_revision,
     };
+    let rules = if let Some(bootstrap) = &bootstrap {
+        bootstrap.describe(&mut manifest, &mut facts, publications)?
+    } else {
+        vec![]
+    };
     let validated = c::StandardSquashSemantics::new(
-        PackageFacts(facts),
+        PackageFacts {
+            originals: facts,
+            bootstrap: bootstrap.as_ref(),
+        },
         c::SquashLimits {
             max_items: 100_000,
             max_references: 100_000,
@@ -426,7 +472,7 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
             max_payload_depth: 64,
             max_payload_bytes: 1_048_576,
         },
-        vec![],
+        rules,
     )
     .validate_squash(manifest, originals, vec![])
     .map_err(|_| conflict())?;
@@ -451,6 +497,7 @@ pub(crate) async fn build<E: Fn(CodecFailure) -> CodecError>(
         support,
         versions,
         routes,
+        bootstrap: bootstrap.map_or_else(Vec::new, |bootstrap| bootstrap.documents),
     })
 }
 
@@ -579,7 +626,9 @@ pub(crate) async fn is_initial_atomic_source<E: Fn(CodecFailure) -> CodecError>(
     Ok(candidate.base_candidate.is_none())
 }
 
-fn atomic_pair(original: &crate::squash_history::Original) -> Option<[&d::InvokeStep; 2]> {
+pub(crate) fn atomic_pair(
+    original: &crate::squash_history::Original,
+) -> Option<[&d::InvokeStep; 2]> {
     use w::execution::{AtomicMember, ExecutionUnit, UnitTemplate};
     let [d::Step::Atomic(group)] = original.execution.recipe.steps.as_slice() else {
         return None;

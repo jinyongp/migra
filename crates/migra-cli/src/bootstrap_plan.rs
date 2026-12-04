@@ -797,6 +797,7 @@ where
                 absent_column: None,
                 reverse: None,
                 adoption: None,
+                bootstrap: None,
                 metadata_intent: Some(intent),
                 scope_identity: None,
                 restore_relation: None,

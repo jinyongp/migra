@@ -545,16 +545,11 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         (second_target, "migra_second_fixture"),
     ]
     .into_iter()
-    .take(
-        if matches!(
-            mode,
-            Journey::Scope | Journey::ScopeRemoval | Journey::AtomicPair
-        ) {
-            1
-        } else {
-            2
-        },
-    ) {
+    .take(if matches!(mode, Journey::Scope | Journey::ScopeRemoval) {
+        1
+    } else {
+        2
+    }) {
         let row = must(
             stores
                 .projects
@@ -584,7 +579,22 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         .await;
     }
     if mode == Journey::AtomicPair {
-        check_atomic_table_pair(&cli, &selection);
+        let executable = cli.executable.to_owned();
+        let source = cli.source.to_owned();
+        let home = cli.home.to_owned();
+        let second_target = second_target.to_owned();
+        // Let the fixture runtime close its own PostgreSQL connections while
+        // the independent signed CLI checks exclusive use of the destination.
+        tokio::task::spawn_blocking(move || {
+            let cli = FixtureCli {
+                executable: &executable,
+                source: &source,
+                home: &home,
+            };
+            check_atomic_table_pair(&cli, &selection, &second_target);
+        })
+        .await
+        .unwrap();
         return;
     }
     if mode == Journey::ScopeRemoval {
@@ -1747,7 +1757,7 @@ payload = { file = "payload.json", bindings = {} }
 "#;
 const PAYLOAD: &[u8] = br#"{"kind":"create_table","table":{"schema":"public","name":"cli_journey_table"},"columns":[{"name":"id","scalar":"int64","nullable":false}]}"#;
 
-fn check_atomic_table_pair(cli: &FixtureCli<'_>, selection: &SelectionInput) {
+fn check_atomic_table_pair(cli: &FixtureCli<'_>, selection: &SelectionInput, second: &str) {
     let (header, create) = EDIT.split_once("[[steps]]").unwrap();
     let create = create.replace("[steps.operation]", "[steps.steps.operation]");
     let add = create
@@ -1824,6 +1834,144 @@ fn check_atomic_table_pair(cli: &FixtureCli<'_>, selection: &SelectionInput) {
                         .contains("committed in one transaction")
             })
     );
+
+    let bootstrap = cli.invoke(&[
+        "squash",
+        "create",
+        "--mode",
+        "bootstrap",
+        "--from",
+        plan_id,
+        "--to",
+        plan_id,
+    ]);
+    let package = &bootstrap["data"];
+    let package_id = package["id"].as_str().unwrap();
+    let selection_second = SelectionInput {
+        target: Some(OpaqueId(second.into())),
+        ..selection.clone()
+    };
+    let mut bootstrap_plan = json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-bootstrap-plan",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":package["manifest"]}},
+            "selection":{"type":"scalar","selection":selection_second}},
+    });
+    let write_plan = |value: &Value| fs::write(&input, serde_json::to_vec(value).unwrap()).unwrap();
+    write_plan(&bootstrap_plan);
+    assert_eq!(cli.invoke_status(&plan_args, 4)["effect_status"], "none");
+    cli.invoke(&[
+        "squash",
+        "publish",
+        package_id,
+        "--if-revision",
+        package["catalog_revision"].as_str().unwrap(),
+    ]);
+    let checked = cli.invoke(&["squash", "check", package_id]);
+    assert!(
+        checked["data"]["checked_layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|layer| layer == "squash.bootstrap_rewrite")
+    );
+    bootstrap_plan["body"]["selection"]["selection"] = serde_json::to_value(selection).unwrap();
+    write_plan(&bootstrap_plan);
+    assert_eq!(cli.invoke_status(&plan_args, 4)["effect_status"], "none");
+    bootstrap_plan["body"]["selection"]["selection"] =
+        serde_json::to_value(&selection_second).unwrap();
+    let bootstrap = cli.invoke(&[
+        "plan",
+        "create",
+        "--to",
+        package_id,
+        "--target",
+        second,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+        "--request-id",
+        "journey-bootstrap-plan",
+    ]);
+    let bootstrap = bootstrap["data"]["plan"]["id"].as_str().unwrap();
+    let apply_bootstrap = [
+        "apply",
+        "--plan",
+        bootstrap,
+        "--request-id",
+        "journey-bootstrap-apply",
+    ];
+    let applied_bootstrap = cli.invoke(&apply_bootstrap);
+    assert_eq!(applied_bootstrap["data"]["run"]["status"], "succeeded");
+    assert_ne!(
+        applied_bootstrap["data"]["receipt_ref"],
+        receipt["data"]["receipt_ref"]
+    );
+    assert_eq!(
+        cli.invoke(&apply_bootstrap)["data"]["receipt_ref"],
+        applied_bootstrap["data"]["receipt_ref"]
+    );
+    assert_eq!(
+        cli.invoke(&["request", "show", "journey-bootstrap-apply"])["data"]["receipt_ref"],
+        applied_bootstrap["data"]["receipt_ref"]
+    );
+    // A successor authored before squash still names the exact original base.
+    fs::write(
+        cli.source.join("change.toml"),
+        EDIT.replace("journey_first_table", "bootstrap_successor"),
+    )
+    .unwrap();
+    fs::write(
+        cli.source.join("payload.json"),
+        std::str::from_utf8(PAYLOAD)
+            .unwrap()
+            .replace("cli_journey_table", "cli_bootstrap_successor"),
+    )
+    .unwrap();
+    let successor = cli.invoke(&[
+        "change",
+        "new",
+        "--name",
+        "Bootstrap successor",
+        "--source-file",
+        "change.toml",
+    ]);
+    let draft = &successor["data"]["resource"];
+    write_plan(&json!({
+        "api_version":1, "command":["change","rebase"], "request_id":"journey-bootstrap-rebase",
+        "body":{"draft":draft["id"],"if_revision":draft["revision"],"onto":{"type":"exact","artifact":candidate}},
+    }));
+    let rebased = cli.invoke(&["change", "rebase", "--input", input.to_str().unwrap()]);
+    let successor = cli.invoke(&[
+        "change",
+        "build",
+        draft["id"].as_str().unwrap(),
+        "--if-revision",
+        rebased["data"]["resource"]["revision"].as_str().unwrap(),
+    ]);
+    write_plan(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-bootstrap-successor",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":successor["data"]["candidate"]}},
+            "selection":{"type":"scalar","selection":selection_second}},
+    }));
+    assert_eq!(cli.invoke(&plan_args)["data"]["plan"]["ready"], true);
+
+    let mut reverse_bootstrap = json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-bootstrap-reverse",
+        "body":{"intent":{"type":"down"},"selection":{"type":"scalar","selection":selection_second}},
+    });
+    write_plan(&reverse_bootstrap);
+    let rollback_plan = cli.invoke(&plan_args);
+    let reverted = cli.invoke(&[
+        "apply",
+        "--plan",
+        rollback_plan["data"]["plan"]["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(reverted["data"]["run"]["status"], "succeeded");
+    reverse_bootstrap["body"]["intent"] = bootstrap_plan["body"]["intent"].clone();
+    reverse_bootstrap["request_id"] = json!("journey-bootstrap-rejected-after-reverse");
+    write_plan(&reverse_bootstrap);
+    assert_eq!(cli.invoke_status(&plan_args, 4)["effect_status"], "none");
 
     // Whole-table reversal uses the witness recorded after the last member.
     fs::write(

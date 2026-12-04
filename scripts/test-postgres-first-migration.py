@@ -182,9 +182,9 @@ def main():
                 run(["docker", "exec", container, "psql", "-U", "migra_fixture",
                      "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
                      "CREATE SCHEMA unused_fixture_scope"])
-            if options.cli_journey or options.squash_cli or options.scenario_cli:
+            if options.cli_journey or options.squash_cli or options.scenario_cli or options.atomic_cli:
                 run(["docker", "exec", container, "createdb", "-U", "migra_fixture", "migra_second_fixture"])
-            if options.scenario_cli:
+            if options.scenario_cli or options.atomic_cli:
                 run(["docker", "exec", container, "psql", "-U", "migra_fixture",
                      "-d", "migra_second_fixture", "-v", "ON_ERROR_STOP=1", "-c",
                      "REVOKE CONNECT ON DATABASE migra_second_fixture FROM PUBLIC"])
