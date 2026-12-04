@@ -40,7 +40,7 @@ mod process;
 mod security;
 pub use image::matches_running_module;
 pub use process::{ChildProcess, read_only_handle, spawn};
-pub use security::{private_owner, process_user};
+pub use security::{private_owner, private_sqlite_sidecar, process_user};
 
 #[derive(Clone, Copy)]
 enum Access {

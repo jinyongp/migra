@@ -134,6 +134,22 @@ pub fn process_user(id: u32) -> io::Result<(OwnedHandle, Vec<u8>)> {
 /// Observe a private object without reopening its name. Only the current user,
 /// Local System and built-in administrators may have allow entries.
 pub fn private_owner(file: &File, protected: bool) -> io::Result<Vec<u8>> {
+    validate_private_owner(file, protected, false)
+}
+
+/// SQLite creates its own WAL and shared-memory files. An elevated token can
+/// assign the built-in Administrators group as default owner. That group can
+/// already take ownership of these files. Keep the same restricted DACL and
+/// return the creating account's identity for comparison with the private root.
+pub fn private_sqlite_sidecar(file: &File) -> io::Result<Vec<u8>> {
+    validate_private_owner(file, false, true)
+}
+
+fn validate_private_owner(
+    file: &File,
+    protected: bool,
+    allow_administrators_as_owner: bool,
+) -> io::Result<Vec<u8>> {
     let record = current_user()?;
     // SAFETY: A successful query initialized the aligned TOKEN_USER prefix;
     // its SID points into the same live buffer.
@@ -163,7 +179,13 @@ pub fn private_owner(file: &File, protected: bool) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     // SAFETY: Both SIDs are kept alive by the OS-owned records above.
-    if unsafe { IsValidSid(owner) == 0 || IsValidSid(user) == 0 || EqualSid(owner, user) == 0 } {
+    if unsafe {
+        IsValidSid(owner) == 0
+            || IsValidSid(user) == 0
+            || (EqualSid(owner, user) == 0
+                && !(allow_administrators_as_owner
+                    && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0))
+    } {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut control = 0;
@@ -223,10 +245,10 @@ pub fn private_owner(file: &File, protected: bool) -> io::Result<Vec<u8>> {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
-    // SAFETY: The validated owner SID remains in the active descriptor and
-    // the exact initialized slice is copied out before that descriptor drops.
+    // SAFETY: The validated user SID remains in the token record until the
+    // exact initialized slice has been copied.
     let bytes =
-        unsafe { std::slice::from_raw_parts(owner.cast::<u8>(), GetLengthSid(owner) as usize) };
+        unsafe { std::slice::from_raw_parts(user.cast::<u8>(), GetLengthSid(user) as usize) };
     Ok(bytes.to_vec())
 }
 

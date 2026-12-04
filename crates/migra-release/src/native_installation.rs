@@ -157,6 +157,9 @@ impl InstallCatalog {
                     result => result?,
                 }
             }
+            Err(error) if write && create && error.code == CatalogErrorCode::StorageUnavailable => {
+                outcome(engine.resume_published_creation(request()))?
+            }
             Err(error) => return Err(error.into()),
         };
         Ok(Self { state, host, view })

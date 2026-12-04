@@ -318,12 +318,21 @@ impl ManagedDirectory {
         file: &File,
         ctx: &PlatformContext,
     ) -> Result<NativeObjectKey, PlatformError> {
+        self.check_regular(file, ctx, |file| native::private_owner(file, false))
+    }
+
+    fn check_regular(
+        &self,
+        file: &File,
+        ctx: &PlatformContext,
+        private_owner: impl FnOnce(&File) -> std::io::Result<Vec<u8>>,
+    ) -> Result<NativeObjectKey, PlatformError> {
         let phase = PlatformPhase::Opened;
         let io = |cause| io_failure(ctx, phase, cause);
         let metadata = attribute_check(file).map_err(io)?;
         if !metadata.is_file()
             || native::file_links(file).map_err(io)? != 1
-            || native::private_owner(file, false).map_err(io)? != self.sid
+            || private_owner(file).map_err(io)? != self.sid
         {
             return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
         }
@@ -381,7 +390,7 @@ impl ManagedDirectory {
                             error
                         }
                     })?;
-                self.private_regular(&file, ctx)?;
+                self.check_regular(&file, ctx, native::private_sqlite_sidecar)?;
                 readonly_sidecars.push(file);
             }
         }
@@ -399,20 +408,16 @@ impl ManagedDirectory {
     }
 
     fn check_sidecars(&self, name: &str, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        let phase = PlatformPhase::Opened;
+        let io = |cause| io_failure(ctx, phase, cause);
         for suffix in SIDECARS {
-            match self.regular_key(&format!("{name}{suffix}"), ctx) {
-                Ok(_) => {}
-                Err(error) if error.code == PlatformErrorCode::Missing => {}
-                Err(error) => {
-                    #[cfg(debug_assertions)]
-                    if std::env::var_os("MIGRA_TEST_NATIVE_CATALOG").is_some() {
-                        eprintln!(
-                            "SQLite fixture sidecar {suffix}: {:?} {:?}",
-                            error.code, error.os_code
-                        );
-                    }
-                    return Err(error);
+            let units: Vec<_> = format!("{name}{suffix}").encode_utf16().collect();
+            match native::open_metadata(&self.root.handle, &units, false).map_err(io) {
+                Ok(file) => {
+                    self.check_regular(&file, ctx, native::private_sqlite_sidecar)?;
                 }
+                Err(error) if error.code == PlatformErrorCode::Missing => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(())

@@ -58,6 +58,4 @@ jobs:
           fi
       - name: Exercise the Windows installer and selector
         if: ${{ !cancelled() && inputs.windows-installation && runner.os == 'Windows' }}
-        env:
-          MIGRA_TEST_NATIVE_CATALOG: "1"
         run: python scripts/test-native-installation.py --packaging

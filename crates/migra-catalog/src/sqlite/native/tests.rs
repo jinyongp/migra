@@ -190,6 +190,18 @@ fn native_creation_registers_the_runtime_catalog() {
         .into();
         open
     };
+    assert!(matches!(
+        fixture
+            .catalog
+            .resume_published_creation(request(&original)),
+        CatalogCommitOutcome::Rejected {
+            error: CatalogError {
+                code: CatalogErrorCode::Missing,
+                ..
+            }
+        }
+    ));
+    assert!(names(&fixture.path).is_empty());
     let view = match fixture.catalog.create_new(CatalogCreateRequest {
         open: request(&original),
         operation_id: operation(&original),
@@ -207,6 +219,13 @@ fn native_creation_registers_the_runtime_catalog() {
         CatalogCommitOutcome::Unchanged { .. } => panic!("fresh runtime catalog was reused"),
     };
     view.close().unwrap();
+    match fixture
+        .catalog
+        .resume_published_creation(request(&original))
+    {
+        CatalogCommitOutcome::Unchanged { value, .. } => value.close().unwrap(),
+        _ => panic!("the current runtime catalog did not retain its creation outcome"),
+    }
     fixture
         .catalog
         .open_existing_read_only(request("read-runtime"))

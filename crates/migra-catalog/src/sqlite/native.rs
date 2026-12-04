@@ -36,13 +36,6 @@ fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError>
 }
 
 fn platform_error(error: PlatformError) -> CatalogError {
-    #[cfg(all(windows, debug_assertions))]
-    if std::env::var_os("MIGRA_TEST_NATIVE_CATALOG").is_some() {
-        eprintln!(
-            "native catalog fixture error: {:?} {:?} {:?}",
-            error.code, error.phase, error.os_code
-        );
-    }
     use PlatformErrorCode as P;
     let code = match error.code {
         P::InvalidPath => CatalogErrorCode::Invalid,
@@ -130,6 +123,17 @@ fn connect(
     Ok(connection)
 }
 
+fn creation_meaning(open: &CatalogOpenRequest) -> Result<Digest, CatalogError> {
+    let bytes = encode(&(&open.location, &open.view, &open.profile))?;
+    codec::domain_digest("migra/catalog-create/v1", &bytes).map_err(|_| {
+        failure(
+            CatalogErrorCode::Invalid,
+            CatalogPhase::BeforeTransaction,
+            "The catalog creation meaning is invalid.",
+        )
+    })
+}
+
 impl SqliteCatalog {
     pub fn new(
         roots: impl IntoIterator<Item = (OpaqueId, CatalogDirectory)>,
@@ -200,6 +204,27 @@ impl SqliteCatalog {
         )?;
         result.usable(&request.ctx)?;
         Ok(result)
+    }
+
+    /// Resume creation of an already published catalog. A missing file
+    /// does not grant permission to create a new database during recovery.
+    pub fn resume_published_creation(
+        &self,
+        request: CatalogOpenRequest,
+    ) -> CatalogCommitOutcome<SqliteView> {
+        let opened = (|| {
+            let meaning = creation_meaning(&request)?;
+            let native = native_context(&request.ctx)?;
+            let file = self
+                .root(&request)?
+                .open_existing(&request.location.relative_name, false, &native)
+                .map_err(platform_error)?;
+            Ok((file, meaning))
+        })();
+        match opened {
+            Ok((file, meaning)) => self.finish_creation(file, request, meaning),
+            Err(error) => CatalogCommitOutcome::Rejected { error },
+        }
     }
 
     fn finish_creation(
@@ -352,10 +377,6 @@ impl SqliteCatalog {
             Err(_error) => {
                 #[cfg(test)]
                 eprintln!("native creation could not be confirmed: {_error:?}");
-                #[cfg(all(windows, debug_assertions, not(test)))]
-                if std::env::var_os("MIGRA_TEST_NATIVE_CATALOG").is_some() {
-                    eprintln!("native creation recovery fixture: {_error:?}");
-                }
                 unknown()
             }
         }
@@ -405,15 +426,7 @@ impl CatalogOpen for SqliteCatalog {
             Ok(v) => v,
             Err(error) => return CatalogCommitOutcome::Rejected { error },
         };
-        let meaning = match encode(&(&open.location, &open.view, &open.profile)).and_then(|bytes| {
-            codec::domain_digest("migra/catalog-create/v1", &bytes).map_err(|_| {
-                failure(
-                    CatalogErrorCode::Invalid,
-                    CatalogPhase::BeforeTransaction,
-                    "The catalog creation meaning is invalid.",
-                )
-            })
-        }) {
+        let meaning = match creation_meaning(&open) {
             Ok(v) => v,
             Err(error) => return CatalogCommitOutcome::Rejected { error },
         };
