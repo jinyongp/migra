@@ -348,6 +348,43 @@ fn planned_stdio_has_no_guarded_execution_claim_or_unbounded_framing() {
 }
 
 #[test]
+fn stdio_initialize_binds_the_response_to_the_fixed_request_and_descriptor() {
+    use stdio::{FrameViolation, decode_initialize_response};
+    let request: InitializeRpcRequest = serde_json::from_value(initialize_request()).unwrap();
+    let key = json!({"namespace":"fixture.adapter","name":"observe","semantic_revision":1});
+    let allowed = [serde_json::from_value(key.clone()).unwrap()];
+    let response = json!({
+        "jsonrpc":"2.0", "id":"rpc:initialize:1", "result":{
+            "protocol_major":1, "protocol_minor":0, "descriptor":artifact(), "profile":profile(),
+            "supported_operations":[key.clone()], "evidence":[]
+        }
+    });
+    let admit = |response: Value| {
+        let frame = format!("{response}\n");
+        decode_initialize_response(frame.as_bytes(), &request, &allowed)
+    };
+    assert_eq!(
+        admit(response.clone()).unwrap().supported_operations,
+        allowed
+    );
+    let mut mismatch = response.clone();
+    mismatch["id"] = json!("rpc:another:1");
+    assert_eq!(admit(mismatch), Err(FrameViolation::IdentityMismatch));
+    let mut mismatch = response.clone();
+    mismatch["result"]["protocol_minor"] = json!(1);
+    assert_eq!(admit(mismatch), Err(FrameViolation::IdentityMismatch));
+    let mut mismatch = response.clone();
+    mismatch["result"]["profile"]["profile_id"] = json!("profile:substituted");
+    assert_eq!(admit(mismatch), Err(FrameViolation::IdentityMismatch));
+    let mut mismatch = response.clone();
+    mismatch["result"]["supported_operations"] = json!([key.clone(), key]);
+    assert_eq!(admit(mismatch), Err(FrameViolation::CapabilityMismatch));
+    let mut mismatch = response;
+    mismatch["result"]["supported_operations"][0]["name"] = json!("unknown");
+    assert_eq!(admit(mismatch), Err(FrameViolation::CapabilityMismatch));
+}
+
+#[test]
 fn registered_keys_are_constrained_without_restricting_user_resource_names() {
     let capability = json!({"name":"transaction.atomic-group", "declared":false, "conformance":{"kind":"not_run"}});
     roundtrip::<CapabilityDeclaration>(&capability);

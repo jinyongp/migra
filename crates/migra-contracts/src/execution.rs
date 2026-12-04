@@ -688,6 +688,7 @@ pub const STDIO_PROTOCOL_MAJOR: u32 = 1;
 pub const STDIO_MAX_FRAME_BYTES: u32 = 1_048_576;
 pub const STDIO_MAX_JSON_DEPTH: u32 = 64;
 pub const STDIO_GUARDED_EXECUTION_SUPPORTED: bool = false;
+pub mod stdio;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

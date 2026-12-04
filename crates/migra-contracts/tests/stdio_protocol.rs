@@ -1,58 +1,9 @@
-//! A bounded, test-only framing oracle. It supplements the shared raw JSON
-//! duplicate-key tests; it is not a transport, streaming parser or sandbox.
-use migra_contracts::execution::{STDIO_MAX_FRAME_BYTES, STDIO_MAX_JSON_DEPTH};
-use serde_json::{Value, json};
-
-#[derive(Debug, Eq, PartialEq)]
-enum FrameViolation {
-    Partial,
-    Empty,
-    TooLarge,
-    Bom,
-    Utf8,
-    EmbeddedNewline,
-    Json,
-    ObjectRequired,
-    Depth,
-}
-
-fn container_depth(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => 1 + items.iter().map(container_depth).max().unwrap_or(0),
-        Value::Object(fields) => 1 + fields.values().map(container_depth).max().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn frame_shape(frame: &[u8]) -> Result<Value, FrameViolation> {
-    let payload = frame
-        .strip_suffix(b"\r\n")
-        .or_else(|| frame.strip_suffix(b"\n"))
-        .ok_or(FrameViolation::Partial)?;
-    if payload.is_empty() {
-        return Err(FrameViolation::Empty);
-    }
-    if payload.len() > STDIO_MAX_FRAME_BYTES as usize {
-        return Err(FrameViolation::TooLarge);
-    }
-    if payload.starts_with(b"\xef\xbb\xbf") {
-        return Err(FrameViolation::Bom);
-    }
-    if std::str::from_utf8(payload).is_err() {
-        return Err(FrameViolation::Utf8);
-    }
-    if payload.contains(&b'\n') || payload.contains(&b'\r') {
-        return Err(FrameViolation::EmbeddedNewline);
-    }
-    let value: Value = serde_json::from_slice(payload).map_err(|_| FrameViolation::Json)?;
-    if !value.is_object() {
-        return Err(FrameViolation::ObjectRequired);
-    }
-    if container_depth(&value) > STDIO_MAX_JSON_DEPTH as usize {
-        return Err(FrameViolation::Depth);
-    }
-    Ok(value)
-}
+//! Byte and identity checks at the production stdio admission boundary.
+use migra_contracts::execution::{
+    STDIO_MAX_FRAME_BYTES, STDIO_MAX_JSON_DEPTH,
+    stdio::{FrameViolation, decode_frame as frame_shape},
+};
+use serde_json::json;
 
 #[test]
 fn utf8_object_frames_accept_lf_and_crlf_but_no_partial_or_raw_log() {
@@ -73,6 +24,10 @@ fn utf8_object_frames_accept_lf_and_crlf_but_no_partial_or_raw_log() {
 #[test]
 fn bom_blank_invalid_unicode_and_multiple_lines_are_rejected() {
     assert_eq!(frame_shape(b"\n"), Err(FrameViolation::Empty));
+    assert_eq!(
+        frame_shape(b"{\"outer\":{\"id\":1,\"id\":2}}\n"),
+        Err(FrameViolation::DuplicateKey)
+    );
     assert_eq!(frame_shape(b"\r\n"), Err(FrameViolation::Empty));
     assert_eq!(frame_shape(b"\xef\xbb\xbf{}\n"), Err(FrameViolation::Bom));
     assert_eq!(
