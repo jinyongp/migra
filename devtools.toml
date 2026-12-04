@@ -161,6 +161,12 @@ exec = ["python3", "scripts/test-native-installation.py", "--packaging"]
 [commands."build:release"]
 exec = ["python3", "scripts/release-build.py"]
 
+[commands."release:publish"]
+exec = ["python3", "-B", "scripts/release.py"]
+
+[commands."test:release-orchestration"]
+exec = ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_release.py"]
+
 [commands."test:document-edits"]
 exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--locked", "--test", "process", "document_writes_preserve_meaning_and_replay_the_original_edit"]
 

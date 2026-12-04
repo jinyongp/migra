@@ -39,10 +39,14 @@ def exact_version(value):
     return value
 
 
+def require_stable_installers():
+    missing = sorted(TARGETS - INSTALL_TARGETS)
+    require(not missing, "Stable publication requires native installers for " + ", ".join(missing))
+
+
 def check_publication(args):
     if "-" not in args.version:
-        missing = sorted(TARGETS - INSTALL_TARGETS)
-        require(not missing, "Stable publication requires native installers for " + ", ".join(missing))
+        require_stable_installers()
 
 
 def artifact(path):

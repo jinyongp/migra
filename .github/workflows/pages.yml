@@ -1,8 +1,12 @@
 name: Distribute Migra installers
+run-name: ${{ inputs.request-id && format('migra-pages-{0}', inputs.request-id) || 'Distribute Migra installers' }}
 
 on:
   workflow_dispatch:
     inputs:
+      request-id:
+        description: Optional release automation request ID
+        type: string
       tag:
         description: Exact published stable tag to serve at the unversioned install URLs
         required: true
@@ -94,6 +98,15 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Check the automated alias still points at main
+        if: inputs.request-id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_TAG: ${{ inputs.tag }}
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/commits/$APPROVED_TAG" --jq '.sha')
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          [[ "$source" == "$main" ]]
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       - name: Verify the published installer bytes

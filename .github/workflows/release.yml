@@ -1,8 +1,12 @@
 name: Prepare a Releaseway release
+run-name: ${{ inputs.request-id && format('migra-release-{0}', inputs.request-id) || 'Prepare a Releaseway release' }}
 
 on:
   workflow_dispatch:
     inputs:
+      request-id:
+        description: Optional release automation request ID
+        type: string
       publish:
         description: Publish the native packages after SHA-256 verification
         required: false
@@ -203,6 +207,13 @@ jobs:
           [[ "$RESUMED_TAG" == "v$RELEASE_VERSION" && "$RESUMED_COMMIT" == "$RELEASE_SOURCE" ]]
           python3 scripts/release-assets.py recheck --version "$RELEASE_VERSION" --commit "$RELEASE_SOURCE" \
             --publication --assets "$RUNNER_TEMP/migra-products"
+      - name: Confirm the release source is still the main head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE: ${{ needs.plan.outputs.source }}
+        run: |
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          [[ "$main" == "$RELEASE_SOURCE" ]]
       - uses: releaseway/actions@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
         with:
           tag: ${{ steps.resume.outputs.tag }}
