@@ -2,13 +2,13 @@
 //! artifacts until their catalog/pin transaction is confirmed.
 #![forbid(unsafe_code)]
 
-#[cfg(all(target_os = "linux", feature = "sqlite"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "sqlite"))]
 pub mod native_catalog;
 
 pub mod admission;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod artifacts;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod blobs;
 mod borrows;
 mod bridge;
@@ -18,20 +18,20 @@ pub mod coordinator;
 pub mod diagnostics;
 pub mod errors;
 pub mod initialization;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod management;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod objects;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod outputs;
 pub mod pins;
 pub mod projects;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod prune;
 pub mod retention;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod snapshots;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod source_writes;
 
 use migra_app::foundation::{CallContext, PortError, PortFuture};

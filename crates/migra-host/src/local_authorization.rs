@@ -208,7 +208,7 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
             "management":management,
         }))?;
         let mut entropy = [0; 32];
-        p::unix::random_bytes(
+        p::startup::random_bytes(
             &mut entropy,
             &PlatformContext {
                 max_read_bytes: 32,

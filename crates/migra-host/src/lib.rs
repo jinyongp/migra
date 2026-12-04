@@ -1,20 +1,23 @@
 #![forbid(unsafe_code)]
 
 pub mod authorization;
-#[cfg(all(target_os = "linux", feature = "release-cache"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "release-cache"
+))]
 pub mod cached_release;
 pub mod clock;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod connection_policy;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod credential_files;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod fixture_registration;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod identities;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local_authorization;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod local_roots;
 pub mod protected;
 pub mod secrets;
