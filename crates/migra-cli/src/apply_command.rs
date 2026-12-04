@@ -414,7 +414,7 @@ where
             return Err(publications.error(ErrorCode::Conflict, "worker.original-policy"));
         }
         if queue {
-            enrolled.presence(roots, publications)?;
+            enrolled.presence(roots, call, publications)?;
         }
     }
     let current = if scoping {

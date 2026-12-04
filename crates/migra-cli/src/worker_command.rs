@@ -233,11 +233,12 @@ impl Worker {
     pub(crate) fn presence(
         &self,
         roots: &RegisteredLocalRoots,
+        call: &CallContext,
         publications: &Publications,
     ) -> Result<Presence, PortError> {
         let error =
             |native: PlatformError| publications.error(native_code(&native), "worker.control");
-        let context = transport();
+        let context = transport(crate::local_initialization::native(call).max_entries);
         let mut channel =
             ControlChannel::connect(roots.state(), &self.address, &context).map_err(error)?;
         let message = serde_json::to_vec(&self.probe)
@@ -297,7 +298,7 @@ pub(crate) fn show(
     if !input.live {
         return Ok(worker.data(WorkerState::Declared, None));
     }
-    match worker.presence(roots, publications) {
+    match worker.presence(roots, call, publications) {
         Ok(observed) => Ok(worker.data(WorkerState::Serving, Some(observed))),
         Err(error) if matches!(error.code, ErrorCode::Unavailable | ErrorCode::NotFound) => {
             Ok(worker.data(WorkerState::Unavailable, None))
@@ -654,7 +655,8 @@ where
         .validate_runtime(registry, stores, host.roots(), call, publications)
         .await?;
     let generation = Revision(format!("worker:{}", call.correlation_id.as_str()));
-    let listener = ControlListener::bind(host.roots().state(), &worker.address, &transport())
+    let context = transport(crate::local_initialization::native(call).max_entries);
+    let listener = ControlListener::bind(host.roots().state(), &worker.address, &context)
         .map_err(|error| publications.error(native_code(&error), "worker.control-listen"))?;
     let service = ControlService::start(listener, worker.probe.clone(), generation.clone())
         .map_err(|_| problem(publications, ErrorCode::Unavailable))?;
@@ -840,7 +842,7 @@ impl ControlService {
             .name("migra-worker-control".into())
             .spawn(move || {
                 while !signal.load(Ordering::Acquire) {
-                    let context = transport();
+                    let context = transport(0);
                     let Ok(Some(mut channel)) = listener.accept(&context) else {
                         std::thread::sleep(Duration::from_millis(20));
                         continue;
@@ -889,13 +891,13 @@ fn native_code(error: &PlatformError) -> ErrorCode {
     crate::local_errors::native(&error.code)
 }
 
-fn transport() -> PlatformContext {
+fn transport(max_entries: u64) -> PlatformContext {
     PlatformContext {
         operation_id: migra_platform::NativeOperationId(b"migra.worker.control".to_vec()),
         deadline_monotonic_ns: Some(migra_platform::startup::monotonic_ns() + 700_000_000),
         max_read_bytes: MAX_CONTROL_BYTES,
         max_write_bytes: MAX_CONTROL_BYTES,
-        max_entries: 8,
+        max_entries,
         max_processes: 0,
     }
 }
