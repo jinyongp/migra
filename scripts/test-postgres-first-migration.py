@@ -23,14 +23,38 @@ def capture(args):
     return run(args, text=True, stdout=subprocess.PIPE).stdout.strip()
 
 
+def permit_postgres_fixture_user(directory):
+    if os.name != "nt":
+        return
+    # initdb and pg_ctl drop the Administrators group from the Windows token.
+    run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
+$ErrorActionPreference = 'Stop'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in @($user, $system)) {
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+    $acl.AddAccessRule($rule)
+}
+[IO.Directory]::SetAccessControl($env:MIGRA_PG_FIXTURE_ROOT, $acl)
+"""], env=os.environ | {"MIGRA_PG_FIXTURE_ROOT": str(directory)})
+
+
 def make_tls(directory):
     def openssl(*args):
-        run(
+        process = subprocess.run(
             ["openssl", *args],
             cwd=directory,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
         )
+        if process.returncode:
+            raise RuntimeError(f"OpenSSL fixture command {args[0]} failed. {process.stderr[-2000:]}")
 
     openssl(
         "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
@@ -40,11 +64,11 @@ def make_tls(directory):
     openssl(
         "req", "-new", "-newkey", "rsa:2048", "-nodes",
         "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr",
-        "-addext", "subjectAltName=DNS:localhost",
     )
+    (directory / "server-extensions.conf").write_text("subjectAltName = DNS:localhost\n", encoding="ascii")
     openssl(
         "x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-        "-CAcreateserial", "-days", "2", "-copy_extensions", "copy",
+        "-CAcreateserial", "-days", "2", "-extfile", "server-extensions.conf",
         "-out", "server.pem",
     )
     openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
@@ -254,6 +278,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="migra-first-postgres-") as tmp:
         directory = Path(tmp).resolve()
+        permit_postgres_fixture_user(directory)
         make_tls(directory)
         password = directory / "password"
         password.touch(mode=0o600)
