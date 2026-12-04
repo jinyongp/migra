@@ -23,6 +23,8 @@ $arch = switch ($architecture) {
 $target = if ($IsLinux) { "$arch-unknown-linux-gnu" }
     elseif ($IsMacOS) { "$arch-apple-darwin" }
     else { "$arch-pc-windows-msvc" }
+$platform = if ($IsLinux) { 'Linux' } elseif ($IsMacOS) { 'macOS' } else { 'Windows' }
+$archLabel = if ($arch -eq 'aarch64') { 'ARM64' } else { 'x86_64' }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('migra-' + [Guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($work)
@@ -37,8 +39,9 @@ try {
         } else {
             $uri = "https://github.com/$repository/releases/download/v$fixedVersion/$Upload"
             $curl = if ($IsLinux -or $IsMacOS) { 'curl' } else { 'curl.exe' }
-            & $curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize $Limit --output $file $uri
-            if ($LASTEXITCODE) { throw 'A release asset could not be downloaded.' }
+            $transfer = if ($Upload.EndsWith('.tar') -and -not [Console]::IsErrorRedirected) { '--progress-bar' } else { '--silent' }
+            & $curl $transfer --fail --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize $Limit --output $file $uri
+            if ($LASTEXITCODE) { throw "Download failed for $Upload." }
         }
         if ((Get-Item -LiteralPath $file).Length -ne $Limit -or
             (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -cne $Expected) {
@@ -46,11 +49,14 @@ try {
         }
     }
 
-    if (-not $AssetsDir) { [Console]::Error.WriteLine("Fetching migra $fixedVersion for $target") }
+    [Console]::Error.WriteLine("Installing migra $fixedVersion for $platform $archLabel")
+    if ($AssetsDir) { [Console]::Error.WriteLine('  Reading local release files') }
+    else { [Console]::Error.WriteLine('  Downloading release files') }
     switch -CaseSensitive ($target) {
 @PS_CASES@
         default { throw "This release does not provide $target." }
     }
+    [Console]::Error.WriteLine('  SHA-256 verified')
 
     $binary = if ($target.EndsWith('-msvc')) {
         $executable = Join-Path $work 'migra-install.exe'
@@ -64,6 +70,8 @@ try {
     if ($IfRevision) { $arguments += @('--if-revision', $IfRevision) }
     if ($InstallRoot) { $arguments += @('--install-root', $InstallRoot) }
     if ($BinDir) { $arguments += @('--bin-dir', $BinDir) }
+    if ($chooseDefault) { [Console]::Error.WriteLine('  Installing and selecting the default version') }
+    else { [Console]::Error.WriteLine('  Installing this version') }
     & $binary @arguments
     $code = $LASTEXITCODE
 } finally {

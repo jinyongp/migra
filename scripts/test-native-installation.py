@@ -75,6 +75,9 @@ esac
     installed = subprocess.run(["sh"], input=shell.read_bytes(), env=env, capture_output=True)
     assert installed.returncode == 0, (installed.stdout, installed.stderr)
     assert b"Installed" in installed.stdout and b"Selected" in installed.stdout
+    progress = [b"  Downloading release files", b"  SHA-256 verified", b"  Installing and selecting the default version"]
+    assert installed.stderr.splitlines()[1:4] == progress, installed.stderr
+    assert all(line not in installed.stdout for line in progress), installed.stdout
     entry = fresh / ".local/bin/migra"
     assert entry.resolve(strict=True).read_bytes() == executable.read_bytes()
     if shutil.which("pwsh"):
@@ -87,6 +90,8 @@ esac
            capture_output=True, timeout=180)
         assert powershell.returncode == 0, (powershell.stdout, powershell.stderr)
         assert (powershell_home / ".local/bin/migra").read_bytes() == executable.read_bytes()
+        assert powershell.stderr.splitlines()[1:4] == progress, powershell.stderr
+        assert all(line not in powershell.stdout for line in progress), powershell.stdout
         print("PowerShell in-memory bootstrap passed on the Linux installer fixture.")
 
     checksum = files / f"migra-install-{target}"
@@ -99,6 +104,7 @@ esac
         capture_output=True,
     )
     assert rejected.returncode == 2 and b"digest check" in rejected.stderr and not rejected.stdout
+    assert b"SHA-256 verified" not in rejected.stderr, rejected.stderr
     assert not (empty / ".migra").exists()
     checksum.write_bytes(payload)
     print("Deterministic USTAR, exact release binding and SHA-256 POSIX bootstrap checks passed.")

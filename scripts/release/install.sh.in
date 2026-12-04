@@ -9,6 +9,7 @@ activate=false
 install_root= bin_dir= revision= assets_dir=
 
 fail() { printf '%s\n' "migra bootstrap  $*" >&2; exit 2; }
+progress() { printf '%s\n' "$*" >&2; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -29,13 +30,13 @@ done
 [ "$activate" = true ] || [ -z "$revision" ] || fail "--if-revision requires --activate."
 
 case "$(uname -m)" in
-  x86_64|amd64) arch=x86_64 ;;
-  aarch64|arm64) arch=aarch64 ;;
+  x86_64|amd64) arch=x86_64; arch_label=x86_64 ;;
+  aarch64|arm64) arch=aarch64; arch_label=ARM64 ;;
   *) fail "This release has no installer for this architecture." ;;
 esac
 case "$(uname -s)" in
-  Linux) target=$arch-unknown-linux-gnu ;;
-  Darwin) target=$arch-apple-darwin ;;
+  Linux) target=$arch-unknown-linux-gnu; platform=Linux ;;
+  Darwin) target=$arch-apple-darwin; platform=macOS ;;
   *) fail "This release has no POSIX installer for this OS." ;;
 esac
 umask 077
@@ -53,9 +54,15 @@ fetch() {
     [ "$local_bytes" = "$limit" ] || fail "A local release asset has the wrong length."
     cp -- "$assets_dir/$upload" "$file"
   else
-    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    transfer=--silent
+    case "$upload" in *.tar) [ ! -t 2 ] || transfer=--progress-bar ;; esac
+    curl "$transfer" --fail --show-error --location --proto '=https' --proto-redir '=https' \
       --max-time 180 --max-filesize "$limit" --output "$file" \
-      "https://github.com/$repository/releases/download/v$version/$upload"
+      "https://github.com/$repository/releases/download/v$version/$upload" || {
+        code=$?
+        progress "  Download failed for $upload"
+        exit "$code"
+      }
   fi
   bytes=$(wc -c < "$file" | tr -d '[:space:]')
   [ "$bytes" = "$limit" ] || fail "A release asset has the wrong length."
@@ -67,11 +74,17 @@ fetch() {
   [ "${digest%% *}" = "$expected" ] || fail "A release asset failed its digest check."
 }
 
-[ -n "$assets_dir" ] || printf '%s\n' "Fetching migra $version for $target" >&2
+progress "Installing migra $version for $platform $arch_label"
+if [ -n "$assets_dir" ]; then
+  progress "  Reading local release files"
+else
+  progress "  Downloading release files"
+fi
 case "$target" in
 @SH_CASES@
   *) fail "This release does not provide $target." ;;
 esac
+progress "  SHA-256 verified"
 
 chmod 700 "$work/$installer"
 set -- install --bundle "$work/bundle.json" --bundle-sha256 "$bundle_digest" --no-input --api-version 1
@@ -79,5 +92,10 @@ set -- install --bundle "$work/bundle.json" --bundle-sha256 "$bundle_digest" --n
 [ -z "$revision" ] || set -- "$@" --if-revision "$revision"
 [ -z "$install_root" ] || set -- "$@" --install-root "$install_root"
 [ -z "$bin_dir" ] || set -- "$@" --bin-dir "$bin_dir"
+if [ "$activate" = true ]; then
+  progress "  Installing and selecting the default version"
+else
+  progress "  Installing this version"
+fi
 "$work/$installer" "$@"
 }
