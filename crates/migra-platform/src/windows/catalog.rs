@@ -10,14 +10,17 @@ const PROFILE: &str = "windows-ntfs-write-through";
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 pub type CatalogDirectory = ManagedDirectory;
+pub type ResourceWriterGuard = ResourceGuard;
+pub type ResourceReaderGuard = ResourceGuard;
 
 pub struct ManagedDirectory {
-    root: Directory,
+    pub(super) root: Directory,
     _ancestors: Vec<File>,
     owner: File,
     sid: Vec<u8>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct OwnerObservation {
     pub directory: NativeObjectKey,
     pub owner_sid: Vec<u8>,
@@ -131,6 +134,37 @@ impl ManagedDirectory {
     ) -> Result<PrivateFileRead, PlatformError> {
         self.observe_owner(&request.ctx)?;
         self.root.private_input(request)
+    }
+
+    pub fn sync_member(
+        &self,
+        relative: RelativePath,
+        snapshot: OpenFile,
+        ctx: &PlatformContext,
+    ) -> Result<(), PlatformError> {
+        let phase = PlatformPhase::Synced;
+        self.observe_owner(ctx)?;
+        if !self.root.writable {
+            return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
+        }
+        paths::validate_relative(&relative, paths::Encoding::Windows)
+            .map_err(|_| failure(ctx, phase, PlatformErrorCode::InvalidPath))?;
+        let [NativePath::Windows { utf16 }] = relative.segments.as_slice() else {
+            return Err(failure(ctx, phase, PlatformErrorCode::InvalidPath));
+        };
+        let previous = snapshot.observe()?.change;
+        drop(snapshot);
+        let io = |cause| io_failure(ctx, phase, cause);
+        let file = native::open_for_sync(&self.root.handle, utf16).map_err(io)?;
+        self.private_regular(&file, ctx)?;
+        if file_state(&file, ctx)? != previous {
+            return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+        }
+        file.sync_all().map_err(io)?;
+        if file_state(&file, ctx)? != previous {
+            return Err(failure(ctx, phase, PlatformErrorCode::IdentityChanged));
+        }
+        Ok(())
     }
 
     pub fn open_directory(

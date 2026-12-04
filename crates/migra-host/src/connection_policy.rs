@@ -7,8 +7,8 @@ use migra_app::foundation::{CallContext, PortError, PortFuture};
 use migra_contracts::{self as w, commands::CodecLimits};
 use migra_core::*;
 use migra_platform::{
-    self as p, NativeOperationId, NativePath, PlatformContext, PlatformErrorCode, ReadOpen,
-    RelativePath, RootMode, unix::catalog::ManagedDirectory,
+    self as p, NativeOperationId, PlatformContext, PlatformErrorCode, ReadOpen, RelativePath,
+    RootMode, local::catalog::ManagedDirectory, paths::native_path,
 };
 use serde::Deserialize;
 use std::{
@@ -136,14 +136,12 @@ impl RegisteredConnectionPolicy {
     pub fn credential_directory(
         &self,
         call: &CallContext,
-    ) -> Result<p::unix::Directory, ErrorCode> {
+    ) -> Result<p::local::Directory, ErrorCode> {
         let context = native(call, 65_536);
         directory(&self.state, &self.key, &context)?
             .open_directory(
                 RelativePath {
-                    segments: vec![NativePath::Unix {
-                        bytes: b"credentials".to_vec(),
-                    }],
+                    segments: vec![native_path("credentials".as_ref())],
                 },
                 &context,
             )
@@ -163,7 +161,7 @@ fn native(call: &CallContext, bytes: u64) -> PlatformContext {
     PlatformContext {
         operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|deadline| {
-            p::unix::monotonic_ns().saturating_add(
+            p::startup::monotonic_ns().saturating_add(
                 deadline
                     .saturating_duration_since(Instant::now())
                     .as_nanos()
@@ -211,9 +209,7 @@ fn read_policy_asset(
     let mut reader = directory(state, key, &ctx)?
         .private_input(ReadOpen {
             relative: RelativePath {
-                segments: vec![NativePath::Unix {
-                    bytes: file.as_bytes().to_vec(),
-                }],
+                segments: vec![native_path(file.as_ref())],
             },
             expected_identity: None,
             max_bytes: maximum,
@@ -536,7 +532,7 @@ impl<S: AuthorizationSource, E: Fn(ErrorCode, &CallContext) -> PortError + Send 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::authorization::PolicyAuthorization;
@@ -544,6 +540,7 @@ mod tests {
     use migra_app::execution::{
         AuthorizationDecision, AuthorizationPort, AuthorizationQuery, AuthorizationRecheck,
     };
+    use migra_platform::NativePath;
     use std::{
         fs,
         future::Future,

@@ -7,7 +7,7 @@ use crate::{
 use migra_app::foundation::{CallContext, PortError, PortFuture};
 use migra_core::*;
 use migra_platform::{
-    unix::{
+    local::{
         Directory,
         private_input::{PrivateFileObservation, PrivateFileVersion},
     },
@@ -78,7 +78,7 @@ fn native_context(call: &CallContext, maximum: u64, entries: u64) -> PlatformCon
     PlatformContext {
         operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|deadline| {
-            migra_platform::unix::monotonic_ns().saturating_add(
+            migra_platform::startup::monotonic_ns().saturating_add(
                 deadline
                     .saturating_duration_since(Instant::now())
                     .as_nanos()
@@ -143,7 +143,7 @@ impl<P: ?Sized, E> CredentialFiles<P, E> {
             ) {
                 return Err(ErrorCode::Unsupported);
             }
-            if paths::validate_relative(&binding.relative, paths::Encoding::Unix).is_err() {
+            if paths::validate_relative(&binding.relative, paths::Encoding::host()).is_err() {
                 return Err(ErrorCode::InvalidInput);
             }
             if indexed.insert(binding.provider.clone(), binding).is_some() {
@@ -287,7 +287,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{

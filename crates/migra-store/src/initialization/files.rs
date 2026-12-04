@@ -14,7 +14,7 @@ use migra_app::{
 use migra_core::{
     AuthorizationAction, AuthorizationScope, AuthorizationSnapshot, ManagementAction,
 };
-use migra_platform::unix::source::SourceDirectory;
+use migra_platform::local::source::SourceDirectory;
 
 pub enum InitialFilesAdmissionFailure {
     Port(PortError),

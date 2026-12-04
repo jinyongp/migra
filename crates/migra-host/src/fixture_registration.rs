@@ -4,9 +4,9 @@ use crate::local_roots::RegisteredLocalRoots;
 use migra_contracts::{self as w, ArtifactRef, OpaqueId, cli::SelectionInput};
 use migra_core::{ErrorCode, ProjectId, ScalarSemantics, StandardScalars};
 use migra_platform::{
-    NativePath, PlatformContext, PlatformError, PlatformErrorCode, ReadOpen, RelativePath,
-    RootMode,
-    unix::catalog::{ManagedDirectory, ResourceWriterGuard},
+    PlatformContext, PlatformError, PlatformErrorCode, ReadOpen, RelativePath, RootMode,
+    local::catalog::{ManagedDirectory, ResourceWriterGuard},
+    paths::native_path,
 };
 
 #[derive(serde::Deserialize)]
@@ -123,9 +123,7 @@ impl FixtureLease {
 fn read(directory: &ManagedDirectory, context: &PlatformContext) -> Result<Vec<u8>, PlatformError> {
     let mut reader = directory.private_input(ReadOpen {
         relative: RelativePath {
-            segments: vec![NativePath::Unix {
-                bytes: b"enrollment.json".to_vec(),
-            }],
+            segments: vec![native_path("enrollment.json".as_ref())],
         },
         expected_identity: None,
         max_bytes: 16_384,

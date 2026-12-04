@@ -10,11 +10,11 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_MODE_INFORMATION, FILE_NON_DIRECTORY_FILE,
-        FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
-        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, FileFsDeviceInformation,
-        FileModeInformation, FileRenameInformation, NtCreateFile, NtOpenFile,
-        NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetInformationFile,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_INFORMATION, FILE_MODE_INFORMATION,
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
+        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, FileDispositionInformation,
+        FileFsDeviceInformation, FileModeInformation, FileRenameInformation, NtCreateFile,
+        NtOpenFile, NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetInformationFile,
     },
     System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
 };
@@ -47,9 +47,11 @@ enum Access {
     MetadataPin,
     DirectoryPin,
     DirectoryWrite,
+    FileWrite,
     DirectoryStage,
     Stage,
     Guard,
+    Remove,
 }
 
 /// Open exactly one segment relative to an already opened directory. No NT
@@ -72,6 +74,10 @@ pub fn pin_file_identity(root: &File, name: &[u16]) -> io::Result<File> {
     open_at(root, name, false, Access::MetadataPin, None).map(|(file, _)| file)
 }
 
+pub fn open_for_removal(root: &File, name: &[u16], directory: bool) -> io::Result<File> {
+    open_at(root, name, directory, Access::Remove, None).map(|(file, _)| file)
+}
+
 /// Keep a directory name in place while it serves a path-based native API.
 pub fn pin_directory(root: &File, name: &[u16]) -> io::Result<File> {
     open_at(root, name, true, Access::DirectoryPin, None).map(|(file, _)| file)
@@ -80,6 +86,10 @@ pub fn pin_directory(root: &File, name: &[u16]) -> io::Result<File> {
 /// Reopen a stage by its retained parent after a native library closes it.
 pub fn reopen_stage(root: &File, name: &[u16]) -> io::Result<File> {
     open_at(root, name, false, Access::Stage, None).map(|(file, _)| file)
+}
+
+pub fn open_for_sync(root: &File, name: &[u16]) -> io::Result<File> {
+    open_at(root, name, false, Access::FileWrite, None).map(|(file, _)| file)
 }
 
 pub fn create_private_directory(root: &File, name: &[u16]) -> io::Result<(File, bool)> {
@@ -100,6 +110,10 @@ pub fn create_staged_directory(root: &File, name: &[u16]) -> io::Result<File> {
         open_at(root, name, true, Access::DirectoryStage, Some(descriptor))
     })
     .map(|(file, _)| file)
+}
+
+pub fn reopen_staged_directory(root: &File, name: &[u16]) -> io::Result<File> {
+    open_at(root, name, true, Access::DirectoryStage, None).map(|(file, _)| file)
 }
 
 /// A persistent guard permits other opens for lock arbitration and denies
@@ -179,10 +193,11 @@ fn open_at(
                 | if directory { FILE_TRAVERSE } else { 0 }
         }
         Access::DirectoryPin => FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        Access::DirectoryWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        Access::DirectoryWrite | Access::FileWrite => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         Access::Stage | Access::DirectoryStage => FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
         Access::Guard if create.is_some() => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         Access::Guard => FILE_GENERIC_READ,
+        Access::Remove => DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
     };
     // SAFETY: The root handle, UTF-16 buffer, and initialized object record
     // live through the synchronous open. The two output slots are writable.
@@ -214,7 +229,7 @@ fn open_at(
                 share,
                 kind | FILE_OPEN_REPARSE_POINT
                     | FILE_SYNCHRONOUS_IO_NONALERT
-                    | if matches!(mode, Access::Stage) {
+                    | if matches!(mode, Access::Stage | Access::DirectoryStage) {
                         FILE_WRITE_THROUGH
                     } else {
                         0
@@ -390,6 +405,23 @@ pub fn replace_file(destination: &Path, staged: &Path, backup: &Path) -> io::Res
     } else {
         Ok(())
     }
+}
+
+/// Mark only the retained object for deletion when its final handle closes.
+pub fn delete_on_close(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: The handle was opened for DELETE and both records are live.
+    let result = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFORMATION>() as u32,
+            FileDispositionInformation,
+        )
+    };
+    check_status(result)
 }
 
 fn check_status(status: i32) -> io::Result<()> {

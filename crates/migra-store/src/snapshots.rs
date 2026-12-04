@@ -16,7 +16,8 @@ use migra_catalog::CatalogView;
 use migra_contracts::{self as wire, codec, commands::CodecLimits, storage::*, storage_codec};
 use migra_core::{self as core, ScalarSemantics, StandardScalars};
 use migra_platform::{
-    unix::{self, source::SourceDirectory},
+    local::{self, source::SourceDirectory},
+    paths::native_path,
     *,
 };
 use std::{
@@ -52,9 +53,7 @@ fn relative(path: &SourcePath) -> RelativePath {
         segments: path
             .segments
             .iter()
-            .map(|segment| NativePath::Unix {
-                bytes: segment.as_bytes().to_vec(),
-            })
+            .map(|segment| native_path(segment.as_ref()))
             .collect(),
     }
 }
@@ -96,7 +95,7 @@ fn native(call: &CallContext, operation: &core::OperationId, remaining: u64) -> 
     PlatformContext {
         operation_id: NativeOperationId(operation.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|deadline| {
-            unix::monotonic_ns().saturating_add(
+            local::monotonic_ns().saturating_add(
                 u64::try_from(
                     deadline
                         .saturating_duration_since(std::time::Instant::now())

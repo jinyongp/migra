@@ -10,7 +10,7 @@ use migra_contracts::{self as w, codec, raw_core};
 use migra_core::*;
 use migra_platform::{
     self as p,
-    unix::catalog::{ManagedDirectory, OwnerObservation},
+    local::catalog::{ManagedDirectory, OwnerObservation},
     *,
 };
 use std::{
@@ -54,7 +54,7 @@ fn scalar<T>(value: String) -> Result<Id<T>, LocalAuthorizationFault> {
         .map_err(|_| LocalAuthorizationFault::InvalidRegistration)
 }
 fn native(call: &CallContext, max_path_segments: u64) -> PlatformContext {
-    let now = p::unix::monotonic_ns();
+    let now = p::startup::monotonic_ns();
     PlatformContext {
         operation_id: NativeOperationId(call.correlation_id.as_str().as_bytes().to_vec()),
         deadline_monotonic_ns: call.deadline.map(|deadline| {
@@ -98,6 +98,29 @@ fn native_key(key: &NativeObjectKey) -> serde_json::Value {
         } => {
             serde_json::json!({"kind":"windows","volume_serial":volume_serial.to_string(),"file_id":file_id})
         }
+    }
+}
+
+#[cfg(unix)]
+fn owner_principal(owner: &OwnerObservation) -> String {
+    format!("uid:{}", owner.effective_uid)
+}
+
+#[cfg(windows)]
+fn owner_principal(owner: &OwnerObservation) -> String {
+    format!("windows-sid:{}", &codec::sha256(&owner.owner_sid).0[7..])
+}
+
+fn extend_owner_facts(value: &mut serde_json::Value, owner: &OwnerObservation) {
+    #[cfg(unix)]
+    {
+        value["uid"] = serde_json::json!(owner.effective_uid);
+        value["gid"] = serde_json::json!(owner.effective_gid);
+    }
+    #[cfg(windows)]
+    {
+        value["owner_sid"] = serde_json::json!(owner.owner_sid);
+        value["creation_time"] = serde_json::json!(owner.creation_time.to_string());
     }
 }
 /// These actions operate local project/source metadata. Broader capabilities
@@ -187,10 +210,15 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
             .root
             .observe_owner(&ctx)
             .map_err(LocalAuthorizationFault::Native)?;
+        #[cfg(unix)]
         if owner.owner_permissions & 0o500 != 0o500
             || ((!owner.writable_handle || owner.owner_permissions & 0o200 == 0)
                 && !registration.management.is_empty())
         {
+            return Err(LocalAuthorizationFault::InvalidRegistration);
+        }
+        #[cfg(windows)]
+        if !owner.writable_handle && !registration.management.is_empty() {
             return Err(LocalAuthorizationFault::InvalidRegistration);
         }
         let mut management = registration
@@ -200,13 +228,18 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
             .collect::<Vec<_>>();
         management.sort_unstable();
         let directory = native_key(&owner.directory);
-        let (policy, profile) = document(&serde_json::json!({
+        let mut policy_facts = serde_json::json!({
             "profile":"migra.local-owner-policy/2",
             "scope":scope_document(&registration.scope)?,
-            "uid":owner.effective_uid,"gid":owner.effective_gid,"directory":directory,
-            "writable":owner.writable_handle,"owner_permissions":owner.owner_permissions,"filesystem_profile":owner.filesystem_profile,
+            "directory":directory,"writable":owner.writable_handle,"filesystem_profile":owner.filesystem_profile,
             "management":management,
-        }))?;
+        });
+        extend_owner_facts(&mut policy_facts, &owner);
+        #[cfg(unix)]
+        {
+            policy_facts["owner_permissions"] = serde_json::json!(owner.owner_permissions);
+        }
+        let (policy, profile) = document(&policy_facts)?;
         let mut entropy = [0; 32];
         p::startup::random_bytes(
             &mut entropy,
@@ -221,13 +254,15 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync>
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         let issuer = scalar(format!("native-local-session:{nonce}"))?;
-        let identity = scalar(format!("uid:{}", owner.effective_uid))?;
-        let principal = scalar(format!("uid:{}", owner.effective_uid))?;
-        let (evidence, identity_evidence) = document(&serde_json::json!({
+        let identity = scalar(owner_principal(&owner))?;
+        let principal = scalar(owner_principal(&owner))?;
+        let mut subject_facts = serde_json::json!({
             "profile":"migra.native-local-identity/1","issuer":issuer.as_str(),
             "invocation":call.correlation_id.as_str(),"policy":w::semantic_json::artifact_ref(&policy).map_err(|_| LocalAuthorizationFault::InvalidRegistration)?,
-            "uid":owner.effective_uid,"gid":owner.effective_gid,"directory":directory,
-        }))?;
+            "directory":directory,
+        });
+        extend_owner_facts(&mut subject_facts, &owner);
+        let (evidence, identity_evidence) = document(&subject_facts)?;
         let revision = StandardScalars
             .revision(format!(
                 "local-policy:{}",
@@ -408,7 +443,7 @@ impl<E: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync> Au
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

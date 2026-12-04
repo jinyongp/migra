@@ -28,7 +28,7 @@ use migra_contracts::{
     },
 };
 use migra_core::{OperationId, ScalarSemantics, StandardScalars};
-use migra_platform::unix::catalog::ManagedDirectory;
+use migra_platform::local::catalog::ManagedDirectory;
 use std::sync::Arc;
 
 pub use migra_catalog::profile::BuiltinCatalogProfile;

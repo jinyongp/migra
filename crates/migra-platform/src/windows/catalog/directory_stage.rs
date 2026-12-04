@@ -38,6 +38,70 @@ impl ManagedDirectory {
         )
     }
 
+    pub fn stage_owned_directory(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedDirectory, PlatformError> {
+        self.new_stage(owned_name(&ctx), ctx)
+    }
+
+    pub fn recover_owned_payload_stage(
+        &self,
+        ctx: PlatformContext,
+    ) -> Result<StagedDirectory, PlatformError> {
+        let phase = PlatformPhase::Staged;
+        self.observe_owner(&ctx)?;
+        if !self.root.writable {
+            return Err(failure(&ctx, phase, PlatformErrorCode::PermissionDenied));
+        }
+        if ctx.max_entries < 2 {
+            return Err(failure(&ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let io = |cause| io_failure(&ctx, phase, cause);
+        let name = owned_name(&ctx);
+        let units: Vec<_> = name.encode_utf16().collect();
+        let handle = native::reopen_staged_directory(&self.root.handle, &units).map_err(io)?;
+        if native::private_owner(&handle, true).map_err(io)? != self.sid
+            || !native::ntfs_write_through(&handle).map_err(io)?
+        {
+            return Err(failure(&ctx, phase, PlatformErrorCode::Unsupported));
+        }
+        let mut members = BTreeMap::new();
+        let mut written = 0u64;
+        for name in ["marker.json", "payload"] {
+            let units: Vec<_> = name.encode_utf16().collect();
+            let file = native::reopen_stage(&handle, &units).map_err(io)?;
+            if native::private_owner(&file, true).map_err(io)? != self.sid
+                || native::file_links(&file).map_err(io)? != 1
+            {
+                return Err(failure(&ctx, phase, PlatformErrorCode::PermissionDenied));
+            }
+            let length = file_state(&file, &ctx)?.length;
+            written = written
+                .checked_add(length)
+                .filter(|&total| total <= ctx.max_write_bytes)
+                .ok_or_else(|| failure(&ctx, phase, PlatformErrorCode::BudgetExceeded))?;
+            members.insert(
+                vec![units],
+                Member::File {
+                    handle: file,
+                    length,
+                    change: None,
+                },
+            );
+        }
+        Ok(StagedDirectory {
+            handle,
+            name,
+            parent: self.root.key.clone(),
+            members,
+            ctx,
+            written,
+            observed: 0,
+            synced: false,
+        })
+    }
+
     fn new_stage(
         &self,
         name: String,
@@ -206,6 +270,46 @@ impl StagedDirectory {
                 PlatformErrorCode::InvalidPath,
             )),
         }
+    }
+
+    pub fn read_registered(
+        &mut self,
+        relative: &RelativePath,
+        range: NativeReadRange,
+    ) -> Result<NativeChunk, PlatformError> {
+        let phase = PlatformPhase::Staged;
+        let path = key(relative, &self.ctx)?;
+        let Some(Member::File {
+            handle,
+            length,
+            change,
+        }) = self.members.get(&path)
+        else {
+            return Err(failure(&self.ctx, phase, PlatformErrorCode::InvalidPath));
+        };
+        let initial = file_state(handle, &self.ctx)?;
+        if initial.length != *length || change.as_ref().is_some_and(|previous| previous != &initial)
+        {
+            return Err(failure(
+                &self.ctx,
+                phase,
+                PlatformErrorCode::IdentityChanged,
+            ));
+        }
+        let reader = OpenFile {
+            handle: handle
+                .try_clone()
+                .map_err(|cause| io_failure(&self.ctx, phase, cause))?,
+            initial,
+            ctx: PlatformContext {
+                max_read_bytes: self.remaining_read_bytes(),
+                ..copy_context(&self.ctx)
+            },
+            consumed: Cell::new(0),
+        };
+        let result = reader.read_chunk(range)?;
+        self.observed += result.bytes.len() as u64;
+        Ok(result)
     }
 
     pub fn append(
@@ -406,6 +510,14 @@ impl StagedDirectory {
         }
         Ok(())
     }
+}
+
+fn owned_name(ctx: &PlatformContext) -> String {
+    let digest: String = Sha256::digest(&ctx.operation_id.0)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(".migra-owned-tree-{digest}")
 }
 
 fn key(relative: &RelativePath, ctx: &PlatformContext) -> Result<Key, PlatformError> {

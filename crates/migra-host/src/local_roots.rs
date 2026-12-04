@@ -4,7 +4,7 @@ use migra_contracts::{OpaqueId, codec, commands::CodecErrorCode, raw_core};
 use migra_core::{HostId, SourceRootId};
 use migra_platform::{
     NativeObjectKey, NativePath, PlatformContext, PlatformError, RootMode, RootOpen,
-    unix::{
+    local::{
         Directory,
         catalog::{ManagedDirectory, OwnerObservation},
         source::SourceDirectory,
@@ -46,6 +46,7 @@ pub struct RegisteredLocalRoots {
     host_id: HostId,
     source_id: SourceRootId,
 }
+#[cfg(unix)]
 fn host_identity(owner: &OwnerObservation) -> Result<HostId, codec::CodecFailure> {
     let NativeObjectKey::Posix {
         device,
@@ -60,6 +61,25 @@ fn host_identity(owner: &OwnerObservation) -> Result<HostId, codec::CodecFailure
         device,
         inode,
         birthtime,
+    )
+    .map_err(|cause| codec::CodecFailure::from(cause.code))?;
+    raw_core::identity(&identity)
+}
+
+#[cfg(windows)]
+fn host_identity(owner: &OwnerObservation) -> Result<HostId, codec::CodecFailure> {
+    let NativeObjectKey::Windows {
+        volume_serial,
+        file_id,
+    } = owner.directory
+    else {
+        return Err(CodecErrorCode::InvalidValue.into());
+    };
+    let identity = migra_contracts::initialization_journal::windows_local_host_id(
+        &owner.owner_sid,
+        volume_serial,
+        file_id,
+        owner.creation_time,
     )
     .map_err(|cause| codec::CodecFailure::from(cause.code))?;
     raw_core::identity(&identity)
@@ -168,7 +188,7 @@ impl RegisteredLocalRoots {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     fn owner() -> OwnerObservation {

@@ -10,6 +10,10 @@ pub mod startup;
 pub mod unix;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use unix as local;
+#[cfg(windows)]
+pub use windows as local;
 
 use serde::{Deserialize, Serialize};
 

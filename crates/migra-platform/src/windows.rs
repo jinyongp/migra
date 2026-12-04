@@ -10,7 +10,11 @@ use std::{
 
 pub mod catalog;
 pub mod executable;
+pub mod flat_removal;
+pub mod private_input;
 pub mod source;
+pub use crate::startup::{monotonic_ns, random_bytes};
+pub use catalog::StagedDirectory;
 
 pub struct Directory {
     handle: File,
@@ -63,6 +67,8 @@ pub struct StagedFile {
 
 pub struct ResourceGuard {
     _handle: File,
+    root_key: NativeObjectKey,
+    subject: String,
 }
 impl RootMutationGuard for ResourceGuard {}
 
@@ -338,7 +344,11 @@ impl Directory {
             cause.may_have_mutated |= created;
             cause
         })?;
-        Ok(ResourceGuard { _handle: file })
+        Ok(ResourceGuard {
+            _handle: file,
+            root_key: self.key.clone(),
+            subject: subject_digest.into(),
+        })
     }
 
     pub fn stage_file(&self, ctx: PlatformContext) -> Result<StagedFile, PlatformError> {

@@ -16,11 +16,12 @@ use migra_contracts::{
 };
 use migra_core::{OperationId, Phase};
 use migra_platform::{
-    unix::{
+    local::{
         OpenFile, StagedDirectory,
         catalog::{ManagedDirectory, ResourceWriterGuard},
         flat_removal::{MissingTree, RemovalAdmission, RemovalCompletion, RemovalEntry},
     },
+    paths::native_path,
     *,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -152,7 +153,7 @@ fn limit(call: &CallContext, key: &str) -> u64 {
 fn native(call: &CallContext, operation: Option<&OperationId>) -> PlatformContext {
     let deadline_monotonic_ns = call.deadline.map(|deadline| {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        migra_platform::unix::monotonic_ns()
+        migra_platform::startup::monotonic_ns()
             .saturating_add(u64::try_from(remaining.as_nanos()).unwrap_or(u64::MAX))
     });
     let id = operation
@@ -169,9 +170,7 @@ fn native(call: &CallContext, operation: Option<&OperationId>) -> PlatformContex
 }
 fn relative(name: &str) -> RelativePath {
     RelativePath {
-        segments: vec![NativePath::Unix {
-            bytes: name.as_bytes().to_vec(),
-        }],
+        segments: vec![native_path(name.as_ref())],
     }
 }
 fn subject_name(subject: &ResourceSubject) -> Result<String, V> {
@@ -242,15 +241,11 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
                 relative(&name),
                 vec![
                     RemovalEntry {
-                        name: NativePath::Unix {
-                            bytes: b"payload".to_vec(),
-                        },
+                        name: native_path("payload".as_ref()),
                         max_bytes: u64::MAX,
                     },
                     RemovalEntry {
-                        name: NativePath::Unix {
-                            bytes: b"marker.json".to_vec(),
-                        },
+                        name: native_path("marker.json".as_ref()),
                         max_bytes: MARKER_LIMIT,
                     },
                 ],
@@ -296,10 +291,10 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
     }
     pub fn source_reader(
         &self,
-        root: &migra_platform::unix::source::SourceDirectory,
+        root: &migra_platform::local::source::SourceDirectory,
         operation: &OperationId,
         call: &CallContext,
-    ) -> Result<migra_platform::unix::source::SourceReaderGuard, PortError> {
+    ) -> Result<migra_platform::local::source::SourceReaderGuard, PortError> {
         root.acquire_reader(&self.root, &native(call, Some(operation)))
             .map_err(|error| {
                 report(
@@ -315,10 +310,10 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
     }
     pub fn source_writer(
         &self,
-        root: &migra_platform::unix::source::SourceDirectory,
+        root: &migra_platform::local::source::SourceDirectory,
         operation: &OperationId,
         call: &CallContext,
-    ) -> Result<migra_platform::unix::source::SourceWriterGuard, PortError> {
+    ) -> Result<migra_platform::local::source::SourceWriterGuard, PortError> {
         root.acquire_writer(&self.root, &native(call, Some(operation)))
             .map_err(|error| {
                 report(
@@ -669,18 +664,30 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
             call.clone(),
             Some(operation_id.clone()),
         )?;
-        reader
-            .file
-            .sync_snapshot()
-            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
-        reader
-            .marker_file
-            .sync_snapshot()
-            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
-        self.root
-            .open_directory(relative(&name), &context)
-            .and_then(|dir| dir.sync_metadata(&context))
-            .map_err(|e| fail(StoreFailureSource::Native(e)))?;
+        let sync_error = |error| fail(StoreFailureSource::Native(error));
+        #[cfg(unix)]
+        {
+            reader.file.sync_snapshot().map_err(sync_error)?;
+            reader.marker_file.sync_snapshot().map_err(sync_error)?;
+            self.root
+                .open_directory(relative(&name), &context)
+                .and_then(|dir| dir.sync_metadata(&context))
+                .map_err(sync_error)?;
+        }
+        #[cfg(windows)]
+        {
+            let directory = self
+                .root
+                .open_private_child(&name, RootMode::ExistingReadWrite, &context)
+                .map_err(sync_error)?;
+            directory
+                .sync_member(relative("payload"), reader.file, &context)
+                .map_err(sync_error)?;
+            directory
+                .sync_member(relative("marker.json"), reader.marker_file, &context)
+                .map_err(sync_error)?;
+            let _ = directory.sync_metadata(&context).map_err(sync_error)?;
+        }
         let durability = self
             .root
             .sync_metadata(&context)
