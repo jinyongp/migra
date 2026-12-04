@@ -41,7 +41,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const POLICY: &str = "migra/local-runner-policy/1/jcs-rfc8785-v1";
@@ -238,7 +238,8 @@ impl Worker {
     ) -> Result<Presence, PortError> {
         let error =
             |native: PlatformError| publications.error(native_code(&native), "worker.control");
-        let context = transport(crate::local_initialization::native(call).max_entries);
+        let native = crate::local_initialization::native(call);
+        let context = transport(native.max_entries, native.deadline_monotonic_ns);
         let mut channel =
             ControlChannel::connect(roots.state(), &self.address, &context).map_err(error)?;
         let message = serde_json::to_vec(&self.probe)
@@ -255,6 +256,31 @@ impl Worker {
             return Err(problem(publications, ErrorCode::Denied));
         }
         Ok(presence)
+    }
+
+    pub(crate) async fn await_presence(
+        &self,
+        roots: &RegisteredLocalRoots,
+        call: &CallContext,
+        publications: &Publications,
+    ) -> Result<(), PortError> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = call.deadline.map_or(deadline, |limit| deadline.min(limit));
+        let mut probe = call.clone();
+        probe.deadline = Some(deadline);
+        loop {
+            let error = match self.presence(roots, &probe, publications) {
+                Ok(_) => return Ok(()),
+                Err(error) => error,
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero()
+                || !matches!(error.code, ErrorCode::Unavailable | ErrorCode::NotFound)
+            {
+                return Err(error);
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
+        }
     }
 
     fn data(&self, state: WorkerState, presence: Option<Presence>) -> WorkerData {
@@ -655,7 +681,8 @@ where
         .validate_runtime(registry, stores, host.roots(), call, publications)
         .await?;
     let generation = Revision(format!("worker:{}", call.correlation_id.as_str()));
-    let context = transport(crate::local_initialization::native(call).max_entries);
+    let native = crate::local_initialization::native(call);
+    let context = transport(native.max_entries, native.deadline_monotonic_ns);
     let listener = ControlListener::bind(host.roots().state(), &worker.address, &context)
         .map_err(|error| publications.error(native_code(&error), "worker.control-listen"))?;
     let service = ControlService::start(listener, worker.probe.clone(), generation.clone())
@@ -842,7 +869,7 @@ impl ControlService {
             .name("migra-worker-control".into())
             .spawn(move || {
                 while !signal.load(Ordering::Acquire) {
-                    let context = transport(0);
+                    let context = transport(0, None);
                     let Ok(Some(mut channel)) = listener.accept(&context) else {
                         std::thread::sleep(Duration::from_millis(20));
                         continue;
@@ -891,10 +918,13 @@ fn native_code(error: &PlatformError) -> ErrorCode {
     crate::local_errors::native(&error.code)
 }
 
-fn transport(max_entries: u64) -> PlatformContext {
+fn transport(max_entries: u64, deadline: Option<u64>) -> PlatformContext {
+    let frame_deadline = migra_platform::startup::monotonic_ns().saturating_add(700_000_000);
     PlatformContext {
         operation_id: migra_platform::NativeOperationId(b"migra.worker.control".to_vec()),
-        deadline_monotonic_ns: Some(migra_platform::startup::monotonic_ns() + 700_000_000),
+        deadline_monotonic_ns: Some(
+            deadline.map_or(frame_deadline, |limit| limit.min(frame_deadline)),
+        ),
         max_read_bytes: MAX_CONTROL_BYTES,
         max_write_bytes: MAX_CONTROL_BYTES,
         max_entries,
