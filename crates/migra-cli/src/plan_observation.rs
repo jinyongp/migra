@@ -235,10 +235,11 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         failure(migra_adapter_postgres::inspection::InspectionFailure::Driver(error).code())
     })?;
     let credential_directory = Arc::new(policy.credential_directory(call).map_err(failure)?);
+    let credential_path_entries = crate::local_initialization::native(call).max_entries;
     let mut call = call.clone();
     for (name, limit) in [
         ("host.secret_bytes", 32_768),
-        ("host.secret_path_entries", 16),
+        ("host.secret_path_entries", credential_path_entries),
         ("host.secret_evidence", 1),
     ] {
         call.budget.limits.insert(standard_name(name), limit);
