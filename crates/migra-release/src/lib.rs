@@ -23,6 +23,8 @@ mod runtime;
 pub use archive::{ArchiveError, unpack_ustar};
 #[cfg(any(unix, windows))]
 pub use bundle_directory::{OfflineBundleError, bundle_version};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use cached_policy::verify_packaged_release;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use cached_policy::{
     CachedReleaseError, LocalReleaseSource, verify_bootstrap_release, verify_cached_release,

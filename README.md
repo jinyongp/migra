@@ -4,6 +4,12 @@ Migra is a CLI for planning, applying, and tracking database migrations. Review 
 
 ## Install
 
+**Homebrew on macOS and Linux**
+
+```sh
+brew install jinyongp/tap/migra
+```
+
 **Linux, macOS, and WSL**
 
 ```sh
@@ -20,9 +26,8 @@ Both installers support x86-64 and ARM64 on their respective platforms. If your 
 
 ## Update
 
-```sh
-migra update
-```
+- Homebrew installations use `brew upgrade jinyongp/tap/migra`.
+- Script installations use `migra update`.
 
 See the [installation and update guide](docs/updating.md) for recovery and older installations.
 

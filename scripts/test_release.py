@@ -70,6 +70,17 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "request identity changed"):
                 release.wait("release", "main", record)
 
+    def test_homebrew_retry_reruns_every_native_validation_job(self):
+        record = {"run": 12, "source": SOURCE, "request": "original"}
+        failed = {**run("homebrew", "main"), "conclusion": "failure", "run_attempt": 1}
+        with patch.object(release, "github", return_value=failed), \
+                patch.object(release, "command") as command, \
+                patch.object(release, "wait_for_retry", return_value=12) as resumed:
+            self.assertEqual(release.wait("homebrew", "main", record, resume=True), 12)
+        command.assert_called_once_with("gh", "run", "rerun", "12", "--repo", release.REPOSITORY)
+        resumed.assert_called_once_with("homebrew", "main", record, 1,
+                                       f"https://github.com/{release.REPOSITORY}/actions/runs/12")
+
     def test_saved_dispatch_recovers_the_existing_run_without_posting_again(self):
         state = {"release": {"request": "original", "source": SOURCE}}
         runs = [run("release", "main", run_id=11, request="different"), run("release", "main")]
@@ -103,6 +114,35 @@ class ReleaseTest(unittest.TestCase):
             install.assert_called_once_with(TAG, scripts)
         promote.assert_not_called()
 
+    def test_already_published_tag_resumes_homebrew_by_itself(self):
+        state = {"source": SOURCE, "tag": TAG, "release": {"run": 3},
+                 "pages": {"source": SOURCE, "run": 4}, "homebrew": {"run": 5}}
+        installers = {name: "sha256:" + "c" * 64 for name in release.INSTALLERS}
+        homebrew = {name: "sha256:" + "d" * 64 for name in release.HOMEBREW_ASSETS}
+        with TemporaryDirectory() as directory, \
+                patch.object(release, "promote") as promote, \
+                patch.object(release, "verify", return_value=2), \
+                patch.object(release, "source_tag", return_value=TAG), \
+                patch.object(release, "published_assets", return_value=installers | homebrew), \
+                patch.object(release, "require_main"), \
+                patch.object(release, "dispatch", side_effect=lambda _, state, name, *args: state[name]) as dispatch, \
+                patch.object(release, "wait", side_effect=[4, ValueError("Homebrew validation failed"), 4, 5]) as wait, \
+                patch.object(release, "install_urls") as install, \
+                patch.object(release, "verify_tap") as tap:
+            path = Path(directory) / "state.json"
+            with self.assertRaisesRegex(ValueError, "Homebrew validation failed"):
+                release.publish(path, state, SOURCE)
+            self.assertNotIn("complete", json.loads(path.read_text(encoding="utf-8")))
+            tap.assert_not_called()
+            release.publish(path, state, SOURCE)
+            self.assertTrue(json.loads(path.read_text(encoding="utf-8"))["complete"])
+        self.assertEqual([call.args[2] for call in dispatch.call_args_list], ["pages", "homebrew"] * 2)
+        dispatch.assert_any_call(path, state, "homebrew", "main", SOURCE, {"tag": TAG})
+        wait.assert_any_call("homebrew", "main", state["homebrew"], resume=True)
+        self.assertEqual([call.args for call in install.call_args_list], [(TAG, installers)] * 2)
+        tap.assert_called_once_with(TAG, SOURCE, homebrew)
+        promote.assert_not_called()
+
     def test_published_distribution_requires_all_six_targets(self):
         for targets in (release.TARGETS, release.TARGETS[:-1]):
             with self.subTest(targets=targets):
@@ -115,11 +155,11 @@ class ReleaseTest(unittest.TestCase):
                                             for name, body in files.items()).encode()
                 assets = [{"name": name, "digest": f"sha256:{hashlib.sha256(body).hexdigest()}", "state": "uploaded"}
                           for name, body in files.items()]
-                details = {"tag_name": TAG, "draft": False, "prerelease": False, "assets": assets}
+                details = {"tag_name": TAG, "immutable": True, "draft": False, "prerelease": False, "assets": assets}
                 with patch.object(release, "github", return_value=details), \
                         patch.object(release, "download", side_effect=lambda url: files[url.split("/")[-1]]):
                     if targets == release.TARGETS:
-                        self.assertEqual(set(release.published_assets(TAG, SOURCE)), set(release.INSTALLERS))
+                        self.assertEqual(set(release.published_assets(TAG, SOURCE)), files.keys() - {"SHA256SUMS"})
                     else:
                         with self.assertRaisesRegex(ValueError, "six targets"):
                             release.published_assets(TAG, SOURCE)
@@ -131,6 +171,20 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual({args[0] for args, _ in get.call_args_list}, {
             f"{release.SITE}/{prefix}{name}" for prefix in ("", f"{TAG}/") for name in release.INSTALLERS
         })
+
+    def test_public_tap_matches_exact_source_urls_and_checksums(self):
+        base = f"https://github.com/{release.REPOSITORY}/releases/download/{TAG}"
+        assets = {name: "sha256:" + str(index) * 64 for index, name in enumerate(sorted(release.HOMEBREW_ASSETS))}
+        formula = f"# releaseway-version: {TAG[1:]}\n# releaseway-source-commit: {SOURCE}\n" + "".join(
+            f'      url "{base}/{name}"\n      sha256 "{digest[7:]}"\n' for name, digest in assets.items())
+        with patch.object(release, "github", return_value={"object": {"sha": OTHER}}), \
+                patch.object(release, "download", return_value=formula.encode()) as get:
+            release.verify_tap(TAG, SOURCE, assets)
+            get.assert_called_once_with(f"https://raw.githubusercontent.com/{release.TAP}/{OTHER}/Formula/migra.rb")
+            for invalid in (formula.replace(SOURCE, OTHER), formula.replace("1" * 64, "2" * 64)):
+                get.return_value = invalid.encode()
+                with self.assertRaisesRegex(ValueError, "public Homebrew Formula"):
+                    release.verify_tap(TAG, SOURCE, assets)
 
 
 if __name__ == "__main__":

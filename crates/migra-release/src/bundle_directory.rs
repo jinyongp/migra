@@ -160,9 +160,24 @@ fn read_bundle(
 ) -> Result<(InstallBundle, Vec<u8>), OfflineBundleError> {
     use OfflineBundleError as Error;
     let limit = budget(context, "release.asset_bytes")?.min(MAX_METADATA_BYTES as u64);
+    let bytes = read_metadata(root, descriptor, context, limit)?;
+    if expected.is_some_and(|digest| sha256(&bytes) != *digest) {
+        return Err(Error::DigestMismatch);
+    }
+    let value = parse_json(&bytes, &metadata_limits()).map_err(|_| Error::InvalidDescriptor)?;
+    let descriptor = serde_json::from_value(value).map_err(|_| Error::InvalidDescriptor)?;
+    Ok((descriptor, bytes))
+}
+
+pub(crate) fn read_metadata(
+    root: &Directory,
+    path: RelativePath,
+    context: &ReleaseContext,
+    limit: u64,
+) -> Result<Vec<u8>, OfflineBundleError> {
     let mut read = root
         .read(ReadOpen {
-            relative: descriptor,
+            relative: path,
             expected_identity: None,
             max_bytes: limit,
             ctx: native_context(context, limit)?,
@@ -180,7 +195,7 @@ fn read_bundle(
         )
         .map_err(|cause| file_error(cause.code))?;
         if chunk.offset != offset || (!chunk.end && chunk.bytes.is_empty()) {
-            return Err(Error::ChangedFile);
+            return Err(OfflineBundleError::ChangedFile);
         }
         bytes.extend(chunk.bytes);
         if chunk.end {
@@ -188,12 +203,7 @@ fn read_bundle(
         }
     }
     read.close().map_err(|cause| file_error(cause.code))?;
-    if expected.is_some_and(|digest| sha256(&bytes) != *digest) {
-        return Err(Error::DigestMismatch);
-    }
-    let value = parse_json(&bytes, &metadata_limits()).map_err(|_| Error::InvalidDescriptor)?;
-    let descriptor = serde_json::from_value(value).map_err(|_| Error::InvalidDescriptor)?;
-    Ok((descriptor, bytes))
+    Ok(bytes)
 }
 
 fn budget(context: &ReleaseContext, name: &str) -> Result<u64, OfflineBundleError> {

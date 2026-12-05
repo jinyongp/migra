@@ -160,6 +160,8 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError>(
         Err(failure) => {
             let headline = if failure.effect == EffectStatus::Unknown {
                 "The update result is unknown. Run migra update again."
+            } else if failure.boundary == "update.homebrew" {
+                "Upgrade this installation with brew upgrade jinyongp/tap/migra."
             } else {
                 "Migra could not update."
             };
@@ -226,6 +228,10 @@ pub fn execute<E: Fn(CodecFailure) -> CodecError>(
 }
 
 fn update(input: &UpdateInput, id: &OpaqueId) -> Result<UpdateData, Failure> {
+    #[cfg(unix)]
+    if crate::homebrew::package_directory().is_some() {
+        return Err(Failure::at(ErrorCode::Unsupported, "update.homebrew"));
+    }
     let unavailable = || Failure::at(ErrorCode::Unavailable, "update.default-installation");
     let installed_state = std::env::home_dir()
         .filter(|path| path.is_absolute())

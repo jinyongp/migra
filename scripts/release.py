@@ -19,9 +19,11 @@ from uuid import uuid4
 
 REPOSITORY = "jinyongp/migra"
 API = f"repos/{REPOSITORY}"
+TAP = "jinyongp/homebrew-tap"
 SITE = "https://jinyongp.dev/migra"
 PUBLICATION = runpy.run_path(Path(__file__).with_name("release-assets.py"))
 TARGETS = sorted(PUBLICATION["TARGETS"])
+HOMEBREW_ASSETS = {f"migra-homebrew-{target}.tar.gz" for target in PUBLICATION["HOMEBREW_TARGETS"]}
 TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 CHECKSUM = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)")
@@ -41,8 +43,8 @@ def git(*argv):
     return command("git", *argv)
 
 
-def github(path):
-    return json.loads(command("gh", "api", "--hostname", "github.com", f"{API}/{path}"))
+def github(path, *, repository=REPOSITORY):
+    return json.loads(command("gh", "api", "--hostname", "github.com", f"repos/{repository}/{path}"))
 
 
 @contextmanager
@@ -176,7 +178,11 @@ def wait(workflow, branch, record, *, resume=False):
                 return run_id
             if not resume:
                 raise ValueError(f"{workflow} ended with {run['conclusion']}. {link}")
-            command("gh", "run", "rerun", str(run_id), "--repo", REPOSITORY, "--failed")
+            rerun = ["gh", "run", "rerun", str(run_id), "--repo", REPOSITORY]
+            # Homebrew aggregation requires all native receipts from the same attempt.
+            if workflow != "homebrew":
+                rerun.append("--failed")
+            command(*rerun)
             return wait_for_retry(workflow, branch, record, run["run_attempt"], link)
         time.sleep(15)
     raise ValueError(f"{workflow} is still running. Resume with the same command. {link}")
@@ -227,7 +233,7 @@ def download(url):
 
 def published_assets(tag, sha):
     release = github(f"releases/tags/{tag}")
-    require(release["tag_name"] == tag and not release["draft"] and not release["prerelease"],
+    require(release["tag_name"] == tag and release["immutable"] and not release["draft"] and not release["prerelease"],
             "Expected the exact published stable release.")
     assets = {item["name"]: item["digest"] for item in release["assets"] if item["state"] == "uploaded"}
     base = f"https://github.com/{REPOSITORY}/releases/download/{tag}"
@@ -242,6 +248,7 @@ def published_assets(tag, sha):
     require(assets.keys() == expected.keys() | {"SHA256SUMS"} and
             all(assets[name] == digest for name, digest in expected.items()),
             "Published asset names or digests differ from SHA256SUMS.")
+    require(set(INSTALLERS) <= expected.keys(), "Published installer scripts are missing.")
     distribution = download(f"{base}/distribution.json")
     require(expected.get("distribution.json") == f"sha256:{hashlib.sha256(distribution).hexdigest()}",
             "The published distribution metadata digest differs from SHA256SUMS.")
@@ -253,7 +260,9 @@ def published_assets(tag, sha):
         installer = f"migra-install-{target}"
         require(required <= expected.keys() and ({installer, installer + ".exe"} & expected.keys()),
                 f"Published assets for {target} are incomplete.")
-    return {name: expected[name] for name in (*INSTALLERS, "update.json") if name in expected}
+    homebrew = expected.keys() & HOMEBREW_ASSETS
+    require(not homebrew or homebrew == HOMEBREW_ASSETS, "Published Homebrew assets are incomplete.")
+    return expected
 
 
 def install_urls(tag, assets):
@@ -262,6 +271,19 @@ def install_urls(tag, assets):
             url = f"{SITE}/{prefix}{name}"
             require(f"sha256:{hashlib.sha256(download(url)).hexdigest()}" == expected,
                     f"Public installer differs from its release asset. {url}")
+
+
+def verify_tap(tag, sha, assets):
+    tap_head = github("git/ref/heads/main", repository=TAP)["object"]["sha"]
+    require(SHA.fullmatch(tap_head), "Expected the tap head to be a complete commit SHA.")
+    formula = download(f"https://raw.githubusercontent.com/{TAP}/{tap_head}/Formula/migra.rb").decode("utf-8")
+    require(formula.splitlines()[:2] == [f"# releaseway-version: {tag[1:]}", f"# releaseway-source-commit: {sha}"],
+            "The public Homebrew Formula does not match the published tag and source.")
+    base = f"https://github.com/{REPOSITORY}/releases/download/{tag}"
+    sources = {(url, f"sha256:{digest}") for url, digest in re.findall(
+        r'^ *url "([^"\n]+)"\n *sha256 "([a-f0-9]{64})"$', formula, flags=re.MULTILINE)}
+    require(sources == {(f"{base}/{name}", digest) for name, digest in assets.items()},
+            "The public Homebrew Formula does not match the published package URLs and SHA-256 digests.")
 
 
 def publish(path, state, current):
@@ -291,7 +313,14 @@ def publish(path, state, current):
     resumed = "pages" in state
     pages = dispatch(path, state, "pages", "develop", pages_source, {"tag": tag, "publish": "true"})
     wait("pages", "develop", pages, resume=resumed)
-    install_urls(tag, assets)
+    install_urls(tag, {name: assets[name] for name in (*INSTALLERS, "update.json") if name in assets})
+    homebrew = {name: assets[name] for name in HOMEBREW_ASSETS if name in assets}
+    if homebrew:
+        require_main(sha)
+        resumed = "homebrew" in state
+        record = dispatch(path, state, "homebrew", "main", sha, {"tag": tag})
+        wait("homebrew", "main", record, resume=resumed)
+        verify_tap(tag, sha, homebrew)
     state["complete"] = True
     save(path, state)
     print(f"Published {tag}  {sha}\nhttps://github.com/{REPOSITORY}/releases/tag/{tag}\n{SITE}/install.sh\n{SITE}/install.ps1")

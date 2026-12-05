@@ -44,6 +44,8 @@ pub mod event_stream;
 mod help;
 #[cfg(migra_native_local)]
 mod history_query;
+#[cfg(all(migra_native_local, unix))]
+mod homebrew;
 #[cfg(migra_native_local)]
 pub mod initialization_command;
 mod initialization_outcome;

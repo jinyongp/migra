@@ -40,6 +40,11 @@ pub struct VerifiedBootstrap {
 }
 
 impl VerifiedBootstrap {
+    #[cfg(unix)]
+    pub fn into_verified_release(self) -> VerifiedReleaseToken<ReadOnlyTypes> {
+        self.release
+    }
+
     pub fn retain(
         self,
         state: &ManagedDirectory,
@@ -114,6 +119,50 @@ pub fn verify_bootstrap_release(
     })
 }
 
+/// Admit an offline package pinned by the package manager and bound to the
+/// executing CLI. The caller can retain the result without running an installer.
+#[cfg(unix)]
+pub fn verify_packaged_release(
+    package: &std::path::Path,
+    state: &ManagedDirectory,
+    version: &ExactVersion,
+    target: NativeTarget,
+    image: &migra_platform::unix::executable::RunningImage,
+    call: &ReleaseContext,
+) -> Result<VerifiedBootstrap, CachedReleaseError> {
+    let root = Directory::open(migra_platform::RootOpen {
+        path: migra_platform::paths::native_path(package.as_os_str()),
+        mode: RootMode::ExistingReadOnly,
+        ctx: context(call)?,
+    })
+    .map_err(|error| native_error(error.code))?;
+    let bytes = crate::bundle_directory::read_metadata(&root, relative([PIN]), call, DIGEST_BYTES)
+        .map_err(CachedReleaseError::Bundle)?;
+    let approved_digest = decode_pin(&bytes)?;
+    match release_pin(state, version, call) {
+        Ok(pin) if pin != approved_digest => return Err(CachedReleaseError::InvalidPin),
+        Ok(_) | Err(CachedReleaseError::Missing) => {}
+        Err(error) => return Err(error),
+    }
+    let release = verify_bundle(
+        &root,
+        relative(["bundle.json"]),
+        &approved_digest,
+        Some(version),
+        target,
+        None,
+        call,
+    )?;
+    release
+        .runtime_identity(1)
+        .and_then(|runtime| runtime.verify_running_image(image))
+        .map_err(|_| CachedReleaseError::InvalidPin)?;
+    Ok(VerifiedBootstrap {
+        digest: approved_digest,
+        release,
+    })
+}
+
 /// Reverify an owner-pinned package without starting the installer or using the network.
 pub fn verify_cached_release(
     state: &ManagedDirectory,
@@ -158,22 +207,15 @@ fn verify_local_release(
     installer: Option<InstallerIdentity>,
     call: &ReleaseContext,
 ) -> Result<VerifiedReleaseToken<ReadOnlyTypes>, CachedReleaseError> {
-    if version.0.len() > 128 || semver::Version::parse(&version.0).is_err() {
-        return Err(CachedReleaseError::InvalidPin);
-    }
-    let context = context(call)?;
-    let pins = state
-        .open_private_child("release-pins", RootMode::ExistingReadOnly, &context)
-        .map_err(|failure| native_error(failure.code))?;
-    let directory = pins
-        .open_private_child(&version.0, RootMode::ExistingReadOnly, &context)
-        .map_err(|failure| native_error(failure.code))?;
-    let pin = read_pin(&directory, call)?;
+    let pin = release_pin(state, version, call)?;
     let cached;
     let (root, descriptor) = match source {
         LocalReleaseSource::Cache => {
             cached = state
-                .open_directory(relative(["release-cache", version.0.as_str()]), &context)
+                .open_directory(
+                    relative(["release-cache", version.0.as_str()]),
+                    &context(call)?,
+                )
                 .map_err(|failure| native_error(failure.code))?;
             (&cached, relative(["bundle.json"]))
         }
@@ -188,6 +230,24 @@ fn verify_local_release(
         installer,
         call,
     )
+}
+
+fn release_pin(
+    state: &ManagedDirectory,
+    version: &ExactVersion,
+    call: &ReleaseContext,
+) -> Result<Digest, CachedReleaseError> {
+    if version.0.len() > 128 || semver::Version::parse(&version.0).is_err() {
+        return Err(CachedReleaseError::InvalidPin);
+    }
+    let context = context(call)?;
+    let pins = state
+        .open_private_child("release-pins", RootMode::ExistingReadOnly, &context)
+        .map_err(|failure| native_error(failure.code))?;
+    let directory = pins
+        .open_private_child(&version.0, RootMode::ExistingReadOnly, &context)
+        .map_err(|failure| native_error(failure.code))?;
+    read_pin(&directory, call)
 }
 
 fn verify_bundle(
@@ -249,8 +309,13 @@ fn read_pin(root: &ManagedDirectory, call: &ReleaseContext) -> Result<Digest, Ca
     }
     file.finish()
         .map_err(|failure| native_error(failure.code))?;
-    let pin = std::str::from_utf8(&bytes).map_err(|_| CachedReleaseError::InvalidPin)?;
-    if !pin.starts_with("sha256:")
+    decode_pin(&bytes)
+}
+
+fn decode_pin(bytes: &[u8]) -> Result<Digest, CachedReleaseError> {
+    let pin = std::str::from_utf8(bytes).map_err(|_| CachedReleaseError::InvalidPin)?;
+    if bytes.len() as u64 != DIGEST_BYTES
+        || !pin.starts_with("sha256:")
         || !bytes[7..]
             .iter()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))

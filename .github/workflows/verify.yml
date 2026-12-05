@@ -26,6 +26,11 @@ env:
   RUST_BACKTRACE: '1'
 
 jobs:
+  homebrew:
+    uses: releaseway/homebrew-actions/.github/workflows/check.yml@26364d2e652b6cebd651339316efaffb5e0ed24d # v0.6.0
+    with:
+      tap-repository: jinyongp/homebrew-tap
+
   contracts:
     name: Contracts, schemas, architecture and lint
     runs-on: ubuntu-24.04

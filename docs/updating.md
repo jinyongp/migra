@@ -1,5 +1,7 @@
 # Update Migra
 
+If you installed with Homebrew, run `brew upgrade jinyongp/tap/migra`.
+
 If you installed with the official script, run `migra update` from any directory. It selects the current stable release using your existing installation directories.
 
 After the update, continue in the same checkout. A compatible CLI can create new plans with your existing `migra.lock.json`. Each plan records the exact runtime that created it. Plans, runs and workers keep their original execution requirements and retained resources.

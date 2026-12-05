@@ -232,8 +232,13 @@ where
         let target = crate::version::build_identity([0; 32])
             .map_err(|_| invalid())?
             .target;
-        let verified = verify_cached_release(host.roots().state(), version, target, call)
-            .map_err(|error| lock_command::cache_failure(publications, &error))?;
+        let verified = lock_command::verify_planning_release(
+            host.roots(),
+            version,
+            target,
+            call,
+            publications,
+        )?;
         if let Some(locator) = cli_manifest {
             let bytes = inputs.file(Path::new(&locator.0), 1_048_576).map_err(|_| {
                 publications.error(c::ErrorCode::Unavailable, "lock.explicit-manifest")

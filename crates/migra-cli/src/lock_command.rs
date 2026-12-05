@@ -47,7 +47,7 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     let pin_status = if lock.cli.is_none() {
         Status::Unsatisfied
     } else {
-        match runtime_for_image(roots, &lock, &image, call, publications) {
+        match runtime_for_image(roots, &lock, &image, call, publications, false) {
             Ok(runtime) => {
                 actual.version = runtime.version().version.clone();
                 actual.release_manifest_ref =
@@ -328,7 +328,33 @@ pub(crate) fn active_runtime(
     publications: &Publications,
 ) -> Result<migra_release::RuntimeReleaseIdentity, PortError> {
     let image = running_image(call, publications)?;
-    runtime_for_image(roots, lock, &image, call, publications)
+    runtime_for_image(roots, lock, &image, call, publications, true)
+}
+
+pub(crate) fn verify_planning_release(
+    roots: &RegisteredLocalRoots,
+    version: &w::release::ExactVersion,
+    target: w::release::NativeTarget,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<migra_release::VerifiedReleaseToken<migra_platform::read_only::ReadOnlyTypes>, PortError>
+{
+    let cached = verify_cached_release(roots.state(), version, target, call);
+    #[cfg(unix)]
+    if version.0 == env!("CARGO_PKG_VERSION")
+        && let Some(package) = crate::homebrew::package_directory()
+    {
+        return crate::homebrew::retain_if_needed(
+            &package,
+            roots,
+            cached,
+            version,
+            target,
+            call,
+            publications,
+        );
+    }
+    cached.map_err(|error| cache_failure(publications, &error))
 }
 
 fn runtime_for_image(
@@ -337,6 +363,7 @@ fn runtime_for_image(
     image: &RunningImage,
     call: &CallContext,
     publications: &Publications,
+    allow_package_registration: bool,
 ) -> Result<migra_release::RuntimeReleaseIdentity, PortError> {
     let actual = crate::version::build_identity(*image.sha256())
         .map_err(|_| publications.error(ErrorCode::Unsupported, "lock.runtime-platform"))?;
@@ -350,8 +377,21 @@ fn runtime_for_image(
             entry.target == actual.target && entry.executable_digest == actual.executable_digest
         });
     let version = if exact { &pin.version } else { &current };
-    let release = verify_cached_release(roots.state(), version, actual.target, call)
-        .map_err(|error| cache_failure(publications, &error))?;
+    let release = if allow_package_registration {
+        verify_planning_release(roots, version, actual.target, call, publications)?
+    } else {
+        let cached = verify_cached_release(roots.state(), version, actual.target, call);
+        #[cfg(unix)]
+        let cached = if matches!(cached, Err(CachedReleaseError::Missing))
+            && version == &current
+            && let Some(package) = crate::homebrew::package_directory()
+        {
+            crate::homebrew::observe(&package, roots, version, actual.target, image, call)
+        } else {
+            cached
+        };
+        cached.map_err(|error| cache_failure(publications, &error))?
+    };
     let runtime = release
         .runtime_identity(1)
         .map_err(|_| publications.error(ErrorCode::Unsupported, "lock.release-cli-api"))?;

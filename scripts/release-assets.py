@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build deterministic payloads and prepare an exact SHA-256-verified Releaseway asset set."""
 import argparse
+import gzip
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -32,6 +34,7 @@ INSTALL_RUNNERS = {
     "aarch64-pc-windows-msvc": "windows-11-arm",
 }
 INSTALL_TARGETS = set(INSTALL_RUNNERS)
+HOMEBREW_TARGETS = {target for target in INSTALL_TARGETS if "windows" not in target}
 
 
 def require(condition, message):
@@ -176,6 +179,48 @@ def build_identity(version, commit, target, directory):
                 blobs={path.name: artifact(path) for path in build_files(target, directory)})
 
 
+def homebrew_members(descriptor, assets):
+    directory = descriptor.parent
+    return {"bundle.json": descriptor, **{entry["path"]: directory / entry["path"] for entry in assets}}
+
+
+def homebrew_archive(path, descriptor, assets):
+    members = homebrew_members(descriptor, assets)
+    pin = artifact(descriptor)["digest"].encode("ascii")
+    with (
+        path.open("xb") as output,
+        gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w|", format=tarfile.USTAR_FORMAT) as package,
+    ):
+        for name, source in sorted(members.items()):
+            entry = tarfile.TarInfo(name)
+            entry.size = source.stat().st_size
+            entry.mode = 0o644
+            with source.open("rb") as stream:
+                package.addfile(entry, stream)
+        entry = tarfile.TarInfo("bundle.sha256")
+        entry.size = len(pin)
+        entry.mode = 0o644
+        package.addfile(entry, BytesIO(pin))
+
+
+def check_homebrew_archive(path, descriptor, assets):
+    expected = {name: artifact(source) for name, source in homebrew_members(descriptor, assets).items()}
+    pin = expected["bundle.json"]["digest"].encode("ascii")
+    expected["bundle.sha256"] = {"byte_length": str(len(pin)), "digest": "sha256:" + sha256(pin).hexdigest()}
+    with tarfile.open(path, mode="r|gz") as package:
+        for member in package:
+            blob = expected.pop(member.name, None)
+            require(blob and member.isfile()
+                    and member.size == int(blob["byte_length"]), "Invalid Homebrew archive inventory")
+            with package.extractfile(member) as source:
+                digest = sha256()
+                for chunk in iter(lambda: source.read(65_536), b""):
+                    digest.update(chunk)
+            require(f"sha256:{digest.hexdigest()}" == blob["digest"], "Homebrew archive member differs from release")
+    require(not expected, "Incomplete Homebrew archive")
+
+
 def prepare(args):
     require(REPOSITORY.fullmatch(args.repository), "Expected an exact GitHub repository")
     builds = {}
@@ -278,6 +323,8 @@ def prepare(args):
         save_json(descriptor, dict(kind="migra.install_bundle", format_revision=2, release_manifest=manifest,
                                    manifest_ref=manifest_ref, targets=[target], assets=entries,
                                    minimum_installer=args.version))
+        if target in HOMEBREW_TARGETS and "-" not in args.version:
+            homebrew_archive(out / f"migra-homebrew-{target}.tar.gz", descriptor, entries)
         descriptor_blob = artifact(descriptor)
         target_bundles[target] = descriptor_blob
         steps = [(item["path"], item["path"], item["blob"]) for item in entries]
@@ -341,6 +388,10 @@ def recheck(args):
             require(NAME.fullmatch(asset["path"]) and artifact(assets / asset["path"]) == asset["blob"],
                     "Publication asset differs from its manifest")
             expected.add(asset["path"])
+        if target in HOMEBREW_TARGETS and "-" not in args.version:
+            name = f"migra-homebrew-{target}.tar.gz"
+            check_homebrew_archive(assets / name, bundle_path, entries)
+            expected.add(name)
     require(document(assets / "update.json") == update_manifest(args, dist["manifest"], target_bundles),
             "Update index differs from the verified bundles")
     require({path.name for path in assets.iterdir()} == expected, "Publication file set differs from the manifest")

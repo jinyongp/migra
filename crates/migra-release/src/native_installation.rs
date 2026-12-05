@@ -182,13 +182,7 @@ impl InstallCatalog {
             &serde_json::json!({"root": root_name, "directory": expected_name}),
         )?;
         let runtime = verified.runtime_identity(1).map_err(|_| Error::Integrity)?;
-        let manifest = crate::release_selection::canonical_manifest(
-            verified.manifest(),
-            &summary.manifest_ref,
-        )
-        .map_err(|_| Error::Integrity)?;
-        self.retain_artifact(&summary.manifest_ref, &manifest, ctx)?;
-        self.retain_release_schema(verified, ctx)?;
+        self.retain_release_metadata(verified, ctx)?;
         let subject = ResourceSubject::RuntimeBytes {
             requirement: runtime.requirement().clone(),
         };
@@ -326,6 +320,60 @@ impl InstallCatalog {
             .ok_or(Error::Integrity)?
             .revision;
         Ok((record.admit(receipt, revision), materialized.reused))
+    }
+
+    /// Retain exact runtime evidence for a package-managed CLI without creating
+    /// an executable or default selection in the native installer's inventory.
+    #[cfg(unix)]
+    pub fn retain_packaged_runtime(
+        &mut self,
+        verified: &VerifiedReleaseToken<ReadOnlyTypes>,
+        ctx: &PlatformContext,
+    ) -> Result<(), Error> {
+        let runtime = verified.runtime_identity(1).map_err(|_| Error::Integrity)?;
+        let subject = ResourceSubject::RuntimeBytes {
+            requirement: runtime.requirement().clone(),
+        };
+        crate::retain_verified_bundle(&self.state, verified, ctx)?;
+        self.retain_release_metadata(verified, ctx)?;
+
+        let name = retained_object_name(&subject).map_err(|_| Error::Integrity)?;
+        let objects =
+            self.state
+                .open_private_child("objects", RootMode::CreatePrivateIfAbsent, ctx)?;
+        let _guard = objects.acquire_resource_writer(&name[7..], ctx)?;
+        let original = address("retain-packaged-runtime", runtime.requirement())?;
+        let manifest = verified.summary().manifest_ref.clone();
+        let (resource, pending_pin) = self.reserve_publication(
+            &subject,
+            &original,
+            vec![ResourceSubject::Artifact {
+                artifact: manifest.clone(),
+            }],
+        )?;
+        if let Some(pin) = pending_pin {
+            self.confirm_publication(
+                subject,
+                original,
+                resource.revision,
+                pin,
+                manifest.clone(),
+                manifest.digest,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn retain_release_metadata(
+        &mut self,
+        verified: &VerifiedReleaseToken<ReadOnlyTypes>,
+        ctx: &PlatformContext,
+    ) -> Result<(), Error> {
+        let reference = &verified.summary().manifest_ref;
+        let manifest = crate::release_selection::canonical_manifest(verified.manifest(), reference)
+            .map_err(|_| Error::Integrity)?;
+        self.retain_artifact(reference, &manifest, ctx)?;
+        self.retain_release_schema(verified, ctx)
     }
 
     pub fn retain_installed_schema(
@@ -520,6 +568,23 @@ impl InstallCatalog {
         })
     }
 
+    pub fn runtime_available(
+        &self,
+        requirement: &RuntimeRequirement,
+        operation: &OpaqueId,
+    ) -> Result<bool, Error> {
+        let subject = ResourceSubject::RuntimeBytes {
+            requirement: requirement.clone(),
+        };
+        let key = CatalogKey::Resource {
+            subject: subject.clone(),
+        };
+        Ok(self.one(&key, operation)?.is_some_and(|row| {
+            matches!(row.body, CatalogBody::Resource { value }
+                if value.subject == subject && matches!(value.state, ResourceState::Available {}))
+        }))
+    }
+
     fn one(&self, key: &CatalogKey, operation: &OpaqueId) -> Result<Option<CatalogRecord>, Error> {
         Ok(self
             .view
@@ -596,7 +661,7 @@ impl InstallCatalog {
                 .open_private_child("objects", RootMode::CreatePrivateIfAbsent, ctx)?;
         let _guard = root.acquire_resource_writer(&name[7..], ctx)?;
         let original = address("installer-receipt", reference)?;
-        let (resource, pending_pin) = self.reserve_receipt(&subject, &original)?;
+        let (resource, pending_pin) = self.reserve_publication(&subject, &original, vec![])?;
         let marker = MaterializationMarker {
             kind: MaterializationMarkerKind::MaterializationMarker,
             format_version: 1,
@@ -658,35 +723,56 @@ impl InstallCatalog {
             Err(cause) => return Err(cause.into()),
         }
         if let Some(pin) = pending_pin {
-            let complete = address("confirm-installer-receipt", &original)?;
-            let operation = typed(&complete)?;
-            let mut tx = self.view.begin(None, call(operation.clone()))?;
-            tx.resource(ResourceCommand::ConfirmPublication {
+            self.confirm_publication(
                 subject,
-                original_operation_id: original,
-                expected: resource.revision,
-                materialization_evidence: vec![proof.clone()],
-            })?;
-            tx.pin(PinCommand::Transition {
-                request: PinTransitionRequestBody {
-                    operation_id: complete,
-                    pin_id: pin.id,
-                    expected: pin.revision,
-                    next: migra_contracts::storage::PinState::Active {
-                        binding_evidence: vec![proof.clone()],
-                    },
-                    evidence_refs: vec![proof.clone()],
-                },
-            })?;
-            outcome(tx.commit(operation, reference.digest.clone(), Some(proof)))?;
+                original,
+                resource.revision,
+                pin,
+                proof,
+                reference.digest.clone(),
+            )?;
         }
         Ok(())
     }
 
-    fn reserve_receipt(
+    fn confirm_publication(
+        &mut self,
+        subject: ResourceSubject,
+        original: OpaqueId,
+        revision: Revision,
+        pin: PinRecord,
+        proof: ArtifactRef,
+        digest: Digest,
+    ) -> Result<(), Error> {
+        let complete = address("confirm-installer-receipt", &original)?;
+        let operation = typed(&complete)?;
+        let mut tx = self.view.begin(None, call(operation.clone()))?;
+        tx.resource(ResourceCommand::ConfirmPublication {
+            subject,
+            original_operation_id: original,
+            expected: revision,
+            materialization_evidence: vec![proof.clone()],
+        })?;
+        tx.pin(PinCommand::Transition {
+            request: PinTransitionRequestBody {
+                operation_id: complete,
+                pin_id: pin.id,
+                expected: pin.revision,
+                next: migra_contracts::storage::PinState::Active {
+                    binding_evidence: vec![proof.clone()],
+                },
+                evidence_refs: vec![proof.clone()],
+            },
+        })?;
+        outcome(tx.commit(operation, digest, Some(proof)))?;
+        Ok(())
+    }
+
+    fn reserve_publication(
         &mut self,
         subject: &ResourceSubject,
         original: &OpaqueId,
+        closure_members: Vec<ResourceSubject>,
     ) -> Result<(ResourceRecord, Option<PinRecord>), Error> {
         let key = CatalogKey::Resource {
             subject: subject.clone(),
@@ -700,7 +786,7 @@ impl InstallCatalog {
                 subject: subject.clone(),
                 original_operation_id: original.clone(),
                 expected: ExpectedRevision::Absent {},
-                closure_members: vec![],
+                closure_members,
                 publication_pin: Box::new(PinAcquireRequestBody {
                     operation_id: original.clone(),
                     pin_id: pin_id.clone(),

@@ -296,6 +296,53 @@ def upgrade_stock_installation(args, directory, installer, old_assets):
     print("A stock v0.2.1 installation created and applied a new plan after one update.")
 
 
+def homebrew_journey(assets, directory):
+    user, project, data, prefix = (directory / name for name in ("user", "project", "data", "prefix"))
+    package = prefix / "libexec/migra-release"
+    for path in (user, project, data, prefix / "bin", package):
+        path.mkdir(mode=0o700, parents=True)
+    # Match the Formula layout in a regular user process. Homebrew's test
+    # sandbox can deny opening /, which native project discovery uses.
+    with tarfile.open(assets / f"migra-homebrew-{TARGET}.tar.gz") as archive:
+        archive.extractall(package, filter="data")
+    with tarfile.open(package / f"migra-{TARGET}.tar") as archive:
+        archive.extract("migra", package.parent, filter="data")
+    binary = prefix / "bin/migra"
+    binary.symlink_to("../libexec/migra")
+    env = dict(os.environ, HOME=str(user))
+    version = json.loads((package / "bundle.json").read_bytes())["release_manifest"]["version"]
+
+    def cli(*arguments, expected=0):
+        return json.loads(run([binary, *arguments, "--no-input", "--output", "json"],
+                              env, project, expected))["data"]
+
+    cli("init", "--project-id", PROJECT)
+    check = cli("lock", "check", "--cli", expected=5)
+    cli("lock", "update", "--cli", version, "--if-revision", check["lock_revision"])
+    lock = project / "migra.lock.json"
+    original = lock.read_bytes()
+    state = user / ".migra"
+    cache = state / "release-cache" / version
+    pin = state / "release-pins" / version
+    cache.rename(directory / "retained-package")
+    pin.rename(directory / "retained-pin")
+    cli("lock", "check", "--cli")
+    assert lock.read_bytes() == original and not cache.exists() and not pin.exists()
+    database, selection, draft = legacy_project(cli, project, state, data, lock)
+    plan_id = forward(cli, project, selection, draft, "brew-plan")
+    applied = cli("apply", "--plan", plan_id, "--request-id", "brew-apply")
+    assert applied["run"]["status"] == "succeeded" and len(target_commits(database)) == 1
+    assert sql(database, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'legacy_table'") == [("legacy_table",)]
+    assert lock.read_bytes() == original
+    assert not (user / ".local/bin/migra").exists()
+    assert not (user / ".local/share/migra/installations").exists()
+    assert not any((user / ".migra").rglob("migra"))
+    update = subprocess.run([binary, "update", "--no-input"], env=env, cwd=project,
+                            capture_output=True, timeout=30)
+    assert update.returncode == 2 and b"brew upgrade jinyongp/tap/migra" in update.stderr, update
+    print("Homebrew package created and applied a SQLite plan without a second CLI installation.")
+
+
 def journey(args, directory):
     user = directory / "user"
     project = directory / "project"
@@ -389,9 +436,14 @@ def main():
     parser.add_argument("--old-assets", type=Path)
     parser.add_argument("--next", type=Path)
     parser.add_argument("--gdb", default="gdb")
+    parser.add_argument("--homebrew", action="store_true", help="exercise only the new Homebrew package")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="migra-cli-update-") as temporary:
-        journey(args, Path(temporary).resolve())
+        directory = Path(temporary).resolve()
+        if args.homebrew:
+            homebrew_journey(args.candidate, directory)
+        else:
+            journey(args, directory)
 
 
 if __name__ == "__main__":

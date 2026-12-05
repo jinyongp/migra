@@ -1,0 +1,43 @@
+name: Distribute Migra through Homebrew
+run-name: ${{ inputs.request-id && format('migra-homebrew-{0}', inputs.request-id) || 'Distribute Migra through Homebrew' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request-id:
+        description: Optional release automation request ID
+        type: string
+      tag:
+        description: Published immutable stable tag for the current main commit
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the published stable release for this main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$GITHUB_REF" == 'refs/heads/main' && "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha') == "$GITHUB_SHA" ]]
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha') == "$GITHUB_SHA" ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e --arg tag "$TAG" '
+            .tag_name == $tag and .immutable == true and .draft == false and .prerelease == false'
+
+  homebrew:
+    needs: release
+    uses: releaseway/homebrew-actions/.github/workflows/publish.yml@26364d2e652b6cebd651339316efaffb5e0ed24d # v0.6.0
+    with:
+      tap-repository: jinyongp/homebrew-tap
+      commit: ${{ github.sha }}
+      version: ${{ inputs.tag }}
+    secrets:
+      tap_deploy_key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
