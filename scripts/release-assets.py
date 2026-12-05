@@ -402,13 +402,12 @@ def recheck(args):
 
 
 def site_policy(args):
-    names = ["install.sh", "install.ps1"]
+    names = ["install.sh", "install.ps1", "update.json"]
     require(len(set(args.retain)) == len(args.retain), "Retained release versions must be unique")
     require(args.alias in args.retain and "-" not in args.alias, "The approved alias must name an explicitly retained stable release")
     save_json(args.output, {
         "releases": {"tags": [f"v{version}" for version in args.retain]},
-        "files": [{"from": name, "to": name, "required": True} for name in names]
-                 + [{"from": "update.json", "to": "update.json", "required": False}],
+        "files": [{"from": name, "to": name, "required": True} for name in names],
         "aliases": {"tag": f"v{args.alias}", "files": names},
     })
 

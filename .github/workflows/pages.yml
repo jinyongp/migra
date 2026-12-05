@@ -35,8 +35,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select published scripts and an explicit stable alias
-        id: selection
+      - name: Select releases with all installer site files
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_TAG: ${{ inputs.tag }}
@@ -50,18 +49,14 @@ jobs:
           ' "$releases"
           versions=$(jq --raw-output '
             .[][] | select(.draft == false)
-            | select(any(.assets[]; .name == "install.sh" or .name == "install.ps1"))
+            | [.assets[] | select(.state == "uploaded") | .name] as $uploaded
+            | select((["install.sh", "install.ps1", "update.json"] - $uploaded) | length == 0)
             | .tag_name | select(startswith("v")) | ltrimstr("v")
           ' "$releases")
           retained=()
           while IFS= read -r version; do
             [[ -z "$version" ]] || retained+=(--retain "$version")
           done <<< "$versions"
-          if jq --exit-status --arg tag "$APPROVED_TAG" '
-            any(.[][]; .tag_name == $tag and any(.assets[]; .name == "update.json" and .state == "uploaded"))
-          ' "$releases" >/dev/null; then
-            printf 'has-update=true\n' >> "$GITHUB_OUTPUT"
-          fi
           python3 scripts/release-assets.py site-policy "${retained[@]}" \
             --alias "${APPROVED_TAG#v}" --output .migra-release-set.json
 
@@ -72,24 +67,20 @@ jobs:
           config: .migra-release-set.json
           verification: digest
 
-      - name: Prepare and check the exact installer and update aliases
+      - name: Check the exact installer and update aliases
         id: check
         env:
           SITE: ${{ steps.site.outputs.path }}
           APPROVED_TAG: ${{ inputs.tag }}
-          HAS_UPDATE: ${{ steps.selection.outputs.has-update }}
         run: |
           cmp "$SITE/install.sh" "$SITE/$APPROVED_TAG/install.sh"
           cmp "$SITE/install.ps1" "$SITE/$APPROVED_TAG/install.ps1"
-          if [[ "$HAS_UPDATE" == 'true' ]]; then
-            index="$SITE/$APPROVED_TAG/update.json"
-            jq --exit-status --arg version "${APPROVED_TAG#v}" '
-              .product == "migra" and .format_revision == 1 and .version == $version
-            ' "$index" >/dev/null
-            cp -- "$index" "$SITE/update.json"
-            digest=$(sha256sum < "$index")
-            printf 'update-digest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
-          fi
+          cmp "$SITE/update.json" "$SITE/$APPROVED_TAG/update.json"
+          jq --exit-status --arg version "${APPROVED_TAG#v}" '
+            .product == "migra" and .format_revision == 1 and .version == $version
+          ' "$SITE/update.json" >/dev/null
+          digest=$(sha256sum < "$SITE/update.json")
+          printf 'update-digest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
           sh -n "$SITE/install.sh"
           for format in sh ps1; do
             digest=$(sha256sum < "$SITE/install.$format")
@@ -146,7 +137,5 @@ jobs:
           for prefix in '' "$APPROVED_TAG/"; do
             verify_served "${prefix}install.sh" "$SH_DIGEST"
             verify_served "${prefix}install.ps1" "$PS1_DIGEST"
-            if [[ -n "$UPDATE_DIGEST" ]]; then
-              verify_served "${prefix}update.json" "$UPDATE_DIGEST"
-            fi
+            verify_served "${prefix}update.json" "$UPDATE_DIGEST"
           done

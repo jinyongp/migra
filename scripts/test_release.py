@@ -132,17 +132,17 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(state["tag"], TAG)
                 self.assertEqual(state["homebrew"], {"run": 4})
 
-    def test_installer_policy_keeps_update_indices_optional_for_legacy_releases(self):
+    def test_installer_policy_keeps_all_eligible_versions_and_requires_update_indices(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "site.json"
-            release.PUBLICATION["site_policy"](SimpleNamespace(retain=["0.2.1", "0.3.0"],
-                                                               alias="0.3.0", output=path))
+            release.PUBLICATION["site_policy"](SimpleNamespace(retain=["0.3.0", "0.3.1"],
+                                                               alias="0.3.1", output=path))
             policy = json.loads(path.read_bytes())
-        self.assertEqual(policy["releases"]["tags"], ["v0.2.1", "v0.3.0"])
+        self.assertEqual(policy["releases"]["tags"], ["v0.3.0", "v0.3.1"])
         files = {file["to"]: file["required"] for file in policy["files"]}
-        self.assertFalse(files["update.json"])
-        self.assertEqual(policy["aliases"]["tag"], "v0.3.0")
-        self.assertEqual(set(policy["aliases"]["files"]), {name for name, required in files.items() if required})
+        self.assertEqual(files, {"install.sh": True, "install.ps1": True, "update.json": True})
+        self.assertEqual(policy["aliases"]["tag"], "v0.3.1")
+        self.assertEqual(set(policy["aliases"]["files"]), set(files))
 
     def test_already_published_tag_resumes_homebrew_by_itself(self):
         state = {"source": SOURCE, "tag": TAG, "release": {"run": 3},
