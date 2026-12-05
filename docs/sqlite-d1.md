@@ -4,7 +4,9 @@ Use Migra's built-in SQLite and D1 profiles to initialize an empty database, pla
 
 ## Register a target
 
-Start from an initialized project with a migration graph and a verified release that includes the two profiles. Updating the CLI pin adds the built-in profiles advertised by that release to the worktree lock. Use the lock revision returned by `migra lock show --output json`.
+Install Migra v0.2.1 or a later release that includes the SQLite and D1 profiles. Start from an initialized project with a migration graph. Updating the CLI pin adds the profiles to the worktree lock.
+
+Run `migra lock check --cli --output json` and use `data.lock_revision` for `lock_revision`. If the project has no CLI pin yet, the check exits with status 5 and still returns the revision.
 
 ```sh
 migra lock update --cli "$version" --if-revision "$lock_revision"

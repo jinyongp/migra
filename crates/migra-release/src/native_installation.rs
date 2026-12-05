@@ -180,6 +180,12 @@ impl InstallCatalog {
             &serde_json::json!({"root": root_name, "directory": expected_name}),
         )?;
         let runtime = verified.runtime_identity(1).map_err(|_| Error::Integrity)?;
+        let manifest = crate::release_selection::canonical_manifest(
+            verified.manifest(),
+            &summary.manifest_ref,
+        )
+        .map_err(|_| Error::Integrity)?;
+        self.retain_artifact(&summary.manifest_ref, &manifest, ctx)?;
         let subject = ResourceSubject::RuntimeBytes {
             requirement: runtime.requirement().clone(),
         };
@@ -203,7 +209,9 @@ impl InstallCatalog {
                 subject: subject.clone(),
                 original_operation_id: operation.clone(),
                 expected: ExpectedRevision::Absent {},
-                closure_members: vec![],
+                closure_members: vec![ResourceSubject::Artifact {
+                    artifact: summary.manifest_ref.clone(),
+                }],
                 publication_pin: Box::new(PinAcquireRequestBody {
                     operation_id: operation.clone(),
                     pin_id: pending_pin.clone(),
@@ -496,6 +504,16 @@ impl InstallCatalog {
             digest: bytes.digest,
             byte_length: UInt64Decimal(bytes.bytes.len().to_string()),
         };
+        self.retain_artifact(&reference, &bytes.bytes, ctx)?;
+        Ok(reference)
+    }
+
+    fn retain_artifact(
+        &mut self,
+        reference: &ArtifactRef,
+        bytes: &[u8],
+        ctx: &PlatformContext,
+    ) -> Result<(), Error> {
         let subject = ResourceSubject::Artifact {
             artifact: reference.clone(),
         };
@@ -504,7 +522,7 @@ impl InstallCatalog {
             self.state
                 .open_private_child("objects", RootMode::CreatePrivateIfAbsent, ctx)?;
         let _guard = root.acquire_resource_writer(&name[7..], ctx)?;
-        let original = address("installer-receipt", &reference)?;
+        let original = address("installer-receipt", reference)?;
         let (resource, pending_pin) = self.reserve_receipt(&subject, &original)?;
         let marker = MaterializationMarker {
             kind: MaterializationMarkerKind::MaterializationMarker,
@@ -512,7 +530,7 @@ impl InstallCatalog {
             subject: subject.clone(),
             materialization_generation: resource.materialization_generation,
             content: BlobRef {
-                digest: sha256(&bytes.bytes),
+                digest: sha256(bytes),
                 byte_length: reference.byte_length.clone(),
             },
             fs_profile: OpaqueId(root.profile_id().into()),
@@ -526,10 +544,7 @@ impl InstallCatalog {
         };
         match root.open_private_child(&name, RootMode::ExistingReadOnly, ctx) {
             Ok(record) => {
-                for (filename, data) in [
-                    ("payload", &bytes.bytes),
-                    ("marker.json", &marker_bytes.bytes),
-                ] {
+                for (filename, data) in [("payload", bytes), ("marker.json", &marker_bytes.bytes)] {
                     let input = record.read_file(ReadOpen {
                         relative: relative(filename),
                         expected_identity: None,
@@ -547,10 +562,7 @@ impl InstallCatalog {
                     return Err(Error::Integrity);
                 }
                 let mut stage = root.stage_directory(context(ctx))?;
-                for (filename, data) in [
-                    ("payload", &bytes.bytes),
-                    ("marker.json", &marker_bytes.bytes),
-                ] {
+                for (filename, data) in [("payload", bytes), ("marker.json", &marker_bytes.bytes)] {
                     stage_member(&mut stage, &mut BTreeSet::new(), filename, false)?;
                     if stage.append(&relative(filename), 0, data)? != data.len() as u64 {
                         return Err(Error::Integrity);
@@ -595,7 +607,7 @@ impl InstallCatalog {
             })?;
             outcome(tx.commit(operation, reference.digest.clone(), Some(proof)))?;
         }
-        Ok(reference)
+        Ok(())
     }
 
     fn reserve_receipt(

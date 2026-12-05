@@ -17,18 +17,33 @@ import tomllib
 REPO = Path(__file__).resolve().parents[1]
 
 
-def check(binary, home, arguments, status=0):
+def check(binary, home, arguments, status=0, *, cwd=None):
     env = {**os.environ, "HOME": str(home)}
     if os.name == "nt":
         env["USERPROFILE"] = str(home)
     result = subprocess.run(
         [binary, *arguments, "--no-input", "--api-version", "1", "--output", "json"],
-        env=env, capture_output=True, check=False,
+        cwd=cwd, env=env, capture_output=True, check=False,
     )
     assert result.returncode == status, (arguments, result.returncode, result.stdout, result.stderr)
     assert result.stderr == b"", (arguments, result.stderr)
     assert len(result.stdout.splitlines()) == 1, result.stdout
     return json.loads(result.stdout)
+
+
+def check_release_pin(binary, home, version):
+    project = home / "release-pin-project"
+    project.mkdir(mode=0o700)
+    check(binary, home, ["init", "--project-id", "release-pin"], cwd=project)
+    lock = check(binary, home, ["lock", "check", "--cli"], 5, cwd=project)["data"]
+    check(binary, home, [
+        "lock", "update", "--cli", version, "--if-revision", lock["lock_revision"],
+    ], cwd=project)
+    confirmed = check(binary, home, ["lock", "check", "--cli"], cwd=project)["data"]
+    assert confirmed["actual_cli"]["version"] == version, confirmed
+    adapters = check(binary, home, ["adapter", "list"], cwd=project)["data"]["items"]
+    installed = {item["id"] for item in adapters if item["installed"] and item["locked"]}
+    assert {"migra.sqlite", "migra.d1"} <= installed, adapters
 
 
 def packaging(home, files, version, executable, target):
@@ -172,6 +187,7 @@ def windows_installation(args):
         assert installed["installation_status"] == "installed"
         assert installed["activation_status"] == "not_requested"
         assert Path(installed["executable_path"]).read_bytes() == executable.read_bytes()
+        check_release_pin(Path(installed["executable_path"]), manual_home, version)
 
         def bootstrap(shell, home):
             home.mkdir()
@@ -331,6 +347,7 @@ def main():
             product = check(entry, home, ["version"])["data"]
             assert product["version"] in {version, f"{version}+local"}
             assert product["source_commit"] == source
+            check_release_pin(entry, home, version)
         else:
             assert subprocess.check_output([entry]) == b"fixture migration binary\n"
         assert check(installer, home, [*install, "--activate"])["data"]["activation_status"] == "already_selected"
