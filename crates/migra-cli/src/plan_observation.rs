@@ -340,7 +340,9 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         vec![CredentialFileBinding {
             provider: credential_provider.clone(),
             purpose: purpose.clone(),
-            directory: credential_directory,
+            directory: migra_host::credential_files::CredentialDirectory::Native(
+                credential_directory,
+            ),
             relative: RelativePath {
                 segments: vec![native_path("password".as_ref())],
             },

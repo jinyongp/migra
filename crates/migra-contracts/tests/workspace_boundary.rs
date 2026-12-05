@@ -89,7 +89,10 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
             "migra-adapter-sqlite",
             ["migra-sqlite-schema", "migra-platform"].as_slice(),
         ),
-        ("migra-adapter-d1", ["migra-sqlite-schema"].as_slice()),
+        (
+            "migra-adapter-d1",
+            ["migra-app", "migra-sqlite-schema"].as_slice(),
+        ),
         (
             "migra-release",
             [

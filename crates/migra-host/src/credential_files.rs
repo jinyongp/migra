@@ -9,16 +9,35 @@ use migra_core::*;
 use migra_platform::{
     local::{
         Directory,
-        private_input::{PrivateFileObservation, PrivateFileVersion},
+        catalog::ManagedDirectory,
+        private_input::{PrivateFileObservation, PrivateFileRead, PrivateFileVersion},
     },
     *,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
+#[derive(Clone)]
+pub enum CredentialDirectory {
+    Native(Arc<Directory>),
+    Managed(Arc<ManagedDirectory>),
+}
+
+impl CredentialDirectory {
+    fn private_input(
+        &self,
+        request: ReadOpen<local::Identity>,
+    ) -> Result<PrivateFileRead, PlatformError> {
+        match self {
+            Self::Native(directory) => directory.private_input(request),
+            Self::Managed(directory) => directory.private_input(request),
+        }
+    }
+}
+
 pub struct CredentialFileBinding {
     pub provider: ArtifactRef,
     pub purpose: ExecutionSecretPurpose,
-    pub directory: Arc<Directory>,
+    pub directory: CredentialDirectory,
     pub relative: RelativePath,
 }
 /// Publish/retain an actual read observation. Raw file names, bytes and hashes
@@ -43,7 +62,7 @@ pub struct CredentialFiles<P: ?Sized, E> {
 }
 
 struct FileContinuity<E> {
-    directory: Arc<Directory>,
+    directory: CredentialDirectory,
     relative: RelativePath,
     version: PrivateFileVersion,
     maximum: u64,
@@ -275,7 +294,7 @@ where
                 },
                 expires: None,
                 continuity: Box::new(FileContinuity {
-                    directory: Arc::clone(&binding.directory),
+                    directory: binding.directory.clone(),
                     relative: path(&binding.relative),
                     version,
                     maximum,
@@ -422,7 +441,7 @@ mod tests {
             vec![CredentialFileBinding {
                 provider: provider.clone(),
                 purpose: purpose.clone(),
-                directory: root,
+                directory: CredentialDirectory::Native(root),
                 relative: RelativePath {
                     segments: vec![NativePath::Unix {
                         bytes: b"credential".to_vec(),

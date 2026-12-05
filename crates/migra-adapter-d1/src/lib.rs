@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
 //! An exact account/database endpoint. Every write is a single REST batch.
+use migra_app::{
+    execution::{
+        BuiltinSecretConsumer, BuiltinSecretRecipient, BuiltinSecretUse, CredentialLease,
+        SecretBytesView, SecretPurpose,
+    },
+    foundation::{CallContext, PortError},
+};
 use migra_sqlite_schema::{BatchResult, Failure, Row, Statement, Transport};
 use serde::Deserialize;
 use std::{io::Read, time::Duration};
@@ -41,6 +48,34 @@ pub struct D1 {
 }
 
 impl D1 {
+    pub async fn from_lease(
+        database: &Database,
+        credential: &mut CredentialLease<'_>,
+        ctx: &CallContext,
+        recipient: BuiltinSecretRecipient,
+        purpose: SecretPurpose,
+        invalid: impl Fn() -> PortError + Send,
+    ) -> Result<Self, PortError> {
+        let mut consumer = BearerConsumer {
+            database,
+            transport: None,
+            invalid,
+        };
+        credential
+            .lease
+            .with_builtin_consumer(
+                BuiltinSecretUse {
+                    ctx,
+                    auth: credential.auth,
+                    recipient,
+                    purpose,
+                },
+                &mut consumer,
+            )
+            .await?;
+        consumer.transport.ok_or_else(consumer.invalid)
+    }
+
     pub fn new(database: &Database, token: &str) -> Option<Self> {
         let token = token.trim();
         if !database.valid()
@@ -57,6 +92,20 @@ impl D1 {
             ),
             bearer: Zeroizing::new(format!("Bearer {token}")),
         })
+    }
+}
+
+struct BearerConsumer<'a, E> {
+    database: &'a Database,
+    transport: Option<D1>,
+    invalid: E,
+}
+
+impl<E: Fn() -> PortError + Send> BuiltinSecretConsumer for BearerConsumer<'_, E> {
+    fn accept(&mut self, secret: SecretBytesView<'_>) -> Result<(), PortError> {
+        let token = std::str::from_utf8(secret.bytes).map_err(|_| (self.invalid)())?;
+        self.transport = Some(D1::new(self.database, token).ok_or_else(&self.invalid)?);
+        Ok(())
     }
 }
 

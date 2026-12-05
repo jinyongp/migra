@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Cloudflare D1 REST batch transport for Migra"
 
 [dependencies]
+migra-app = { path = "../migra-app" }
 migra-sqlite-schema = { path = "../migra-sqlite-schema" }
 serde.workspace = true
 serde_json.workspace = true

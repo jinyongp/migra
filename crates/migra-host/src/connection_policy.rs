@@ -196,6 +196,13 @@ fn directory(
     key: &str,
     ctx: &PlatformContext,
 ) -> Result<ManagedDirectory, ErrorCode> {
+    if key.len() != 64
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ErrorCode::InvalidInput);
+    }
     state
         .open_private_child("connection-policies", RootMode::ExistingReadOnly, ctx)
         .map_err(platform)?
@@ -203,7 +210,15 @@ fn directory(
         .map_err(platform)
 }
 
-fn read_policy_asset(
+pub fn open_policy_directory(
+    state: &ManagedDirectory,
+    key: &str,
+    call: &CallContext,
+) -> Result<ManagedDirectory, ErrorCode> {
+    directory(state, key, &native(call, 0))
+}
+
+pub fn read_policy_asset(
     state: &ManagedDirectory,
     key: &str,
     file: &str,
