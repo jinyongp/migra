@@ -149,7 +149,7 @@ fn validate_registry(source: &CommandRegistrySource) -> Result<(), String> {
 fn independent_leaf_inventory_covers_the_entire_agreed_cli_surface() {
     // Independent task-oriented inventory, not derived from the association macro.
     let expected = [
-        ("", "--help version schema capabilities completion init doctor inspect status diff apply verify"),
+        ("", "--help version update schema capabilities completion init doctor inspect status diff apply verify"),
         ("env", "list show create update remove bind unbind"),
         ("target", "list show register update remove"),
         ("adapter", "list show check install"),

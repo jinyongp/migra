@@ -390,6 +390,9 @@ fn runtime_for_image(
         } else {
             cached
         };
+        if !exact && matches!(cached, Err(CachedReleaseError::Missing)) {
+            return Err(publications.error(ErrorCode::Conflict, "lock.runtime-image"));
+        }
         cached.map_err(|error| cache_failure(publications, &error))?
     };
     let runtime = release

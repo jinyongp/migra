@@ -217,6 +217,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
         ],
         "migra-platform-sys" => &["libc", "windows-sys"],
         "migra-release" => &["serde", "serde_json", "sha2", "jiff", "semver"],
+        "migra-installer" => &["semver"],
         "migra-catalog" => &["rusqlite", "serde", "serde_json"],
         "migra-adapter-postgres" => &[
             "tokio",
@@ -247,6 +248,10 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "tokio",
             "jiff",
             "zeroize",
+            "rustls",
+            "ureq",
+            "semver",
+            "sha2",
         ],
         "migra-test-support" => &["serde"],
         _ => &[],
@@ -391,6 +396,17 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
             } else {
                 if !allowed_external(name, dev).contains(&dependency_name) {
                     errors.push(format!("unreviewed external dependency: {edge}"));
+                }
+                if name == "migra-cli"
+                    && matches!(dependency_name, "rustls" | "ureq" | "semver" | "sha2")
+                    && (dependency["target"]
+                        != r#"cfg(any(target_os = "linux", target_os = "macos", windows))"#
+                        || dependency["optional"] != true
+                        || dependency["uses_default_features"] != false)
+                {
+                    errors.push(format!(
+                        "update dependency exceeds its reviewed native scope: {edge}"
+                    ));
                 }
                 if name == "migra-platform"
                     && dependency_name == "getrandom"

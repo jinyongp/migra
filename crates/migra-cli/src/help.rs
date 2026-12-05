@@ -72,6 +72,7 @@ const ROOT: &[CommandSection] = &[
             ("schema", "Find command, document, and operation schemas."),
             ("completion", "Generate shell completions."),
             ("version", "Show the installed CLI version."),
+            ("update", "Update Migra to the stable release."),
         ],
     ),
 ];

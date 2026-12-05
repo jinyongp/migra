@@ -66,6 +66,7 @@
     {
       "commands": [
         "version",
+        "update",
         "init",
         "doctor",
         "env_show",
