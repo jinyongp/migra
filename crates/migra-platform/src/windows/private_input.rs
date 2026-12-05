@@ -1,5 +1,6 @@
 //! Exact Windows private-input identity. File contents and credential digests
 //! stay outside these observations.
+pub use super::PrivateFileRead;
 use super::*;
 
 pub struct PrivateFileObservation {
