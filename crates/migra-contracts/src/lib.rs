@@ -40,6 +40,7 @@ pub mod registry;
 pub mod release;
 pub mod result;
 pub mod semantic_json;
+pub mod sqlite;
 pub mod storage;
 pub mod storage_codec;
 pub mod text;

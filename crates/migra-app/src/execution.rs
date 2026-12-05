@@ -1,6 +1,8 @@
 //! Runtime-neutral execution ports and process-local provider capabilities.
 use crate::{CallContext, PortError, PortFuture};
 use std::{any::Any, sync::Arc};
+mod atomic;
+pub use atomic::*;
 #[cfg(test)]
 #[path = "execution/handles_tests.rs"]
 mod handles_tests;

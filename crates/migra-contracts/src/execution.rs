@@ -253,6 +253,23 @@ pub enum PostgresPlanObservationKind {
     #[serde(rename = "migra.postgres_plan_observation")]
     Observation,
 }
+record!(SqlitePlanObservation {
+    kind: SqlitePlanObservationKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    target: TargetBinding,
+    management_scope: ArtifactRef,
+    schema_revision: UInt64Decimal,
+    initialize_authority: bool,
+    policy_digest: Digest,
+    observed_at: Timestamp
+} optional { witness: crate::sqlite::Witness });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum SqlitePlanObservationKind {
+    #[serde(rename = "migra.sqlite_plan_observation")]
+    Observation,
+}
 record!(RetainedRun {
     kind: RetainedRunKind,
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]

@@ -3450,6 +3450,16 @@
       "source": "artifact"
     },
     {
+      "definition": "SqlitePlanObservation",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:48134b79cfce0733935edec5722d72764b724f32b5146edef55ae82c7ef48396",
+        "id": "migra.sqlite_plan_observation",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
       "definition": "RetainedRun",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {

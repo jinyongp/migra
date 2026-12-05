@@ -49,6 +49,77 @@ pub struct CatalogFile {
     profile: &'static str,
 }
 
+pub struct SqliteTargetFile {
+    root: Arc<Directory>,
+    key: NativeObjectKey,
+    name: OsString,
+    path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+use regular_key as target_key;
+
+#[cfg(target_os = "macos")]
+fn target_key(
+    root: &Directory,
+    name: &OsStr,
+    ctx: &PlatformContext,
+) -> Result<NativeObjectKey, PlatformError> {
+    // A metadata lookup does not open a descriptor whose close releases SQLite locks.
+    live(ctx, PlatformPhase::Opened)?;
+    let meta = std::fs::symlink_metadata(root.path.join(name))
+        .map_err(|cause| io_error(ctx, cause, PlatformPhase::Opened, false))?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    let (device, inode, birthtime_ns) = super::apple::identity(&meta, ctx)?;
+    Ok(NativeObjectKey::Posix {
+        device,
+        inode,
+        birthtime_ns: Some(birthtime_ns),
+    })
+}
+
+impl SqliteTargetFile {
+    pub fn sqlite_path(&self) -> &Path {
+        &self.path
+    }
+    pub fn identity(&self) -> &NativeObjectKey {
+        &self.key
+    }
+
+    pub fn recheck(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        root_current(&self.root, ctx)?;
+        if target_key(&self.root, &self.name, ctx)? != self.key {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = self.name.clone();
+            sidecar.push(suffix);
+            match target_key(&self.root, &sidecar, ctx) {
+                Ok(_) => {}
+                Err(error) if error.code == PlatformErrorCode::Missing => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct CatalogStage {
     root: Arc<Directory>,
     root_guard: File,
@@ -327,6 +398,25 @@ pub(super) fn root_current(root: &Directory, ctx: &PlatformContext) -> Result<()
 }
 
 impl ManagedDirectory {
+    /// Admit an existing user-owned file. SQLite owns the journal and locking.
+    pub fn sqlite_target(
+        &self,
+        relative_name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<SqliteTargetFile, PlatformError> {
+        let name = name(relative_name, ctx)?;
+        root_current(&self.root, ctx)?;
+        let key = target_key(&self.root, &name, ctx)?;
+        let file = SqliteTargetFile {
+            root: Arc::clone(&self.root),
+            key,
+            path: self.root.path.join(&name),
+            name,
+        };
+        file.recheck(ctx)?;
+        Ok(file)
+    }
+
     /// Use the existing private native owner for revision-checked file writes.
     pub fn owned_files(
         &self,

@@ -470,6 +470,7 @@ pub enum ArtifactDocument {
     ExecutionManifest(Box<crate::execution::ExecutionManifest>),
     ExecutionRuntimeClosure(Box<crate::execution::ExecutionRuntimeClosure>),
     PostgresPlanObservation(Box<crate::execution::PostgresPlanObservation>),
+    SqlitePlanObservation(Box<crate::execution::SqlitePlanObservation>),
     RetainedRun(Box<crate::execution::RetainedRun>),
     PlanRunReceipt(Box<crate::execution::PlanRunReceipt>),
     PlanSet(Box<crate::domain::PlanSetIndex>),

@@ -1,0 +1,168 @@
+#![forbid(unsafe_code)]
+//! An exact account/database endpoint. Every write is a single REST batch.
+use migra_sqlite_schema::{BatchResult, Failure, Row, Statement, Transport};
+use serde::Deserialize;
+use std::{io::Read, time::Duration};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Database {
+    pub account_id: String,
+    pub database_id: String,
+}
+
+impl Database {
+    pub fn valid(&self) -> bool {
+        hex(&self.account_id, 32)
+            && self.database_id.len() == 36
+            && self
+                .database_id
+                .split('-')
+                .map(str::len)
+                .eq([8, 4, 4, 4, 12])
+            && self
+                .database_id
+                .split('-')
+                .all(|part| hex(part, part.len()))
+    }
+}
+
+fn hex(value: &str, size: usize) -> bool {
+    value.len() == size
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub struct D1 {
+    url: String,
+    bearer: Zeroizing<String>,
+}
+
+impl D1 {
+    pub fn new(database: &Database, token: &str) -> Option<Self> {
+        let token = token.trim();
+        if !database.valid()
+            || token.is_empty()
+            || token.len() > 4096
+            || !token.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return None;
+        }
+        Some(Self {
+            url: format!(
+                "https://api.cloudflare.com/client/v4/accounts/{}/d1/database/{}/query",
+                database.account_id, database.database_id
+            ),
+            bearer: Zeroizing::new(format!("Bearer {token}")),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Response {
+    success: bool,
+    #[serde(default)]
+    result: Option<Vec<Query>>,
+    #[serde(default)]
+    errors: Vec<ApiError>,
+}
+
+#[derive(Deserialize)]
+struct Query {
+    success: bool,
+    #[serde(default)]
+    results: Vec<Row>,
+    meta: Option<Meta>,
+}
+
+#[derive(Deserialize)]
+struct Meta {
+    served_by_primary: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    message: String,
+}
+
+impl Transport for D1 {
+    fn query(
+        &self,
+        batch: &[Statement],
+        _: bool,
+        timeout: Duration,
+    ) -> Result<BatchResult, Failure> {
+        if timeout.is_zero() || batch.is_empty() || !batch.iter().all(Statement::within_limits) {
+            return Err(Failure::Limit);
+        }
+        let data = serde_json::to_vec(&serde_json::json!({"batch": batch}))
+            .map_err(|_| Failure::BeforeDispatch)?;
+        if data.len() > 2 * 1024 * 1024 {
+            return Err(Failure::Limit);
+        }
+        // A fresh agent prevents reuse/retry of a stale pooled connection.
+        // Redirects and ambient proxies cannot redirect the bearer or effect.
+        let tls = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .proxy(None)
+            .tls_config(tls)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(timeout))
+            .build()
+            .into();
+        let response = agent
+            .post(&self.url)
+            .header("authorization", self.bearer.as_str())
+            .header("content-type", "application/json")
+            .send(data.as_slice())
+            .map_err(|_| Failure::Indeterminate)?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) && !(400..600).contains(&status) {
+            return Err(Failure::Indeterminate);
+        }
+        let mut bytes = Vec::new();
+        const MAX: u64 = 4 * 1024 * 1024;
+        response
+            .into_body()
+            .into_reader()
+            .take(MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Failure::Indeterminate)?;
+        if bytes.len() > MAX as usize {
+            return Err(Failure::InvalidResult);
+        }
+        decode_batch(status, &bytes, batch.len())
+    }
+}
+
+fn decode_batch(status: u16, body: &[u8], expected: usize) -> Result<BatchResult, Failure> {
+    let decoded: Response = serde_json::from_slice(body).map_err(|_| Failure::Indeterminate)?;
+    if !decoded.success {
+        if decoded
+            .errors
+            .iter()
+            .any(|error| error.message.contains("SQLITE_CONSTRAINT"))
+        {
+            return Err(Failure::RolledBack);
+        }
+        return Err(Failure::Indeterminate);
+    }
+    let results = decoded
+        .result
+        .filter(|results| (200..300).contains(&status) && results.len() == expected)
+        .ok_or(Failure::InvalidResult)?;
+    if results.iter().any(|query| {
+        !query.success || query.meta.as_ref().and_then(|meta| meta.served_by_primary) == Some(false)
+    }) {
+        return Err(Failure::Indeterminate);
+    }
+    Ok(results.into_iter().map(|query| query.results).collect())
+}

@@ -1,0 +1,18 @@
+[package]
+name = "migra-adapter-d1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Cloudflare D1 REST batch transport for Migra"
+
+[dependencies]
+migra-sqlite-schema = { path = "../migra-sqlite-schema" }
+serde.workspace = true
+serde_json.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+zeroize.workspace = true
+
+[lints]
+workspace = true

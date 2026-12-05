@@ -196,6 +196,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             "artifact",
             &artifacts,
         ),
+        (
+            "migra.sqlite_plan_observation",
+            "SqlitePlanObservation",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.retained_run", "RetainedRun", "artifact", &artifacts),
         (
             "migra.document_edit_intent",

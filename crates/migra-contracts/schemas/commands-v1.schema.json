@@ -403,6 +403,9 @@
           "$ref": "#/$defs/PostgresPlanObservation"
         },
         {
+          "$ref": "#/$defs/SqlitePlanObservation"
+        },
+        {
           "$ref": "#/$defs/RetainedRun"
         },
         {
@@ -19602,6 +19605,68 @@
       ],
       "type": "object"
     },
+    "SqlitePlanObservation": {
+      "additionalProperties": false,
+      "properties": {
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "initialize_authority": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/SqlitePlanObservationKind"
+        },
+        "management_scope": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "policy_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "schema_revision": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetBinding"
+        },
+        "witness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Witness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "target",
+        "management_scope",
+        "schema_revision",
+        "initialize_authority",
+        "policy_digest",
+        "observed_at"
+      ],
+      "type": "object"
+    },
+    "SqlitePlanObservationKind": {
+      "enum": [
+        "migra.sqlite_plan_observation"
+      ],
+      "type": "string"
+    },
     "SquashCreateInput": {
       "additionalProperties": false,
       "properties": {
@@ -21781,6 +21846,54 @@
         "waiver_id"
       ],
       "type": "object"
+    },
+    "Witness": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "absent",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "absent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "definition": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "table",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "definition"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "WorkerServeInput": {
       "additionalProperties": false,

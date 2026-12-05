@@ -24,6 +24,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas");
     let schemas = vec![
         (
+            "sqlite-transactional-v1.schema.json",
+            serde_json::to_value(schema_for!(migra_contracts::sqlite::Operation))?,
+        ),
+        (
             "result-envelope-v1.schema.json",
             serde_json::to_value(schema_for!(ResultEnvelope<Value>))?,
         ),

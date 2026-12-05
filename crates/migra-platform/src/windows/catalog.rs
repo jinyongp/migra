@@ -39,6 +39,36 @@ pub struct CatalogFile {
     name: String,
 }
 
+pub struct SqliteTargetFile {
+    root: Arc<ManagedDirectory>,
+    _pin: File,
+    key: NativeObjectKey,
+    pub creation_time: u64,
+    path: PathBuf,
+    name: String,
+}
+
+impl SqliteTargetFile {
+    pub fn sqlite_path(&self) -> &Path {
+        &self.path
+    }
+    pub fn identity(&self) -> &NativeObjectKey {
+        &self.key
+    }
+
+    pub fn recheck(&self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        self.root.observe_owner(ctx)?;
+        if self.root.regular_key(&self.name, ctx)? != self.key {
+            return Err(failure(
+                ctx,
+                PlatformPhase::Opened,
+                PlatformErrorCode::IdentityChanged,
+            ));
+        }
+        self.root.check_sidecars(&self.name, ctx)
+    }
+}
+
 pub struct CatalogStage {
     root: Arc<ManagedDirectory>,
     _guard: ResourceGuard,
@@ -50,6 +80,35 @@ pub struct CatalogStage {
 }
 
 impl ManagedDirectory {
+    /// Admit an existing user-owned file. SQLite owns the journal and locking.
+    pub fn sqlite_target(
+        self: &Arc<Self>,
+        relative_name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<SqliteTargetFile, PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
+        let name = catalog_name(relative_name, ctx)?;
+        self.observe_owner(ctx)?;
+        let units: Vec<_> = name.encode_utf16().collect();
+        let pin = native::pin_file_identity(&self.root.handle, &units)
+            .map_err(|cause| io_failure(ctx, phase, cause))?;
+        let key = self.private_regular(&pin, ctx)?;
+        let creation_time = pin
+            .metadata()
+            .map_err(|cause| io_failure(ctx, phase, cause))?
+            .creation_time();
+        let file = SqliteTargetFile {
+            root: Arc::clone(self),
+            _pin: pin,
+            key,
+            creation_time,
+            path: self.root.path.join(name),
+            name: name.into(),
+        };
+        file.recheck(ctx)?;
+        Ok(file)
+    }
+
     pub fn owned_files(
         &self,
         ctx: &PlatformContext,

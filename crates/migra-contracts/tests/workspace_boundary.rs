@@ -84,6 +84,12 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
             ]
             .as_slice(),
         ),
+        ("migra-sqlite-schema", ["migra-contracts"].as_slice()),
+        (
+            "migra-adapter-sqlite",
+            ["migra-sqlite-schema", "migra-platform"].as_slice(),
+        ),
+        ("migra-adapter-d1", ["migra-sqlite-schema"].as_slice()),
         (
             "migra-release",
             [
@@ -125,6 +131,9 @@ fn allowed_internal() -> BTreeMap<&'static str, &'static [&'static str]> {
                 "migra-app",
                 "migra-authoring",
                 "migra-adapter-postgres",
+                "migra-adapter-sqlite",
+                "migra-adapter-d1",
+                "migra-sqlite-schema",
                 "migra-store",
                 "migra-host",
                 "migra-release",
@@ -224,7 +233,18 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
         "migra-host" => &["zeroize", "serde", "serde_json"],
         "migra-authoring" => &["serde", "serde_json", "taplo", "jsonschema"],
         "migra-presentation" => &["serde_json", "unicode-width", "unicode-segmentation"],
-        "migra-cli" => &["serde_json", "clap", "clap_complete", "tokio"],
+        "migra-sqlite-schema" => &["serde", "serde_json"],
+        "migra-adapter-sqlite" => &["rusqlite", "serde_json"],
+        "migra-adapter-d1" => &["serde", "serde_json", "rustls", "ureq", "zeroize"],
+        "migra-cli" => &[
+            "serde",
+            "serde_json",
+            "clap",
+            "clap_complete",
+            "tokio",
+            "jiff",
+            "zeroize",
+        ],
         "migra-test-support" => &["serde"],
         _ => &[],
     }
@@ -287,6 +307,7 @@ fn permitted_runtime_dependency(root: &str, dependency: &str) -> bool {
         "rusqlite" => matches!(
             root,
             "migra-catalog"
+                | "migra-adapter-sqlite"
                 | "migra-store"
                 | "migra-host"
                 | "migra-release"
@@ -295,6 +316,7 @@ fn permitted_runtime_dependency(root: &str, dependency: &str) -> bool {
         ),
         "jsonschema" => !matches!(root, "migra-core" | "migra-platform"),
         "reqwest" => false,
+        "ureq" => matches!(root, "migra-adapter-d1" | "migra-cli"),
         _ => true,
     }
 }

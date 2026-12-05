@@ -76,6 +76,7 @@ pub struct ActorScope {
     pub policy: ArtifactRef,
     pub policy_revision: Revision,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBinding {
     pub target: TargetBinding,
     pub candidate: ArtifactRef,
@@ -460,6 +461,7 @@ pub enum AuthorityLookupTarget {
     Resolved { target: Box<TargetBinding> },
     Bootstrap { recovery: Box<BootstrapRecoveryKey> },
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdmissionRecord {
     pub binding: ExecutionBinding,
     pub run_id: RunId,
