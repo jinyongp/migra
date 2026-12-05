@@ -133,6 +133,7 @@ struct Meta {
 
 #[derive(Deserialize)]
 struct ApiError {
+    code: Option<u64>,
     message: String,
 }
 
@@ -174,7 +175,7 @@ impl Transport for D1 {
             .send(data.as_slice())
             .map_err(|_| Failure::Indeterminate)?;
         let status = response.status().as_u16();
-        if !(200..300).contains(&status) && !(400..600).contains(&status) {
+        if !(200..300).contains(&status) && status != 400 {
             return Err(Failure::Indeterminate);
         }
         let mut bytes = Vec::new();
@@ -195,10 +196,12 @@ impl Transport for D1 {
 fn decode_batch(status: u16, body: &[u8], expected: usize) -> Result<BatchResult, Failure> {
     let decoded: Response = serde_json::from_slice(body).map_err(|_| Failure::Indeterminate)?;
     if !decoded.success {
-        if decoded
-            .errors
-            .iter()
-            .any(|error| error.message.contains("SQLITE_CONSTRAINT"))
+        // D1 reports SQLite statement errors as a bad request with code 7500.
+        // A gateway/server failure can arrive after the original batch committed.
+        if status == 400
+            && decoded.errors.iter().any(|error| {
+                error.code == Some(7500) && error.message.contains(": SQLITE_CONSTRAINT")
+            })
         {
             return Err(Failure::RolledBack);
         }
@@ -214,4 +217,33 @@ fn decode_batch(status: u16, body: &[u8], expected: usize) -> Result<BatchResult
         return Err(Failure::Indeterminate);
     }
     Ok(results.into_iter().map(|query| query.results).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONSTRAINT_ERROR: &[u8] = br#"{"success":false,"errors":[{"code":7500,"message":"CHECK constraint failed: id = 1: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)"}]}"#;
+
+    #[test]
+    fn a_server_error_does_not_establish_rollback() {
+        assert_eq!(
+            decode_batch(400, CONSTRAINT_ERROR, 2),
+            Err(Failure::RolledBack)
+        );
+        assert_eq!(
+            decode_batch(503, CONSTRAINT_ERROR, 2),
+            Err(Failure::Indeterminate)
+        );
+        assert_eq!(
+            decode_batch(200, CONSTRAINT_ERROR, 2),
+            Err(Failure::Indeterminate)
+        );
+    }
+
+    #[test]
+    fn constraint_text_in_an_unclassified_error_does_not_establish_rollback() {
+        let body = br#"{"success":false,"errors":[{"code":1000,"message":"upstream: SQLITE_CONSTRAINT"}]}"#;
+        assert_eq!(decode_batch(400, body, 2), Err(Failure::Indeterminate));
+    }
 }
