@@ -286,6 +286,24 @@ def verify_tap(tag, sha, assets):
             "The public Homebrew Formula does not match the published package URLs and SHA-256 digests.")
 
 
+def pages_source(state):
+    develop = remote_refs("refs/heads/develop")["refs/heads/develop"]
+    previous = state.get("pages")
+    if previous is None:
+        return develop
+    original = previous["source"]
+    if original != develop and "run" in previous:
+        run = github(f"actions/runs/{previous['run']}")
+        require(matches(run, "pages", "develop", original),
+                "The saved Pages request identity changed.")
+        if run["status"] == "completed" and run["conclusion"] in ("failure", "cancelled", "timed_out"):
+            require(run["display_title"] == f"migra-pages-{previous['request']}",
+                    "The saved Pages request identity changed.")
+            del state["pages"]
+            return develop
+    return original
+
+
 def publish(path, state, current):
     sha = state["source"]
     if "release" not in state and "tag" not in state:
@@ -306,12 +324,9 @@ def publish(path, state, current):
     state["tag"] = tag
     save(path, state)
     require_main(sha)
-    if "pages" in state:
-        pages_source = state["pages"]["source"]
-    else:
-        pages_source = remote_refs("refs/heads/develop")["refs/heads/develop"]
+    pages_head = pages_source(state)
     resumed = "pages" in state
-    pages = dispatch(path, state, "pages", "develop", pages_source, {"tag": tag, "publish": "true"})
+    pages = dispatch(path, state, "pages", "develop", pages_head, {"tag": tag, "publish": "true"})
     wait("pages", "develop", pages, resume=resumed)
     install_urls(tag, {name: assets[name] for name in (*INSTALLERS, "update.json") if name in assets})
     homebrew = {name: assets[name] for name in HOMEBREW_ASSETS if name in assets}

@@ -29,12 +29,14 @@ jobs:
     outputs:
       sh-digest: ${{ steps.check.outputs.sh-digest }}
       ps1-digest: ${{ steps.check.outputs.ps1-digest }}
+      update-digest: ${{ steps.check.outputs.update-digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Select published scripts and an explicit stable alias
+        id: selection
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_TAG: ${{ inputs.tag }}
@@ -55,14 +57,13 @@ jobs:
           while IFS= read -r version; do
             [[ -z "$version" ]] || retained+=(--retain "$version")
           done <<< "$versions"
-          update=()
           if jq --exit-status --arg tag "$APPROVED_TAG" '
-            any(.[][]; .tag_name == $tag and any(.assets[]; .name == "update.json"))
+            any(.[][]; .tag_name == $tag and any(.assets[]; .name == "update.json" and .state == "uploaded"))
           ' "$releases" >/dev/null; then
-            update+=(--update-index)
+            printf 'has-update=true\n' >> "$GITHUB_OUTPUT"
           fi
           python3 scripts/release-assets.py site-policy "${retained[@]}" \
-            --alias "${APPROVED_TAG#v}" "${update[@]}" --output .migra-release-set.json
+            --alias "${APPROVED_TAG#v}" --output .migra-release-set.json
 
       - name: Stage verified Release assets
         id: site
@@ -71,19 +72,23 @@ jobs:
           config: .migra-release-set.json
           verification: digest
 
-      - name: Check exact aliases and parse the POSIX script
+      - name: Prepare and check the exact installer and update aliases
         id: check
         env:
           SITE: ${{ steps.site.outputs.path }}
           APPROVED_TAG: ${{ inputs.tag }}
+          HAS_UPDATE: ${{ steps.selection.outputs.has-update }}
         run: |
           cmp "$SITE/install.sh" "$SITE/$APPROVED_TAG/install.sh"
           cmp "$SITE/install.ps1" "$SITE/$APPROVED_TAG/install.ps1"
-          if [[ -f "$SITE/$APPROVED_TAG/update.json" ]]; then
-            cmp "$SITE/update.json" "$SITE/$APPROVED_TAG/update.json"
+          if [[ "$HAS_UPDATE" == 'true' ]]; then
+            index="$SITE/$APPROVED_TAG/update.json"
             jq --exit-status --arg version "${APPROVED_TAG#v}" '
               .product == "migra" and .format_revision == 1 and .version == $version
-            ' "$SITE/update.json" >/dev/null
+            ' "$index" >/dev/null
+            cp -- "$index" "$SITE/update.json"
+            digest=$(sha256sum < "$index")
+            printf 'update-digest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
           fi
           sh -n "$SITE/install.sh"
           for format in sh ps1; do
@@ -121,23 +126,27 @@ jobs:
           [[ "$source" == "$main" ]]
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-      - name: Verify the published installer bytes
+      - name: Verify the published installer and update bytes
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
           APPROVED_TAG: ${{ inputs.tag }}
           SH_DIGEST: ${{ needs.prepare.outputs.sh-digest }}
           PS1_DIGEST: ${{ needs.prepare.outputs.ps1-digest }}
+          UPDATE_DIGEST: ${{ needs.prepare.outputs.update-digest }}
         run: |
           base="${PAGE_URL%/}"
           base="https://${base#*://}"
-          received="$RUNNER_TEMP/migra-served-installer"
+          received="$RUNNER_TEMP/migra-served-file"
+          verify_served() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-time 15 --retry 3 --retry-all-errors --max-filesize 1048576 \
+              --output "$received" "$base/$1"
+            printf '%s  %s\n' "$2" "$received" | sha256sum --check --status
+          }
           for prefix in '' "$APPROVED_TAG/"; do
-            for format in sh ps1; do
-              digest="$SH_DIGEST"
-              if [[ "$format" == ps1 ]]; then digest="$PS1_DIGEST"; fi
-              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-                --max-time 15 --retry 3 --retry-all-errors --max-filesize 1048576 \
-                --output "$received" "$base/${prefix}install.$format"
-              printf '%s  %s\n' "$digest" "$received" | sha256sum --check --status
-            done
+            verify_served "${prefix}install.sh" "$SH_DIGEST"
+            verify_served "${prefix}install.ps1" "$PS1_DIGEST"
+            if [[ -n "$UPDATE_DIGEST" ]]; then
+              verify_served "${prefix}update.json" "$UPDATE_DIGEST"
+            fi
           done

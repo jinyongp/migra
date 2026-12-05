@@ -6,6 +6,7 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -103,6 +104,7 @@ class ReleaseTest(unittest.TestCase):
                 patch.object(release, "source_tag", return_value=TAG), \
                 patch.object(release, "published_assets", return_value=scripts), \
                 patch.object(release, "require_main"), \
+                patch.object(release, "remote_refs", return_value={"refs/heads/develop": OTHER}), \
                 patch.object(release, "dispatch", return_value=state["pages"]) as dispatch, \
                 patch.object(release, "wait", return_value=4), \
                 patch.object(release, "install_urls") as install:
@@ -113,6 +115,34 @@ class ReleaseTest(unittest.TestCase):
                                              {"tag": TAG, "publish": "true"})
             install.assert_called_once_with(TAG, scripts)
         promote.assert_not_called()
+
+    def test_failed_pages_dispatch_can_use_updated_develop(self):
+        previous = {"source": SOURCE, "run": 12, "request": "original"}
+        for status, conclusion in (("completed", "failure"), ("completed", "success"),
+                                   ("in_progress", None)):
+            with self.subTest(status=status, conclusion=conclusion):
+                state = {"source": SOURCE, "tag": TAG, "pages": previous, "homebrew": {"run": 4}}
+                response = {**run("pages", "develop"), "status": status, "conclusion": conclusion}
+                with patch.object(release, "remote_refs", return_value={"refs/heads/develop": OTHER}), \
+                        patch.object(release, "github", return_value=response):
+                    selected = release.pages_source(state)
+                self.assertEqual(selected, OTHER if conclusion == "failure" else SOURCE)
+                self.assertEqual(state.get("pages"), None if conclusion == "failure" else previous)
+                self.assertEqual(state["source"], SOURCE)
+                self.assertEqual(state["tag"], TAG)
+                self.assertEqual(state["homebrew"], {"run": 4})
+
+    def test_installer_policy_keeps_update_indices_optional_for_legacy_releases(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "site.json"
+            release.PUBLICATION["site_policy"](SimpleNamespace(retain=["0.2.1", "0.3.0"],
+                                                               alias="0.3.0", output=path))
+            policy = json.loads(path.read_bytes())
+        self.assertEqual(policy["releases"]["tags"], ["v0.2.1", "v0.3.0"])
+        files = {file["to"]: file["required"] for file in policy["files"]}
+        self.assertFalse(files["update.json"])
+        self.assertEqual(policy["aliases"]["tag"], "v0.3.0")
+        self.assertEqual(set(policy["aliases"]["files"]), {name for name, required in files.items() if required})
 
     def test_already_published_tag_resumes_homebrew_by_itself(self):
         state = {"source": SOURCE, "tag": TAG, "release": {"run": 3},
@@ -125,6 +155,7 @@ class ReleaseTest(unittest.TestCase):
                 patch.object(release, "source_tag", return_value=TAG), \
                 patch.object(release, "published_assets", return_value=installers | homebrew), \
                 patch.object(release, "require_main"), \
+                patch.object(release, "remote_refs", return_value={"refs/heads/develop": SOURCE}), \
                 patch.object(release, "dispatch", side_effect=lambda _, state, name, *args: state[name]) as dispatch, \
                 patch.object(release, "wait", side_effect=[4, ValueError("Homebrew validation failed"), 4, 5]) as wait, \
                 patch.object(release, "install_urls") as install, \

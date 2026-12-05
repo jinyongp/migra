@@ -409,7 +409,7 @@ def site_policy(args):
         "releases": {"tags": [f"v{version}" for version in args.retain]},
         "files": [{"from": name, "to": name, "required": True} for name in names]
                  + [{"from": "update.json", "to": "update.json", "required": False}],
-        "aliases": {"tag": f"v{args.alias}", "files": names + (["update.json"] if args.update_index else [])},
+        "aliases": {"tag": f"v{args.alias}", "files": names},
     })
 
 
@@ -443,7 +443,6 @@ def main():
     site = modes.add_parser("site-policy")
     site.set_defaults(run=site_policy)
     site.add_argument("--retain", required=True, type=exact_version, action="append")
-    site.add_argument("--update-index", action="store_true")
     site.add_argument("--alias", required=True, type=exact_version)
     site.add_argument("--output", type=Path, required=True)
     for selection in (release, recheck_release):
