@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Build deterministic payloads and prepare an exact SHA-256-verified Releaseway asset set."""
 import argparse
+from contextlib import nullcontext
 import gzip
 from hashlib import sha256
+from http.client import HTTPException
 from io import BytesIO
 import json
 from pathlib import Path
@@ -12,6 +14,9 @@ import subprocess
 import tarfile
 from datetime import datetime, timezone
 import tomllib
+from urllib.request import Request, urlopen
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
+import zlib
 
 ROOT = Path(__file__).resolve().parent
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?")
@@ -35,6 +40,10 @@ INSTALL_RUNNERS = {
 }
 INSTALL_TARGETS = set(INSTALL_RUNNERS)
 HOMEBREW_TARGETS = {target for target in INSTALL_TARGETS if "windows" not in target}
+PAGES_FILES = ("install.sh", "install.ps1", "update.json")
+PAGES_ARCHIVE = "installer-assets.zip"
+PAGES_FILE_LIMIT = 1_048_576
+PAGES_ARCHIVE_LIMIT = 128 * 1024 * 1024
 
 
 def require(condition, message):
@@ -401,16 +410,93 @@ def recheck(args):
             "Publication SHA256SUMS differs from the exact files")
 
 
-def site_policy(args):
-    names = ["install.sh", "install.ps1", "update.json"]
-    require(len(set(args.retain)) == len(args.retain), "Retained release versions must be unique")
-    require(args.alias in args.retain and "-" not in args.alias, "The approved alias must name an explicitly retained stable release")
-    save_json(args.output, {
-        "releases": {"tags": [f"v{version}" for version in args.retain]},
-        "files": [{"from": name, "to": name, "required": True} for name in names],
-        "aliases": {"tag": f"v{args.alias}", "files": names},
-    })
+def pages_releases(inventory, alias):
+    retained = {}
+    for page in inventory:
+        for release in page:
+            tag = release["tag_name"]
+            if release["draft"] or not tag.startswith("v"):
+                continue
+            assets = {asset["name"]: asset for asset in release["assets"]
+                      if asset["name"] in PAGES_FILES and asset["state"] == "uploaded"}
+            if len(assets) != len(PAGES_FILES):
+                continue
+            exact_version(tag[1:])
+            require(tag not in retained, f"Duplicate release {tag}")
+            for name, asset in assets.items():
+                require(type(asset["size"]) is int and 0 < asset["size"] <= PAGES_FILE_LIMIT
+                        and re.fullmatch(r"sha256:[a-f0-9]{64}", asset["digest"] or ""),
+                        f"Missing size or SHA-256 for {tag}/{name}")
+            if tag == alias:
+                require(not release["prerelease"], "The approved alias must be a stable release")
+            retained[tag] = assets
+    require(alias in retained and "-" not in alias, "The approved alias must be a stable release with all installer files")
+    return retained
 
+
+def fetch_pages_file(url, limit):
+    with urlopen(Request(url, headers={"Cache-Control": "no-cache"}), timeout=15) as response:
+        require(response.geturl().startswith("https://"), "Expected an HTTPS installer URL")
+        data = response.read(limit + 1)
+    require(len(data) <= limit, f"Installer site file exceeds the byte limit at {url}")
+    return data
+
+
+def open_pages_archive(site, fetch):
+    try:
+        return ZipFile(BytesIO(fetch(f"{site}/{PAGES_ARCHIVE}", PAGES_ARCHIVE_LIMIT)))
+    except (OSError, ValueError, HTTPException, BadZipFile):
+        return nullcontext()
+
+
+def matches_pages_asset(data, asset):
+    return len(data) == asset["size"] and "sha256:" + sha256(data).hexdigest() == asset["digest"]
+
+
+def reuse_pages_file(previous, site, path, asset, fetch):
+    try:
+        if previous is None:
+            data = fetch(f"{site}/{path}", asset["size"])
+        else:
+            entry = previous.getinfo(path)
+            if entry.file_size != asset["size"] or entry.compress_type != ZIP_DEFLATED:
+                return None
+            with previous.open(entry) as source:
+                data = source.read(asset["size"] + 1)
+    except (OSError, ValueError, HTTPException, KeyError, BadZipFile, RuntimeError, zlib.error):
+        return None
+    return data if matches_pages_asset(data, asset) else None
+
+
+def prepare_pages(args, fetch=fetch_pages_file):
+    require(REPOSITORY.fullmatch(args.repository), "Expected an exact GitHub repository")
+    require(args.site.startswith("https://"), "Expected the HTTPS installer site URL")
+    alias = f"v{args.alias}"
+    retained = pages_releases(json.loads(args.inventory.read_bytes()), alias)
+    site = args.site.rstrip("/")
+    base = f"https://github.com/{args.repository}/releases/download"
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    reused = downloaded = 0
+    with open_pages_archive(site, fetch) as previous, ZipFile(args.output / PAGES_ARCHIVE, "x") as archive:
+        reuse_source = "the previous archive" if previous is not None else "published version paths"
+        for tag, assets in sorted(retained.items()):
+            version = args.output / tag
+            version.mkdir(mode=0o700)
+            for name in PAGES_FILES:
+                path = f"{tag}/{name}"
+                asset = assets[name]
+                data = reuse_pages_file(previous, site, path, asset, fetch)
+                if data is None:
+                    data = fetch(f"{base}/{path}", asset["size"])
+                    require(matches_pages_asset(data, asset), f"Release asset bytes do not match SHA-256 for {path}")
+                    downloaded += 1
+                else:
+                    reused += 1
+                (version / name).write_bytes(data)
+                archive.writestr(ZipInfo(path), data, ZIP_DEFLATED)
+    for name in PAGES_FILES:
+        shutil.copyfile(args.output / alias / name, args.output / name)
+    print(f"Reused {reused} verified files from {reuse_source} and downloaded {downloaded} files from GitHub Releases.")
 
 
 def main():
@@ -439,9 +525,11 @@ def main():
     recheck_release.set_defaults(run=recheck)
     recheck_release.add_argument("--assets", type=Path, required=True)
     recheck_release.add_argument("--publication", action="store_true")
-    site = modes.add_parser("site-policy")
-    site.set_defaults(run=site_policy)
-    site.add_argument("--retain", required=True, type=exact_version, action="append")
+    site = modes.add_parser("prepare-pages")
+    site.set_defaults(run=prepare_pages)
+    site.add_argument("--inventory", required=True, type=Path)
+    site.add_argument("--repository", required=True)
+    site.add_argument("--site", required=True)
     site.add_argument("--alias", required=True, type=exact_version)
     site.add_argument("--output", type=Path, required=True)
     for selection in (release, recheck_release):
@@ -451,7 +539,7 @@ def main():
     try:
         require(args.mode not in {"prepare", "recheck"} or COMMIT.fullmatch(args.commit), "Expected the complete source commit")
         args.run(args)
-    except (OSError, ValueError, KeyError, TypeError, StopIteration, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, HTTPException, KeyError, TypeError, StopIteration, subprocess.SubprocessError) as error:
         parser.exit(2, f"Release preparation failed: {error}\n")
 
 

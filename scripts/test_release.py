@@ -2,13 +2,14 @@
 
 import hashlib
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import release
 
@@ -30,6 +31,13 @@ def run(workflow, branch, *, source=SOURCE, run_id=12, request="original"):
         "status": "completed",
         "conclusion": "success",
     }
+
+
+def installer_release(tag, files, *, prerelease=False):
+    return {"tag_name": tag, "draft": False, "prerelease": prerelease, "assets": [
+        {"name": name, "state": "uploaded", "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        for name, data in files.items()
+    ]}
 
 
 class ReleaseTest(unittest.TestCase):
@@ -132,17 +140,49 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(state["tag"], TAG)
                 self.assertEqual(state["homebrew"], {"run": 4})
 
-    def test_installer_policy_keeps_all_eligible_versions_and_requires_update_indices(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "site.json"
-            release.PUBLICATION["site_policy"](SimpleNamespace(retain=["0.3.0", "0.3.1"],
-                                                               alias="0.3.1", output=path))
-            policy = json.loads(path.read_bytes())
-        self.assertEqual(policy["releases"]["tags"], ["v0.3.0", "v0.3.1"])
-        files = {file["to"]: file["required"] for file in policy["files"]}
-        self.assertEqual(files, {"install.sh": True, "install.ps1": True, "update.json": True})
-        self.assertEqual(policy["aliases"]["tag"], "v0.3.1")
-        self.assertEqual(set(policy["aliases"]["files"]), set(files))
+    def test_pages_reuses_verified_archive_members_and_only_downloads_missing_files(self):
+        names = ("install.sh", "install.ps1", "update.json")
+        previous = {name: f"v0.3.0 {name}".encode() for name in names}
+        current = {name: f"v0.3.1 {name}".encode() for name in names}
+        versioned = {f"{tag}/{name}": data for tag, files in (("v0.3.0", previous), ("v0.3.1", current))
+                     for name, data in files.items()}
+        inventory = [[installer_release("v0.3.1", current)], [
+            installer_release("v0.3.0", previous),
+            installer_release("v0.2.1", {"install.sh": b"legacy", "install.ps1": b"legacy"}),
+        ]]
+        base = f"https://github.com/{release.REPOSITORY}/releases/download"
+        archive_url = f"{release.SITE}/installer-assets.zip"
+        for damaged in (None, "install.sh"):
+            with self.subTest(damaged=damaged), TemporaryDirectory() as directory:
+                root = Path(directory)
+                args = SimpleNamespace(inventory=root / "releases.json", repository=release.REPOSITORY,
+                                       site=release.SITE, alias="0.3.1", output=root / "site")
+                args.inventory.write_text(json.dumps(inventory), encoding="utf-8")
+                prior = BytesIO()
+                with ZipFile(prior, "w", compression=ZIP_DEFLATED) as archive:
+                    for name, data in previous.items():
+                        archive.writestr(f"v0.3.0/{name}", b"x" * len(data) if name == damaged else data)
+                fetched = {archive_url: prior.getvalue(), **{f"{base}/v0.3.1/{name}": data for name, data in current.items()}}
+                if damaged:
+                    fetched[f"{base}/v0.3.0/{damaged}"] = previous[damaged]
+                fetch = Mock(side_effect=lambda url, _: fetched[url])
+                release.PUBLICATION["prepare_pages"](args, fetch=fetch)
+
+                self.assertCountEqual([call.args[0] for call in fetch.call_args_list], fetched.keys())
+                self.assertFalse((args.output / "v0.2.1").exists())
+                for name, data in current.items():
+                    self.assertEqual((args.output / name).read_bytes(), data)
+                with ZipFile(args.output / "installer-assets.zip") as archive:
+                    self.assertCountEqual(archive.namelist(), versioned.keys())
+                    for path, data in versioned.items():
+                        self.assertEqual((args.output / path).read_bytes(), data)
+                        self.assertEqual(archive.read(path), data)
+
+    def test_pages_rejects_prerelease_aliases(self):
+        files = {"install.sh": b"unix", "install.ps1": b"windows", "update.json": b"index"}
+        candidate = installer_release("v0.3.1-rc.0", files, prerelease=True)
+        with self.assertRaisesRegex(ValueError, "approved alias must be a stable release"):
+            release.PUBLICATION["pages_releases"]([[candidate]], candidate["tag_name"])
 
     def test_already_published_tag_resumes_homebrew_by_itself(self):
         state = {"source": SOURCE, "tag": TAG, "release": {"run": 3},

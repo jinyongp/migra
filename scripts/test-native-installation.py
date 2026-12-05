@@ -47,7 +47,6 @@ def check_release_pin(binary, home, version):
 
 
 def packaging(home, files, version, executable, target):
-    package = [sys.executable, REPO / "scripts/release-assets.py"]
     with tarfile.open(files / f"migra-{target}.tar", mode="r") as payload:
         members = payload.getmembers()
         assert [(member.name, member.mode, member.mtime) for member in members] == [
@@ -61,12 +60,6 @@ def packaging(home, files, version, executable, target):
     runpy.run_path(REPO / "scripts/release-build.py")["workspace_version"](projected, "0.42.0-rc.1")
     workspace = tomllib.loads(projected.read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == "0.42.0-rc.1"
-
-    aliases = home / "release-set.json"
-    promotion = [*package, "site-policy", "--retain", "1.2.3", "--retain", "2.0.0-rc.0", "--output", aliases]
-    subprocess.run([*promotion, "--alias", "1.2.3"], check=True)
-    assert json.loads(aliases.read_bytes())["aliases"]["tag"] == "v1.2.3"
-    assert subprocess.run([*promotion, "--alias", "2.0.0-rc.0"], capture_output=True).returncode == 2
 
     assert json.loads((files / "distribution.json").read_bytes())["targets"] == [target]
     for line in (files / "SHA256SUMS").read_text(encoding="ascii").splitlines():

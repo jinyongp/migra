@@ -35,7 +35,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select releases with all installer site files
+      - name: Prepare installers with verified Pages files
+        id: site
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_TAG: ${{ inputs.tag }}
@@ -43,29 +44,12 @@ jobs:
           stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           [[ "$APPROVED_TAG" =~ $stable ]]
           releases="$RUNNER_TEMP/migra-published-releases.json"
+          site="$RUNNER_TEMP/migra-installer-site"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases"
-          jq --exit-status --arg tag "$APPROVED_TAG" '
-            any(.[][]; .tag_name == $tag and .draft == false and .prerelease == false)
-          ' "$releases"
-          versions=$(jq --raw-output '
-            .[][] | select(.draft == false)
-            | [.assets[] | select(.state == "uploaded") | .name] as $uploaded
-            | select((["install.sh", "install.ps1", "update.json"] - $uploaded) | length == 0)
-            | .tag_name | select(startswith("v")) | ltrimstr("v")
-          ' "$releases")
-          retained=()
-          while IFS= read -r version; do
-            [[ -z "$version" ]] || retained+=(--retain "$version")
-          done <<< "$versions"
-          python3 scripts/release-assets.py site-policy "${retained[@]}" \
-            --alias "${APPROVED_TAG#v}" --output .migra-release-set.json
-
-      - name: Stage verified Release assets
-        id: site
-        uses: releaseway/actions/distribute@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
-        with:
-          config: .migra-release-set.json
-          verification: digest
+          python3 -B scripts/release-assets.py prepare-pages \
+            --inventory "$releases" --repository "$GITHUB_REPOSITORY" \
+            --site https://jinyongp.dev/migra --alias "${APPROVED_TAG#v}" --output "$site"
+          printf 'path=%s\n' "$site" >> "$GITHUB_OUTPUT"
 
       - name: Check the exact installer and update aliases
         id: check
