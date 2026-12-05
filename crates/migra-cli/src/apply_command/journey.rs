@@ -1135,15 +1135,22 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(accepted["data"]["run"]["status"], "accepted");
     assert_eq!(accepted["effect_status"], "none");
     let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
-    let completed = cli.invoke(&[
-        "run",
-        "wait",
-        run_id,
-        "--until",
-        "completed",
-        "--wait-timeout",
-        "10s",
-    ]);
+    let wait = cli.output(&["run", "wait", run_id, "--until", "completed"]);
+    if !wait.status.success() {
+        let worker_status = worker.0.try_wait().unwrap();
+        if worker_status.is_none() {
+            let _ = worker.0.kill();
+        }
+        worker.0.wait().unwrap();
+        let (stdout, stderr) = worker.collect_output();
+        panic!(
+            "detached run wait exited {}\nwait stdout: {}\nwait stderr: {}\nworker status before cleanup: {worker_status:?}\nworker stdout: {stdout}\nworker stderr: {stderr}",
+            wait.status,
+            String::from_utf8_lossy(&wait.stdout),
+            String::from_utf8_lossy(&wait.stderr)
+        );
+    }
+    let completed: Value = serde_json::from_slice(&wait.stdout).unwrap();
     assert_eq!(completed["data"]["run"]["status"], "succeeded");
     fs::remove_file(enrollment).unwrap();
     let final_worker = worker.finish();
@@ -1842,7 +1849,6 @@ struct WorkerProcess(std::process::Child);
 
 impl WorkerProcess {
     fn finish(mut self) -> Value {
-        use std::io::Read;
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         let status = loop {
             if let Some(status) = self.0.try_wait().unwrap() {
@@ -1854,6 +1860,13 @@ impl WorkerProcess {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
+        let (stdout, stderr) = self.collect_output();
+        assert!(status.success(), "{stderr}\n{stdout}");
+        serde_json::from_str(&stdout).unwrap()
+    }
+
+    fn collect_output(&mut self) -> (String, String) {
+        use std::io::Read;
         let mut stderr = String::new();
         self.0
             .stderr
@@ -1868,8 +1881,7 @@ impl WorkerProcess {
             .unwrap()
             .read_to_string(&mut stdout)
             .unwrap();
-        assert!(status.success(), "{stderr}\n{stdout}");
-        serde_json::from_str(&stdout).unwrap()
+        (stdout, stderr)
     }
 }
 
