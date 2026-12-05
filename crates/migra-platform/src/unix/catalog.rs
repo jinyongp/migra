@@ -29,14 +29,23 @@ pub struct OwnerObservation {
 /// Held for the entire original content producer and publication, including
 /// catalog confirmation. Another process may reconcile only after acquiring it.
 pub struct ResourceWriterGuard {
-    _file: File,
+    _lock: ResourceLock,
     _root: Arc<Directory>,
     key: String,
 }
 impl RootMutationGuard for ResourceWriterGuard {}
 pub struct ResourceReaderGuard {
-    _file: File,
+    _lock: ResourceLock,
     _root: Arc<Directory>,
+}
+
+struct ResourceLock(File);
+
+impl Drop for ResourceLock {
+    fn drop(&mut self) {
+        // A child can briefly retain the lock descriptor between fork and exec.
+        let _ = self.0.unlock();
+    }
 }
 
 pub struct CatalogFile {
@@ -637,7 +646,7 @@ impl ManagedDirectory {
         ctx: &PlatformContext,
     ) -> Result<ResourceWriterGuard, PlatformError> {
         Ok(ResourceWriterGuard {
-            _file: self.resource_lock(subject_digest, true, ctx)?,
+            _lock: self.resource_lock(subject_digest, true, ctx)?,
             _root: Arc::clone(&self.root),
             key: subject_digest.into(),
         })
@@ -648,7 +657,7 @@ impl ManagedDirectory {
         ctx: &PlatformContext,
     ) -> Result<ResourceReaderGuard, PlatformError> {
         Ok(ResourceReaderGuard {
-            _file: self.resource_lock(subject_digest, false, ctx)?,
+            _lock: self.resource_lock(subject_digest, false, ctx)?,
             _root: Arc::clone(&self.root),
         })
     }
@@ -657,7 +666,7 @@ impl ManagedDirectory {
         subject_digest: &str,
         exclusive: bool,
         ctx: &PlatformContext,
-    ) -> Result<File, PlatformError> {
+    ) -> Result<ResourceLock, PlatformError> {
         live(ctx, PlatformPhase::BeforeOpen)?;
         if subject_digest.len() != 64
             || !subject_digest
@@ -680,6 +689,7 @@ impl ManagedDirectory {
             exclusive,
             ctx,
         )
+        .map(ResourceLock)
     }
     pub fn stage_directory(&self, ctx: PlatformContext) -> Result<StagedDirectory, PlatformError> {
         StagedDirectory::create(&self.root, ctx, Some(self.profile))
@@ -1243,5 +1253,31 @@ impl CatalogStage {
                 profile_id: self.profile.as_bytes().to_vec(),
             },
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::ResourceLock;
+    use std::fs::{File, TryLockError};
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn dropping_a_resource_lock_releases_it_with_an_inherited_descriptor() {
+        let owner = File::from(
+            rustix::fs::memfd_create("resource-lock", rustix::fs::MemfdFlags::CLOEXEC).unwrap(),
+        );
+        let contender = File::open(format!("/proc/self/fd/{}", owner.as_raw_fd())).unwrap();
+        let inherited = owner.try_clone().unwrap();
+        owner.try_lock_shared().unwrap();
+        let guard = ResourceLock(owner);
+
+        assert!(matches!(
+            contender.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        contender.try_lock().unwrap();
+        drop(inherited);
     }
 }
