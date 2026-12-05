@@ -243,4 +243,5 @@ jobs:
           commit: ${{ steps.resume.outputs.commit }}
           latest: ${{ steps.resume.outputs.latest }}
           prerelease: ${{ steps.resume.outputs.prerelease }}
+          release-config: .github/releaseway.json
           assets: ${{ runner.temp }}/migra-products/*
