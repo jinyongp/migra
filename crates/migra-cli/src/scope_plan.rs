@@ -376,7 +376,7 @@ where
             schema_bundle: admitted.runtime.schema_bundle(),
             profile: &admitted.profile,
             scope: &admitted.scope,
-            observed,
+            observed: plan_publication::PlanObservation::Postgres(Box::new(observed)),
             alias: None,
         },
         call,

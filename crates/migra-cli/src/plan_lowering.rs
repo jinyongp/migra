@@ -264,7 +264,6 @@ impl TableOperation {
         plan_id: &OpaqueId,
         publications: &Publications,
     ) -> Result<x::PlannedUnit, PortError> {
-        let invalid = || publications.error(ErrorCode::IntegrityFailed, "plan.effect-template");
         let resource_name = self.resource().clone();
         let validated = |member: Member| {
             Box::new(x::ValidatedOperation {
@@ -288,25 +287,36 @@ impl TableOperation {
             },
             None => x::ExecutionUnit::Single { operation: first },
         };
-        let effect = w::codec::canonical_json(
-            "migra/effect-identity/1/jcs-rfc8785-v1",
-            &serde_json::json!({"plan_id":plan_id, "step": self.step}),
-        )
-        .map_err(|_| invalid())?;
-        let template = x::UnitTemplate::Fixed {
-            unit,
-            effect_id: OpaqueId(format!("effect:{}", &effect.digest.0[7..])),
-        };
-        let value = serde_json::to_value(&template).map_err(|_| invalid())?;
-        let digest = w::codec::canonical_json("migra/unit_template/1/jcs-rfc8785-v1", &value)
-            .map_err(|_| invalid())?
-            .digest;
-        Ok(x::PlannedUnit {
-            step: self.step,
-            needs: vec![],
-            target,
-            template,
-            template_digest: digest,
-        })
+        bind_fixed(target, self.step, unit, plan_id, publications)
     }
+}
+
+pub(crate) fn bind_fixed(
+    target: x::TargetBinding,
+    step: d::StepPath,
+    unit: x::ExecutionUnit,
+    plan_id: &OpaqueId,
+    publications: &Publications,
+) -> Result<x::PlannedUnit, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "plan.effect-template");
+    let effect = w::codec::canonical_json(
+        "migra/effect-identity/1/jcs-rfc8785-v1",
+        &serde_json::json!({"plan_id":plan_id, "step": step}),
+    )
+    .map_err(|_| invalid())?;
+    let template = x::UnitTemplate::Fixed {
+        unit,
+        effect_id: OpaqueId(format!("effect:{}", &effect.digest.0[7..])),
+    };
+    let value = serde_json::to_value(&template).map_err(|_| invalid())?;
+    let digest = w::codec::canonical_json("migra/unit_template/1/jcs-rfc8785-v1", &value)
+        .map_err(|_| invalid())?
+        .digest;
+    Ok(x::PlannedUnit {
+        step,
+        needs: vec![],
+        target,
+        template,
+        template_digest: digest,
+    })
 }

@@ -262,10 +262,20 @@ where
         let edit = identity
             .prepare_pin(&old.document, &old.record.revision, &request.if_revision)
             .map_err(|_| invalid())?;
+        let mut replacement = edit.replacement().clone();
+        crate::atomic_target::profile::enroll(
+            registry,
+            stores,
+            &mut replacement,
+            &verified.manifest().profiles,
+            &operation,
+            progress.reporting(call, publications),
+        )
+        .await?;
         let replacement = objects::freeze(
             registry,
             "migra.lock",
-            serde_json::to_value(edit.replacement()).map_err(|_| invalid())?,
+            serde_json::to_value(replacement).map_err(|_| invalid())?,
             publications,
         )?;
         let artifact = replacement.artifact().clone();

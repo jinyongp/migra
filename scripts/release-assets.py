@@ -202,9 +202,14 @@ def prepare(args):
     require(schema, "Missing bundled protocol schemas")
     save_json(schema_path, schema)
     schema_ref = dict(kind="migra.schemas", format_revision=1, **artifact(schema_path))
+    reader_profiles = [dict(id="migra.cli.protocol", revision=1, digest=schema_ref["digest"])]
+    for profile in ("sqlite-local-v1", "d1-rest-v1"):
+        runtime = canonical_ref("migra.data", "migra/data/1/jcs-rfc8785-v1",
+                                dict(kind="migra.builtin_profile", profile=profile, version=1))
+        reader_profiles.append(dict(id=profile, revision=1, digest=runtime["digest"]))
     profiles = dict(
         cli_api_versions=[1], installer_api_versions=[1], schema_bundle=schema_ref,
-        reader_profiles=[dict(id="migra.cli.protocol", revision=1, digest=schema_ref["digest"])],
+        reader_profiles=reader_profiles,
         writer_profiles=[], control_profiles=[],
     )
     schema_asset = dict(id="cli-schemas", role="schema", filename=schema_path.name,

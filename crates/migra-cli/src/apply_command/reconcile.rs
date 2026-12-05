@@ -33,6 +33,27 @@ where
     if summary.r#ref != run.plan || !summary.ready {
         return Err(invalid());
     }
+    if core.policy.kind == crate::atomic_target::OBSERVATION {
+        return crate::atomic_target::run::reconcile(
+            &crate::local_project_session::ProjectCommand {
+                registry,
+                stores,
+                context,
+                host,
+            },
+            crate::atomic_target::run::Apply {
+                summary: &summary,
+                core: &core,
+                request_id: &run.request_id,
+                meaning: &run.meaning_digest,
+                original: Some(&original),
+            },
+            &original,
+            publications,
+            progress,
+        )
+        .await;
+    }
     if matches!(
         core.intent,
         d::PlanIntent::Baseline {

@@ -463,7 +463,7 @@ async fn scenario(cli: Option<&Path>) {
                 schema_bundle: provider.artifact(),
                 profile: &profile,
                 scope: &scope,
-                observed: observed(),
+                observed: PlanObservation::Postgres(Box::new(observed())),
                 alias: None,
             }
         };

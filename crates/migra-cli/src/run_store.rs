@@ -74,7 +74,9 @@ pub(crate) fn transition(from: &RetainedRunState, to: &RetainedRunState) -> bool
             Committed { .. } | Rejected { .. } | Unknown { .. } | CancelRequested {}
         ),
         CancelRequested {} => matches!(to, Committed { .. } | Cancelled {}),
-        Unknown { .. } => matches!(to, Committed { .. } | CancelRequested {}),
+        // An authoritative terminal no-effect record can settle an unknown
+        // attempt just as an authoritative commit receipt can.
+        Unknown { .. } => matches!(to, Committed { .. } | Rejected { .. } | CancelRequested {}),
         Committed { .. } | Rejected { .. } | Cancelled {} => false,
     }
 }

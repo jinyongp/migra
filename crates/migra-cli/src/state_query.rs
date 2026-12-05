@@ -266,7 +266,7 @@ where
     .await
 }
 
-async fn observe_registered_postgres<E, S, P>(
+pub(crate) async fn observe_registered_postgres<E, S, P>(
     project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     registration: plan_selection::RegisteredSelection,
     capture_relation_columns: bool,
@@ -554,6 +554,10 @@ where
         context,
         host,
     };
+    if crate::atomic_target::connection(&registration.connection.adapter.0).is_some() {
+        return crate::atomic_target::read::inspect(&project, registration, input, publications)
+            .await;
+    }
     if !matches!(
         registration.connection.adapter.0.as_str(),
         "postgresql" | "migra.postgres"

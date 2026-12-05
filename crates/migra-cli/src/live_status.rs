@@ -58,16 +58,23 @@ where
     if filter.page.cursor.is_some() {
         return Err(publications.error(ErrorCode::InvalidInput, "status.live-cursor"));
     }
-    let (registered, extent, profile, observed) = state_query::observe_postgres(
+    let registered = crate::plan_selection::read(
         registry,
-        host,
         stores,
         context,
+        host.authorization(),
         &filter.selection,
-        false,
         publications,
     )
     .await?;
+    let atomic = crate::atomic_target::connection(&registered.connection.adapter.0).is_some();
+    let (registered, extent, profile, observed) = if atomic {
+        let (extent, profile, observed) =
+            crate::atomic_target::read::observe(project, &registered, publications).await?;
+        (registered, extent, profile, observed)
+    } else {
+        state_query::observe_registered_postgres(project, registered, false, publications).await?
+    };
     let (physical, incarnation, authority) = match &observed.inspection.actual_identity {
         c::IdentityObservation::Observed { value, .. } => match value.as_ref() {
             c::ObservedTargetIdentity::Database {
@@ -109,7 +116,7 @@ where
                 stores,
                 call,
                 key,
-                &registered.scope.revision,
+                Some(&registered.scope.revision),
                 publications,
             )
             .await?
@@ -118,6 +125,24 @@ where
     };
     let checks = state_query::observation_checks(&observed);
     let frontier = match history.head.take() {
+        Some(head)
+            if atomic
+                && !history.uncertain
+                && head.frontier.is_some()
+                && checks
+                    .iter()
+                    .all(|(_, status)| *status == ConditionStatus::Satisfied) =>
+        {
+            let proven = crate::atomic_target::read::confirms_frontier(
+                project,
+                &registered,
+                observed.authority_revision,
+                &head.receipt,
+                publications,
+            )
+            .await?;
+            proven.then(|| (head.frontier.expect("checked frontier"), head.receipt))
+        }
         Some(head)
             if !history.uncertain
                 && head.frontier.is_some()
@@ -231,12 +256,27 @@ where
     })
 }
 
+pub(crate) async fn last_committed_authority<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    key: &HistoryKey,
+    publications: &Publications,
+) -> Result<Option<i64>, PortError> {
+    Ok(
+        read_history(registry, stores, call, key, None, publications)
+            .await?
+            .head
+            .map(|head| head.origin.revision),
+    )
+}
+
 async fn read_history<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     call: &CallContext,
     key: &HistoryKey,
-    scope_revision: &Revision,
+    scope_revision: Option<&Revision>,
     publications: &Publications,
 ) -> Result<History, PortError> {
     let mut result = History::default();
@@ -304,7 +344,9 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     evidence_refs: vec![stored.row.payload],
                     diagnostics: vec![],
                 }),
-                RetainedRunState::Committed { receipt } if historical_scope == scope_revision => {
+                RetainedRunState::Committed { receipt }
+                    if scope_revision.is_none_or(|expected| historical_scope == expected) =>
+                {
                     if let Some(head) =
                         read_head(registry, stores, call, run, &plan, receipt, publications).await?
                     {

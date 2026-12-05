@@ -1000,7 +1000,10 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "jiff",
+ "migra-adapter-d1",
  "migra-adapter-postgres",
+ "migra-adapter-sqlite",
  "migra-app",
  "migra-authoring",
  "migra-contracts",
@@ -1009,9 +1012,12 @@ dependencies = [
  "migra-platform",
  "migra-presentation",
  "migra-release",
+ "migra-sqlite-schema",
  "migra-store",
+ "serde",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

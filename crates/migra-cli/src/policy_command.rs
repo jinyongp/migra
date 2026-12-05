@@ -54,9 +54,32 @@ where
     let BoundSelectionView::Database { selection } = summary.selection else {
         return Err(publications.error(ErrorCode::Unsupported, "policy.plan-profile"));
     };
-    let ArtifactDocument::PostgresPlanObservation(original) =
-        objects::document(stores, registry, &core.policy, call, publications).await?
-    else {
+    let document = objects::document(stores, registry, &core.policy, call, publications).await?;
+    if let ArtifactDocument::SqlitePlanObservation(original) = &document {
+        let registered = plan_selection::read(
+            registry,
+            stores,
+            context,
+            host.authorization(),
+            &selection.requested,
+            publications,
+        )
+        .await?;
+        return crate::atomic_target::read::policy_check(
+            &crate::local_project_session::ProjectCommand {
+                registry,
+                stores,
+                context,
+                host,
+            },
+            &registered,
+            original,
+            &summary.r#ref,
+            &core.policy,
+            publications,
+        );
+    }
+    let ArtifactDocument::PostgresPlanObservation(original) = document else {
         return Err(invalid());
     };
     let registered = plan_selection::read(
@@ -353,7 +376,7 @@ async fn decide<S: AuthorizationSource>(
     })
 }
 
-fn result(
+pub(crate) fn result(
     policy_ref: ArtifactRef,
     authority_revision: Revision,
     resource: &str,

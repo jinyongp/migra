@@ -302,6 +302,24 @@ where
         publications,
     )
     .await?;
+    if crate::atomic_target::connection(&admitted.connection.adapter.0).is_some() {
+        if frozen_history.is_some() {
+            return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
+        }
+        return crate::atomic_target::plan::create(
+            command_project,
+            crate::atomic_target::plan::Create {
+                input,
+                requested: selection,
+                selected: admitted,
+                request: &id,
+                meaning,
+            },
+            publications,
+            progress,
+        )
+        .await;
+    }
     let (to, original, adoption) = match &input.intent {
         PlanIntentInput::Forward { to } => (to.clone(), None, None),
         intent @ (PlanIntentInput::Down { .. } | PlanIntentInput::Revert { .. }) => {
@@ -860,7 +878,7 @@ where
             schema_bundle: runtime.schema_bundle(),
             profile,
             scope: &scope,
-            observed,
+            observed: plan_publication::PlanObservation::Postgres(Box::new(observed)),
             alias,
         },
         call,

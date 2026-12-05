@@ -34,6 +34,7 @@ migra change new --name 'Add order labels'
 ## Guides
 
 - [PostgreSQL environments, plans, and bootstrap](docs/postgresql.md)
+- [SQLite and Cloudflare D1 targets](docs/sqlite-d1.md)
 - [Automation, retries, and database fixtures](docs/automation.md)
 
 Run `migra <command> --help` for command options.

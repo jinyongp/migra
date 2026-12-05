@@ -1,0 +1,64 @@
+# SQLite and Cloudflare D1 targets
+
+Use Migra's built-in SQLite and D1 profiles to initialize an empty database, plan schema changes, and recover the result of an interrupted apply. Each plan applies one change to one database and one migration graph.
+
+## Register a target
+
+Start from an initialized project with a migration graph and a verified release that includes the two profiles. Updating the CLI pin adds the built-in profiles advertised by that release to the worktree lock. Use the lock revision returned by `migra lock show --output json`.
+
+```sh
+migra lock update --cli "$version" --if-revision "$lock_revision"
+migra adapter list
+```
+
+Add the connection and whole-database scope to `migra.toml`. This example declares local SQLite.
+
+```toml
+[[connections]]
+id = "orders"
+adapter = "migra.sqlite"
+endpoint = { kind = "local_database", path = "orders.sqlite", profile_ref = "sqlite-local-v1" }
+credential = { kind = "none" }
+
+[[scopes]]
+id = "orders-db"
+adapter = "migra.sqlite"
+selector = { type = "sqlite.database", version = 1, payload = { file = "orders-db.json", bindings = {} } }
+```
+
+For D1, use `migra.d1` in both declarations and replace the endpoint and credential.
+
+```toml
+endpoint = { kind = "registered", profile_ref = "d1-rest-v1", payload = { file = "d1.json", bindings = {} } }
+credential = { kind = "provider", provider = "local", reference = "orders-d1" }
+```
+
+Use the matching adapter ID when registering the target. Save the returned target ID.
+
+```sh
+migra target register Orders --adapter migra.sqlite --connection-ref orders --scope-ref orders-db
+```
+
+### Host authorization
+
+The owner configures `atomic-policy.json` in the project's registered host state under `connection-policies/<key>/`. The directory key is the hexadecimal digest of canonical JSON with `project`, `target`, and `scope` under the domain `migra/connection-policy-path/1/jcs-rfc8785-v1`. Keep the policy directory owner-only. The policy records the exact locked `profile`, retained `target_binding` and `target_revision`, `graph_id`, intended `incarnation`, `valid_until`, and the `write` and `initialize` grants. Set `format_revision` to `1`.
+
+- For SQLite, set `endpoint.kind` to `sqlite`. Set `root` to the approved absolute local directory and `file` to the native identity of the existing owner-only database file. The registered relative path resolves under that directory. Use `DELETE` or `WAL` journal mode and give SQLite access to its journal files in the database directory. Read-only WAL connections can also create `-wal` and `-shm` files there. [SQLite WAL permissions](https://sqlite.org/wal.html#read_only_databases)
+- For D1, set `endpoint.kind` to `d1` and include the `database` object with the Cloudflare `account_id` and `database_id`. Bind `provider` and `reference` to the matching connection credential. In the same private policy directory, store the account and database IDs in `d1.json` and the bearer token in the owner-only `d1.token`. Scope the token to the account with D1 Read for inspection and reconciliation, or D1 Write for initialization and apply. Migra authorizes token access separately for the fixed target, profile, and operation. Before each REST batch, it checks that the credential lease and token file still match. A new invocation can read a replacement token. Keep credential files outside the checkout. [Cloudflare API token permissions](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/)
+
+## Initialize and apply
+
+1. Inspect the selected target with `migra inspect --target "$target_id" --scope orders-db --graph "$graph_id" --output json`. For an empty database, use `data.observation_ref` as `state` and `data.selection.selection.resolved_extent` as `management_scope` in a `plan create --input` request. Set the scalar selection to the same target, scope, and graph and use the `baseline` intent with `initialize_authority: true`. Review and apply that plan to create Migra's history.
+2. Author a `sqlite.schema.transactional` version 1 operation with required transaction and effect receipt. The supported payload kinds are `create_table`, `add_nullable_column`, and `create_index`. Table creation accepts `columns` with `name` and `type`, and an optional single-column `primary_key`. Use `integer`, `real`, `text`, or `blob`. Added columns are nullable and indexes are nonunique. [Payload schema](../crates/migra-contracts/schemas/sqlite-transactional-v1.schema.json)
+3. Build the candidate and select it with `migra plan create --target "$target_id" --scope orders-db --graph "$graph_id" --to "$candidate_id"`. Review with `migra plan show "$plan_id"` and apply with an explicit request ID.
+
+```sh
+migra apply --plan "$plan_id" --request-id apply-orders
+migra status --live --target "$target_id" --scope orders-db --graph "$graph_id"
+```
+
+The first profiles cover new Migra-managed databases. Proceed with baseline initialization when the target contains no user schema objects. Migra stops planning and applying new changes if the same database generation loses history or falls behind a commit already recorded by the project.
+
+## Recover an interrupted apply
+
+Run `migra request show apply-orders` to find the original run ID if the apply response was lost. Then run `migra run reconcile "$run_id"`. Migra uses the current read grant for the originally bound database and returns the same receipt once it confirms the transaction. If the run is still unknown, preserve the request ID and run ID for the next reconciliation. [Automation and retries](automation.md#recover-an-original-result)

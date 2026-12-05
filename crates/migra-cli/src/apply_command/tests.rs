@@ -41,6 +41,13 @@ use offline_cache::{private_dir, private_file};
 #[path = "journey.rs"]
 mod journey;
 
+#[cfg(all(
+    feature = "atomic-test-fixtures",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "atomic_journey.rs"]
+mod atomic_journey;
+
 fn id<T>(value: &str) -> Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }

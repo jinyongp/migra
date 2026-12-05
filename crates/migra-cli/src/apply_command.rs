@@ -216,6 +216,24 @@ where
     let (Nullable::Value(summary), Nullable::Value(core)) = (view.summary, view.core) else {
         return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
     };
+    if core.policy.kind == crate::atomic_target::OBSERVATION {
+        if request.detach || worker.is_some() {
+            return Err(publications.error(ErrorCode::Unsupported, "apply.detached-runner"));
+        }
+        return crate::atomic_target::run::apply(
+            command_project,
+            crate::atomic_target::run::Apply {
+                summary: &summary,
+                core: &core,
+                request_id: &request_id,
+                meaning: &meaning,
+                original: existing.as_ref(),
+            },
+            publications,
+            progress,
+        )
+        .await;
+    }
     if existing.is_none()
         && let Some(original) = run_store::activation::original(
             registry,
@@ -1743,7 +1761,7 @@ async fn replay_activation<E: Fn(CodecFailure) -> CodecError>(
     .await
 }
 
-async fn original_result<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn original_result<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     original: &run_store::StoredRun,
@@ -1755,13 +1773,16 @@ async fn original_result<E: Fn(CodecFailure) -> CodecError>(
     progress.replayed = replayed;
     match &original.run.state {
         x::RetainedRunState::Committed { .. } => {
+            let projected =
+                run_store::project(registry, stores, original, replayed, call, publications)
+                    .await?;
             progress.completed = true;
             progress.effect = Some(if original.run.effect_id.is_some() {
                 EffectStatus::Complete
             } else {
                 EffectStatus::None
             });
-            run_store::project(registry, stores, original, replayed, call, publications).await
+            Ok(projected)
         }
         x::RetainedRunState::Rejected { error } => {
             progress.effect = Some(EffectStatus::None);

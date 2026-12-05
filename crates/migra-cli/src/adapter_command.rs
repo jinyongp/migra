@@ -549,8 +549,9 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
         if seen.insert(key, profile.descriptor.clone()).is_some() {
             return Err(publications.error(ErrorCode::Conflict, "adapter.duplicate-profile"));
         }
-        let builtin =
-            profile.adapter_id.0 == migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id;
+        let builtin = profile.adapter_id.0
+            == migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id
+            || crate::atomic_target::builtin(profile);
         if !builtin {
             if let Some(verified) = inspect_stdio(
                 registry,

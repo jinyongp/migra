@@ -1,0 +1,720 @@
+//! Composition of the SQLite and D1 transports with the application batch port.
+use crate::{initialization_command::Publications, plan_selection::RegisteredSelection};
+use migra_app::{
+    execution::*,
+    foundation::{CallContext, PortError, PortFuture, UseCaseContext},
+};
+use migra_contracts::{self as w, OpaqueId, domain as d, execution as x};
+use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
+use migra_host::{
+    authorization::AuthorizationSource, connection_policy::read_policy_asset,
+    local_roots::RegisteredLocalRoots,
+};
+use migra_platform::{
+    RootMode, RootOpen,
+    local::{Directory, catalog::ManagedDirectory},
+    paths::native_path,
+};
+use migra_sqlite_schema::{
+    Failure, Object, Operation, SchemaOperation, Statement, Transport,
+    journal::{self, Head, Owner, Revisions},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    path::{Component, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+mod adapter;
+mod credentials;
+pub(crate) mod plan;
+pub(crate) mod profile;
+pub(crate) mod read;
+pub(crate) mod run;
+
+use credentials::Access;
+
+pub(crate) const OBSERVATION: &str = "migra.sqlite_plan_observation";
+const MEANING: &str = crate::plan_publication::MEANING;
+const UNIT: &str = "migra/unit_template/1/jcs-rfc8785-v1";
+
+pub(crate) fn builtin(profile: &d::FixedRuntimeProfileRef) -> bool {
+    matches!(
+        (profile.adapter_id.0.as_str(), profile.profile_id.0.as_str()),
+        ("migra.sqlite", "sqlite-local-v1") | ("migra.d1", "d1-rest-v1")
+    )
+}
+
+pub(crate) fn connection(adapter: &str) -> Option<(&'static str, &'static str)> {
+    match adapter {
+        "sqlite" | "migra.sqlite" => Some(("migra.sqlite", "sqlite-local-v1")),
+        "d1" | "migra.d1" => Some(("migra.d1", "d1-rest-v1")),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    format_revision: u32,
+    profile: d::FixedRuntimeProfileRef,
+    target_binding: w::ArtifactRef,
+    target_revision: w::Revision,
+    graph_id: OpaqueId,
+    incarnation: OpaqueId,
+    valid_until: String,
+    initialize: bool,
+    write: bool,
+    endpoint: Endpoint,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Endpoint {
+    Sqlite {
+        root: PathBuf,
+        file: migra_platform::NativeObjectKey,
+    },
+    D1 {
+        database: migra_adapter_d1::Database,
+        provider: String,
+        reference: String,
+    },
+}
+
+struct Prepared {
+    backend: Backend,
+    state: Arc<ManagedDirectory>,
+    key: String,
+    registered_target: c::RegisteredTargetId,
+    credential_scope: c::ArtifactRef,
+    policy: Policy,
+    reference: w::ArtifactRef,
+    owner: Owner,
+    issuer: HandleIssuer,
+    publications: Publications,
+}
+
+enum Backend {
+    Sqlite(Arc<dyn Transport>),
+    D1(Arc<dyn AuthorizationSource>),
+}
+
+struct Connection<'a> {
+    prepared: &'a Prepared,
+    call: &'a CallContext,
+    auth: &'a AuthHandle,
+    actor: &'a ActorScope,
+    access: Access,
+    d1: Option<(credentials::D1Scope, CredentialLease<'a>)>,
+}
+
+struct Permit {
+    actor: ActorScope,
+    invocation: c::InvocationId,
+}
+
+fn error(publications: &Publications, code: ErrorCode) -> PortError {
+    publications.error(code, "atomic.target")
+}
+
+fn corrupt(publications: &Publications) -> PortError {
+    error(publications, ErrorCode::IntegrityFailed)
+}
+
+fn policy_key(
+    project: &c::ProjectId,
+    registration: &RegisteredSelection,
+) -> Result<String, w::codec::CodecFailure> {
+    Ok(w::codec::canonical_json(
+        "migra/connection-policy-path/1/jcs-rfc8785-v1",
+        &json!({"project":project.as_str(), "target":registration.selected.target, "scope":registration.selected.scope}),
+    )?.digest.0[7..].to_owned())
+}
+
+fn policy_reference(bytes: &[u8]) -> Result<w::ArtifactRef, w::codec::CodecFailure> {
+    // Native file IDs can contain integers wider than the public JSON range.
+    // Pin the exact private file while keeping its contents out of artifacts.
+    let value = w::codec::canonical_json(
+        "migra/data/1/jcs-rfc8785-v1",
+        &json!({"kind":"sqlite_host_policy","file_digest":w::codec::sha256(bytes)}),
+    )?;
+    Ok(w::ArtifactRef {
+        kind: "migra.data".into(),
+        format_revision: 1,
+        digest: value.digest,
+        byte_length: w::UInt64Decimal(value.bytes.len().to_string()),
+    })
+}
+
+fn check_policy(
+    state: &ManagedDirectory,
+    key: &str,
+    expected: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    let bytes = read_policy_asset(state, key, "atomic-policy.json", call, 65_536)
+        .map_err(|code| error(publications, code))?;
+    if policy_reference(&bytes).map_err(|_| corrupt(publications))? != *expected {
+        return Err(error(publications, ErrorCode::Denied));
+    }
+    Ok(())
+}
+
+impl Prepared {
+    fn user_objects<'a>(&self, objects: &'a [Object]) -> impl Iterator<Item = &'a Object> {
+        journal::user_objects(objects, self.is_d1())
+    }
+
+    fn is_d1(&self) -> bool {
+        matches!(self.policy.endpoint, Endpoint::D1 { .. })
+    }
+
+    fn load(
+        roots: &RegisteredLocalRoots,
+        project: &c::ProjectId,
+        registration: &RegisteredSelection,
+        identity_source: Arc<dyn AuthorizationSource>,
+        call: &CallContext,
+        publications: &Publications,
+    ) -> Result<Self, PortError> {
+        use w::documents::{ConnectionEndpoint, CredentialReference, SourceSelector};
+        let invalid = || corrupt(publications);
+        let denied = || error(publications, ErrorCode::Denied);
+        let state = Arc::clone(roots.state());
+        let key = policy_key(project, registration).map_err(|_| invalid())?;
+        let source = read_policy_asset(&state, &key, "atomic-policy.json", call, 65_536)
+            .map_err(|code| error(publications, code))?;
+        let reference = policy_reference(&source).map_err(|_| invalid())?;
+        let policy: Policy = serde_json::from_slice(&source).map_err(|_| invalid())?;
+        let SourceSelector::Registered(scope) = &registration.declaration.selector else {
+            return Err(denied());
+        };
+        let Some((adapter, profile)) = connection(&registration.connection.adapter.0) else {
+            return Err(denied());
+        };
+        if policy.format_revision != 1
+            || !builtin(&policy.profile)
+            || policy.profile.adapter_id.0 != adapter
+            || policy.profile.profile_id.0 != profile
+            || policy.target_binding != registration.target.payload
+            || policy.target_revision != registration.target.revision
+            || policy.graph_id != registration.selected.graph
+            || scope.selector_type.0 != migra_sqlite_schema::SCOPE
+            || scope.version != 1
+            || !scope.payload.bindings.is_empty()
+            || w::raw_core::identity::<c::identity::Incarnation>(&policy.incarnation).is_err()
+            || !valid_until(&policy.valid_until)
+        {
+            return Err(denied());
+        }
+        let (identity, backend) = match (
+            &policy.endpoint,
+            &registration.connection.endpoint,
+            &registration.connection.credential,
+        ) {
+            (
+                Endpoint::Sqlite { root, file },
+                ConnectionEndpoint::LocalDatabase { path, profile_ref },
+                CredentialReference::None,
+            ) if adapter == "migra.sqlite" && profile_ref.0 == profile => {
+                let ctx = crate::local_initialization::native(call);
+                let path = std::path::Path::new(&path.0);
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(denied)?;
+                let parents: Vec<_> = path
+                    .parent()
+                    .map(|path| path.components())
+                    .into_iter()
+                    .flatten()
+                    .map(|component| {
+                        if let Component::Normal(part) = component {
+                            Ok(native_path(part))
+                        } else {
+                            Err(denied())
+                        }
+                    })
+                    .collect::<Result<_, _>>()?;
+                let directory = Directory::open(RootOpen {
+                    path: native_path(root.as_os_str()),
+                    mode: RootMode::ExistingReadWrite,
+                    ctx: crate::local_initialization::native(call),
+                })
+                .map_err(|cause| error(publications, crate::local_errors::native(&cause.code)))?;
+                let mut directory = ManagedDirectory::admit(directory, &ctx).map_err(|cause| {
+                    error(publications, crate::local_errors::native(&cause.code))
+                })?;
+                if !parents.is_empty() {
+                    let child = directory
+                        .open_directory(migra_platform::RelativePath { segments: parents }, &ctx)
+                        .map_err(|cause| {
+                            error(publications, crate::local_errors::native(&cause.code))
+                        })?;
+                    directory = ManagedDirectory::admit(child, &ctx).map_err(|cause| {
+                        error(publications, crate::local_errors::native(&cause.code))
+                    })?;
+                }
+                let directory = Arc::new(directory);
+                let opened = directory.sqlite_target(name, &ctx).map_err(|cause| {
+                    error(publications, crate::local_errors::native(&cause.code))
+                })?;
+                if opened.identity() != file {
+                    return Err(error(publications, ErrorCode::Conflict));
+                }
+                #[cfg(windows)]
+                let created = opened.creation_time;
+                #[cfg(unix)]
+                let created = 0u64;
+                (
+                    json!({"host":roots.host_id().as_str(),"file":w::codec::sha256(
+                        &serde_json::to_vec(file).map_err(|_| invalid())?
+                    ),"created":created.to_string()}),
+                    Backend::Sqlite(Arc::new(migra_adapter_sqlite::Sqlite(opened))),
+                )
+            }
+            (
+                Endpoint::D1 {
+                    database,
+                    provider,
+                    reference,
+                },
+                ConnectionEndpoint::Registered {
+                    profile_ref,
+                    payload,
+                },
+                CredentialReference::Provider {
+                    provider: requested,
+                    reference: requested_ref,
+                },
+            ) if adapter == "migra.d1"
+                && profile_ref.0 == profile
+                && provider == &requested.0
+                && reference == &requested_ref.0
+                && payload.bindings.is_empty()
+                && database.valid() =>
+            {
+                let name = &payload.file.0;
+                if name != "d1.json" {
+                    return Err(denied());
+                }
+                let bytes = read_policy_asset(&state, &key, name, call, 1024)
+                    .map_err(|code| error(publications, code))?;
+                let endpoint: migra_adapter_d1::Database =
+                    serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                if &endpoint != database {
+                    return Err(denied());
+                }
+                (
+                    json!({"account":database.account_id,"database":database.database_id}),
+                    Backend::D1(identity_source),
+                )
+            }
+            _ => return Err(denied()),
+        };
+        let digest =
+            w::codec::canonical_json("migra/sqlite-target-identity/1/jcs-rfc8785-v1", &identity)
+                .map_err(|_| invalid())?
+                .digest;
+        let owner = Owner {
+            physical: format!("{adapter}:{}", &digest.0[7..]),
+            incarnation: policy.incarnation.0.clone(),
+            project: project.as_str().into(),
+            scope: registration.selected.scope.0.clone(),
+            graph: policy.graph_id.0.clone(),
+        };
+        Ok(Self {
+            backend,
+            state,
+            key,
+            registered_target: w::raw_core::identity(&registration.selected.target)
+                .map_err(|_| invalid())?,
+            credential_scope: adapter::reference("migra.data", scope)
+                .and_then(|reference| w::raw_core::artifact(&reference).ok())
+                .ok_or_else(invalid)?,
+            policy,
+            reference,
+            owner,
+            issuer: HandleIssuer::create(),
+            publications: publications.clone(),
+        })
+    }
+
+    fn issue(&self, context: &UseCaseContext) -> AuthHandle {
+        self.issuer.issue_authorization(Permit {
+            actor: context.actor.clone(),
+            invocation: context.call.correlation_id.clone(),
+        })
+    }
+
+    fn authorize(
+        &self,
+        call: &CallContext,
+        auth: &AuthHandle,
+        actor: &ActorScope,
+        write: bool,
+    ) -> Result<(), PortError> {
+        let denied = || error(&self.publications, ErrorCode::Denied);
+        let permit = self
+            .issuer
+            .authorization_payload::<Permit>(auth)
+            .ok_or_else(denied)?;
+        if permit.actor != *actor
+            || permit.invocation != call.correlation_id
+            || !valid_until(&self.policy.valid_until)
+            || write && !self.policy.write
+        {
+            return Err(denied());
+        }
+        check_policy(
+            &self.state,
+            &self.key,
+            &self.reference,
+            call,
+            &self.publications,
+        )
+    }
+
+    fn validate_target(&self, target: &TargetBinding) -> Result<(), PortError> {
+        self.validate_history_target(target)?;
+        let invalid = || corrupt(&self.publications);
+        if target.binding
+            != w::raw_core::artifact(&self.policy.target_binding).map_err(|_| invalid())?
+            || target.binding_revision
+                != w::raw_core::revision(&self.policy.target_revision).map_err(|_| invalid())?
+        {
+            return Err(error(&self.publications, ErrorCode::Conflict));
+        }
+        Ok(())
+    }
+
+    fn validate_history_target(&self, target: &TargetBinding) -> Result<(), PortError> {
+        let invalid = || corrupt(&self.publications);
+        let c::BindingIdentity::DatabaseGraph { history, .. } = &target.identity else {
+            return Err(invalid());
+        };
+        if self.owner != owner_from(history)
+            || target.profile
+                != w::raw_core::runtime_profile(&self.policy.profile).map_err(|_| invalid())?
+        {
+            return Err(error(&self.publications, ErrorCode::Conflict));
+        }
+        Ok(())
+    }
+
+    fn connect<'a>(
+        &'a self,
+        call: AtomicCall<'a>,
+        target: CredentialTarget,
+        access: Access,
+    ) -> Result<Connection<'a>, PortError> {
+        self.authorize(call.ctx, call.auth, call.actor, access.writes())?;
+        let denied = || error(&self.publications, ErrorCode::Denied);
+        let d1 = match (&self.backend, call.credential) {
+            (Backend::Sqlite(_), None) => None,
+            (Backend::D1(_), Some(credential)) => {
+                let scope = self.d1_scope(call.actor, target, access)?;
+                let metadata = credential.lease.metadata();
+                if metadata.provider != scope.provider
+                    || metadata.purpose != scope.purpose
+                    || metadata.delegable
+                    || metadata.recoverable
+                {
+                    return Err(denied());
+                }
+                Some((scope, credential))
+            }
+            _ => return Err(denied()),
+        };
+        Ok(Connection {
+            prepared: self,
+            call: call.ctx,
+            auth: call.auth,
+            actor: call.actor,
+            access,
+            d1,
+        })
+    }
+
+    async fn observe_snapshot(
+        &self,
+        context: &UseCaseContext,
+        auth: &AuthHandle,
+        target: CredentialTarget,
+        operation: Option<&Operation>,
+    ) -> Result<Snapshot, PortError> {
+        let mut credential = self
+            .credentials(context, auth, target.clone(), Access::Observe)
+            .await?;
+        self.connect(
+            call(context, auth, credential.take()),
+            target,
+            Access::Observe,
+        )?
+        .snapshot(operation)
+        .await
+    }
+
+    fn fault(&self, failure: Failure) -> PortError {
+        error(
+            &self.publications,
+            match failure {
+                Failure::Denied => ErrorCode::Denied,
+                Failure::Limit => ErrorCode::BudgetExceeded,
+                Failure::RolledBack => ErrorCode::Conflict,
+                Failure::InvalidResult => ErrorCode::IntegrityFailed,
+                _ => ErrorCode::Unavailable,
+            },
+        )
+    }
+
+    fn head(&self, rows: Option<Vec<migra_sqlite_schema::Row>>) -> Option<Head> {
+        let [head]: [Head; 1] = journal::decode(rows?).ok()?.try_into().ok()?;
+        let owner: Owner = serde_json::from_str(&head.owner).ok()?;
+        head.revisions()?;
+        (owner == self.owner).then_some(head)
+    }
+}
+
+impl Connection<'_> {
+    async fn query(
+        &mut self,
+        batch: Vec<Statement>,
+        write: bool,
+    ) -> Result<migra_sqlite_schema::BatchResult, Failure> {
+        if write && !self.access.writes() {
+            return Err(Failure::Denied);
+        }
+        self.prepared
+            .authorize(self.call, self.auth, self.actor, write)
+            .map_err(before_transport)?;
+        #[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
+        if write
+            && std::env::var("MIGRA_ATOMIC_FIXTURE_FAULT").as_deref() == Ok("wait-credential")
+            && effect_batch(&batch)
+        {
+            tokio::task::spawn_blocking(fixture_gate)
+                .await
+                .map_err(|_| Failure::BeforeDispatch)?
+                .map_err(|_| Failure::BeforeDispatch)?;
+        }
+        let driver: Arc<dyn Transport> = match (
+            &self.prepared.backend,
+            &mut self.d1,
+            &self.prepared.policy.endpoint,
+        ) {
+            (Backend::Sqlite(driver), None, _) => Arc::clone(driver),
+            (Backend::D1(_), Some((scope, credential)), Endpoint::D1 { database, .. }) => Arc::new(
+                migra_adapter_d1::D1::from_lease(
+                    database,
+                    credential,
+                    self.call,
+                    scope.recipient(),
+                    scope.purpose.clone(),
+                    || error(&self.prepared.publications, ErrorCode::Denied),
+                )
+                .await
+                .map_err(before_transport)?,
+            ),
+            _ => return Err(Failure::Denied),
+        };
+        let deadline = self
+            .call
+            .deadline
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(25));
+        #[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
+        let test_mutation = write && (self.access == Access::Initialize || effect_batch(&batch));
+        tokio::task::spawn_blocking(move || {
+            let timeout = || deadline.saturating_duration_since(Instant::now());
+            #[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
+            if test_mutation {
+                // Exercise the installed CLI at the real engine boundary.
+                match std::env::var("MIGRA_ATOMIC_FIXTURE_FAULT").as_deref() {
+                    Ok("rollback") => {
+                        let mut batch = batch;
+                        batch.push(Statement::sql("INSERT INTO _migra_guard (id) VALUES (0)"));
+                        return driver.query(&batch, write, timeout());
+                    }
+                    Ok("drop-reply") => {
+                        fixture_gate().map_err(|_| Failure::BeforeDispatch)?;
+                        driver.query(&batch, write, timeout())?;
+                        return Err(Failure::Indeterminate);
+                    }
+                    Ok("hold-before") => {
+                        fixture_gate().map_err(|_| Failure::BeforeDispatch)?;
+                    }
+                    Ok("hold-after") => {
+                        let result = driver.query(&batch, write, timeout())?;
+                        fixture_gate().map_err(|_| Failure::Indeterminate)?;
+                        return Ok(result);
+                    }
+                    _ => {}
+                }
+            }
+            driver.query(&batch, write, timeout())
+        })
+        .await
+        .map_err(|_| Failure::Indeterminate)?
+    }
+
+    async fn snapshot(&mut self, operation: Option<&Operation>) -> Result<Snapshot, PortError> {
+        let prepared = self.prepared;
+        let mut first = self
+            .query(vec![journal::objects()], false)
+            .await
+            .map_err(|f| prepared.fault(f))?;
+        let objects =
+            journal::decode::<Object>(first.pop().ok_or_else(|| corrupt(&prepared.publications))?)
+                .map_err(|f| prepared.fault(f))?;
+        match journal::has_authority(&objects) {
+            Some(false) => Ok(Snapshot {
+                objects,
+                head: None,
+                witness: None,
+            }),
+            Some(true) => {
+                let mut batch = vec![journal::head(), journal::objects()];
+                batch.extend(operation.and_then(Operation::columns_query));
+                let mut result = self
+                    .query(batch, false)
+                    .await
+                    .map_err(|f| prepared.fault(f))?
+                    .into_iter();
+                let head = prepared
+                    .head(result.next())
+                    .ok_or_else(|| corrupt(&prepared.publications))?;
+                let objects = journal::decode::<Object>(
+                    result
+                        .next()
+                        .ok_or_else(|| corrupt(&prepared.publications))?,
+                )
+                .map_err(|f| prepared.fault(f))?;
+                if journal::has_authority(&objects) != Some(true) || objects.len() > 10_000 {
+                    return Err(corrupt(&prepared.publications));
+                }
+                let columns = result
+                    .next()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|mut row| match row.remove("name") {
+                        Some(serde_json::Value::String(name)) => Ok(name),
+                        _ => Err(corrupt(&prepared.publications)),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let witness = operation.and_then(|ddl| ddl.observe(&objects, &columns));
+                Ok(Snapshot {
+                    objects,
+                    head: Some(head),
+                    witness,
+                })
+            }
+            None => Err(corrupt(&prepared.publications)),
+        }
+    }
+}
+
+fn before_transport(error: PortError) -> Failure {
+    match error.code {
+        ErrorCode::Denied | ErrorCode::Conflict | ErrorCode::NotFound => Failure::Denied,
+        ErrorCode::BudgetExceeded => Failure::Limit,
+        _ => Failure::BeforeDispatch,
+    }
+}
+
+#[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
+fn effect_batch(batch: &[Statement]) -> bool {
+    batch.iter().any(|statement| {
+        statement
+            .sql
+            .contains("schema_version = schema_version + 1")
+    })
+}
+
+#[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
+fn fixture_gate() -> Result<(), std::io::Error> {
+    let gate = std::env::var_os("MIGRA_ATOMIC_FIXTURE_GATE")
+        .map(PathBuf::from)
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::write(gate.join("ready"), b"")?;
+    let until = Instant::now() + Duration::from_secs(20);
+    while !gate.join("continue").is_file() {
+        if Instant::now() >= until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+struct Snapshot {
+    objects: Vec<Object>,
+    head: Option<Head>,
+    witness: Option<migra_sqlite_schema::Witness>,
+}
+
+fn owner_from(key: &c::HistoryKey) -> Owner {
+    Owner {
+        physical: key.physical_target_id.as_str().into(),
+        incarnation: key.target_incarnation.as_str().into(),
+        project: key.project_id.as_str().into(),
+        scope: key.scope_id.as_str().into(),
+        graph: key.graph_id.as_str().into(),
+    }
+}
+
+fn valid_until(value: &str) -> bool {
+    value
+        .parse::<jiff::Timestamp>()
+        .is_ok_and(|limit| limit > jiff::Timestamp::now())
+}
+
+fn start_stamp(publications: &Publications) -> Result<ObservationStamp, PortError> {
+    let observed_at = migra_host::clock::observe()
+        .map_err(|_| error(publications, ErrorCode::Unavailable))?
+        .utc;
+    Ok(ObservationStamp {
+        observed_at,
+        evidence: vec![],
+    })
+}
+
+fn revision(value: i64) -> c::Revision {
+    StandardScalars
+        .revision(value.to_string())
+        .expect("a signed SQLite revision has a valid scalar form")
+}
+
+fn revisions(value: Revisions) -> AtomicRevisions {
+    AtomicRevisions {
+        authority: revision(value.authority),
+        schema: revision(value.schema),
+    }
+}
+
+fn observation_target(target: &AuthorityLookupTarget) -> CredentialTarget {
+    match target {
+        AuthorityLookupTarget::Bootstrap { recovery } => CredentialTarget::Unresolved {
+            target: recovery.target.clone(),
+        },
+        AuthorityLookupTarget::Resolved { target } => CredentialTarget::Resolved {
+            target: target.as_ref().clone(),
+        },
+    }
+}
+
+fn call<'a>(
+    context: &'a UseCaseContext,
+    auth: &'a AuthHandle,
+    credential: Option<CredentialLease<'a>>,
+) -> AtomicCall<'a> {
+    AtomicCall {
+        ctx: &context.call,
+        auth,
+        actor: &context.actor,
+        credential,
+    }
+}

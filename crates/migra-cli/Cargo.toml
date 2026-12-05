@@ -8,8 +8,9 @@ description = "Registry-driven CLI parsing, dispatch composition and presentatio
 
 [features]
 default = []
-native-local = ["migra-store/sqlite", "migra-host/release-cache", "dep:migra-release", "dep:migra-adapter-postgres"]
+native-local = ["migra-store/sqlite", "migra-host/release-cache", "dep:migra-release", "dep:migra-adapter-postgres", "dep:migra-adapter-sqlite", "dep:migra-adapter-d1", "dep:migra-sqlite-schema", "dep:serde", "dep:zeroize", "dep:jiff"]
 bundled-sqlite = ["native-local", "migra-store/sqlite-bundled"]
+atomic-test-fixtures = ["bundled-sqlite"]
 
 [dependencies]
 migra-app = { path = "../migra-app" }
@@ -20,6 +21,9 @@ migra-presentation = { path = "../migra-presentation" }
 migra-platform = { path = "../migra-platform" }
 migra-authoring = { path = "../migra-authoring" }
 serde_json.workspace = true
+serde = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 clap.workspace = true
 clap_complete.workspace = true
 migra-host = { path = "../migra-host" }
@@ -28,6 +32,9 @@ tokio.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 migra-adapter-postgres = { path = "../migra-adapter-postgres", features = ["native-crypto"], optional = true }
+migra-adapter-sqlite = { path = "../migra-adapter-sqlite", optional = true }
+migra-adapter-d1 = { path = "../migra-adapter-d1", optional = true }
+migra-sqlite-schema = { path = "../migra-sqlite-schema", optional = true }
 
 [[bin]]
 name = "migra"

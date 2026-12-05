@@ -63,8 +63,13 @@ pub(crate) struct ReadyPlan<'a> {
     pub schema_bundle: &'a w::ArtifactRef,
     pub profile: &'a d::FixedRuntimeProfileRef,
     pub scope: &'a FrozenProtocolArtifact,
-    pub observed: TargetObservation,
+    pub observed: PlanObservation,
     pub alias: Option<ProjectReadCondition>,
+}
+
+pub(crate) enum PlanObservation {
+    Postgres(Box<TargetObservation>),
+    Sqlite(Box<crate::atomic_target::plan::Evidence>),
 }
 
 pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
@@ -94,26 +99,33 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         w::raw_core::identity::<c::identity::Operation>(&plan_id).map_err(|_| corrupt())?;
     let project_id = OpaqueId(stores.project_id().as_str().into());
     let selected = &plan.selected.selected;
-    let observed_at = d::Timestamp(plan.observed.inspection.stamp.observed_at.as_str().into());
-    let c::IdentityObservation::Observed { value, .. } = &plan.observed.inspection.actual_identity
-    else {
-        return Err(corrupt());
+    let (physical, incarnation, observed_at) = match &plan.observed {
+        PlanObservation::Postgres(observed) => {
+            let c::IdentityObservation::Observed { value, .. } =
+                &observed.inspection.actual_identity
+            else {
+                return Err(corrupt());
+            };
+            let c::ObservedTargetIdentity::Database {
+                physical_target_id,
+                target_incarnation: Some(incarnation),
+                authority_presence: c::AuthorityPresence::Present,
+            } = value.as_ref()
+            else {
+                return Err(corrupt());
+            };
+            (
+                OpaqueId(physical_target_id.as_str().into()),
+                OpaqueId(incarnation.as_str().into()),
+                d::Timestamp(observed.inspection.stamp.observed_at.as_str().into()),
+            )
+        }
+        PlanObservation::Sqlite(observed) => (
+            OpaqueId(observed.owner.physical.clone()),
+            OpaqueId(observed.owner.incarnation.clone()),
+            observed.observed_at.clone(),
+        ),
     };
-    let c::ObservedTargetIdentity::Database {
-        physical_target_id,
-        target_incarnation: Some(incarnation),
-        authority_presence: c::AuthorityPresence::Present,
-    } = value.as_ref()
-    else {
-        return Err(corrupt());
-    };
-    let physical = OpaqueId(physical_target_id.as_str().into());
-    let incarnation = OpaqueId(incarnation.as_str().into());
-    let authority_revision = plan
-        .observed
-        .authority_revision
-        .filter(|revision| *revision > 0)
-        .ok_or_else(|| publications.error(ErrorCode::Unavailable, "plan.authority-revision"))?;
     let graph_revision = w::Revision(plan.candidate.digest.0.clone());
     let target = x::TargetBinding {
         binding: plan.selected.target.payload.clone(),
@@ -121,7 +133,15 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         resource_name: plan.operation.as_ref().map_or_else(
             || {
                 plan.reverse.as_ref().map_or_else(
-                    || d::Name(selected.resource.clone()),
+                    || match &plan.observed {
+                        PlanObservation::Sqlite(observed) => {
+                            observed.operation.as_ref().map_or_else(
+                                || d::Name(selected.resource.clone()),
+                                |unit| unit.resource().clone(),
+                            )
+                        }
+                        PlanObservation::Postgres(_) => d::Name(selected.resource.clone()),
+                    },
                     |reverse| reverse.resource.clone(),
                 )
             },
@@ -151,39 +171,100 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }
         },
     };
-    let policy = freeze(
-        "migra.postgres_plan_observation",
-        wire!(
-            x::PostgresPlanObservation {
-                kind: x::PostgresPlanObservationKind::Observation,
-                format_revision: 1,
-                target: target.clone(),
-                management_scope: plan.scope.artifact().clone(),
-                authority_revision: w::UInt64Decimal(authority_revision.to_string()),
-                policy_digest: plan.observed.policy.digest,
-                observed_at: observed_at.clone(),
-                absent_relation: plan
+    let (policy, scope_kind, schema_value, credential_value, sqlite_unit, initialization) =
+        match plan.observed {
+            PlanObservation::Postgres(observed) => {
+                let authority_revision = observed
+                    .authority_revision
+                    .filter(|revision| *revision > 0)
+                    .ok_or_else(|| {
+                        publications.error(ErrorCode::Unavailable, "plan.authority-revision")
+                    })?;
+                let policy = freeze(
+                    "migra.postgres_plan_observation",
+                    wire!(
+                        x::PostgresPlanObservation {
+                            kind: x::PostgresPlanObservationKind::Observation,
+                            format_revision: 1,
+                            target: target.clone(),
+                            management_scope: plan.scope.artifact().clone(),
+                            authority_revision: w::UInt64Decimal(authority_revision.to_string()),
+                            policy_digest: observed.policy.digest,
+                            observed_at: observed_at.clone(),
+                            absent_relation: plan
+                                .operation
+                                .as_ref()
+                                .filter(|operation| operation.column.is_none())
+                                .map(|operation| x::PostgresRelation {
+                                    schema: operation.schema.clone(),
+                                    name: operation.name.clone(),
+                                })
+                                .or(plan.restore_relation),
+                            reverse_table: plan
+                                .reverse
+                                .as_ref()
+                                .map(|reverse| reverse.guard.clone()),
+                            absent_column: plan
+                                .absent_column
+                                .as_ref()
+                                .map(|column| column.artifact().clone()),
+                        },
+                        corrupt
+                    ),
+                )?;
+                (
+                    policy,
+                    "postgresql.schemas",
+                    w::documents::postgresql_schemas_schema().map_err(|_| corrupt())?,
+                    observed.credential_observation,
+                    None,
+                    false,
+                )
+            }
+            PlanObservation::Sqlite(observed) => {
+                let policy = freeze(
+                    "migra.sqlite_plan_observation",
+                    wire!(
+                        x::SqlitePlanObservation {
+                            kind: x::SqlitePlanObservationKind::Observation,
+                            format_revision: 1,
+                            target: target.clone(),
+                            management_scope: plan.scope.artifact().clone(),
+                            schema_revision: w::UInt64Decimal(observed.schema_revision.to_string()),
+                            initialize_authority: observed.initialize,
+                            policy_digest: observed.policy_digest,
+                            observed_at: observed_at.clone(),
+                            witness: observed.witness,
+                        },
+                        corrupt
+                    ),
+                )?;
+                let unit = observed
                     .operation
-                    .as_ref()
-                    .filter(|operation| operation.column.is_none())
-                    .map(|operation| x::PostgresRelation {
-                        schema: operation.schema.clone(),
-                        name: operation.name.clone(),
+                    .map(|operation| {
+                        operation.bind(
+                            target.clone(),
+                            policy.artifact().clone(),
+                            &plan_id,
+                            publications,
+                        )
                     })
-                    .or(plan.restore_relation),
-                reverse_table: plan.reverse.as_ref().map(|reverse| reverse.guard.clone()),
-                absent_column: plan
-                    .absent_column
-                    .as_ref()
-                    .map(|column| column.artifact().clone()),
-            },
-            corrupt
-        ),
-    )?;
+                    .transpose()?;
+                (
+                    policy,
+                    migra_sqlite_schema::SCOPE,
+                    crate::atomic_target::plan::scope_schema(),
+                    serde_json::json!({"credential":"host_policy"}),
+                    unit,
+                    observed.initialize,
+                )
+            }
+        };
     let has_changes = plan.operation.is_some()
         || plan.reverse.is_some()
         || plan.adoption.is_some()
-        || plan.metadata_intent.is_some();
+        || plan.metadata_intent.is_some()
+        || sqlite_unit.is_some();
     let units = plan
         .operation
         .map(|operation| {
@@ -196,20 +277,56 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         })
         .transpose()?
         .into_iter()
+        .chain(sqlite_unit)
         .collect();
-    let credential = freeze("migra.data", plan.observed.credential_observation)?;
-    let schema_value = w::documents::postgresql_schemas_schema().map_err(|_| corrupt())?;
+    let credential = freeze("migra.data", credential_value)?;
     let scope_schema = freeze("migra.schema", schema_value)?;
     let selector = d::ObjectSelector {
-        r#type: d::Name("postgresql.schemas".into()),
+        r#type: d::Name(scope_kind.into()),
         version: d::PositiveInt(1),
         schema: w::SchemaRef {
-            id: "postgresql.schemas".into(),
+            id: scope_kind.into(),
             revision: 1,
             digest: scope_schema.artifact().digest.clone(),
         },
         value: plan.scope.artifact().clone(),
     };
+    let mut bootstrap_material = Vec::new();
+    let mut guard_contracts: Vec<_> = plan.bootstrap.cloned().into_iter().collect();
+    if initialization {
+        let schema_ref = registry
+            .contract(&w::commands::ContractId {
+                kind: "migra.authority_bootstrap".into(),
+                revision: 1,
+            })
+            .map_err(|_| corrupt())?;
+        let schema = freeze(
+            "migra.schema",
+            registry.schema_value(schema_ref).map_err(|_| corrupt())?,
+        )?;
+        let manifest = freeze(
+            "migra.authority_bootstrap",
+            wire!(
+                x::AuthorityBootstrapManifest {
+                    kind: x::BootstrapManifestKind::AuthorityBootstrap,
+                    bootstrap_version: 1,
+                    authority_namespace: d::Name("_migra".into()),
+                    authority_format: schema_ref.clone(),
+                    intended_incarnation: incarnation.clone(),
+                    context: x::BootstrapContext {
+                        project_id: project_id.clone(),
+                        scope_id: selected.scope.clone(),
+                        graph_id: Some(selected.graph.clone())
+                    },
+                    management_scope: plan.scope.artifact().clone(),
+                    metadata_only: true,
+                },
+                corrupt
+            ),
+        )?;
+        guard_contracts.push(manifest.artifact().clone());
+        bootstrap_material.extend([schema, manifest]);
+    }
     let runtime = freeze(
         "migra.runtime_closure",
         wire!(
@@ -259,7 +376,15 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }],
         },
     };
-    let intent = if let Some(intent) = plan.metadata_intent {
+    let intent = if let Some(d::PlanIntent::Baseline { state, .. }) = &plan.metadata_intent
+        && initialization
+    {
+        d::PlanIntent::Baseline {
+            state: state.clone(),
+            management_scope: selector.clone(),
+            initialize_authority: true,
+        }
+    } else if let Some(intent) = plan.metadata_intent {
         intent
     } else if let Some(adoption) = &plan.adoption {
         d::PlanIntent::Adopt {
@@ -290,6 +415,11 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         scope_schema.artifact().clone(),
         credential.artifact().clone(),
     ];
+    retained.extend(
+        bootstrap_material
+            .iter()
+            .map(|item| item.artifact().clone()),
+    );
     if let Some(adoption) = &plan.adoption {
         retained.push(adoption.package.clone());
     }
@@ -310,7 +440,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                     condition: observed.condition.clone(),
                     recheck: d::RecheckRequirement::GuardRequired,
                 }],
-                guard_contracts: plan.bootstrap.cloned().into_iter().collect(),
+                guard_contracts: guard_contracts.clone(),
                 policy: policy.artifact().clone(),
                 execution: execution.artifact().clone(),
                 obligations: vec![],
@@ -447,7 +577,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                                 plan_inputs: vec![],
                                 semantic_secrets: vec![],
                                 conditions: vec![observed],
-                                guard_contracts: plan.bootstrap.cloned().into_iter().collect(),
+                                guard_contracts,
                                 policy: policy.artifact().clone(),
                                 execution: execution.artifact().clone(),
                                 obligations: vec![],
@@ -488,7 +618,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         )
         .await?;
     }
-    for artifact in [
+    for artifact in bootstrap_material.iter().chain([
         &scope_schema,
         plan.scope,
         &policy,
@@ -498,7 +628,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         &manifest,
         &record,
         &receipt,
-    ] {
+    ]) {
         objects::publish(
             stores,
             registry,

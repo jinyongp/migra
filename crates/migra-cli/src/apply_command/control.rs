@@ -246,6 +246,9 @@ where
     if summary.r#ref != run.plan {
         return Err(invalid());
     }
+    if core.policy.kind == crate::atomic_target::OBSERVATION {
+        return Err(publications.error(ErrorCode::Unsupported, "run.cancel-target"));
+    }
     if matches!(
         core.intent,
         d::PlanIntent::Baseline {

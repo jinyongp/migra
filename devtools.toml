@@ -146,6 +146,12 @@ exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--l
 [commands."test:fixed-state-diff"]
 exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "state_query::tests"]
 
+[commands."test:sqlite-target-cli"]
+exec = ["python3", "scripts/test-atomic-targets.py"]
+
+[commands."test:d1-target-cli"]
+exec = ["python3", "scripts/test-atomic-targets.py", "--d1"]
+
 [commands."test:retained-report"]
 exec = ["cargo", "test", "-p", "migra-cli", "--features", "bundled-sqlite", "--lib", "--locked", "report_command::tests"]
 
