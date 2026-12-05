@@ -212,6 +212,67 @@ fn write_meta<T: Serialize + ?Sized>(
     Ok(())
 }
 
+fn open_profile(
+    connection: &Connection,
+    requested: &CatalogProfile,
+    stored: &CatalogProfile,
+    writable: bool,
+) -> Result<bool, CatalogError> {
+    let mut reader_match = stored.clone();
+    reader_match
+        .writer_schema
+        .clone_from(&requested.writer_schema);
+    if writable
+        && (requested.writer_schema.is_none() || requested.writer_schema != stored.writer_schema)
+    {
+        return Ok(false);
+    }
+    if &reader_match == requested {
+        return Ok(true);
+    }
+    reader_match
+        .build_provenance
+        .clone_from(&requested.build_provenance);
+    if &reader_match != requested
+        || !crate::profile::BuiltinCatalogProfile::new(&requested.fs_profile.0)
+            .is_ok_and(|builtin| builtin.profile() == requested)
+    {
+        return Ok(false);
+    }
+    let contract: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM catalog_meta WHERE name='storage_contract'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sql_error(error, CatalogPhase::Recovery))?;
+    let supported = match contract {
+        Some(bytes) => decode::<String>(&bytes)? == crate::profile::STORAGE_CONTRACT,
+        None => crate::profile::legacy_provenance(&stored.build_provenance),
+    };
+    if !supported {
+        return Ok(false);
+    }
+
+    let mut statement = connection
+        .prepare(
+            "SELECT sql FROM main.sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY sql",
+        )
+        .map_err(|error| sql_error(error, CatalogPhase::Recovery))?;
+    let actual = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        .map_err(|error| sql_error(error, CatalogPhase::Recovery))?;
+    let mut expected = DDL
+        .split(';')
+        .map(str::trim)
+        .filter(|sql| !sql.is_empty())
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    Ok(actual.iter().map(String::as_str).eq(expected))
+}
+
 fn generation(connection: &Connection, incarnation: &str) -> Result<Revision, CatalogError> {
     let counter: u64 = meta(connection, "generation")?;
     Ok(Revision(format!("catalog:{incarnation}:{counter}")))
@@ -310,14 +371,7 @@ impl SqliteView {
         }
         let stored_view: CatalogViewKind = meta(&connection, "view")?;
         let stored: CatalogProfile = meta(&connection, "profile")?;
-        let mut reader_match = stored.clone();
-        reader_match.writer_schema = profile.writer_schema.clone();
-        if stored_view != view
-            || reader_match != profile
-            || (writable
-                && (profile.writer_schema.is_none()
-                    || profile.writer_schema != stored.writer_schema))
-        {
+        if stored_view != view || !open_profile(&connection, &profile, &stored, writable)? {
             return Err(failure(
                 CatalogErrorCode::UnsupportedProfile,
                 CatalogPhase::Recovery,
@@ -354,12 +408,16 @@ impl SqliteView {
         Ok(Self {
             connection,
             view,
-            profile,
+            profile: stored,
             incarnation,
             writable,
             healthy: Cell::new(true),
             access,
         })
+    }
+
+    pub fn profile(&self) -> &CatalogProfile {
+        &self.profile
     }
 
     pub(crate) fn initialize(
@@ -406,6 +464,11 @@ impl SqliteView {
         })?;
         write_meta(&tx, "view", view)?;
         write_meta(&tx, "profile", profile)?;
+        if crate::profile::BuiltinCatalogProfile::new(&profile.fs_profile.0)
+            .is_ok_and(|builtin| builtin.profile() == profile)
+        {
+            write_meta(&tx, "storage_contract", crate::profile::STORAGE_CONTRACT)?;
+        }
         write_meta(&tx, "incarnation", &identity.0[7..])?;
         write_meta(&tx, "generation", &0u64)?;
         write_meta(&tx, "creation_id", create_id)?;

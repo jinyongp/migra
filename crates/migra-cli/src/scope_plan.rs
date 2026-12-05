@@ -174,7 +174,7 @@ where
         stores,
         host.roots(),
         &selected,
-        false,
+        bootstrap_plan::BaselineMode::Observe,
         call,
         publications,
     )

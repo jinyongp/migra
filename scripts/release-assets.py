@@ -269,6 +269,7 @@ def prepare(args):
 
     sh_cases = []
     ps_cases = []
+    target_bundles = {}
     for selected in platforms:
         target = selected["target"]
         filenames = [selected[role] for role in ("archive", "installer", "sbom")] + [schema_asset]
@@ -278,6 +279,7 @@ def prepare(args):
                                    manifest_ref=manifest_ref, targets=[target], assets=entries,
                                    minimum_installer=args.version))
         descriptor_blob = artifact(descriptor)
+        target_bundles[target] = descriptor_blob
         steps = [(item["path"], item["path"], item["blob"]) for item in entries]
         steps.append((descriptor.name, "bundle.json", descriptor_blob))
         require(len(steps) <= MAX_ASSETS and sum(int(blob["byte_length"]) for _, _, blob in steps) <= MAX_BYTES,
@@ -297,8 +299,14 @@ def prepare(args):
         (out / name).write_text(shell_text(template, replacements), encoding="utf-8", newline="\n")
     save_json(out / "distribution.json", dict(version=args.version, commit=args.commit,
                                              targets=sorted(builds), manifest=manifest_ref))
+    save_json(out / "update.json", update_manifest(args, manifest_ref, target_bundles))
     checksums = [f"{artifact(path)['digest'][7:]}  {path.name}\n" for path in sorted(out.iterdir())]
     (out / "SHA256SUMS").write_text("".join(checksums), encoding="ascii", newline="\n")
+
+
+def update_manifest(args, manifest, targets):
+    return dict(format_revision=1, product="migra", version=args.version, commit=args.commit,
+                manifest=manifest, targets=targets)
 
 
 def recheck(args):
@@ -310,9 +318,12 @@ def recheck(args):
             "A stable release still requires native installers for all six declared targets")
     require(dist["version"] == args.version and dist["commit"] == args.commit
             and dist["targets"] == targets, "Publication identity differs from the plan")
-    expected = {"install.sh", "install.ps1", "distribution.json", "SHA256SUMS", "schemas.json"}
+    expected = {"install.sh", "install.ps1", "distribution.json", "SHA256SUMS", "schemas.json", "update.json"}
+    target_bundles = {}
     for target in targets:
-        bundle = document(assets / f"{target}-bundle.json")
+        bundle_path = assets / f"{target}-bundle.json"
+        bundle = document(bundle_path)
+        target_bundles[target] = artifact(bundle_path)
         manifest = bundle["release_manifest"]
         require(bundle["format_revision"] == 2 and bundle["targets"] == [target]
                 and bundle["manifest_ref"] == dist["manifest"]
@@ -330,6 +341,8 @@ def recheck(args):
             require(NAME.fullmatch(asset["path"]) and artifact(assets / asset["path"]) == asset["blob"],
                     "Publication asset differs from its manifest")
             expected.add(asset["path"])
+    require(document(assets / "update.json") == update_manifest(args, dist["manifest"], target_bundles),
+            "Update index differs from the verified bundles")
     require({path.name for path in assets.iterdir()} == expected, "Publication file set differs from the manifest")
     calculated = [f"{artifact(assets / name)['digest'][7:]}  {name}\n"
                   for name in sorted(expected - {"SHA256SUMS"})]
@@ -343,8 +356,9 @@ def site_policy(args):
     require(args.alias in args.retain and "-" not in args.alias, "The approved alias must name an explicitly retained stable release")
     save_json(args.output, {
         "releases": {"tags": [f"v{version}" for version in args.retain]},
-        "files": [{"from": name, "to": name, "required": True} for name in names],
-        "aliases": {"tag": f"v{args.alias}", "files": names},
+        "files": [{"from": name, "to": name, "required": True} for name in names]
+                 + [{"from": "update.json", "to": "update.json", "required": False}],
+        "aliases": {"tag": f"v{args.alias}", "files": names + (["update.json"] if args.update_index else [])},
     })
 
 
@@ -378,6 +392,7 @@ def main():
     site = modes.add_parser("site-policy")
     site.set_defaults(run=site_policy)
     site.add_argument("--retain", required=True, type=exact_version, action="append")
+    site.add_argument("--update-index", action="store_true")
     site.add_argument("--alias", required=True, type=exact_version)
     site.add_argument("--output", type=Path, required=True)
     for selection in (release, recheck_release):

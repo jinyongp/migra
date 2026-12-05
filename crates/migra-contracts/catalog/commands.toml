@@ -84,6 +84,13 @@ services = []
 gate = false
 mutation = false
 completion = "query"
+[profiles.update]
+effects = [{kind="local_read"},{kind="network_read"},{kind="local_write"},{kind="process_start"}]
+permissions = []
+services = [{service="runtime_catalog_reader"},{service="runtime_catalog_writer"},{service="release_verifier"},{service="explicit_network"}]
+gate = false
+mutation = true
+completion = "effects_and_checks"
 [profiles.live_discovery]
 effects = [{kind="static_read"},{kind="target_read",conditional_on="/body/live"}]
 permissions = [{action="target.observe",resource_path="/body/selection",scope="target"}]
@@ -264,6 +271,18 @@ output_modes=["text","json"]
 parameter_sets=[]
 parameters=[]
 constraints=[]
+[[commands]]
+id="update"
+path=["update"]
+summary="Update the default Migra installation to the current stable release."
+profile="update"
+output_modes=["text","json"]
+parameter_sets=[]
+parameters=[
+ {field_path="/body/assets_dir",spelling={type="flag",long="--assets-dir"},kind="path"},
+ {field_path="/body/update_sha256",spelling={type="flag",long="--update-sha256"},kind="string"},
+]
+constraints=[{type="requires",if_path="/body/assets_dir",then_paths=["/body/update_sha256"]},{type="requires",if_path="/body/update_sha256",then_paths=["/body/assets_dir"]}]
 [[commands]]
 id="schema"
 path=["schema"]

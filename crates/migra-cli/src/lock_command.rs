@@ -43,41 +43,40 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
     let mut actual = crate::version::build_identity(*image.sha256())
         .map_err(|_| publications.error(ErrorCode::Unavailable, "lock.running-image"))?;
     let mut closure = vec![record.payload.clone()];
-    let pin_status = match &lock.cli {
-        None => Status::Unsatisfied,
-        Some(pin)
-            if pin.platforms.iter().any(|p| {
-                p.target == actual.target && p.executable_digest == actual.executable_digest
-            }) =>
-        {
-            match verify_cached_release(roots.state(), &pin.version, actual.target, call) {
-                Ok(token) => {
-                    let verified = token.runtime_identity(1).map_err(|_| {
-                        publications.error(ErrorCode::Unsupported, "lock.release-cli-api")
-                    })?;
-                    if verified.admit_running_image(&lock, &image).is_ok() {
-                        actual.version = verified.version().version.clone();
-                        actual.release_manifest_ref =
-                            w::Nullable::Value(verified.version().release_manifest_ref.clone());
-                        actual.source_commit = token.manifest().source.commit.clone();
-                        closure.push(verified.requirement().release_manifest.clone());
+    let mut check = "cli.pin";
+    let pin_status = if lock.cli.is_none() {
+        Status::Unsatisfied
+    } else {
+        match runtime_for_image(roots, &lock, &image, call, publications) {
+            Ok(runtime) => {
+                actual.version = runtime.version().version.clone();
+                actual.release_manifest_ref =
+                    w::Nullable::Value(runtime.version().release_manifest_ref.clone());
+                closure.push(runtime.requirement().release_manifest.clone());
+                if runtime.verify_lock(&lock).is_ok() {
+                    Status::Satisfied
+                } else {
+                    check = "cli.compatibility";
+                    if lock.profiles.iter().all(|profile| {
+                        supports_profile(&runtime.version().reader_profiles, profile)
+                    }) {
                         Status::Satisfied
                     } else {
                         Status::Unsatisfied
                     }
                 }
-                Err(CachedReleaseError::Missing | CachedReleaseError::Unavailable) => {
-                    Status::Unknown
-                }
-                Err(error) => {
-                    return Err(publications.error(cache_error(&error), "lock.cached-release"));
-                }
             }
+            Err(error) if matches!(error.code, ErrorCode::Conflict | ErrorCode::Unsupported) => {
+                Status::Unsatisfied
+            }
+            Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Unavailable) => {
+                Status::Unknown
+            }
+            Err(error) => return Err(error),
         }
-        Some(_) => Status::Unsatisfied,
     };
     let mut gate = GateResult {
-        checks: [("project.lock_file", file_status), ("cli.pin", pin_status)]
+        checks: [("project.lock_file", file_status), (check, pin_status)]
             .into_iter()
             .map(|(code, status)| CheckResult {
                 code: code.into(),
@@ -87,7 +86,7 @@ pub(crate) async fn check<E: Fn(CodecFailure) -> CodecError>(
                 diagnostics: vec![],
             })
             .collect(),
-        checked_layers: vec!["project.lock_file".into(), "cli.pin".into()],
+        checked_layers: vec!["project.lock_file".into(), check.into()],
         unchecked_layers: vec![UncheckedLayer {
             layer: "runtime.installation_inventory".into(),
             reason: "Only the executing image and its selected release were checked.".into(),
@@ -320,6 +319,134 @@ pub(crate) fn cache_failure(publications: &Publications, error: &CachedReleaseEr
     reader.error(cache_error(error), "lock.cached-release")
 }
 
+/// A new plan uses the verified running release and the preserved dependency
+/// lock. An exact pin can also identify the current image in pinned toolchains.
+pub(crate) fn active_runtime(
+    roots: &RegisteredLocalRoots,
+    lock: &LockDocument,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<migra_release::RuntimeReleaseIdentity, PortError> {
+    let image = running_image(call, publications)?;
+    runtime_for_image(roots, lock, &image, call, publications)
+}
+
+fn runtime_for_image(
+    roots: &RegisteredLocalRoots,
+    lock: &LockDocument,
+    image: &RunningImage,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<migra_release::RuntimeReleaseIdentity, PortError> {
+    let actual = crate::version::build_identity(*image.sha256())
+        .map_err(|_| publications.error(ErrorCode::Unsupported, "lock.runtime-platform"))?;
+    let pin = lock
+        .cli
+        .as_ref()
+        .ok_or_else(|| publications.error(ErrorCode::Conflict, "lock.runtime-pin-required"))?;
+    let current = w::release::ExactVersion(env!("CARGO_PKG_VERSION").into());
+    let exact = pin.version == current
+        || pin.platforms.iter().any(|entry| {
+            entry.target == actual.target && entry.executable_digest == actual.executable_digest
+        });
+    let version = if exact { &pin.version } else { &current };
+    let release = verify_cached_release(roots.state(), version, actual.target, call)
+        .map_err(|error| cache_failure(publications, &error))?;
+    let runtime = release
+        .runtime_identity(1)
+        .map_err(|_| publications.error(ErrorCode::Unsupported, "lock.release-cli-api"))?;
+    runtime
+        .verify_running_image(image)
+        .map_err(|_| publications.error(ErrorCode::Conflict, "lock.runtime-image"))?;
+    if exact {
+        runtime
+            .verify_lock(lock)
+            .map_err(|_| publications.error(ErrorCode::Conflict, "lock.release-identity"))?;
+    }
+    Ok(runtime)
+}
+
+pub(crate) fn supports_profile(
+    profiles: &[w::release::ProfileRef],
+    profile: &w::domain::FixedRuntimeProfileRef,
+) -> bool {
+    profiles.iter().any(|supported| {
+        supported.id == profile.profile_id
+            && supported.revision == profile.runtime_manifest.format_revision
+            && supported.digest == profile.runtime_manifest.digest
+    })
+}
+
+pub(crate) async fn recovery_runtime(
+    stores: &LocalManagementStore,
+    roots: &RegisteredLocalRoots,
+    lock: &LockDocument,
+    closure: &w::execution::ExecutionRuntimeClosure,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<migra_release::RuntimeReleaseIdentity, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.original-runtime");
+    let actual = crate::version::build_identity([0; 32]).map_err(|_| invalid())?;
+    let version = if let Some(pin) = lock.cli.as_ref().filter(|pin| {
+        pin.release_manifest_ref.digest == closure.requirement.release_manifest.digest
+    }) {
+        pin.version.clone()
+    } else {
+        let bytes = build_artifacts::read(
+            stores,
+            &closure.requirement.release_manifest,
+            call,
+            publications,
+        )
+        .await?;
+        let manifest: w::release::ReleaseManifest =
+            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        manifest.version
+    };
+    let runtime = verify_cached_release(roots.state(), &version, actual.target, call)
+        .map_err(|error| cache_failure(publications, &error))?
+        .runtime_identity(1)
+        .map_err(|_| invalid())?;
+    if runtime.requirement() != &closure.requirement
+        || runtime.schema_bundle() != &closure.schema_bundle
+    {
+        return Err(invalid());
+    }
+    Ok(runtime)
+}
+
+pub(crate) async fn original_lock<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    reference: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Box<LockDocument>, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.original-lock");
+    let ArtifactDocument::Lock(lock) =
+        build_artifacts::document(stores, registry, reference, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    if lock.project_id.0 != stores.project_id().as_str() {
+        return Err(invalid());
+    }
+    Ok(lock)
+}
+
+pub(crate) fn verify_execution_runtime(
+    runtime: &migra_release::RuntimeReleaseIdentity,
+    closure: &w::execution::ExecutionRuntimeClosure,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    if runtime.requirement() != &closure.requirement
+        || runtime.schema_bundle() != &closure.schema_bundle
+    {
+        return Err(publications.error(ErrorCode::Conflict, "run.original-runtime"));
+    }
+    Ok(())
+}
+
 pub(crate) fn digest(bytes: &[u8; 32]) -> w::Digest {
     use std::fmt::Write;
     let mut output = String::from("sha256:");
@@ -361,10 +488,18 @@ pub(crate) fn text_lines(view: &LockCheckData) -> Vec<String> {
     }
     match &view.required_cli {
         w::Nullable::Null => lines.push("CLI version pin is missing.".into()),
-        w::Nullable::Value(pin) => lines.push(format!("Required CLI {}", pin.version.0)),
+        w::Nullable::Value(pin) => lines.push(format!("Recorded CLI {}", pin.version.0)),
     }
     if let w::Nullable::Value(actual) = &view.actual_cli {
         lines.push(format!("Running CLI {}", actual.version.0));
+    }
+    if view
+        .gate
+        .checks
+        .iter()
+        .any(|check| check.code == "cli.compatibility" && check.status == Status::Satisfied)
+    {
+        lines.push("This CLI is compatible with the project lock.".into());
     }
     lines
 }

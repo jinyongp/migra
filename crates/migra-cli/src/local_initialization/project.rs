@@ -147,7 +147,7 @@ where
                 mapping.project_id.as_str().into(),
             ))
             .map_err(F::Boundary)?,
-            profile: self.runtime.profile().clone(),
+            profile: self.builtin_catalog_assets().profile().clone(),
         };
         let catalog = NativeInitialCatalog::register(
             registration.location.root_locator.clone(),

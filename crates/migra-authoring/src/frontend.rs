@@ -64,6 +64,13 @@ fn location(path: &c::VirtualPath, range: &toml::SourceRange) -> c::SourceLocati
 }
 impl<D> BuiltinTomlFrontend<D> {
     pub fn new(errors: D) -> Result<Self, codec::JsonBoundaryError> {
+        Self::for_version(env!("CARGO_PKG_VERSION"), errors)
+    }
+
+    /// Reconstruct the descriptor of the same reader contract for a lock made
+    /// by another release. Admission still compares the complete schema and
+    /// normalizer references before processing source.
+    pub fn for_version(version: &str, errors: D) -> Result<Self, codec::JsonBoundaryError> {
         let registry = BuiltinRegistry::load(|failure| CodecError {
             code: failure.code,
             diagnostics: vec![],
@@ -119,7 +126,7 @@ impl<D> BuiltinTomlFrontend<D> {
         });
         let manifest = data(&serde_json::json!({
             "implementation": "migra/builtin-toml",
-            "package_version": env!("CARGO_PKG_VERSION"),
+            "package_version": version,
             "backend": "taplo", "backend_version": "0.14.0",
             "profile": "toml-1.0-integer-jcs-v1",
             "physical_newlines": "crlf-to-lf-before-parse",
@@ -130,7 +137,7 @@ impl<D> BuiltinTomlFrontend<D> {
         }))?;
         let normalizer = c::PinnedComponent {
             id: name("migra/builtin-toml"),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: version.into(),
             manifest: manifest.reference.clone(),
             assets: normalizer_assets.clone(),
         };
@@ -163,11 +170,11 @@ impl<D> BuiltinTomlFrontend<D> {
             artifact: manifest.reference.clone(),
         });
         let format_manifest = data(
-            &serde_json::json!({"implementation":"migra/builtin-toml-formatter","package_version":env!("CARGO_PKG_VERSION"),"backend":"taplo","backend_version":"0.14.0","profile":"taplo-default-order-preserving-v1","semantic_check":"normalized-equality","comments":"text-order-scalar-attachment","normalizer":w::semantic_json::component(&normalizer).expect("fixed component")}),
+            &serde_json::json!({"implementation":"migra/builtin-toml-formatter","package_version":version,"backend":"taplo","backend_version":"0.14.0","profile":"taplo-default-order-preserving-v1","semantic_check":"normalized-equality","comments":"text-order-scalar-attachment","normalizer":w::semantic_json::component(&normalizer).expect("fixed component")}),
         )?;
         let formatter = c::PinnedComponent {
             id: name("migra/builtin-toml-formatter"),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: version.into(),
             manifest: format_manifest.reference.clone(),
             assets: normalizer_assets,
         };

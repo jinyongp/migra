@@ -103,7 +103,7 @@ pub async fn compile(
     let lock_bytes = drafts::read_entry(stores, lock_entry, &call, publications).await?;
     let lock_value = w::codec::parse_json(&lock_bytes, &build_artifacts::limits())
         .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "build.lock-document"))?;
-    let lock = serde_json::from_value(lock_value)
+    let lock: w::commands::LockDocument = serde_json::from_value(lock_value)
         .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "build.lock-document"))?;
     let lock_reference = w::ArtifactRef {
         kind: "migra.lock".into(),
@@ -112,10 +112,11 @@ pub async fn compile(
             .map_err(|_| malformed())?,
         byte_length: w::UInt64Decimal(lock_bytes.len().to_string()),
     };
-    let frontend = BuiltinTomlFrontend::new(|_| {
-        publications.error(c::ErrorCode::InvalidInput, "build.change-document")
-    })
-    .map_err(|_| malformed())?;
+    let frontend =
+        BuiltinTomlFrontend::for_version(&lock.project_config.normalizer_ref.version, |_| {
+            publications.error(c::ErrorCode::InvalidInput, "build.change-document")
+        })
+        .map_err(|_| malformed())?;
     let lock = w::raw_core::lock(
         &lock,
         &lock_reference,
@@ -127,7 +128,8 @@ pub async fn compile(
     if &lock.project_id != stores.project_id() {
         return Err(publications.error(c::ErrorCode::Conflict, "build.lock-project"));
     }
-    let (compiler, compiler_bytes) = migra_authoring::compiler::builtin_descriptor();
+    let (compiler, compiler_bytes) =
+        migra_authoring::compiler::builtin_descriptor_for(&lock.compiler.version);
     if lock.compiler != compiler {
         return Err(publications.error(c::ErrorCode::Unsupported, "build.compiler-pin"));
     }

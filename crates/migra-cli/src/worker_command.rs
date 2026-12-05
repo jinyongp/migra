@@ -23,8 +23,8 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
 use migra_host::{
-    authorization::AuthorizationFault, cached_release::verify_cached_release,
-    local_authorization::LocalAuthorizationFault, local_roots::RegisteredLocalRoots,
+    authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault,
+    local_roots::RegisteredLocalRoots,
 };
 use migra_platform::{
     PlatformContext, PlatformError, ReadOpen, RelativePath, RootMode,
@@ -158,22 +158,7 @@ impl Worker {
         publications: &Publications,
     ) -> Result<(), PortError> {
         let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
-        let pin = lock
-            .document
-            .cli
-            .as_ref()
-            .ok_or_else(|| problem(publications, ErrorCode::Conflict))?;
-        let image = lock_command::running_image(call, publications)?;
-        let actual = crate::version::build_identity(*image.sha256())
-            .map_err(|_| problem(publications, ErrorCode::Unsupported))?;
-        let release = verify_cached_release(roots.state(), &pin.version, actual.target, call)
-            .map_err(|error| lock_command::cache_failure(publications, &error))?;
-        let runtime = release
-            .runtime_identity(1)
-            .map_err(|_| problem(publications, ErrorCode::IntegrityFailed))?;
-        runtime
-            .admit_running_image(&lock.document, &image)
-            .map_err(|_| problem(publications, ErrorCode::Conflict))?;
+        let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
         if runtime.requirement() != &self.registration.runtime
             || lock_command::file_status(roots, &lock.record.payload, call, publications)?
                 != w::ConditionStatus::Satisfied
@@ -195,16 +180,11 @@ impl Worker {
         if serde_json::to_value(profile)
             .map_err(|_| problem(publications, ErrorCode::IntegrityFailed))?
             != expected
-            || !release
-                .manifest()
-                .profiles
-                .control_profiles
-                .iter()
-                .any(|profile| {
-                    profile.id.0 == PROFILE_ID
-                        && profile.revision == self.registration.declared_profile.format_revision
-                        && profile.digest == self.registration.declared_profile.digest
-                })
+            || !runtime.version().control_profiles.iter().any(|profile| {
+                profile.id.0 == PROFILE_ID
+                    && profile.revision == self.registration.declared_profile.format_revision
+                    && profile.digest == self.registration.declared_profile.digest
+            })
         {
             return Err(problem(publications, ErrorCode::Denied));
         }

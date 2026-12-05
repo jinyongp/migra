@@ -294,6 +294,8 @@ pub enum SchemaInput {
 records! {
     SchemaData { selection: SchemaInput, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] entries: Vec<SchemaDocument>, command_spec: Nullable<CommandSpec>, source_profile: Nullable<ProfileRef>, locked: bool, origin: SchemaOrigin } optional {}
     VersionData { product: ProductName, version: ExactVersion, target: NativeTarget, release_manifest_ref: Nullable<ReleaseManifestIdentity>, executable_digest: Digest, source_commit: FullCommitId, build_profile: ProfileRef } optional {}
+    UpdateInput {} optional { assets_dir: String, update_sha256: Digest }
+    UpdateData { previous_version: ExactVersion, version: ExactVersion, executable_digest: Digest, changed: bool } optional {}
     #[cfg_attr(feature = "schema", schemars(extend("allOf" = [{"if":{"properties":{"selection":{"minProperties":1}},"required":["selection"]},"then":{"properties":{"live":{"const":true}},"required":["live"]}}])))]
     CapabilityInput { #[serde(default)] live: bool, #[serde(default)] selection: SelectionInput } optional {}
     CapabilityData { r#static: Vec<StaticCapabilityView>, live: Nullable<LiveCapabilityView> } optional {}
@@ -919,6 +921,7 @@ macro_rules! for_each_cli_command {
     ($consumer:ident) => { $consumer! {
         Help ["--help"] $crate::cli::HelpInput => $crate::cli::HelpData;
         Version ["version"] $crate::cli::Empty => $crate::cli::VersionData;
+        Update ["update"] $crate::cli::UpdateInput => $crate::cli::UpdateData;
         Schema ["schema"] $crate::cli::SchemaInput => $crate::cli::SchemaData;
         Capabilities ["capabilities"] $crate::cli::CapabilityInput => $crate::cli::CapabilityData;
         Completion ["completion"] $crate::cli::CompletionInput => $crate::cli::CompletionData;

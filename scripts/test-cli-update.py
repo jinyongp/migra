@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Exercise a packaged update from the published Linux v0.2.1 CLI."""
+import argparse
+from contextlib import closing
+from datetime import datetime
+from hashlib import file_digest, sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+
+
+BASE = "https://github.com/jinyongp/migra/releases/download/v0.2.1"
+TARGET = "x86_64-unknown-linux-gnu"
+BUNDLE_PIN = "sha256:c83b68df9010a5aebba070caf1fd4f91ebbe592d97d690e4cd4bbd2e89423942"
+RELEASED_IMAGE = "sha256:b028bb37e15c236a19fd5fdd3c4133b103f4b3dbcad9c31e4af5c3930addb3c7"
+PROJECT, SCOPE, GRAPH = "upgrade-fixture", "database", "migration-graph"
+CHANGE = """kind = "migra.change"
+dsl_version = 1
+change_id = "verify_update"
+resources = [{ name = "database", kind = "sql_database" }]
+inputs = []
+obligations = []
+[[steps]]
+id = "first"
+kind = "invoke"
+needs = []
+[steps.operation]
+type = "sqlite.schema.transactional"
+version = 1
+resource = "database"
+effects = []
+transaction = "required"
+completion = "effect_receipt"
+recovery = { strategy = "transaction_receipt", receipt_schema = "migra.plan_run_receipt" }
+payload = { file = "payload.json", bindings = {} }
+"""
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return "sha256:" + file_digest(source, "sha256").hexdigest()
+
+
+def run(command, env, cwd, expected=0):
+    completed = subprocess.run(command, env=env, cwd=cwd, capture_output=True, timeout=180)
+    if (completed.returncode == 0 if expected is None else completed.returncode != expected):
+        try:
+            output = json.loads(completed.stdout)
+            detail = [(item["code"], item.get("message"), item.get("parameters"))
+                      for item in output.get("diagnostics", [])]
+        except (ValueError, AttributeError):
+            detail = completed.stdout.decode(errors="replace")[-1800:]
+        raise AssertionError((command, completed.returncode, detail, completed.stderr.decode(errors="replace")[-1000:]))
+    return completed.stdout
+
+
+def write(path, value):
+    with path.open("x", encoding="utf-8") as output:
+        json.dump(value, output, separators=(",", ":"), sort_keys=True)
+    path.chmod(0o600)
+
+
+def stage_old(directory, source):
+    def copy(public_name, name):
+        path = directory / name
+        if source:
+            local = source / public_name
+            shutil.copyfile(local if local.exists() else source / name, path)
+        else:
+            with urlopen(f"{BASE}/{public_name}", timeout=60) as response, path.open("xb") as output:
+                shutil.copyfileobj(response, output)
+        path.chmod(0o600)
+    copy(f"{TARGET}-bundle.json", "bundle.json")
+    descriptor = directory / "bundle.json"
+    assert digest(descriptor) == BUNDLE_PIN
+    for asset in json.loads(descriptor.read_bytes())["assets"]:
+        copy(asset["path"], asset["path"])
+        assert digest(directory / asset["path"]) == asset["blob"]["digest"]
+    binary = directory / f"migra-install-{TARGET}"
+    binary.chmod(0o700)
+    return binary
+
+
+def sql(path, query, args=()):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
+        return database.execute(query, args).fetchall()
+
+
+def file_key(path):
+    timestamp, offset = subprocess.check_output(["stat", "-c", "%w", path], text=True).strip().rsplit(" ", 1)
+    seconds, nanos = timestamp.split(".")
+    stat = path.stat()
+    t = int(datetime.fromisoformat(seconds + offset).timestamp())
+    return dict(kind="posix", device=stat.st_dev, inode=stat.st_ino, birthtime_ns=t * 10**9 + int(nanos))
+
+
+def legacy_lock(cli, project):
+    cli("init", "--project-id", PROJECT)
+    lock = cli("lock", "check", "--cli", expected=5)
+    cli("lock", "update", "--cli", "0.2.1", "--if-revision", lock["lock_revision"])
+    return project / "migra.lock.json"
+
+
+def legacy_project(cli, project, state, data_directory, lock):
+    profile = next(profile for profile in json.loads(lock.read_bytes())["profiles"]
+                   if profile["adapter_id"] == "migra.sqlite")
+    (project / "migra.toml").write_text(f"""kind = "migra.project"
+project_id = "{PROJECT}"
+store_ref = "local"
+sources = [{{ id = "draft", file = "change.toml" }}]
+graphs = [{{ id = "{GRAPH}", source_refs = ["draft"] }}]
+environments = []
+[[scopes]]
+id = "{SCOPE}"
+adapter = "migra.sqlite"
+selector = {{ type = "sqlite.database", version = 1, payload = {{ file = "database.json", bindings = {{}} }} }}
+[[connections]]
+id = "sqlite"
+adapter = "migra.sqlite"
+endpoint = {{ kind = "local_database", path = "target.sqlite", profile_ref = "sqlite-local-v1" }}
+credential = {{ kind = "none" }}
+""", encoding="utf-8")
+    write(project / "database.json", {})
+    target = cli("target", "register", "Upgrade fixture", "--adapter", "migra.sqlite",
+                 "--connection-ref", "sqlite", "--scope-ref", SCOPE)["resource"]
+    [catalog] = state.glob("project-*.sqlite")
+    [(record,)] = sql(catalog, """
+        SELECT record FROM catalog_rows
+        WHERE json_extract(CAST(record AS TEXT), '$.revision') = ?
+          AND json_extract(CAST(record AS TEXT), '$.body.payload.kind') = 'migra.target_record'
+    """, (target["revision"],))
+    binding = json.loads(record)["body"]["payload"]
+    database = data_directory / "target.sqlite"
+    database.touch(mode=0o600)
+    data = json.dumps(dict(project=PROJECT, target=target["id"], scope=SCOPE),
+                      sort_keys=True, separators=(",", ":")).encode()
+    key = sha256(b"migra/connection-policy-path/1/jcs-rfc8785-v1\0" + data).hexdigest()
+    connection = state / "connection-policies"
+    connection.mkdir(mode=0o700)
+    policy = connection / key
+    policy.mkdir(mode=0o700)
+    write(policy / "atomic-policy.json", dict(
+        format_revision=1, profile=profile, target_binding=binding, target_revision=target["revision"],
+        graph_id=GRAPH, incarnation="upgrade-generation", valid_until="2099-01-01T00:00:00Z",
+        initialize=True, write=True, endpoint=dict(kind="sqlite", root=str(data_directory), file=file_key(database)),
+    ))
+    selection = dict(target=target["id"], scope=SCOPE, graph=GRAPH)
+    inspected = cli("inspect", "--target", target["id"], "--scope", SCOPE, "--graph", GRAPH)
+    baseline = plan(cli, project, selection, "legacy-baseline", dict(
+        type="baseline", state=inspected["observation_ref"],
+        management_scope=inspected["selection"]["selection"]["resolved_extent"], initialize_authority=True,
+    ))
+    assert cli("apply", "--plan", baseline, "--request-id", "legacy-initialize")["run"]["status"] == "succeeded"
+    (project / "change.toml").write_text(CHANGE, encoding="utf-8")
+    write(project / "payload.json", dict(kind="create_table", table="legacy_table",
+                                        columns=[dict(name="id", type="integer")], primary_key="id"))
+    draft = cli("change", "new", "--name", "Verify update", "--source-file", "change.toml")["resource"]["id"]
+    return database, selection, draft
+
+
+def plan(cli, project, selection, request, intent):
+    name = f"{request}.json"
+    write(project / name, dict(api_version=1, command=["plan", "create"], request_id=request,
+                               body=dict(intent=intent, selection=dict(type="scalar", selection=selection))))
+    return cli("plan", "create", "--input", name)["plan"]["id"]
+
+
+def forward(cli, project, selection, draft, request):
+    revision = cli("change", "show", draft)["revision"]
+    candidate = cli("change", "build", draft, "--if-revision", revision,
+                    "--request-id", f"{request}-build")["candidate"]
+    return plan(cli, project, selection, request, dict(type="forward", to=dict(type="exact", artifact=candidate)))
+
+
+def interrupt_after_commit(gdb, binary, plan_id, env, project):
+    # The published ELF retains function symbols. Stop before the first poll
+    # that settles the result into the project catalog, after adapter dispatch.
+    symbols = subprocess.check_output(["nm", "--defined-only", binary], text=True).splitlines()
+    matches = [line.split()[-1] for line in symbols if "atomic_target3run6settle" in line
+               and len(line.split()) == 3 and line.split()[1] == "t"
+               and "drop_glue" not in line and "drop_in_place" not in line]
+    assert len(matches) == 1, matches
+    output = run([gdb, "--batch", "-nx",
+                  "-ex", "set auto-load off", "-ex", "set startup-with-shell off",
+                  "-ex", "set disable-randomization off", "-ex", "set confirm off",
+                  "-ex", f"break {matches[0]}", "-ex", "run", "-ex", "kill",
+                  "--args", binary, "apply", "--plan", plan_id, "--request-id", "legacy-apply",
+                  "--output", "json"], env, project)
+    assert b"hit Breakpoint" in output or b"Breakpoint 1," in output, output[-1500:]
+
+
+def target_commits(database):
+    return sql(database, """
+        SELECT id FROM _migra_run
+        WHERE json_extract(result, '$.status') = 'committed' ORDER BY id
+    """)
+
+
+def runtime_image(state, run_summary):
+    reference = run_summary["original_runtime"]
+    for path in (state / "objects").glob("object-*/payload"):
+        if path.stat().st_size != int(reference["byte_length"]):
+            continue
+        data = path.read_bytes()
+        digest = "sha256:" + sha256(b"migra/runtime_closure/1/jcs-rfc8785-v1\0" + data).hexdigest()
+        if digest == reference["digest"]:
+            return json.loads(data)["requirement"]["executable_digest"]
+    raise AssertionError("The original execution runtime closure is missing")
+
+
+def retain_legacy_schema(candidate, old_assets, directory, env, project):
+    # v0.2.1 cached its verified schema bundle without making it available to
+    # plan publication. Repair only this installation-owned asset before using
+    # the published executable to create the fixture's plans and run.
+    with tarfile.open(candidate / f"migra-{TARGET}.tar") as archive:
+        with archive.extractfile("migra") as executable, (directory / "candidate").open("xb") as output:
+            shutil.copyfileobj(executable, output)
+    binary = directory / "candidate"
+    binary.chmod(0o700)
+    old_bundle = json.loads((old_assets / "bundle.json").read_bytes())
+    old_offer = old_assets / "update.json"
+    write(old_offer, dict(format_revision=1, product="migra", version="0.2.1",
+                          commit=old_bundle["release_manifest"]["source"]["commit"],
+                          manifest=old_bundle["manifest_ref"],
+                          targets={TARGET: dict(digest=BUNDLE_PIN,
+                                                byte_length=str((old_assets / "bundle.json").stat().st_size))}))
+    result = run([binary, "update", "--assets-dir", old_assets,
+                  "--update-sha256", digest(old_offer), "--output", "json"], env, project)
+    assert not json.loads(result)["data"]["changed"]
+
+
+def interrupted_update(args, directory):
+    user = directory / "fresh-user"
+    project = directory / "fresh-project"
+    incoming = directory / "next"
+    for path in (user, project, incoming):
+        path.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(user))
+    run(["sh", args.candidate / "install.sh", "--activate", "--assets-dir", args.candidate], env, project)
+    binary = user / ".local/bin/migra"
+    run([binary, "init", "--project-id", "future-catalog"], env, project)
+    old_link = binary.readlink()
+    descriptor = f"{TARGET}-bundle.json"
+    for asset in [descriptor, *[entry["path"] for entry in json.loads(
+            (args.next / descriptor).read_bytes())["assets"]]]:
+        shutil.copyfile(args.next / asset, incoming / asset)
+        (incoming / asset).chmod(0o600)
+    installer = incoming / f"migra-install-{TARGET}"
+    installer.chmod(0o700)
+    [symbol] = [line.split()[-1] for line in subprocess.check_output(
+        ["nm", "--defined-only", installer], text=True).splitlines()
+        if "ManagedExecutableLink7publish" in line and len(line.split()) == 3 and line.split()[1] == "T"]
+    run([args.gdb, "--batch", "-nx",
+         "-ex", "set auto-load off", "-ex", "set startup-with-shell off",
+         "-ex", "set disable-randomization off", "-ex", "set confirm off",
+         "-ex", f"break {symbol}", "-ex", "run", "-ex", "finish", "-ex", "kill",
+         "--args", installer, "install", "--update", "--bundle", incoming / descriptor,
+         "--bundle-sha256", digest(incoming / descriptor), "--no-input"], env, project)
+    assert binary.readlink() != old_link
+    args_update = [binary, "update", "--assets-dir", args.next,
+                   "--update-sha256", digest(args.next / "update.json"), "--output", "json"]
+    first = json.loads(run(args_update, env, project))["data"]
+    assert first["changed"]
+    assert not json.loads(run(args_update, env, project))["data"]["changed"]
+    run([binary, "target", "list", "--output", "json"], env, project)
+    print("A newly created catalog reopened after recovering an interrupted default selection.")
+
+
+def upgrade_stock_installation(args, directory, installer, old_assets):
+    user, project, data = (directory / name for name in ("stock-user", "stock-project", "stock-data"))
+    for path in (user, project, data):
+        path.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(user))
+    run([installer, "install", "--bundle", old_assets / "bundle.json",
+         "--bundle-sha256", BUNDLE_PIN, "--activate"], env, project)
+    binary = user / ".local/bin/migra"
+
+    def cli(*arguments, expected=0):
+        return json.loads(run([binary, *arguments, "--no-input", "--output", "json"],
+                              env, project, expected))["data"]
+
+    lock = legacy_lock(cli, project)
+    original = lock.read_bytes()
+    run(["sh", args.candidate / "install.sh", "--update", "--assets-dir", args.candidate], env, project)
+    database, selection, draft = legacy_project(cli, project, user / ".migra", data, lock)
+    plan_id = forward(cli, project, selection, draft, "stock-plan")
+    applied = cli("apply", "--plan", plan_id, "--request-id", "stock-apply")
+    assert applied["run"]["status"] == "succeeded" and len(target_commits(database)) == 1
+    assert lock.read_bytes() == original
+    print("A stock v0.2.1 installation created and applied a new plan after one update.")
+
+
+def journey(args, directory):
+    user = directory / "user"
+    project = directory / "project"
+    data_directory = directory / "data"
+    old_assets = directory / "old"
+    for path in (user, project, data_directory, old_assets):
+        path.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(user))
+    installer = stage_old(old_assets, args.old_assets)
+    run([installer, "install", "--bundle", old_assets / "bundle.json",
+         "--bundle-sha256", BUNDLE_PIN, "--activate", "--no-input"], env, project)
+    binary = user / ".local/bin/migra"
+    state = user / ".migra"
+
+    def cli(*arguments, expected=0):
+        return json.loads(run([binary, *arguments, "--no-input", "--output", "json"],
+                              env, project, expected))["data"]
+
+    assert cli("version")["executable_digest"] == RELEASED_IMAGE
+    candidate = args.candidate
+    retain_legacy_schema(candidate, old_assets, directory, env, project)
+    assert cli("version")["executable_digest"] == RELEASED_IMAGE
+    lock = legacy_lock(cli, project)
+    database, selection, draft = legacy_project(cli, project, state, data_directory, lock)
+    run(["git", "init", "-q", "--template="], env, project)
+    run(["git", "add", "migra.lock.json"], env, project)
+    old_plan = forward(cli, project, selection, draft, "legacy-plan")
+    lock_bytes = lock.read_bytes()
+    interrupt_after_commit(args.gdb, binary.resolve(), old_plan, env, project)
+    request = cli("request", "show", "legacy-apply")
+    original = cli("run", "show", request["run_id"])["run"]
+    assert original["status"] == "unknown"
+    assert runtime_image(state, original) == RELEASED_IMAGE
+    assert len(commits := target_commits(database)) == 1
+
+    run(["sh", candidate / "install.sh", "--update", "--assets-dir", candidate], env, project)
+    descriptor = json.loads((candidate / f"{TARGET}-bundle.json").read_bytes())
+    [platform] = [item for item in descriptor["release_manifest"]["platforms"] if item["target"] == TARGET]
+    candidate_image = next(item["blob"]["digest"] for item in platform["members"]
+                           if item["path"] == platform["executable_member"])
+    assert cli("version")["executable_digest"] == candidate_image != RELEASED_IMAGE
+    assert lock.read_bytes() == lock_bytes
+    cli("lock", "check", "--cli")
+    recovered = cli("run", "reconcile", request["run_id"])
+    assert recovered["run"]["status"] == "succeeded", recovered
+    assert recovered["run"]["id"] == original["id"]
+    assert recovered["run"]["original_runtime"] == original["original_runtime"]
+    assert recovered["receipt_ref"] == cli("apply", "--plan", old_plan, "--request-id", "legacy-apply")["receipt_ref"]
+    assert target_commits(database) == commits
+
+    (project / "payload.json").write_text(json.dumps(dict(
+        kind="add_nullable_column", table="legacy_table", column=dict(name="after_update", type="text"),
+    )), encoding="utf-8")
+    new_plan = forward(cli, project, selection, draft, "upgraded-plan")
+    applied = cli("apply", "--plan", new_plan, "--request-id", "upgraded-apply")
+    assert applied["run"]["status"] == "succeeded" and len(target_commits(database)) == 2
+    assert runtime_image(state, applied["run"]) == candidate_image
+    assert [name[0] for name in sql(database, "SELECT name FROM pragma_table_info('legacy_table')")] == ["id", "after_update"]
+    assert lock.read_bytes() == lock_bytes
+    run(["git", "diff", "--exit-code", "--", "migra.lock.json"], env, project)
+    assert not cli("update", "--assets-dir", candidate,
+                   "--update-sha256", digest(candidate / "update.json"))["changed"]
+    cli("update", "--assets-dir", candidate, "--update-sha256", "sha256:" + "0" * 64, expected=None)
+    assert cli("version")["executable_digest"] == candidate_image
+    if args.next:
+        values = ("update", "--assets-dir", args.next, "--update-sha256", digest(args.next / "update.json"))
+        command = [binary, *values, "--no-input", "--output", "json"]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, env=env, cwd=project) as first:
+            second = subprocess.run(command, env=env, cwd=project, capture_output=True, timeout=180)
+            first.wait(timeout=180)
+        assert 0 in (first.returncode, second.returncode), second.stdout[-1800:]
+        assert first.returncode in (0, 4, 8) and second.returncode in (0, 4, 8), second.stdout[-1800:]
+        stable = cli(*values)
+        assert not stable["changed"] and stable["executable_digest"] != candidate_image
+        assert cli("version")["executable_digest"] == stable["executable_digest"]
+        assert lock.read_bytes() == lock_bytes
+    installed_link = binary.readlink()
+    with closing(sqlite3.connect(state / "runtime.sqlite")) as catalog:
+        catalog.execute("PRAGMA user_version=99")
+    cli("update", "--assets-dir", candidate, "--update-sha256", digest(candidate / "update.json"), expected=None)
+    assert binary.readlink() == installed_link and lock.read_bytes() == lock_bytes
+    print("Published v0.2.1 -> packaged update: byte-identical lock, original commit recovery, and new plan/apply passed.")
+    upgrade_stock_installation(args, directory, installer, old_assets)
+    if args.next:
+        interrupted_update(args, directory)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--old-assets", type=Path)
+    parser.add_argument("--next", type=Path)
+    parser.add_argument("--gdb", default="gdb")
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="migra-cli-update-") as temporary:
+        journey(args, Path(temporary).resolve())
+
+
+if __name__ == "__main__":
+    main()

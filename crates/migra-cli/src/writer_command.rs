@@ -632,7 +632,9 @@ async fn complete(
         },
     ]
     .into();
-    let frontend = BuiltinTomlFrontend::new(|_| invalid()).map_err(|_| invalid())?;
+    let version = &candidate.snapshot.lock.project_config.normalizer.version;
+    let frontend =
+        BuiltinTomlFrontend::for_version(version, |_| invalid()).map_err(|_| invalid())?;
     candidate.complete_external(
         &frontend,
         fixed,

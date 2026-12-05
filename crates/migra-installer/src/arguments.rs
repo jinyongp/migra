@@ -39,7 +39,7 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
                 path.push(flag.to_owned());
                 continue;
             }
-            "--activate" | "--no-input" | "--quiet" if joined.is_none() => (flag, ""),
+            "--activate" | "--update" | "--no-input" | "--quiet" if joined.is_none() => (flag, ""),
             "--version" | "--bundle" | "--install-root" | "--bin-dir" | "--if-revision"
             | "--installation" | "--request-id" | "--output" | "--api-version" | "--color"
             | "--bundle-sha256" => {
@@ -87,11 +87,17 @@ fn parse(argv: &[OsString], path: &mut Vec<String>) -> Result<InstallerRequest, 
                 },
                 _ => return Err(Failure::invalid("/body/source")),
             };
+            let activate = fields.remove("--activate").is_some();
+            let update = fields.remove("--update").is_some();
+            if activate && update {
+                return Err(Failure::invalid("--update"));
+            }
             let body = InstallInput {
                 source,
                 install_root,
                 bin_dir: fields.remove("--bin-dir").map(str::to_owned),
-                activate: fields.remove("--activate").is_some(),
+                activate,
+                update,
                 expected_selection_revision: fields
                     .remove("--if-revision")
                     .map(|rev| Revision(rev.into())),

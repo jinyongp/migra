@@ -389,7 +389,7 @@ where
             scope: CatalogViewKind::Project {
                 project_id: receipt.reservation.project_id.clone(),
             },
-            profile: bootstrap.runtime().profile().clone(),
+            profile: bootstrap.builtin_catalog_assets().profile().clone(),
         })
         .open(
             match access {

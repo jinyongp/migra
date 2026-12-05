@@ -25,6 +25,7 @@ migra-contracts = { path = "../migra-contracts" }
 migra-presentation = { path = "../migra-presentation" }
 migra-release = { path = "../migra-release" }
 migra-platform = { path = "../migra-platform" }
+semver.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

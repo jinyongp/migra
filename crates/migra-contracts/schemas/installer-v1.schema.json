@@ -2199,25 +2199,30 @@
       "allOf": [
         {
           "if": {
-            "anyOf": [
-              {
-                "properties": {
-                  "activate": {
-                    "const": false
-                  }
-                },
-                "required": [
-                  "activate"
-                ]
-              },
-              {
-                "not": {
+            "not": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "activate": {
+                      "const": true
+                    }
+                  },
                   "required": [
                     "activate"
                   ]
+                },
+                {
+                  "properties": {
+                    "update": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "update"
+                  ]
                 }
-              }
-            ]
+              ]
+            }
           },
           "then": {
             "not": {
@@ -2225,6 +2230,22 @@
                 "expected_selection_revision"
               ]
             }
+          }
+        },
+        {
+          "not": {
+            "properties": {
+              "activate": {
+                "const": true
+              },
+              "update": {
+                "const": true
+              }
+            },
+            "required": [
+              "activate",
+              "update"
+            ]
           }
         }
       ],
@@ -2266,6 +2287,10 @@
         },
         "source": {
           "$ref": "#/$defs/InstallSourceInput"
+        },
+        "update": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [

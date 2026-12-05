@@ -253,7 +253,7 @@ def published_assets(tag, sha):
         installer = f"migra-install-{target}"
         require(required <= expected.keys() and ({installer, installer + ".exe"} & expected.keys()),
                 f"Published assets for {target} are incomplete.")
-    return {name: expected[name] for name in INSTALLERS}
+    return {name: expected[name] for name in (*INSTALLERS, "update.json") if name in expected}
 
 
 def install_urls(tag, assets):

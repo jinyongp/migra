@@ -31,8 +31,8 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ErrorCode};
 use migra_host::{
-    authorization::AuthorizationFault, cached_release::verify_cached_release,
-    connection_policy::RegisteredConnectionPolicy, local_authorization::LocalAuthorizationFault,
+    authorization::AuthorizationFault, connection_policy::RegisteredConnectionPolicy,
+    local_authorization::LocalAuthorizationFault,
 };
 use migra_store::management::LocalManagementStore;
 use std::{sync::Arc, time::Instant};
@@ -398,26 +398,8 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.original-runtime"));
     }
-    let pin = lock
-        .document
-        .cli
-        .as_ref()
-        .ok_or_else(|| publications.error(ErrorCode::Conflict, "apply.original-runtime"))?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual =
-        crate::version::build_identity(*image.sha256()).map_err(|_| invalid(publications))?;
-    let admitted = verify_cached_release(roots.state(), &pin.version, actual.target, call)
-        .map_err(|error| lock_command::cache_failure(publications, &error))?
-        .runtime_identity(1)
-        .map_err(|_| invalid(publications))?;
-    admitted
-        .admit_running_image(&lock.document, &image)
-        .map_err(|_| publications.error(ErrorCode::Conflict, "apply.original-runtime"))?;
-    if admitted.requirement() != &runtime.requirement
-        || admitted.schema_bundle() != &runtime.schema_bundle
-    {
-        return Err(invalid(publications));
-    }
+    let admitted = lock_command::active_runtime(roots, &lock.document, call, publications)?;
+    lock_command::verify_execution_runtime(&admitted, &runtime, publications)?;
     let enrolled = request
         .runner
         .as_ref()

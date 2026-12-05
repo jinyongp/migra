@@ -27,10 +27,16 @@ pub struct CompileFailure {
 }
 /// Host composition publishes/retains these exact descriptor bytes in the lock.
 pub fn builtin_descriptor() -> (c::PinnedComponent, SchemaValidationBytes) {
+    builtin_descriptor_for(env!("CARGO_PKG_VERSION"))
+}
+
+/// The version identifies the recorded descriptor. Semantic changes must
+/// alter the compiler profile so an incompatible lock cannot match it.
+pub fn builtin_descriptor_for(version: &str) -> (c::PinnedComponent, SchemaValidationBytes) {
     let document = codec::canonical_json(
         "migra/data/1/jcs-rfc8785-v1",
         &serde_json::json!({
-            "implementation":"migra/builtin-compiler", "package_version":env!("CARGO_PKG_VERSION"),
+            "implementation":"migra/builtin-compiler", "package_version":version,
             "profile":"fixed-change-ir-v1", "lowering":"explicit-locked-bindings-v1",
             "source":"raw-preserved", "validation":"private-offline-attestations-v1",
             "publication":"application-owned"
@@ -41,7 +47,7 @@ pub fn builtin_descriptor() -> (c::PinnedComponent, SchemaValidationBytes) {
     (
         c::PinnedComponent {
             id: schema::name("migra/builtin-compiler"),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: version.into(),
             manifest: reference.clone(),
             assets: vec![],
         },
@@ -486,7 +492,7 @@ where
                 domain: Some(error),
             })
         };
-        let (compiler, _) = builtin_descriptor();
+        let (compiler, _) = builtin_descriptor_for(&snapshot.lock.compiler.version);
         if snapshot.lock.compiler != compiler {
             return Err(failure(Failure::UnsupportedReader));
         }

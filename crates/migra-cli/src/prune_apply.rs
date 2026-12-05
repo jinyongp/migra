@@ -386,24 +386,8 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "prune.runtime-lock"));
     }
-    let pin = lock.document.cli.as_ref().ok_or_else(bad)?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual = crate::version::build_identity(*image.sha256()).map_err(|_| bad())?;
-    let active = migra_host::cached_release::verify_cached_release(
-        host.roots().state(),
-        &pin.version,
-        actual.target,
-        call,
-    )
-    .map_err(|error| lock_command::cache_failure(publications, &error))?
-    .runtime_identity(1)
-    .map_err(|_| bad())?;
-    if active.requirement() != &runtime.requirement
-        || active.schema_bundle() != &runtime.schema_bundle
-        || active.admit_running_image(&lock.document, &image).is_err()
-    {
-        return Err(publications.error(ErrorCode::Conflict, "prune.runtime-image"));
-    }
+    let active = lock_command::active_runtime(host.roots(), &lock.document, call, publications)?;
+    lock_command::verify_execution_runtime(&active, &runtime, publications)?;
     let operation_id = objects::address(&preparation, "prune-apply", "");
     let expected = w::raw_core::revision(&proposal.catalog_generation).map_err(|_| bad())?;
     let outcome = stores

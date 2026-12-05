@@ -53,6 +53,76 @@ struct SelectionIntent {
 }
 
 impl InstallCatalog {
+    pub fn selected_installation(
+        &self,
+        native: &PlatformContext,
+    ) -> Result<Option<(SelectionRecord, InstallationRecord)>, Error> {
+        let operation = OpaqueId("observe-default-installation".into());
+        let Some(row) = self.one(&selection_key(), &operation)? else {
+            return Ok(None);
+        };
+        let selected = self.decode_selection(row, native)?;
+        let record = self.selected_record(&selected, &operation, native)?;
+        Ok(Some((selected, record)))
+    }
+
+    fn selected_record(
+        &self,
+        selection: &SelectionRecord,
+        operation: &OpaqueId,
+        native: &PlatformContext,
+    ) -> Result<InstallationRecord, Error> {
+        let key = CatalogKey::Installation {
+            id: selection.installation_id.clone(),
+        };
+        let installed =
+            self.decode_installation(self.one(&key, operation)?.ok_or(Error::Integrity)?, native)?;
+        if installed.release_manifest_ref != selection.release_manifest_ref
+            || installed.executable_digest != selection.executable_digest
+            || Some(installed.target) != crate::host_target()
+        {
+            return Err(Error::Integrity);
+        }
+        Ok(installed)
+    }
+
+    pub fn resume_pending_activation(
+        &mut self,
+        release: &ReleaseContext,
+        native: &PlatformContext,
+    ) -> Result<Option<(NativeActivation, InstallationRecord)>, Error> {
+        let operation = OpaqueId("observe-pending-activation".into());
+        let key = CatalogKey::Selection {
+            name: OpaqueId("default-pending".into()),
+        };
+        let Some(row) = self.one(&key, &operation)? else {
+            return Ok(None);
+        };
+        let CatalogBody::Content { payload, .. } = row.body else {
+            return Err(Error::Integrity);
+        };
+        let intent: SelectionIntent =
+            self.open_record("migra.local_activation_intent", &payload, native)?;
+        let selected = self
+            .one(&selection_key(), &operation)?
+            .map(|row| self.decode_selection(row, native))
+            .transpose()?;
+        if selected != intent.previous {
+            return Ok(None);
+        }
+        let target = self.selected_record(&intent.next, &operation, native)?;
+        let entry = Path::new(&intent.next.entry_path.0);
+        let activation = self.activate(ActivationRequest {
+            installation_id: &target.installation_id,
+            expected_selection: selected.as_ref().map(|previous| &previous.revision),
+            install_root: Path::new(&target.install_root.0),
+            bin_dir: entry.parent().ok_or(Error::Integrity)?,
+            release,
+            native,
+        })?;
+        Ok(Some((activation, target)))
+    }
+
     pub fn activate(&mut self, request: ActivationRequest<'_>) -> Result<NativeActivation, Error> {
         let ActivationRequest {
             installation_id,

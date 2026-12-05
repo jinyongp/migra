@@ -163,6 +163,13 @@ jobs:
           pattern: migra-built-*
           digest-mismatch: error
           path: ${{ runner.temp }}/migra-builds
+      - name: Prepare the packaged upgrade test
+        if: ${{ !contains(needs.plan.outputs.version, '-') }}
+        run: |
+          if ! command -v gdb >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gdb
+          fi
       - name: Verify and freeze the complete publishing set
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -185,6 +192,9 @@ jobs:
           trap 'rm -rf -- "$fresh_home"' EXIT
           HOME="$fresh_home" sh "$out/install.sh" --assets-dir "$out" --activate
           test -x "$fresh_home/.local/bin/migra"
+          if [[ "$RELEASE_VERSION" != *-* ]]; then
+            python3 scripts/test-cli-update.py --candidate "$out"
+          fi
       - id: archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

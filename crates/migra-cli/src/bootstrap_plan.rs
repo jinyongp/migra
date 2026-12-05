@@ -20,9 +20,8 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ErrorCode};
 use migra_host::{
-    authorization::AuthorizationFault, cached_release::verify_cached_release,
-    connection_policy::RegisteredConnectionPolicy, local_authorization::LocalAuthorizationFault,
-    local_roots::RegisteredLocalRoots,
+    authorization::AuthorizationFault, connection_policy::RegisteredConnectionPolicy,
+    local_authorization::LocalAuthorizationFault, local_roots::RegisteredLocalRoots,
 };
 use migra_store::management::LocalManagementStore;
 use serde_json::{Value, json};
@@ -106,16 +105,6 @@ where
         publications,
     )
     .await?;
-    let admitted = admit(
-        registry,
-        stores,
-        host.roots(),
-        &current,
-        true,
-        call,
-        publications,
-    )
-    .await?;
     let ArtifactDocument::ExecutionManifest(execution) =
         objects::document(stores, registry, &plan.execution, call, publications).await?
     else {
@@ -132,6 +121,20 @@ where
     else {
         return Err(invalid());
     };
+    let admitted = admit(
+        registry,
+        stores,
+        host.roots(),
+        &current,
+        if recovering {
+            BaselineMode::Recover(&runtime)
+        } else {
+            BaselineMode::Initialize
+        },
+        call,
+        publications,
+    )
+    .await?;
     let protocol = w::protocol::ProtocolCodec::new(registry);
     let manifest_bytes = objects::read(stores, &plan.policy, call, publications).await?;
     let ArtifactDocument::AuthorityBootstrap(manifest) = protocol
@@ -504,15 +507,22 @@ where
     }
 }
 
+pub(crate) enum BaselineMode<'a> {
+    Observe,
+    Initialize,
+    Recover(&'a x::ExecutionRuntimeClosure),
+}
+
 pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     roots: &RegisteredLocalRoots,
     selection: &RegisteredSelection,
-    initialize: bool,
+    mode: BaselineMode<'_>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Admission, PortError> {
+    let initialize = !matches!(mode, BaselineMode::Observe);
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "baseline.original-scope");
     let target = w::raw_core::identity(&selection.selected.target).map_err(|_| invalid())?;
     let scope = w::raw_core::identity(&selection.selected.scope).map_err(|_| invalid())?;
@@ -549,19 +559,20 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(publications.error(ErrorCode::Conflict, "baseline.locked-profile"));
     }
-    let pin = lock
-        .document
-        .cli
-        .as_ref()
-        .ok_or_else(|| publications.error(ErrorCode::Conflict, "baseline.runtime-pin"))?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual = crate::version::build_identity(*image.sha256()).map_err(|_| invalid())?;
-    let release = verify_cached_release(roots.state(), &pin.version, actual.target, call)
-        .map_err(|error| lock_command::cache_failure(publications, &error))?;
-    let runtime = release.runtime_identity(1).map_err(|_| invalid())?;
-    runtime
-        .admit_running_image(&lock.document, &image)
-        .map_err(|_| publications.error(ErrorCode::Conflict, "baseline.runtime-image"))?;
+    let runtime = match mode {
+        BaselineMode::Recover(closure) => {
+            lock_command::recovery_runtime(
+                stores,
+                roots,
+                &lock.document,
+                closure,
+                call,
+                publications,
+            )
+            .await?
+        }
+        _ => lock_command::active_runtime(roots, &lock.document, call, publications)?,
+    };
     let ArtifactDocument::Adapter(adapter) =
         objects::document(stores, registry, &profile.descriptor, call, publications).await?
     else {
@@ -578,16 +589,7 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
             registered.profile_id == profile.profile_id
                 && registered.runtime_manifest == profile.runtime_manifest
         })
-        || !release
-            .manifest()
-            .profiles
-            .reader_profiles
-            .iter()
-            .any(|reader| {
-                reader.id == profile.profile_id
-                    && reader.revision == profile.runtime_manifest.format_revision
-                    && reader.digest == profile.runtime_manifest.digest
-            })
+        || !lock_command::supports_profile(&runtime.version().reader_profiles, &profile)
     {
         return Err(publications.error(ErrorCode::Denied, "baseline.profile-admission"));
     }
@@ -653,7 +655,11 @@ where
         stores,
         roots,
         selected,
-        initialize,
+        if initialize {
+            BaselineMode::Initialize
+        } else {
+            BaselineMode::Observe
+        },
         call,
         publications,
     )

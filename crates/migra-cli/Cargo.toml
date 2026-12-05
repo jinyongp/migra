@@ -8,7 +8,7 @@ description = "Registry-driven CLI parsing, dispatch composition and presentatio
 
 [features]
 default = []
-native-local = ["migra-store/sqlite", "migra-host/release-cache", "dep:migra-release", "dep:migra-adapter-postgres", "dep:migra-adapter-sqlite", "dep:migra-adapter-d1", "dep:migra-sqlite-schema", "dep:serde", "dep:zeroize", "dep:jiff"]
+native-local = ["migra-store/sqlite", "migra-host/release-cache", "migra-release/native-install", "dep:migra-adapter-postgres", "dep:migra-adapter-sqlite", "dep:migra-adapter-d1", "dep:migra-sqlite-schema", "dep:serde", "dep:zeroize", "dep:jiff", "dep:ureq", "dep:rustls", "dep:semver", "dep:sha2"]
 bundled-sqlite = ["native-local", "migra-store/sqlite-bundled"]
 atomic-test-fixtures = ["bundled-sqlite"]
 
@@ -35,6 +35,10 @@ migra-adapter-postgres = { path = "../migra-adapter-postgres", features = ["nati
 migra-adapter-sqlite = { path = "../migra-adapter-sqlite", optional = true }
 migra-adapter-d1 = { path = "../migra-adapter-d1", optional = true }
 migra-sqlite-schema = { path = "../migra-sqlite-schema", optional = true }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { workspace = true, features = ["aws_lc_rs"], optional = true }
+semver = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [[bin]]
 name = "migra"

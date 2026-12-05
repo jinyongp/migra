@@ -1,6 +1,7 @@
 [
   {"command":["--help"],"body":{"path":[]}},
   {"command":["version"],"body":{}},
+  {"command":["update"],"body":{}},
   {"command":["schema"],"body":{"type":"index"}},
   {"command":["capabilities"],"body":{}},
   {"command":["completion"],"body":{"shell":"bash"}},

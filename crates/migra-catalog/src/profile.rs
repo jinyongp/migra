@@ -12,6 +12,20 @@ pub const ENGINE_VERSION: &str = "3.54.1";
 pub const ENGINE_SOURCE_ID: &str =
     "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76";
 
+// Bump this contract if a writer can produce catalog records that an earlier
+// v1 implementation cannot read or interpret. Build provenance stays separate.
+#[cfg(feature = "sqlite")]
+pub(crate) const STORAGE_CONTRACT: &str = "migra.sqlite.catalog/v1";
+
+#[cfg(feature = "sqlite")]
+pub(crate) fn legacy_provenance(reference: &ArtifactRef) -> bool {
+    reference.kind == "migra.data"
+        && reference.format_revision == 1
+        && reference.byte_length.0 == "1335"
+        && reference.digest.0
+            == "sha256:d908f51e86a36f406d06c643605cebed23cba44b6daf4b7f5e1ad3a15a8dcf58"
+}
+
 // The native creator executes these same bytes. Do not duplicate the layout in
 // the descriptor or derive a schema from a handwritten substitute.
 pub(crate) const DDL: &str = "

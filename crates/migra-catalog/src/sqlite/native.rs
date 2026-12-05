@@ -230,8 +230,8 @@ impl SqliteCatalog {
     fn finish_creation(
         &self,
         file: CatalogFile,
-        request: CatalogOpenRequest,
-        meaning: Digest,
+        mut request: CatalogOpenRequest,
+        mut meaning: Digest,
     ) -> CatalogCommitOutcome<SqliteView> {
         let operation = OpaqueId(request.ctx.operation_id.as_str().into());
         let unknown = || CatalogCommitOutcome::Unknown {
@@ -245,6 +245,13 @@ impl SqliteCatalog {
             let original_digest: Digest = meta(&connection, "creation_digest")?;
             let original_view: CatalogViewKind = meta(&connection, "view")?;
             let original_profile: CatalogProfile = meta(&connection, "profile")?;
+            if request.profile != original_profile
+                && matches!(request.view, CatalogViewKind::Runtime { .. })
+                && open_profile(&connection, &request.profile, &original_profile, true)?
+            {
+                request.profile = original_profile.clone();
+                meaning = creation_meaning(&request)?;
+            }
             if creation != operation.0
                 || meaning != original_digest
                 || original_view != request.view

@@ -5,6 +5,7 @@ set -eu
 version='@VERSION@'
 repository='@REPOSITORY@'
 activate=false
+update=false
 [ "$#" -ne 0 ] || activate=true
 install_root= bin_dir= revision= assets_dir=
 
@@ -14,6 +15,7 @@ progress() { printf '%s\n' "$*" >&2; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --activate) activate=true; shift ;;
+    --update) update=true; shift ;;
     --version|--install-root|--bin-dir|--if-revision|--assets-dir)
       [ "$#" -ge 2 ] && [ -n "$2" ] || fail "An option is missing its value."
       case "$1" in
@@ -27,7 +29,9 @@ while [ "$#" -gt 0 ]; do
     *) fail "Unknown option." ;;
   esac
 done
-[ "$activate" = true ] || [ -z "$revision" ] || fail "--if-revision requires --activate."
+[ "$activate" = false ] || [ "$update" = false ] || fail "--update and --activate are mutually exclusive."
+[ "$activate" = true ] || [ "$update" = true ] || [ -z "$revision" ] || fail "--if-revision requires --activate or --update."
+[ "$update" = false ] || { [ -z "$install_root" ] && [ -z "$bin_dir" ]; } || fail "--update uses the current installation directories."
 
 case "$(uname -m)" in
   x86_64|amd64) arch=x86_64; arch_label=x86_64 ;;
@@ -90,10 +94,13 @@ progress "  SHA-256 verified"
 chmod 700 "$work/$installer"
 set -- install --bundle "$work/bundle.json" --bundle-sha256 "$bundle_digest" --no-input --api-version 1
 [ "$activate" = false ] || set -- "$@" --activate
+[ "$update" = false ] || set -- "$@" --update
 [ -z "$revision" ] || set -- "$@" --if-revision "$revision"
 [ -z "$install_root" ] || set -- "$@" --install-root "$install_root"
 [ -z "$bin_dir" ] || set -- "$@" --bin-dir "$bin_dir"
-if [ "$activate" = true ]; then
+if [ "$update" = true ]; then
+  progress "  Updating the default version"
+elif [ "$activate" = true ]; then
   progress "  Installing and selecting the default version"
 else
   progress "  Installing this version"

@@ -55,8 +55,14 @@ jobs:
           while IFS= read -r version; do
             [[ -z "$version" ]] || retained+=(--retain "$version")
           done <<< "$versions"
+          update=()
+          if jq --exit-status --arg tag "$APPROVED_TAG" '
+            any(.[][]; .tag_name == $tag and any(.assets[]; .name == "update.json"))
+          ' "$releases" >/dev/null; then
+            update+=(--update-index)
+          fi
           python3 scripts/release-assets.py site-policy "${retained[@]}" \
-            --alias "${APPROVED_TAG#v}" --output .migra-release-set.json
+            --alias "${APPROVED_TAG#v}" "${update[@]}" --output .migra-release-set.json
 
       - name: Stage verified Release assets
         id: site
@@ -73,6 +79,12 @@ jobs:
         run: |
           cmp "$SITE/install.sh" "$SITE/$APPROVED_TAG/install.sh"
           cmp "$SITE/install.ps1" "$SITE/$APPROVED_TAG/install.ps1"
+          if [[ -f "$SITE/$APPROVED_TAG/update.json" ]]; then
+            cmp "$SITE/update.json" "$SITE/$APPROVED_TAG/update.json"
+            jq --exit-status --arg version "${APPROVED_TAG#v}" '
+              .product == "migra" and .format_revision == 1 and .version == $version
+            ' "$SITE/update.json" >/dev/null
+          fi
           sh -n "$SITE/install.sh"
           for format in sh ps1; do
             digest=$(sha256sum < "$SITE/install.$format")

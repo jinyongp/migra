@@ -18,10 +18,7 @@ use migra_contracts::{
     storage::{ProjectRecordKey, ResourceState, ResourceSubject},
 };
 use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
-use migra_host::{
-    cached_release::verify_cached_release, local_roots::RegisteredLocalRoots,
-    trusted_program::RegisteredProgram,
-};
+use migra_host::{local_roots::RegisteredLocalRoots, trusted_program::RegisteredProgram};
 use migra_store::management::LocalManagementStore;
 use std::collections::BTreeMap;
 
@@ -292,19 +289,7 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "adapter.worktree-lock"));
     }
-    let pin = lock
-        .document
-        .cli
-        .as_ref()
-        .ok_or_else(|| publications.error(ErrorCode::Conflict, "adapter.release-pin"))?;
-    let image = lock_command::running_image(call, publications)?;
-    let identity = crate::version::build_identity(*image.sha256()).map_err(|_| bad())?;
-    let release = verify_cached_release(roots.state(), &pin.version, identity.target, call)
-        .map_err(|error| lock_command::cache_failure(publications, &error))?;
-    let runtime = release.runtime_identity(1).map_err(|_| bad())?;
-    runtime
-        .admit_running_image(&lock.document, &image)
-        .map_err(|_| publications.error(ErrorCode::Denied, "adapter.release-identity"))?;
+    let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
     let descriptor = bundle
         .artifacts
         .iter()
@@ -348,17 +333,7 @@ where
         }
         if let Some(package) = &external_package {
             admit_stdio(roots, &descriptor, profile, package, call, publications)?;
-        } else if !release
-            .manifest()
-            .profiles
-            .reader_profiles
-            .iter()
-            .any(|registered| {
-                registered.id == profile.profile_id
-                    && registered.revision == profile.runtime_manifest.format_revision
-                    && registered.digest == profile.runtime_manifest.digest
-            })
-        {
+        } else if !lock_command::supports_profile(&runtime.version().reader_profiles, profile) {
             return Err(publications.error(ErrorCode::Denied, "adapter.bundle-profile"));
         }
     }
@@ -524,25 +499,20 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
         .cli
         .as_ref()
         .ok_or_else(|| publications.error(ErrorCode::Conflict, "adapter.release-pin"))?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual = crate::version::build_identity(*image.sha256()).map_err(|_| invalid())?;
     // Reading is useful when a declared release is missing. Explicit check
     // conveys that uncertainty rather than trusting the declaration itself.
-    let release = match verify_cached_release(roots.state(), &pin.version, actual.target, call) {
-        Ok(release) => Some(release),
-        Err(error) => {
-            let fault = lock_command::cache_failure(publications, &error);
-            if matches!(fault.code, ErrorCode::NotFound | ErrorCode::Unavailable) {
-                None
-            } else {
-                return Err(fault);
-            }
-        }
-    };
-    let runtime_admitted = release
-        .as_ref()
-        .and_then(|verified| verified.runtime_identity(1).ok())
-        .is_some_and(|identity| identity.admit_running_image(&lock, &image).is_ok());
+    let (runtime, failure_status) =
+        match lock_command::active_runtime(roots, &lock, call, publications) {
+            Ok(runtime) => (Some(runtime), ConditionStatus::Unsatisfied),
+            Err(error) => match error.code {
+                ErrorCode::NotFound | ErrorCode::Unavailable => (None, ConditionStatus::Unknown),
+                ErrorCode::Conflict | ErrorCode::Unsupported => {
+                    (None, ConditionStatus::Unsatisfied)
+                }
+                _ => return Err(error),
+            },
+        };
+    let runtime_admitted = runtime.is_some();
     let mut seen = BTreeMap::new();
     for profile in &lock.profiles {
         let key = (profile.adapter_id.0.clone(), profile.profile_id.0.clone());
@@ -573,11 +543,7 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
             }
             continue;
         }
-        let mut trust = if release.is_some() {
-            ConditionStatus::Unsatisfied
-        } else {
-            ConditionStatus::Unknown
-        };
+        let mut trust = failure_status;
         let package = match objects::document(
             stores,
             registry,
@@ -596,19 +562,10 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
                 {
                     return Err(invalid());
                 }
-                let known = release.as_ref().is_some_and(|verified| {
-                    verified
-                        .manifest()
-                        .profiles
-                        .reader_profiles
-                        .iter()
-                        .any(|reader| {
-                            reader.id == profile.profile_id
-                                && reader.revision == profile.runtime_manifest.format_revision
-                                && reader.digest == profile.runtime_manifest.digest
-                        })
+                let known = runtime.as_ref().is_some_and(|verified| {
+                    lock_command::supports_profile(&verified.version().reader_profiles, profile)
                 });
-                if known && runtime_admitted {
+                if known {
                     trust = ConditionStatus::Satisfied;
                 }
                 Some(actual.package.clone())

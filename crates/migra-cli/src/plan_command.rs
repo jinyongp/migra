@@ -24,8 +24,8 @@ use migra_contracts::{
 };
 use migra_core::{self as c, ErrorCode};
 use migra_host::{
-    authorization::AuthorizationFault, cached_release::verify_cached_release,
-    connection_policy::RegisteredConnectionPolicy, local_authorization::LocalAuthorizationFault,
+    authorization::AuthorizationFault, connection_policy::RegisteredConnectionPolicy,
+    local_authorization::LocalAuthorizationFault,
 };
 use migra_store::management::LocalManagementStore;
 use std::sync::Arc;
@@ -540,22 +540,7 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "plan.candidate-lock"));
     }
-    let pin = lock
-        .document
-        .cli
-        .as_ref()
-        .ok_or_else(|| publications.error(ErrorCode::Conflict, "plan.runtime-pin-required"))?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual = crate::version::build_identity(*image.sha256())
-        .map_err(|_| publications.error(ErrorCode::Unsupported, "plan.runtime-platform"))?;
-    let release = verify_cached_release(roots.state(), &pin.version, actual.target, call)
-        .map_err(|error| lock_command::cache_failure(publications, &error))?;
-    let runtime = release
-        .runtime_identity(1)
-        .map_err(|_| publications.error(ErrorCode::Unsupported, "plan.runtime-cli-api"))?;
-    runtime
-        .admit_running_image(&lock.document, &image)
-        .map_err(|_| publications.error(ErrorCode::Conflict, "plan.runtime-image"))?;
+    let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
     if stores
         .observe_resource(
             &ResourceSubject::RuntimeBytes {
@@ -618,16 +603,7 @@ where
             registered.profile_id == profile.profile_id
                 && registered.runtime_manifest == profile.runtime_manifest
         })
-        || !release
-            .manifest()
-            .profiles
-            .reader_profiles
-            .iter()
-            .any(|registered| {
-                registered.id == profile.profile_id
-                    && registered.revision == profile.runtime_manifest.format_revision
-                    && registered.digest == profile.runtime_manifest.digest
-            })
+        || !lock_command::supports_profile(&runtime.version().reader_profiles, profile)
     {
         return Err(publications.error(ErrorCode::Denied, "plan.adapter-admission"));
     }

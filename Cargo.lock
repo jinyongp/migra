@@ -1014,9 +1014,13 @@ dependencies = [
  "migra-release",
  "migra-sqlite-schema",
  "migra-store",
+ "rustls",
+ "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
+ "ureq",
  "zeroize",
 ]
 
@@ -1065,6 +1069,7 @@ dependencies = [
  "migra-presentation",
  "migra-release",
  "schemars",
+ "semver",
  "serde_json",
 ]
 

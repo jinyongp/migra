@@ -18,6 +18,14 @@ irm https://jinyongp.dev/migra/install.ps1 | iex
 
 Both installers support x86-64 and ARM64 on their respective platforms. If your shell cannot find `migra`, use the executable path printed by the installer.
 
+## Update
+
+```sh
+migra update
+```
+
+See the [installation and update guide](docs/updating.md) for recovery and older installations.
+
 ## First migration draft
 
 Create a draft in an empty directory. This example needs no database or credentials.

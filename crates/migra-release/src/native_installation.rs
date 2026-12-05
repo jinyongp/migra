@@ -2,9 +2,11 @@
 //! visible only after verified files and their ownership record are durable.
 mod activation;
 use crate::{
-    NativeInstallRequest, NativeMaterializationError, VerifiedReleaseToken,
+    NativeInstallRequest, NativeMaterializationError, ReleaseContext, VerifiedReleaseToken,
     materialize_native_release,
-    native_materialization::{context, digest, installation_name, relative, stage_member},
+    native_materialization::{
+        SnapshotReader, context, digest, installation_name, length, relative, stage_member,
+    },
 };
 #[cfg(windows)]
 pub use activation::SelectedProgram;
@@ -34,7 +36,7 @@ use migra_platform::{
     PlatformErrorCode, ReadOpen, RootMode, read_only::ReadOnlyTypes,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{collections::BTreeSet, io::Read, path::Path, sync::Arc};
 
 #[derive(Debug)]
 pub enum InstallCatalogError {
@@ -186,6 +188,7 @@ impl InstallCatalog {
         )
         .map_err(|_| Error::Integrity)?;
         self.retain_artifact(&summary.manifest_ref, &manifest, ctx)?;
+        self.retain_release_schema(verified, ctx)?;
         let subject = ResourceSubject::RuntimeBytes {
             requirement: runtime.requirement().clone(),
         };
@@ -323,6 +326,76 @@ impl InstallCatalog {
             .ok_or(Error::Integrity)?
             .revision;
         Ok((record.admit(receipt, revision), materialized.reused))
+    }
+
+    pub fn retain_installed_schema(
+        &mut self,
+        installed: &InstallationRecord,
+        release: &ReleaseContext,
+        native: &PlatformContext,
+    ) -> Result<(), Error> {
+        let verified = crate::verify_cached_release(
+            &self.state,
+            &installed.version,
+            installed.target,
+            release,
+        )
+        .map_err(|_| Error::Unavailable)?;
+        let summary = verified.summary();
+        if summary.manifest_ref.digest != installed.release_manifest_ref.digest
+            || summary.executable.digest != installed.executable_digest
+        {
+            return Err(Error::Integrity);
+        }
+        self.retain_release_schema(&verified, native)
+    }
+
+    fn retain_release_schema(
+        &mut self,
+        verified: &VerifiedReleaseToken<ReadOnlyTypes>,
+        native: &PlatformContext,
+    ) -> Result<(), Error> {
+        let reference = &verified.manifest().profiles.schema_bundle;
+        if reference.kind != "migra.schemas" {
+            return Ok(());
+        }
+        let blob = BlobRef {
+            digest: reference.digest.clone(),
+            byte_length: reference.byte_length.clone(),
+        };
+        let size = length(&blob.byte_length)?;
+        if reference.format_revision != 1 || size == 0 || size > 16 * 1024 * 1024 {
+            return Err(Error::Integrity);
+        }
+        if !verified
+            .manifest()
+            .shared_assets
+            .iter()
+            .any(|asset| asset.role == ReleaseAssetRole::Schema && asset.blob == blob)
+        {
+            return Err(Error::Integrity);
+        }
+        let snapshot = verified
+            ._assets
+            .iter()
+            .find(|asset| asset.blob == blob)
+            .ok_or(Error::Integrity)?;
+        let reader = snapshot
+            .snapshot
+            .read
+            .duplicate_reader(context(native), size)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        SnapshotReader {
+            reader,
+            offset: 0,
+            size,
+        }
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Integrity)?;
+        if bytes.len() as u64 != size || sha256(&bytes) != reference.digest {
+            return Err(Error::Integrity);
+        }
+        self.retain_artifact(reference, &bytes, native)
     }
 
     pub fn list(

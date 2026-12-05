@@ -127,9 +127,16 @@ impl Runtime {
                     root, descriptor, &digest, target, installer, &self.call,
                 )
                 .map_err(|error| rejected(release_failure(error)))?;
-                let state = self
-                    .state(RootMode::CreatePrivateIfAbsent)
-                    .map_err(rejected)?;
+                let mode = if input.update {
+                    RootMode::ExistingReadWrite
+                } else {
+                    RootMode::CreatePrivateIfAbsent
+                };
+                let state = self.state(mode).map_err(rejected)?;
+                if input.update {
+                    InstallCatalog::open(Arc::clone(&state), false, false, &context)
+                        .map_err(|error| publication_error(error, request_id))?;
+                }
                 let verified = admitted
                     .retain(&state, &context, &self.call)
                     .map_err(|error| {
@@ -158,7 +165,67 @@ impl Runtime {
                 (state, verified)
             }
         };
-        let root_path = self.root(input.install_root.as_deref()).map_err(rejected)?;
+        let mut update_catalog = None;
+        let mut update_bin = None;
+        let mut expected = input.expected_selection_revision;
+        let root_path = if input.update {
+            if input.install_root.is_some() || input.bin_dir.is_some() {
+                return Err(rejected(Failure::invalid("--update")));
+            }
+            let mut catalog = InstallCatalog::open(Arc::clone(&state), true, false, &context)
+                .map_err(|error| publication_error(error, request_id))?;
+            if expected.is_none()
+                && let Some((activation, record)) = catalog
+                    .resume_pending_activation(&self.call, &context)
+                    .map_err(|error| publication_error(error, request_id))?
+            {
+                let mut data = install_data(record, true);
+                data.activation_status = ActivationStatus::Activated;
+                data.selection_revision = Nullable::Value(activation.selected.revision);
+                data.previous_selection = nullable(activation.previous);
+                return Ok((InstallerData::Install(data), EffectStatus::Complete));
+            }
+            let (active, installed) = catalog
+                .selected_installation(&context)
+                .map_err(|error| publication_error(error, request_id))?
+                .ok_or_else(|| rejected(Failure::unavailable("default-installation")))?;
+            let candidate = verified.summary();
+            let proposed = semver::Version::parse(&candidate.version.0)
+                .map_err(|_| rejected(Failure::invalid("--update")))?;
+            let current = semver::Version::parse(&installed.version.0)
+                .map_err(|_| rejected(Failure::unavailable("default-installation")))?;
+            if proposed == current
+                && candidate.manifest_ref.digest == active.release_manifest_ref.digest
+                && candidate.executable.digest == active.executable_digest
+            {
+                let mut data = install_data(installed, true);
+                data.activation_status = ActivationStatus::AlreadySelected;
+                data.selection_revision = Nullable::Value(active.revision);
+                return Ok((InstallerData::Install(data), EffectStatus::None));
+            }
+            if !proposed.pre.is_empty()
+                || proposed.cmp_precedence(&current).is_le()
+                || expected
+                    .as_ref()
+                    .is_some_and(|revision| revision != &active.revision)
+            {
+                return Err(rejected(catalog_failure(InstallCatalogError::Conflict)));
+            }
+            expected = Some(active.revision);
+            update_bin = Some(
+                Path::new(&active.entry_path.0)
+                    .parent()
+                    .map(Path::to_owned)
+                    .ok_or_else(|| rejected(Failure::unavailable("default-installation")))?,
+            );
+            catalog
+                .retain_installed_schema(&installed, &self.call, &context)
+                .map_err(|error| publication_error(error, request_id))?;
+            update_catalog = Some(catalog);
+            PathBuf::from(installed.install_root.0)
+        } else {
+            self.root(input.install_root.as_deref()).map_err(rejected)?
+        };
         self.prepare_path(
             input.install_root.as_deref(),
             &root_path,
@@ -175,22 +242,25 @@ impl Runtime {
                 publication_error(InstallCatalogError::Materialization(error), request_id)
             })?;
         }
-        let mut catalog = InstallCatalog::open(state, true, true, &context)
-            .map_err(|error| publication_error(error, request_id))?;
+        let mut catalog = match update_catalog {
+            Some(catalog) => catalog,
+            None => InstallCatalog::open(state, true, true, &context)
+                .map_err(|error| publication_error(error, request_id))?,
+        };
         let (installed, reused) = catalog
             .install(&root, &root_path, &verified, &context)
             .map_err(|error| publication_error(error, request_id))?;
         let mut data = install_data(installed, reused);
-        if input.activate {
-            let activated = self
-                .activation_paths(input.bin_dir.as_deref())
+        if input.activate || input.update {
+            let activated = update_bin
+                .map_or_else(|| self.activation_paths(input.bin_dir.as_deref()), Ok)
                 .and_then(|bin_dir| {
                     let Nullable::Value(id) = &data.installation_id else {
                         return Err(Failure::unavailable("installation-id"));
                     };
                     match catalog.activate(ActivationRequest {
                         installation_id: id,
-                        expected_selection: input.expected_selection_revision.as_ref(),
+                        expected_selection: expected.as_ref(),
                         install_root: &root_path,
                         bin_dir: &bin_dir,
                         release: &self.call,
@@ -448,6 +518,9 @@ fn catalog_failure(error: InstallCatalogError) -> Failure {
             NativeMaterializationError::Archive(_) | NativeMaterializationError::Integrity,
         )
         | InstallCatalogError::Integrity => integrity_failure("migra.release.archive_invalid"),
+        InstallCatalogError::Catalog(CatalogErrorCode::UnsupportedProfile) => {
+            Failure::unavailable("compatible-installation-catalog")
+        }
         _ => Failure::unavailable("native-installation-catalog"),
     }
 }

@@ -138,6 +138,20 @@ fn start() -> Result<u8, ()> {
             },
             version,
             |input, id, _stdout, _stderr| {
+                #[cfg(migra_native_local)]
+                if matches!(input.request, migra_contracts::cli::CommandInput::Update(_)) {
+                    return std::future::ready(
+                        migra_cli::update_command::execute(
+                            registry_ref,
+                            codec_ref,
+                            input,
+                            id,
+                            Arc::clone(catalog_ref),
+                            presentation_ref,
+                        )
+                        .map(session::RuntimeOutput::from),
+                    );
+                }
                 match migra_cli::documents::execute(
                     registry_ref,
                     codec_ref,

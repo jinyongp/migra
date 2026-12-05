@@ -11,10 +11,7 @@ use migra_contracts::{
     registry::BuiltinRegistry,
     storage::{ResourceState, ResourceSubject},
 };
-use migra_host::{
-    authorization::AuthorizationFault, cached_release::verify_cached_release,
-    local_authorization::LocalAuthorizationFault,
-};
+use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_store::management::LocalManagementStore;
 
 pub(crate) struct Evidence {
@@ -108,32 +105,8 @@ pub(super) async fn pin<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(fail(ErrorCode::Conflict));
     }
-    let pin = lock
-        .document
-        .cli
-        .as_ref()
-        .ok_or_else(|| fail(ErrorCode::Conflict))?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual = crate::version::build_identity(*image.sha256())
-        .map_err(|_| fail(ErrorCode::Unsupported))?;
-    let release = verify_cached_release(roots.state(), &pin.version, actual.target, call)
-        .map_err(|failure| lock_command::cache_failure(publications, &failure))?;
-    let runtime = release
-        .runtime_identity(1)
-        .map_err(|_| fail(ErrorCode::Unsupported))?;
-    runtime
-        .admit_running_image(&lock.document, &image)
-        .map_err(|_| fail(ErrorCode::Conflict))?;
-    if !release
-        .manifest()
-        .profiles
-        .reader_profiles
-        .iter()
-        .any(|registered| {
-            registered.id == profile.profile_id
-                && registered.revision == profile.runtime_manifest.format_revision
-                && registered.digest == profile.runtime_manifest.digest
-        })
+    let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
+    if !lock_command::supports_profile(&runtime.version().reader_profiles, profile)
         || stores
             .observe_resource(
                 &ResourceSubject::RuntimeBytes {

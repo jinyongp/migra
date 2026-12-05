@@ -4,7 +4,8 @@ use super::{
 };
 use crate::{
     build_artifacts as objects, environment_outcome::Progress,
-    local_project_session::ProjectCommand, plan_publication, plan_selection, run_store,
+    local_project_session::ProjectCommand, lock_command, plan_publication, plan_selection,
+    run_store,
 };
 use migra_contracts::{
     EffectStatus, Nullable,
@@ -32,7 +33,7 @@ struct Bound {
     bootstrap: Option<w::ArtifactRef>,
     operation: Option<Operation>,
     unit: Option<PlannedUnit>,
-    lock: w::storage::ProjectRecord,
+    lock: Option<w::storage::ProjectRecord>,
     known_authority: Option<i64>,
 }
 
@@ -61,15 +62,18 @@ impl Bound {
     }
 
     fn fences(&self) -> Vec<w::storage::ProjectReadCondition> {
-        let mut result = vec![
-            plan_publication::exact(self.lock.key.clone(), self.lock.revision.clone()),
-            plan_publication::exact(
-                ProjectRecordKey::Target {
-                    id: self.selected.selected.target.clone(),
-                },
-                self.selected.target.revision.clone(),
-            ),
-        ];
+        let mut result = vec![plan_publication::exact(
+            ProjectRecordKey::Target {
+                id: self.selected.selected.target.clone(),
+            },
+            self.selected.target.revision.clone(),
+        )];
+        if let Some(lock) = &self.lock {
+            result.push(plan_publication::exact(
+                lock.key.clone(),
+                lock.revision.clone(),
+            ));
+        }
         if let Some((id, revision)) = &self.selected.selected.binding {
             result.push(plan_publication::exact(
                 ProjectRecordKey::Binding { id: id.clone() },
@@ -207,21 +211,45 @@ where
     {
         return Err(conflict());
     }
-    let pinned = plan::pin(
-        registry,
-        stores,
-        host.roots(),
-        &observation.target.profile,
-        call,
-        publications,
-    )
-    .await?;
-    if runtime.project_lock != pinned.lock.record.payload
-        || &runtime.requirement != pinned.runtime.requirement()
-        || &runtime.schema_bundle != pinned.runtime.schema_bundle()
-        || !runtime
-            .providers
-            .contains(&observation.target.profile.descriptor)
+    let profile = &observation.target.profile;
+    let (lock, descriptor) = if recovering {
+        let original = lock_command::original_lock(
+            registry,
+            stores,
+            &runtime.project_lock,
+            call,
+            publications,
+        )
+        .await?;
+        let release = lock_command::recovery_runtime(
+            stores,
+            host.roots(),
+            &original,
+            &runtime,
+            call,
+            publications,
+        )
+        .await?;
+        if !original.profiles.contains(profile)
+            || !lock_command::supports_profile(&release.version().reader_profiles, profile)
+        {
+            return Err(conflict());
+        }
+        (
+            None,
+            plan::read_descriptor(registry, stores, profile, call, publications).await?,
+        )
+    } else {
+        let pinned = plan::pin(registry, stores, host.roots(), profile, call, publications).await?;
+        if runtime.project_lock != pinned.lock.record.payload {
+            return Err(conflict());
+        }
+        lock_command::verify_execution_runtime(&pinned.runtime, &runtime, publications)?;
+        (Some(pinned.lock.record), pinned.descriptor)
+    };
+    if !runtime
+        .providers
+        .contains(&observation.target.profile.descriptor)
         || !runtime
             .providers
             .contains(&observation.target.profile.runtime_manifest)
@@ -244,7 +272,7 @@ where
             || bootstrap.context.project_id.0 != prepared.owner.project
             || bootstrap.context.scope_id.0 != prepared.owner.scope
             || bootstrap.context.graph_id.as_ref() != Some(&selected.selected.graph)
-            || !pinned.descriptor.roles.contains(&x::Role::Bootstrap)
+            || !descriptor.roles.contains(&x::Role::Bootstrap)
         {
             return Err(invalid());
         }
@@ -275,7 +303,7 @@ where
             {
                 return Err(invalid());
             }
-            let validated = validate_single(operation, &pinned.descriptor, &target, publications)?;
+            let validated = validate_single(operation, &descriptor, &target, publications)?;
             let recalculated = crate::plan_lowering::bind_fixed(
                 unit.target.clone(),
                 unit.step.clone(),
@@ -314,7 +342,7 @@ where
         bootstrap,
         operation,
         unit,
-        lock: pinned.lock.record,
+        lock,
         known_authority: None,
     })
 }

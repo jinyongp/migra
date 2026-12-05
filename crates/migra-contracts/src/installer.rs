@@ -62,7 +62,8 @@ pub enum InstallerBody {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(extend("allOf" = [
-    {"if":{"anyOf":[{"properties":{"activate":{"const":false}},"required":["activate"]},{"not":{"required":["activate"]}}]},"then":{"not":{"required":["expected_selection_revision"]}}}
+    {"if":{"not":{"anyOf":[{"properties":{"activate":{"const":true}},"required":["activate"]},{"properties":{"update":{"const":true}},"required":["update"]}]}},"then":{"not":{"required":["expected_selection_revision"]}}},
+    {"not":{"properties":{"activate":{"const":true},"update":{"const":true}},"required":["activate","update"]}}
 ])))]
 pub struct InstallInput {
     pub source: InstallSourceInput,
@@ -74,6 +75,8 @@ pub struct InstallInput {
     pub bin_dir: Option<String>,
     #[serde(default)]
     pub activate: bool,
+    #[serde(default)]
+    pub update: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type": "null"})))]
     pub expected_selection_revision: Option<Revision>,

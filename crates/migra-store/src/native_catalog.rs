@@ -74,8 +74,8 @@ pub struct NativeCatalogRegistration {
     pub root: Arc<ManagedDirectory>,
     pub location: CatalogLocation,
     pub scope: CatalogViewKind,
-    /// Exact profile selected/admitted by the host, including for an older
-    /// retained compatible catalog. Never substituted with current defaults.
+    /// Host-selected profile for creation or admission. The opened view reports
+    /// the original profile retained by a compatible catalog.
     pub profile: CatalogProfile,
 }
 pub enum NativeCatalogCreation {
@@ -223,10 +223,11 @@ impl NativeCatalogRegistration {
                 }
             }
         };
+        let profile = view.profile().clone();
         O::Opened(Box::new(OpenedNativeCatalog {
             session: Arc::new(CatalogSession::new(view, self.scope)),
             location: self.location,
-            profile: self.profile,
+            profile,
             creation,
         }))
     }

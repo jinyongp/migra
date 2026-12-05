@@ -1,6 +1,7 @@
 param(
     [string] $Version,
     [switch] $Activate,
+    [switch] $Update,
     [string] $InstallRoot,
     [string] $BinDir,
     [string] $IfRevision,
@@ -12,7 +13,9 @@ $fixedVersion = '@VERSION@'
 $repository = '@REPOSITORY@'
 if ($Version -and $Version -cne $fixedVersion) { throw "This script is for migra $fixedVersion." }
 $chooseDefault = $Activate -or $PSBoundParameters.Count -eq 0
-if ($IfRevision -and -not $chooseDefault) { throw '-IfRevision requires -Activate.' }
+if ($Activate -and $Update) { throw '-Update and -Activate are mutually exclusive.' }
+if ($IfRevision -and -not ($chooseDefault -or $Update)) { throw '-IfRevision requires -Activate or -Update.' }
+if ($Update -and ($InstallRoot -or $BinDir)) { throw '-Update uses the current installation directories.' }
 
 $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 $arch = switch ($architecture) {
@@ -106,10 +109,12 @@ try {
     $arguments = @('install', '--bundle', (Join-Path $work 'bundle.json'),
         '--bundle-sha256', $bundleDigest, '--no-input', '--api-version', '1')
     if ($chooseDefault) { $arguments += '--activate' }
+    if ($Update) { $arguments += '--update' }
     if ($IfRevision) { $arguments += @('--if-revision', $IfRevision) }
     if ($InstallRoot) { $arguments += @('--install-root', $InstallRoot) }
     if ($BinDir) { $arguments += @('--bin-dir', $BinDir) }
-    if ($chooseDefault) { [Console]::Error.WriteLine('  Installing and selecting the default version') }
+    if ($Update) { [Console]::Error.WriteLine('  Updating the default version') }
+    elseif ($chooseDefault) { [Console]::Error.WriteLine('  Installing and selecting the default version') }
     else { [Console]::Error.WriteLine('  Installing this version') }
     & $binary @arguments
     $code = $LASTEXITCODE

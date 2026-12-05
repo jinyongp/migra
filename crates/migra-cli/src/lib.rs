@@ -120,6 +120,8 @@ mod state_query;
 #[cfg(migra_native_local)]
 mod target_registration;
 pub use migra_presentation as text;
+#[cfg(migra_native_local)]
+pub mod update_command;
 pub mod version;
 pub mod views;
 #[cfg(migra_native_local)]

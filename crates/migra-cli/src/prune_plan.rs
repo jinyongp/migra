@@ -168,27 +168,7 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "prune.runtime-lock"));
     }
-    let pin = lock
-        .document
-        .cli
-        .as_ref()
-        .ok_or_else(|| publications.error(ErrorCode::Conflict, "prune.runtime-lock"))?;
-    let image = lock_command::running_image(call, publications)?;
-    let actual =
-        crate::version::build_identity(*image.sha256()).map_err(|_| invalid(publications))?;
-    let admitted = migra_host::cached_release::verify_cached_release(
-        host.roots().state(),
-        &pin.version,
-        actual.target,
-        call,
-    )
-    .map_err(|error| lock_command::cache_failure(publications, &error))?;
-    let runtime = admitted
-        .runtime_identity(1)
-        .map_err(|_| invalid(publications))?;
-    runtime
-        .admit_running_image(&lock.document, &image)
-        .map_err(|_| publications.error(ErrorCode::Conflict, "prune.runtime-image"))?;
+    let runtime = lock_command::active_runtime(host.roots(), &lock.document, call, publications)?;
     let profile = d::FixedRuntimeProfileRef {
         adapter_id: OpaqueId("migra.local_store".into()),
         descriptor: store_ref.artifact().clone(),
