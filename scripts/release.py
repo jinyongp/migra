@@ -156,13 +156,21 @@ def wait(workflow, branch, record, *, resume=False):
     run_id = record["run"]
     link = f"https://github.com/{REPOSITORY}/actions/runs/{run_id}"
     print(f"Waiting for {workflow}  {link}", flush=True)
-    deadline = time.monotonic() + 60 * 60
+    started = time.monotonic()
+    deadline = started + 60 * 60
+    identity_deadline = started + 90
+    request_title = f"migra-{workflow}-{record['request']}" if "request" in record else None
+    title_verified = False
     while time.monotonic() < deadline:
         run = github(f"actions/runs/{run_id}")
         require(matches(run, workflow, branch, record["source"]), f"Workflow identity changed. {link}")
-        if "request" in record:
-            require(run["display_title"] == f"migra-{workflow}-{record['request']}",
+        if request_title is not None and run.get("display_title") != request_title:
+            # The dispatch response can expose a run ID before GitHub renders its run-name.
+            require(not title_verified and run["status"] != "completed" and time.monotonic() < identity_deadline,
                     f"Workflow request identity changed. {link}")
+            time.sleep(5)
+            continue
+        title_verified = True
         if run["status"] == "completed":
             if run["conclusion"] == "success":
                 return run_id

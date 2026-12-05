@@ -51,6 +51,25 @@ class ReleaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "identity changed"):
                     release.wait("release", "main", record)
 
+    def test_wait_tolerates_the_initial_unrendered_request_title(self):
+        record = {"run": 12, "source": SOURCE, "request": "original"}
+        completed = run("release", "main")
+        pending = {**completed, "status": "in_progress", "conclusion": None,
+                   "display_title": "Prepare a Releaseway release"}
+        with patch.object(release, "github", side_effect=[pending, completed]), \
+                patch.object(release.time, "sleep") as sleep:
+            self.assertEqual(release.wait("release", "main", record), 12)
+        sleep.assert_called_once_with(5)
+
+    def test_wait_rejects_a_request_title_change_after_initial_verification(self):
+        record = {"run": 12, "source": SOURCE, "request": "original"}
+        pending = {**run("release", "main"), "status": "in_progress", "conclusion": None}
+        wrong = {**pending, "display_title": "migra-release-different"}
+        with patch.object(release, "github", side_effect=[pending, wrong]), \
+                patch.object(release.time, "sleep"):
+            with self.assertRaisesRegex(ValueError, "request identity changed"):
+                release.wait("release", "main", record)
+
     def test_saved_dispatch_recovers_the_existing_run_without_posting_again(self):
         state = {"release": {"request": "original", "source": SOURCE}}
         runs = [run("release", "main", run_id=11, request="different"), run("release", "main")]
