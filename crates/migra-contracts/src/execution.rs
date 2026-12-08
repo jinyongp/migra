@@ -372,9 +372,16 @@ pub enum BootstrapManifestKind {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(extend(
+    "if" = {"properties": {"bootstrap_version": {"const": 2}}, "required": ["bootstrap_version"]},
+    "then" = {"required": ["adoption"]},
+    "else" = {"not": {"required": ["adoption"]}}
+)))]
 pub struct AuthorityBootstrapManifest {
     pub kind: BootstrapManifestKind,
-    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    /// Version 1 is metadata-only initialization. Version 2 additionally fixes
+    /// the adoption baseline and the ledger/business-schema comparison premise.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 2)))]
     pub bootstrap_version: u32,
     pub authority_namespace: Name,
     pub authority_format: SchemaRef,
@@ -383,7 +390,78 @@ pub struct AuthorityBootstrapManifest {
     pub management_scope: ArtifactRef,
     #[cfg_attr(feature = "schema", schemars(extend("const" = true)))]
     pub metadata_only: bool,
+    /// Present exactly when `bootstrap_version` is 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type": "null"})))]
+    pub adoption: Option<AdoptionPremise>,
 }
+// Comparison premise for one adoption transaction. `schema` is the observed
+// business-schema snapshot and every ledger is excluded from it.
+record!(AdoptionPremise {
+    evidence: ArtifactRef,
+    schema: ArtifactRef,
+    ledgers: Vec<ExternalLedgerRef>
+});
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum AdoptionEvidenceKind {
+    #[serde(rename = "migra.adoption_evidence")]
+    Evidence,
+}
+// Fixed baseline of one existing target. `authority_absence` is the target
+// observation proving absent Migra authority; it is also the bootstrap
+// candidate, while this evidence itself is never a candidate.
+record!(AdoptionEvidence {
+    kind: AdoptionEvidenceKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    target: InspectionTarget,
+    physical_target_id: OpaqueId,
+    intended_incarnation: OpaqueId,
+    context: BootstrapContext,
+    profile: FixedRuntimeProfileRef,
+    policy_digest: Digest,
+    authority_absence: ArtifactRef,
+    schema: ArtifactRef,
+    management_scope: ArtifactRef,
+    observed_at: Timestamp
+} optional { external_history_ref: ArtifactRef, wrangler_binding_ref: ArtifactRef });
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ExternalHistoryEvidenceKind {
+    #[serde(rename = "migra.external_history_evidence")]
+    Evidence,
+}
+// External history fixed to the same target and scope as its adoption
+// evidence. Source IDs are unique; live and file provenance never mix.
+record!(ExternalHistoryEvidence {
+    kind: ExternalHistoryEvidenceKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    format_revision: u32,
+    physical_target_id: OpaqueId,
+    context: BootstrapContext,
+    management_scope: ArtifactRef,
+    sources: Vec<ExternalHistorySource>
+});
+states!(ExternalHistoryProvenance {
+    OperatorManifest,
+    LiveLedger
+});
+record!(ExternalHistorySource {
+    source_id: Name,
+    source_type: Name,
+    source_format_revision: PositiveInt,
+    provenance: ExternalHistoryProvenance,
+    normalized: ArtifactRef
+} optional { ledger: ExternalLedgerRef });
+// Adapter definition and raw-row observations of one ledger, kept apart from
+// the reader's normalized result.
+record!(ExternalLedgerRef {
+    location: LedgerLocation,
+    definition: ArtifactRef,
+    rows: ArtifactRef
+});
+record!(LedgerLocation { table: String } optional { schema: String });
 record!(BootstrapRecord {
     binding: BootstrapBinding,
     physical_target_id: OpaqueId,

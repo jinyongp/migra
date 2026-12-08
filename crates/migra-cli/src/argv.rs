@@ -614,6 +614,51 @@ mod tests {
         );
     }
     #[test]
+    fn adopt_existing_is_one_intent_and_never_combines_with_another() {
+        let registry = registry();
+        let spec = spec(&registry, &["plan", "create"]);
+        for values in [
+            &["--adopt-existing", "--target=t", "--scope=s", "--graph=g"][..],
+            &[
+                "--intent=adopt_existing",
+                "--target=t",
+                "--scope=s",
+                "--graph=g",
+            ][..],
+        ] {
+            let bound = bind(spec, &args(values), None, &BTreeMap::new()).unwrap();
+            assert_eq!(
+                bound.request.pointer("/body/intent"),
+                Some(&json!({"type":"adopt_existing"}))
+            );
+            assert_eq!(
+                bound.request.pointer("/body/selection"),
+                Some(&json!({"type":"scalar","selection":{"target":"t","scope":"s","graph":"g"}}))
+            );
+        }
+        for values in [
+            &["--adopt-existing", "--intent=forward"][..],
+            &["--intent=baseline", "--adopt-existing"][..],
+            &["--adopt-existing", "--intent=adopt_existing"][..],
+        ] {
+            assert!(
+                bind(spec, &args(values), None, &BTreeMap::new()).is_err(),
+                "{values:?}"
+            );
+        }
+        let structured = json!({"api_version":1,"command":["plan","create"],
+            "body":{"intent":{"type":"forward"},"selection":{"type":"scalar","selection":{}}}});
+        assert_eq!(
+            code(bind(
+                spec,
+                &args(&["--adopt-existing"]),
+                Some(structured),
+                &BTreeMap::new()
+            )),
+            CodecErrorCode::InvalidValue
+        );
+    }
+    #[test]
     fn stdin_has_one_consumer_and_terminator_preserves_literal_values() {
         let registry = registry();
         let spec = spec(&registry, &["env", "create"]);

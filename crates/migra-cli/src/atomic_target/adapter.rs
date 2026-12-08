@@ -750,7 +750,9 @@ impl Adapter<'_> {
         let binding = request.binding;
         let bootstrap = fixed.bootstrap.ok_or_else(|| self.invalid())?;
         let expected_absence = fixed.absence.ok_or_else(|| self.invalid())?;
-        if !self.prepared.policy.initialize
+        // Adoption premises need the SQLite/D1 comparison guard, not this path.
+        if request.adoption.is_some()
+            || !self.prepared.policy.initialize
             || !fixed.observation.initialize_authority
             || binding.plan != w::raw_core::artifact(&fixed.run.plan).map_err(|_| self.invalid())?
             || binding.request_id.as_str() != fixed.run.request_id.0

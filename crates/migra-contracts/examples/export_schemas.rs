@@ -180,6 +180,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 e::Inspection,
                 e::AuthorityObservation,
                 e::AuthorityBootstrapManifest,
+                e::AdoptionEvidence,
+                e::ExternalHistoryEvidence,
                 e::BootstrapReport,
                 e::AdmissionOutcome,
                 e::DispatchReport,

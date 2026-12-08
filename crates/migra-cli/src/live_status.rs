@@ -35,6 +35,7 @@ struct History {
     unresolved: BTreeSet<String>,
     uncertain: bool,
     failed: Vec<CheckResult>,
+    adoption: Option<ArtifactRef>,
 }
 
 pub(crate) async fn read<E, S, P>(
@@ -237,6 +238,7 @@ where
             unresolved_effects: history.unresolved.into_iter().map(OpaqueId).collect(),
             active_runs: history.active,
             goal: goal.map_or(Nullable::Null, Nullable::Value),
+            adoption_ref: history.adoption,
         }],
         observed_at: w::domain::Timestamp(observed.inspection.stamp.observed_at.as_str().into()),
         scope: ReadScope {
@@ -326,6 +328,19 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
             };
             if history != key {
                 continue;
+            }
+            // The committed baseline of an adopted incarnation names its evidence.
+            if let (
+                RetainedRunState::Committed { .. },
+                w::domain::PlanIntent::Baseline {
+                    state,
+                    initialize_authority: true,
+                    ..
+                },
+            ) = (&run.state, &plan.intent)
+                && state.kind == crate::bootstrap_plan::ADOPTION
+            {
+                result.adoption = Some(state.clone());
             }
             if run_store::uncertain(&run.state) {
                 result.uncertain = true;

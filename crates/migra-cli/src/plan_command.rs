@@ -302,6 +302,28 @@ where
         publications,
     )
     .await?;
+    if matches!(input.intent, PlanIntentInput::AdoptExisting {}) {
+        // SQLite and D1 adoption profiles are registered by their own adapters.
+        if frozen_history.is_some()
+            || crate::atomic_target::connection(&admitted.connection.adapter.0).is_some()
+        {
+            return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
+        }
+        return crate::bootstrap_plan::adopt(
+            command_project,
+            &id,
+            &meaning,
+            crate::bootstrap_plan::AdoptionSelection {
+                requested: selection,
+                selected: &admitted,
+                sources: vec![],
+                ledgers: vec![],
+            },
+            publications,
+            progress,
+        )
+        .await;
+    }
     if crate::atomic_target::connection(&admitted.connection.adapter.0).is_some() {
         if frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
@@ -404,6 +426,7 @@ where
                     state,
                     management_scope,
                     initialize: *initialize_authority,
+                    adoption: None,
                 },
                 publications,
                 progress,
@@ -965,6 +988,15 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     if matches!(manifest.intent, PlanIntent::Prune { .. }) {
         crate::prune_plan::observe(stores, &mut summary, call, publications).await?;
     }
+    let adoption = match &manifest.intent {
+        PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => {
+            Some(
+                crate::bootstrap_plan::adoption_view(registry, stores, state, call, publications)
+                    .await?,
+            )
+        }
+        _ => None,
+    };
     let core = BoundPlanCore {
         plan: record.manifest,
         candidate: manifest.candidate,
@@ -992,6 +1024,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         core: Nullable::Value(core),
         execution_manifest: Nullable::Value(manifest.execution),
         set: Nullable::Null,
+        adoption,
     })
 }
 
@@ -1002,6 +1035,10 @@ fn intent(value: &PlanIntent) -> &'static str {
         PlanIntent::Revert { .. } => "revert",
         PlanIntent::Recover { .. } => "recover",
         PlanIntent::Adopt { .. } => "adopt",
+        // Adoption is stored as a baseline whose state is its fixed evidence.
+        PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => {
+            "adopt_existing"
+        }
         PlanIntent::Baseline { .. } => "baseline",
         PlanIntent::Repair { .. } => "repair",
         PlanIntent::Scope { .. } => "scope",
@@ -1014,7 +1051,40 @@ pub fn text_lines(view: &PlanShowData) -> Vec<crate::text::Detail> {
     let Nullable::Value(summary) = &view.summary else {
         return Vec::new();
     };
-    summary_lines(summary)
+    let mut lines = summary_lines(summary);
+    if let Some(adoption) = &view.adoption {
+        use crate::text::Detail;
+        lines.push(Detail::exact(
+            "Physical target",
+            adoption.physical_target_id.0.clone(),
+        ));
+        lines.push(Detail::exact(
+            "Baseline schema",
+            adoption.schema_ref.digest.0.clone(),
+        ));
+        if adoption.sources.is_empty() {
+            lines.push(Detail::Required(
+                "No external history. The observed schema is the baseline.".into(),
+            ));
+        }
+        for source in &adoption.sources {
+            lines.push(Detail::exact(
+                "History source",
+                format!(
+                    "{} ({} v{}, {})",
+                    source.source_id,
+                    source.source_type,
+                    source.source_format_revision,
+                    match source.provenance {
+                        w::execution::ExternalHistoryProvenance::OperatorManifest =>
+                            "operator manifest",
+                        w::execution::ExternalHistoryProvenance::LiveLedger => "live ledger",
+                    }
+                ),
+            ));
+        }
+    }
+    lines
 }
 
 pub(crate) fn summary_lines(summary: &PlanSummary) -> Vec<crate::text::Detail> {

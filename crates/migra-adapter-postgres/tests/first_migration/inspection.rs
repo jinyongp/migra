@@ -600,6 +600,7 @@ async fn bootstrap_scenario(fixture: Fixture) {
         expected_authority: ExpectedRevision::Absent,
         expected_absence_evidence: expected_absence.clone(),
         creation_effect_id: effect.clone(),
+        adoption: None,
     };
     assert!(matches!(
         create.initialize_authority(request(binding.clone(), &unprivileged)).await,

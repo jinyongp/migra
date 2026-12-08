@@ -200,6 +200,15 @@ fn bootstrap_metadata_is_explicit_versioned_and_graph_optional() {
     let mut arbitrary = manifest.clone();
     arbitrary["operations"] = json!([{"sql":"DROP TABLE customers"}]);
     assert!(!accepts::<AuthorityBootstrapManifest>(&arbitrary));
+    // Version 2 fixes an adoption premise; version 1 never carries one.
+    let premise = json!({"evidence":artifact(), "schema":artifact(), "ledgers":[]});
+    let mut adoption = manifest.clone();
+    adoption["bootstrap_version"] = json!(2);
+    adoption["adoption"] = premise.clone();
+    roundtrip::<AuthorityBootstrapManifest>(&adoption);
+    let mut legacy_with_premise = manifest.clone();
+    legacy_with_premise["adoption"] = premise;
+    assert!(!accepts::<AuthorityBootstrapManifest>(&legacy_with_premise));
     let mut null_graph = manifest;
     null_graph["context"]["graph_id"] = Value::Null;
     assert!(!accepts::<AuthorityBootstrapManifest>(&null_graph));

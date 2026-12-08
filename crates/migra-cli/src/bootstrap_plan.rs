@@ -156,6 +156,31 @@ where
     else {
         return Err(invalid());
     };
+    // Version 2 fixes adoption evidence as `state`; the bootstrap candidate and
+    // absence proof stay the original target observation named by it.
+    let (candidate, adopted) = match &manifest.adoption {
+        None if manifest.bootstrap_version == 1 => (state.clone(), None),
+        Some(premise) if manifest.bootstrap_version == 2 && &premise.evidence == state => {
+            let ArtifactDocument::AdoptionEvidence(adopted) =
+                objects::document(stores, registry, state, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            if &adopted.physical_target_id != physical_target_id
+                || adopted.intended_incarnation != manifest.intended_incarnation
+                || adopted.context != manifest.context
+                || adopted.management_scope != manifest.management_scope
+                || adopted.schema != premise.schema
+                || adopted.profile != admitted.profile
+                || adopted.target != policy.target
+                || (adopted.external_history_ref.is_none() && !premise.ledgers.is_empty())
+            {
+                return Err(publications.error(ErrorCode::Conflict, "adoption.original-evidence"));
+            }
+            (adopted.authority_absence.clone(), Some(adopted))
+        }
+        _ => return Err(invalid()),
+    };
     if &manifest.management_scope != admitted.scope.artifact()
         || manifest.management_scope != management_scope.value
         || manifest.intended_incarnation != grant.incarnation
@@ -189,10 +214,51 @@ where
                 admitted.profile.runtime_manifest.clone(),
             ]
         || execution.admission_target.profile != admitted.profile
-        || execution.candidate != *state
+        || execution.candidate != candidate
         || !execution.units.is_empty()
     {
         return Err(publications.error(ErrorCode::Conflict, "baseline.original-binding"));
+    }
+    if let Some(adopted) = &adopted
+        && !recovering
+    {
+        let observed = plan_observation::observe(
+            admitted.policy.clone(),
+            host.shared_policy_source(),
+            plan_observation::TargetBoundary {
+                project: stores.project_id(),
+                registration: &current,
+                scope: &manifest.management_scope,
+                profile: &admitted.profile,
+            },
+            None,
+            plan_observation::ObservationExtent::RelationColumns,
+            call,
+            publications,
+        )
+        .await?;
+        // Present authority is left to the bootstrapper, which returns the
+        // original record or a conflict.
+        if matches!(
+            &observed.inspection.actual_identity,
+            c::IdentityObservation::Observed { value, .. } if matches!(
+                value.as_ref(),
+                c::ObservedTargetIdentity::Database {
+                    authority_presence: c::AuthorityPresence::Absent,
+                    ..
+                }
+            )
+        ) {
+            let ArtifactDocument::Data(schema) =
+                objects::document(stores, registry, &adopted.schema, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            let schema = serde_json::to_value(schema).map_err(|_| invalid())?;
+            if observed.relation_columns.as_ref() != Some(&schema["schemas"]) {
+                return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
+            }
+        }
     }
     let physical = physical_target_id.clone();
     let inspected_target = policy.target.clone();
@@ -265,7 +331,7 @@ where
                 observed_physical_target_id: physical.clone(),
                 intended_incarnation: manifest.intended_incarnation.clone(),
                 context: manifest.context.clone(),
-                candidate: state.clone(),
+                candidate: candidate.clone(),
                 plan: plan.plan.clone(),
                 request_id: run.request_id.clone(),
                 meaning_digest: run.meaning_digest.clone(),
@@ -289,7 +355,12 @@ where
     let effect = w::raw_core::identity(run.effect_id.as_ref().ok_or_else(invalid)?)
         .map_err(|_| invalid())?;
     let authority_manifest = w::raw_core::artifact(&plan.policy).map_err(|_| invalid())?;
-    let absence = w::raw_core::artifact(state).map_err(|_| invalid())?;
+    let absence = w::raw_core::artifact(&candidate).map_err(|_| invalid())?;
+    let adoption = adopted
+        .is_some()
+        .then(|| w::raw_core::artifact(state))
+        .transpose()
+        .map_err(|_| invalid())?;
     let (prepared, lease) = plan_observation::prepare(
         admitted.policy,
         host.shared_policy_source(),
@@ -431,6 +502,7 @@ where
                 auth: &prepared.secret_auth,
                 lease,
             }),
+            adoption,
         })
         .await
     {
@@ -619,6 +691,175 @@ pub(crate) struct BaselineSelection<'a> {
     pub state: &'a ArtifactRef,
     pub management_scope: &'a ArtifactRef,
     pub initialize: bool,
+    /// External history sources of an adoption; `None` for a plain baseline.
+    pub adoption: Option<Vec<x::ExternalHistorySource>>,
+}
+
+pub(crate) const ADOPTION: &str = "migra.adoption_evidence";
+
+pub(crate) struct AdoptionSelection<'a> {
+    pub requested: &'a SelectionInput,
+    pub selected: &'a RegisteredSelection,
+    /// Readers and manifests add sources; an empty list adopts schema only.
+    pub sources: Vec<x::ExternalHistorySource>,
+    /// Ledger locations, columns and scalar types requested by registered readers.
+    pub ledgers: Vec<migra_app::execution::LedgerObservationSpec>,
+}
+
+/// Observe one existing target with read access and fix it as a baseline.
+/// The only writes are local artifacts and the plan record.
+pub(crate) async fn adopt<E, S, P>(
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    request: &c::RequestId,
+    meaning: &w::Digest,
+    selection: AdoptionSelection<'_>,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<PlanCreateData, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let crate::local_project_session::ProjectCommand {
+        registry,
+        stores,
+        context: ctx,
+        host,
+    } = *command_project;
+    let AdoptionSelection {
+        requested,
+        selected,
+        sources,
+        ledgers,
+    } = selection;
+    let call = &ctx.call;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "adoption.evidence");
+    let mut seen = std::collections::BTreeSet::new();
+    if sources.iter().any(|source| !seen.insert(&source.source_id)) {
+        return Err(publications.error(ErrorCode::InvalidInput, "adoption.source-id"));
+    }
+    if !matches!(
+        selected.connection.adapter.0.as_str(),
+        "postgresql" | "migra.postgres"
+    ) {
+        crate::state_query::stdio::observe_ledgers(&ledgers, publications)?;
+        return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
+    }
+    // No built-in provider registers ledger observation for this profile yet.
+    if !ledgers.is_empty() {
+        return Err(publications.error(ErrorCode::Unsupported, "adoption.ledger-observation"));
+    }
+    let layer = crate::state_query::RELATION_COLUMNS;
+    let inspected = crate::state_query::inspect(
+        registry,
+        host,
+        stores,
+        ctx,
+        &w::cli::InspectInput {
+            selection: requested.clone(),
+            coverage: vec![layer.into()],
+        },
+        publications,
+    )
+    .await?;
+    let BoundSelectionView::Database { selection: view } = &inspected.selection else {
+        return Err(invalid());
+    };
+    let Nullable::Value(extent) = &view.resolved_extent else {
+        return Err(invalid());
+    };
+    let ArtifactDocument::Data(snapshot) = objects::document(
+        stores,
+        registry,
+        &inspected.observation_ref,
+        call,
+        publications,
+    )
+    .await?
+    else {
+        return Err(invalid());
+    };
+    let snapshot = serde_json::to_value(snapshot).map_err(|_| invalid())?;
+    match snapshot["state"]["authority_presence"].as_str() {
+        Some("absent") => {}
+        // Existing Migra history continues through scope, restore or squash plans.
+        Some("present") => {
+            return Err(publications.error(ErrorCode::Conflict, "adoption.authority-present"));
+        }
+        _ => return Err(publications.error(ErrorCode::Unavailable, "adoption.authority-unknown")),
+    }
+    let Some(schemas) = snapshot["state"][layer].as_object() else {
+        return Err(publications.error(ErrorCode::Unavailable, "adoption.schema-coverage"));
+    };
+    // Nothing to adopt: an empty database uses the plain baseline initialization.
+    if schemas
+        .values()
+        .all(|relations| relations.as_object().is_some_and(|items| items.is_empty()))
+    {
+        return Err(publications.error(ErrorCode::InvalidInput, "adoption.empty-target"));
+    }
+    create(
+        command_project,
+        request,
+        meaning,
+        BaselineSelection {
+            requested,
+            selected,
+            state: &inspected.observation_ref,
+            management_scope: extent,
+            initialize: true,
+            adoption: Some(sources),
+        },
+        publications,
+        progress,
+    )
+    .await
+}
+
+/// Present the fixed adoption baseline of one stored plan.
+pub(crate) async fn adoption_view<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    evidence: &ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<w::cli::AdoptionView, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "adoption.evidence");
+    let ArtifactDocument::AdoptionEvidence(adopted) =
+        objects::document(stores, registry, evidence, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    let sources = match &adopted.external_history_ref {
+        Some(history) => {
+            let ArtifactDocument::ExternalHistoryEvidence(history) =
+                objects::document(stores, registry, history, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            history.sources
+        }
+        None => vec![],
+    };
+    Ok(w::cli::AdoptionView {
+        evidence_ref: evidence.clone(),
+        physical_target_id: adopted.physical_target_id,
+        intended_incarnation: adopted.intended_incarnation,
+        schema_ref: adopted.schema,
+        management_scope: adopted.management_scope,
+        sources: sources
+            .into_iter()
+            .map(|source| w::cli::AdoptionSourceView {
+                source_id: source.source_id.0,
+                source_type: source.source_type.0,
+                source_format_revision: source.source_format_revision.0,
+                provenance: source.provenance,
+                normalized_ref: source.normalized,
+            })
+            .collect(),
+        external_history_ref: adopted.external_history_ref,
+    })
 }
 
 pub(crate) async fn create<E, S, P>(
@@ -646,6 +887,7 @@ where
         state,
         management_scope,
         initialize,
+        adoption,
     } = selection;
     let call = &ctx.call;
     let roots = host.roots();
@@ -683,7 +925,7 @@ where
             profile: &admitted.profile,
         },
         None,
-        if initialize {
+        if initialize && adoption.is_none() {
             plan_observation::ObservationExtent::RegisteredScope
         } else {
             plan_observation::ObservationExtent::RelationColumns
@@ -866,6 +1108,9 @@ where
         .into_iter()
         .any(|(actual, expected)| actual != &expected)
         || observed.authority_revision.is_some()
+        || adoption.is_some()
+            && observed.relation_columns.as_ref()
+                != Some(&snapshot["state"][crate::state_query::RELATION_COLUMNS])
     {
         return Err(publications.error(ErrorCode::Conflict, "baseline.state-changed"));
     }
@@ -897,14 +1142,86 @@ where
         },
         value: management_scope.clone(),
     };
+    let context = x::BootstrapContext {
+        project_id: project_id.clone(),
+        scope_id: selection.scope.clone(),
+        graph_id: Some(selection.graph.clone()),
+    };
+    let now = d::Timestamp(observed.inspection.stamp.observed_at.as_str().into());
+    // Adoption artifacts: baseline schema, optional external history, evidence.
+    let mut adopted = vec![];
+    let premise = match adoption {
+        Some(sources) => {
+            let schema = freeze(
+                "migra.data",
+                json!({
+                    "kind": "migra.adoption_schema", "version": 1,
+                    "layer": crate::state_query::RELATION_COLUMNS,
+                    "schemas": snapshot["state"][crate::state_query::RELATION_COLUMNS],
+                }),
+            )?;
+            let ledgers = sources
+                .iter()
+                .filter_map(|source| source.ledger.clone())
+                .collect();
+            let history = if sources.is_empty() {
+                None
+            } else {
+                Some(freeze(
+                    "migra.external_history_evidence",
+                    json!(x::ExternalHistoryEvidence {
+                        kind: x::ExternalHistoryEvidenceKind::Evidence,
+                        format_revision: 1,
+                        physical_target_id: physical.clone(),
+                        context: context.clone(),
+                        management_scope: management_scope.clone(),
+                        sources,
+                    }),
+                )?)
+            };
+            let evidence = freeze(
+                ADOPTION,
+                json!(x::AdoptionEvidence {
+                    kind: x::AdoptionEvidenceKind::Evidence,
+                    format_revision: 1,
+                    target: admitted.policy.document().target.clone(),
+                    physical_target_id: physical.clone(),
+                    intended_incarnation: grant.incarnation.clone(),
+                    context: context.clone(),
+                    profile: admitted.profile.clone(),
+                    policy_digest: observed.policy.digest.clone(),
+                    authority_absence: state.clone(),
+                    schema: schema.artifact().clone(),
+                    management_scope: management_scope.clone(),
+                    observed_at: now.clone(),
+                    external_history_ref: history.as_ref().map(|item| item.artifact().clone()),
+                    wrangler_binding_ref: None,
+                }),
+            )?;
+            let premise = x::AdoptionPremise {
+                evidence: evidence.artifact().clone(),
+                schema: schema.artifact().clone(),
+                ledgers,
+            };
+            adopted.extend(
+                [Some(schema), history, Some(evidence)]
+                    .into_iter()
+                    .flatten(),
+            );
+            Some(premise)
+        }
+        None => None,
+    };
     let intent = d::PlanIntent::Baseline {
-        state: state.clone(),
+        state: premise
+            .as_ref()
+            .map_or_else(|| state.clone(), |premise| premise.evidence.clone()),
         management_scope: selector.clone(),
         initialize_authority: true,
     };
     let bootstrap = x::AuthorityBootstrapManifest {
         kind: x::BootstrapManifestKind::AuthorityBootstrap,
-        bootstrap_version: 1,
+        bootstrap_version: if premise.is_some() { 2 } else { 1 },
         authority_namespace: d::Name("_migra".into()),
         authority_format: w::SchemaRef {
             id: "migra.authority_bootstrap".into(),
@@ -912,13 +1229,10 @@ where
             digest: authority_schema.artifact().digest.clone(),
         },
         intended_incarnation: grant.incarnation.clone(),
-        context: x::BootstrapContext {
-            project_id: project_id.clone(),
-            scope_id: selection.scope.clone(),
-            graph_id: Some(selection.graph.clone()),
-        },
+        context,
         management_scope: management_scope.clone(),
         metadata_only: true,
+        adoption: premise,
     };
     let bootstrap = freeze("migra.authority_bootstrap", json!(bootstrap))?;
     let source_selection = d::PlanSelection::Single {
@@ -990,7 +1304,6 @@ where
             runtime_closure: closure.artifact().clone(),
         }),
     )?;
-    let now = d::Timestamp(observed.inspection.stamp.observed_at.as_str().into());
     let condition = d::Condition::Satisfied {
         evidence: vec![d::Evidence {
             artifact: state.clone(),
@@ -1012,11 +1325,14 @@ where
         selector,
         profile: admitted.profile.clone(),
     };
-    let retention = vec![
+    let retention = [
         scope_schema.artifact().clone(),
         authority_schema.artifact().clone(),
         state.clone(),
-    ];
+    ]
+    .into_iter()
+    .chain(adopted.iter().map(|item| item.artifact().clone()))
+    .collect::<Vec<_>>();
     let manifest = freeze(
         "migra.plan",
         json!(d::BoundPlanManifest {
@@ -1143,17 +1459,15 @@ where
             },
         }),
     )?;
-    for item in [
-        &scope_schema,
-        &authority_schema,
-        &admitted.scope,
-        &bootstrap,
-        &closure,
-        &execution,
-        &manifest,
-        &record,
-        &receipt,
-    ] {
+    // Children first: adoption evidence names the scope, and the bootstrap
+    // manifest names the adoption evidence.
+    for item in [&scope_schema, &authority_schema, &admitted.scope]
+        .into_iter()
+        .chain(&adopted)
+        .chain([
+            &bootstrap, &closure, &execution, &manifest, &record, &receipt,
+        ])
+    {
         objects::publish(
             stores,
             registry,

@@ -188,6 +188,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             "artifact",
             &artifacts,
         ),
+        (
+            "migra.adoption_evidence",
+            "AdoptionEvidence",
+            "artifact",
+            &artifacts,
+        ),
+        (
+            "migra.external_history_evidence",
+            "ExternalHistoryEvidence",
+            "artifact",
+            &artifacts,
+        ),
         ("migra.plan", "BoundPlanManifest", "artifact", &artifacts),
         ("migra.plan_record", "PlanRecord", "artifact", &artifacts),
         (

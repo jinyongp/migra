@@ -465,6 +465,8 @@ pub enum ArtifactDocument {
     Ir(Box<crate::domain::RecipeIr>),
     Candidate(Box<crate::domain::CandidateManifest>),
     AuthorityBootstrap(Box<crate::execution::AuthorityBootstrapManifest>),
+    AdoptionEvidence(Box<crate::execution::AdoptionEvidence>),
+    ExternalHistoryEvidence(Box<crate::execution::ExternalHistoryEvidence>),
     Plan(Box<crate::domain::BoundPlanManifest>),
     PlanRecord(Box<crate::cli::PlanRecord>),
     ExecutionManifest(Box<crate::execution::ExecutionManifest>),

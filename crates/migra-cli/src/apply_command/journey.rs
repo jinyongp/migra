@@ -604,12 +604,18 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             target: Some(OpaqueId(target.into())),
             ..selection.clone()
         };
+        // The complete journey adopts its second database with business data.
+        let authority = if mode == Journey::Complete && database == "migra_second_fixture" {
+            Authority::Adopt
+        } else {
+            Authority::Initialize
+        };
         initialize_authority(
             (&files, &state),
             (address, major, database),
             (&row, &profile, &selected),
             &cli,
-            true,
+            authority,
             primary_schemas,
         )
         .await;
@@ -680,7 +686,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             (address, major, "migra_fixture"),
             (&row, &profile, &selected),
             &cli,
-            false,
+            Authority::Existing,
             &["public"],
         )
         .await;
@@ -761,7 +767,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         (address, major, "migra_fixture"),
         (&row, &profile, &warehouse_selection),
         &cli,
-        false,
+        Authority::Existing,
         &["warehouse"],
     )
     .await;
@@ -2741,6 +2747,64 @@ fn schemas<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Authority {
+    /// Authority already exists; only the connection policy is written.
+    Existing,
+    /// Empty database initialized by an explicit baseline plan.
+    Initialize,
+    /// Database with business objects adopted through `--adopt-existing`.
+    Adopt,
+}
+
+async fn fixture_count(
+    endpoint: &Endpoint,
+    (password, ca, major): (&[u8], &[u8], u16),
+    sql: &str,
+) -> i64 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut session = PgSession::connect(
+        endpoint.clone(),
+        Password::new(password.to_vec()).unwrap(),
+        TlsTrust::new(vec![ca.to_vec()], builtin_provider()).unwrap(),
+        ServerRequirement {
+            major,
+            minimum_version_num: u32::from(major) * 10_000,
+        },
+        DriverLimits {
+            statement_bytes: 65_536,
+            parameters: 16,
+            columns: 16,
+            response_frame_bytes: 1_048_576,
+            response_bytes: 4_194_304,
+        },
+        deadline,
+    )
+    .await
+    .unwrap();
+    let statement = session.prepare(sql, &[], deadline).await.unwrap();
+    let rows = session
+        .query(
+            &statement,
+            &[],
+            QueryLimits {
+                rows: 1,
+                cell_bytes: 32,
+                total_bytes: 512,
+            },
+            deadline,
+        )
+        .await
+        .unwrap();
+    let [row] = rows.rows() else {
+        panic!("one count row")
+    };
+    let [QueryValue::Int64(count)] = row.as_slice() else {
+        panic!("int8 count")
+    };
+    *count
+}
+
 async fn initialize_authority(
     (files, state): (&Path, &Path),
     (address, major, database): (SocketAddrV4, u16, &str),
@@ -2750,9 +2814,10 @@ async fn initialize_authority(
         &SelectionInput,
     ),
     cli: &FixtureCli<'_>,
-    initialize: bool,
+    mode: Authority,
     schemas: &[&str],
 ) {
+    let initialize = mode != Authority::Existing;
     let ProjectRecordKey::Target { id: target_id } = &row.key else {
         panic!("fixture target record")
     };
@@ -2823,6 +2888,15 @@ async fn initialize_authority(
             .unwrap();
         session.execute(&command, &[], deadline).await.unwrap();
     }
+    if mode == Authority::Adopt {
+        for sql in [
+            "CREATE TABLE public.adopted_orders (id bigint PRIMARY KEY, note text NOT NULL)",
+            "INSERT INTO public.adopted_orders VALUES (1, 'before adoption')",
+        ] {
+            let command = session.prepare(sql, &[], deadline).await.unwrap();
+            session.execute(&command, &[], deadline).await.unwrap();
+        }
+    }
     let scope = artifact(json!({"type":"postgresql.schemas","version":1,"names":schemas})).1;
     let mut target = InspectionTarget {
         registered_target_id: id(&target_id.0),
@@ -2880,10 +2954,184 @@ async fn initialize_authority(
     if !initialize {
         return;
     }
+    let adopt = |request: &str| {
+        [
+            "plan",
+            "create",
+            "--adopt-existing",
+            "--target",
+            &target_id.0,
+            "--scope",
+            "fixture-scope",
+            "--graph",
+            "fixture-graph",
+            "--request-id",
+            request,
+        ]
+        .map(String::from)
+    };
+    fn strings(values: &[String]) -> Vec<&str> {
+        values.iter().map(String::as_str).collect()
+    }
+    if mode == Authority::Adopt {
+        let credentials = (password.as_slice(), ca.as_slice(), major);
+        let business =
+            "SELECT count(*)::int8 FROM public.adopted_orders WHERE note = 'before adoption'";
+        let authority =
+            "SELECT count(*)::int8 FROM pg_catalog.pg_namespace WHERE nspname = '_migra'";
+        let plan_request = format!("journey-adopt-plan:{database}");
+        let plan_args = adopt(&plan_request);
+        let plan = cli.invoke(&strings(&plan_args));
+        assert_eq!(plan["data"]["plan"]["intent"], "adopt_existing");
+        let plan_id = plan["data"]["plan"]["id"].as_str().unwrap().to_owned();
+        // Planning only reads the database and fixes local artifacts.
+        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
+        assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);
+        assert_eq!(
+            inspect_live_status(cli, selection)["authority_state"],
+            "uninitialized"
+        );
+        assert_eq!(
+            cli.invoke(&strings(&plan_args))["data"]["plan"]["id"],
+            plan_id.as_str()
+        );
+        let mut changed = strings(&plan_args);
+        changed.push("--check");
+        assert_eq!(cli.invoke_status(&changed, 4)["effect_status"], "none");
+        let combined_args = adopt("journey-adopt-combined");
+        let mut combined = strings(&combined_args);
+        combined.extend(["--intent", "forward"]);
+        cli.invoke_status(&combined, 2);
+        let shown = cli.invoke(&["plan", "show", &plan_id]);
+        let adoption = &shown["data"]["adoption"];
+        assert_eq!(adoption["physical_target_id"], physical.as_str());
+        assert_eq!(adoption["intended_incarnation"], incarnation.as_str());
+        assert_eq!(adoption["sources"], json!([]));
+        assert!(adoption.get("external_history_ref").is_none());
+        assert_eq!(adoption["evidence_ref"]["kind"], "migra.adoption_evidence");
+        assert_eq!(
+            shown["data"]["core"]["intent"]["state"],
+            adoption["evidence_ref"]
+        );
+        let evidence = adoption["evidence_ref"].clone();
+        // A changed business schema after planning is drift, refused before dispatch.
+        let drift = [
+            "ALTER TABLE public.adopted_orders ADD COLUMN drift integer",
+            "ALTER TABLE public.adopted_orders DROP COLUMN drift",
+        ];
+        let alter = |sql: &'static str| {
+            let endpoint = endpoint.clone();
+            let (password, ca) = (password.clone(), ca.clone());
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                let mut session = PgSession::connect(
+                    endpoint,
+                    Password::new(password).unwrap(),
+                    TlsTrust::new(vec![ca], builtin_provider()).unwrap(),
+                    ServerRequirement {
+                        major,
+                        minimum_version_num: u32::from(major) * 10_000,
+                    },
+                    DriverLimits {
+                        statement_bytes: 65_536,
+                        parameters: 16,
+                        columns: 16,
+                        response_frame_bytes: 1_048_576,
+                        response_bytes: 4_194_304,
+                    },
+                    deadline,
+                )
+                .await
+                .unwrap();
+                let command = session.prepare(sql, &[], deadline).await.unwrap();
+                session.execute(&command, &[], deadline).await.unwrap();
+            }
+        };
+        alter(drift[0]).await;
+        let drifted = cli.invoke_status(
+            &[
+                "apply",
+                "--plan",
+                &plan_id,
+                "--request-id",
+                "journey-adopt-drift",
+            ],
+            4,
+        );
+        assert_eq!(drifted["effect_status"], "none");
+        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
+        alter(drift[1]).await;
+        let request_id = format!("journey-adopt-apply:{database}");
+        let command = ["apply", "--plan", &plan_id, "--request-id", &request_id];
+        let created = cli.invoke(&command);
+        assert_eq!(created["data"]["run"]["status"], "succeeded");
+        // The same request returns the original receipt; changed content conflicts.
+        assert_eq!(
+            cli.invoke(&command)["data"]["receipt_ref"],
+            created["data"]["receipt_ref"]
+        );
+        let mut detached = command.to_vec();
+        detached.extend(["--detach", "--runner", "journey-adopt-runner"]);
+        assert_eq!(cli.invoke_status(&detached, 4)["effect_status"], "none");
+        let requested = cli.invoke(&["request", "show", &request_id]);
+        assert_eq!(requested["data"]["run_id"], created["data"]["run"]["id"]);
+        assert_eq!(
+            requested["data"]["receipt_ref"],
+            created["data"]["receipt_ref"]
+        );
+        let status = inspect_live_status(cli, selection);
+        assert_eq!(status["authority_state"], "initialized");
+        assert_eq!(status["adoption_ref"], evidence);
+        // Only Migra metadata was written; business rows are unchanged.
+        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 1);
+        assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);
+        assert_eq!(
+            cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4)["effect_status"],
+            "none"
+        );
+    } else {
+        // An empty database is initialized, not adopted.
+        assert_eq!(
+            cli.invoke_status(
+                &strings(&adopt(&format!("journey-adopt-empty:{database}"))),
+                2
+            )["effect_status"],
+            "none"
+        );
+        initialize_baseline(cli, (&target_id.0, database), selection).await;
+        // Existing Migra history continues through its own paths.
+        assert_eq!(
+            cli.invoke_status(
+                &strings(&adopt(&format!("journey-adopt-initialized:{database}"))),
+                4
+            )["effect_status"],
+            "none"
+        );
+    }
+    target.expected_identity = Some(ObservedTargetIdentity::Database {
+        physical_target_id: physical,
+        target_incarnation: Some(incarnation),
+        authority_presence: AuthorityPresence::Present,
+    });
+    payload.as_object_mut().unwrap().remove("bootstrap");
+    payload["target"] = json!(w::semantic_json::inspection_target(&target).unwrap());
+    payload["dispatch_graphs"] = json!(["fixture-graph"]);
+    fs::write(
+        policy.join("policy.json"),
+        serde_json::to_vec(&payload).unwrap(),
+    )
+    .unwrap();
+}
+
+async fn initialize_baseline(
+    cli: &FixtureCli<'_>,
+    (target_id, database): (&str, &str),
+    selection: &SelectionInput,
+) {
     let absent = cli.invoke(&[
         "inspect",
         "--target",
-        &target_id.0,
+        target_id,
         "--scope",
         "fixture-scope",
         "--graph",
@@ -2913,17 +3161,4 @@ async fn initialize_authority(
         cli.invoke(&command)["data"]["receipt_ref"],
         created["data"]["receipt_ref"]
     );
-    target.expected_identity = Some(ObservedTargetIdentity::Database {
-        physical_target_id: physical,
-        target_incarnation: Some(incarnation),
-        authority_presence: AuthorityPresence::Present,
-    });
-    payload.as_object_mut().unwrap().remove("bootstrap");
-    payload["target"] = json!(w::semantic_json::inspection_target(&target).unwrap());
-    payload["dispatch_graphs"] = json!(["fixture-graph"]);
-    fs::write(
-        policy.join("policy.json"),
-        serde_json::to_vec(&payload).unwrap(),
-    )
-    .unwrap();
 }

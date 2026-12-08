@@ -29,7 +29,7 @@ use migra_host::{
 use migra_store::management::LocalManagementStore;
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
-mod stdio;
+pub(crate) mod stdio;
 
 const OBSERVATION: &str = "migra.target_observation";
 pub(crate) const RELATION_COLUMNS: &str = "relations_and_columns";

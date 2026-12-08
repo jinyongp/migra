@@ -486,6 +486,7 @@ pub(crate) async fn show<E: Fn(CodecFailure) -> CodecError>(
         core: Nullable::Null,
         execution_manifest: Nullable::Null,
         set: Nullable::Value(children),
+        adoption: None,
     }))
 }
 

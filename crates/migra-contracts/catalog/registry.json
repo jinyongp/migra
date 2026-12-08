@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:5cbcb6ee9d1d395ed01303b72ec3ee4d28cd28eab7e4c1c99385d78cad3611d0",
+        "digest": "sha256:2f33a66ecf2af236306d34b50f9d5861ac3a1d5aabdcbcf15f17f982cb853e9a",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:728b9a5cc7e7f5002425afa6f5b02aeb8044f21fab81682d5dea87d1f7ff2b84",
+        "digest": "sha256:d18f43e8063ea4c4c975cc6fadf6002e1330555b67c674fc622d6596194acfeb",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -785,7 +785,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:d6093d04e586e2b12bc9243191a0f44866c8b3d8e9bbe83017b4ae2a94ad7449",
+        "digest": "sha256:0443c2bb96bd1e5ceb83213f65e50c4f533ea77239c0d788b0d4eb913c850994",
         "id": "migra.result.status",
         "revision": 1
       }
@@ -806,7 +806,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:fa7f9e40d876b48cf11800374e2788ad0191c2bf42399d53c08c46a3bb382e00",
+        "digest": "sha256:6b0946cb5b525685fbf9e4009cff47041bcbba229939ad85e977efce42ecb09d",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -824,7 +824,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:e2ef54bae539b88b8c7312e980600c8ff46bf11d29f8cbfbbee3169a0212ce9a",
+        "digest": "sha256:3fae571f85d5fb635a068ae56d783b6fb847769999cd965268d7e6eb5717a457",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -1466,7 +1466,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:5cbcb6ee9d1d395ed01303b72ec3ee4d28cd28eab7e4c1c99385d78cad3611d0",
+        "digest": "sha256:2f33a66ecf2af236306d34b50f9d5861ac3a1d5aabdcbcf15f17f982cb853e9a",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1526,7 +1526,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:728b9a5cc7e7f5002425afa6f5b02aeb8044f21fab81682d5dea87d1f7ff2b84",
+        "digest": "sha256:d18f43e8063ea4c4c975cc6fadf6002e1330555b67c674fc622d6596194acfeb",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2386,7 +2386,7 @@
       "definition": "Result_Status",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:d6093d04e586e2b12bc9243191a0f44866c8b3d8e9bbe83017b4ae2a94ad7449",
+        "digest": "sha256:0443c2bb96bd1e5ceb83213f65e50c4f533ea77239c0d788b0d4eb913c850994",
         "id": "migra.result.status",
         "revision": 1
       },
@@ -2416,7 +2416,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fa7f9e40d876b48cf11800374e2788ad0191c2bf42399d53c08c46a3bb382e00",
+        "digest": "sha256:6b0946cb5b525685fbf9e4009cff47041bcbba229939ad85e977efce42ecb09d",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -2446,7 +2446,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e2ef54bae539b88b8c7312e980600c8ff46bf11d29f8cbfbbee3169a0212ce9a",
+        "digest": "sha256:3fae571f85d5fb635a068ae56d783b6fb847769999cd965268d7e6eb5717a457",
         "id": "migra.result.plan_show",
         "revision": 1
       },
@@ -3446,8 +3446,28 @@
       "definition": "AuthorityBootstrapManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:47a102ef9e6a3ce04accc4e598296d98e96f59a0d64387dfe94cbefa00d35811",
+        "digest": "sha256:a4705344136cc6bb25ea045b11e6562dfc515ea56faf1be456ec327544ba3fb1",
         "id": "migra.authority_bootstrap",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "AdoptionEvidence",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:530709b36b5ade06dd5ab9753df171aecb89617fec4016939e009b51777f8d0a",
+        "id": "migra.adoption_evidence",
+        "revision": 1
+      },
+      "source": "artifact"
+    },
+    {
+      "definition": "ExternalHistoryEvidence",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:7802e403d76e0bc3f85a6b825731bb702881df4bd3d0d35690cb20c631c98120",
+        "id": "migra.external_history_evidence",
         "revision": 1
       },
       "source": "artifact"
@@ -5817,7 +5837,7 @@
           },
           {
             "code": "plan_intent_shape",
-            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input.",
+            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection and no other intent, goal or values field.",
             "type": "semantic_check"
           },
           {
@@ -5847,6 +5867,7 @@
               "recover",
               "adopt",
               "baseline",
+              "adopt_existing",
               "repair",
               "scope",
               "restore",
@@ -5860,6 +5881,28 @@
             "source": "semantic",
             "spelling": {
               "long": "--intent",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "binding": {
+              "type": "constant",
+              "value": {
+                "type": "string",
+                "value": "adopt_existing"
+              }
+            },
+            "enum_values": [],
+            "field_path": "/body/intent/type",
+            "kind": "bool",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "semantic_path": "/body/intent",
+            "source": "semantic",
+            "spelling": {
+              "long": "--adopt-existing",
               "type": "flag"
             }
           },

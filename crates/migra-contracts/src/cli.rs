@@ -449,7 +449,7 @@ records! {
     StatusInput { filter: FilterInput, #[serde(default)] live: bool } optional {}
     DiffInput { left: StateRef, right: StateRef } optional {}
     InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional {}
-    StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional {}
+    StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional { adoption_ref: ArtifactRef }
     DiffData { left: StateRef, right: StateRef, observations: Vec<ArtifactRef>, changes: Vec<MeaningDiff>, has_changes: bool, coverage: GateResult } optional {}
     #[cfg_attr(feature = "schema", schemars(extend("allOf" = [
       {"if":{"properties":{"selection":{"properties":{"type":{"const":"targets"}},"required":["type"]}},"required":["selection"]},"then":{"properties":{"intent":{"properties":{"type":{"enum":["forward","down"]}}}}}},
@@ -463,7 +463,9 @@ records! {
     PlanShowInput { plan_id: OpaqueId } optional {}
     PlanListInput { page: PageInput } optional {}
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
-    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional {}
+    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView }
+    AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef }
+    AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
     ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId }
     VerifyInput { selection: SelectionInput, contract_ref: ArtifactInput, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] predicates: Vec<String> } optional {}
     VerifyData { selection: BoundSelectionView, gate: GateResult, observation_refs: Vec<ArtifactRef> } optional {}
@@ -645,6 +647,9 @@ pub enum PlanIntentInput {
         #[serde(default)]
         initialize_authority: bool,
     },
+    /// Observe one existing target without Migra authority and fix it as the
+    /// baseline. Stored as `Baseline { initialize_authority: true }`.
+    AdoptExisting {},
     Repair {
         from_run: OpaqueId,
         #[cfg_attr(feature = "schema", schemars(length(min = 1)))]

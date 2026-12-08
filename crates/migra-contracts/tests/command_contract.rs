@@ -76,11 +76,21 @@ fn validate_registry(source: &CommandRegistrySource) -> Result<(), String> {
                 // Different flag presences may select distinct values of one
                 // tagged union. Supplying both is a semantic duplicate at parse
                 // time; declaring both alternatives is valid static discovery.
+                // A constant flag may also name one declared value of the
+                // unbound enum flag for the same discriminator.
+                let shorthand = |enumerated: &ParameterDeclaration, constant: &DefaultValue| {
+                    enumerated.kind == ScalarKind::Enum
+                        && matches!(constant, DefaultValue::String(value) if enumerated.enum_values.contains(value))
+                };
                 match (&previous.binding, &parameter.binding) {
                     (
                         Some(ParameterBinding::Constant { value: left }),
                         Some(ParameterBinding::Constant { value: right }),
                     ) if left != right => {}
+                    (None, Some(ParameterBinding::Constant { value }))
+                        if shorthand(previous, value) => {}
+                    (Some(ParameterBinding::Constant { value }), None)
+                        if shorthand(parameter, value) => {}
                     _ => return Err("duplicate field".into()),
                 }
             }

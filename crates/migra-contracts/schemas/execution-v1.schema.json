@@ -550,6 +550,120 @@
       ],
       "type": "object"
     },
+    "AdoptionEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "authority_absence": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "context": {
+          "$ref": "#/$defs/BootstrapContext"
+        },
+        "external_history_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "intended_incarnation": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "kind": {
+          "$ref": "#/$defs/AdoptionEvidenceKind"
+        },
+        "management_scope": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "physical_target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "policy_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "profile": {
+          "$ref": "#/$defs/FixedRuntimeProfileRef"
+        },
+        "schema": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "target": {
+          "$ref": "#/$defs/InspectionTarget"
+        },
+        "wrangler_binding_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "target",
+        "physical_target_id",
+        "intended_incarnation",
+        "context",
+        "profile",
+        "policy_digest",
+        "authority_absence",
+        "schema",
+        "management_scope",
+        "observed_at"
+      ],
+      "type": "object"
+    },
+    "AdoptionEvidenceKind": {
+      "enum": [
+        "migra.adoption_evidence"
+      ],
+      "type": "string"
+    },
+    "AdoptionPremise": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "ledgers": {
+          "items": {
+            "$ref": "#/$defs/ExternalLedgerRef"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "evidence",
+        "schema",
+        "ledgers"
+      ],
+      "type": "object"
+    },
     "ArtifactEntry": {
       "additionalProperties": false,
       "properties": {
@@ -866,7 +980,38 @@
     },
     "AuthorityBootstrapManifest": {
       "additionalProperties": false,
+      "else": {
+        "not": {
+          "required": [
+            "adoption"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "bootstrap_version": {
+            "const": 2
+          }
+        },
+        "required": [
+          "bootstrap_version"
+        ]
+      },
       "properties": {
+        "adoption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdoptionPremise"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present exactly when `bootstrap_version` is 2.",
+          "not": {
+            "type": "null"
+          }
+        },
         "authority_format": {
           "$ref": "#/$defs/SchemaRef"
         },
@@ -874,8 +1019,9 @@
           "$ref": "#/$defs/Name"
         },
         "bootstrap_version": {
+          "description": "Version 1 is metadata-only initialization. Version 2 additionally fixes\nthe adoption baseline and the ledger/business-schema comparison premise.",
           "format": "uint32",
-          "maximum": 1,
+          "maximum": 2,
           "minimum": 1,
           "type": "integer"
         },
@@ -906,6 +1052,11 @@
         "management_scope",
         "metadata_only"
       ],
+      "then": {
+        "required": [
+          "adoption"
+        ]
+      },
       "type": "object"
     },
     "AuthorityItem": {
@@ -5756,6 +5907,118 @@
         }
       ]
     },
+    "ExternalHistoryEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/BootstrapContext"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ExternalHistoryEvidenceKind"
+        },
+        "management_scope": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "physical_target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ExternalHistorySource"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "physical_target_id",
+        "context",
+        "management_scope",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "ExternalHistoryEvidenceKind": {
+      "enum": [
+        "migra.external_history_evidence"
+      ],
+      "type": "string"
+    },
+    "ExternalHistoryProvenance": {
+      "enum": [
+        "operator_manifest",
+        "live_ledger"
+      ],
+      "type": "string"
+    },
+    "ExternalHistorySource": {
+      "additionalProperties": false,
+      "properties": {
+        "ledger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalLedgerRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "normalized": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ExternalHistoryProvenance"
+        },
+        "source_format_revision": {
+          "$ref": "#/$defs/PositiveInt"
+        },
+        "source_id": {
+          "$ref": "#/$defs/Name"
+        },
+        "source_type": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_type",
+        "source_format_revision",
+        "provenance",
+        "normalized"
+      ],
+      "type": "object"
+    },
+    "ExternalLedgerRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "location": {
+          "$ref": "#/$defs/LedgerLocation"
+        },
+        "rows": {
+          "$ref": "#/$defs/ArtifactRef"
+        }
+      },
+      "required": [
+        "location",
+        "definition",
+        "rows"
+      ],
+      "type": "object"
+    },
     "Fact": {
       "additionalProperties": false,
       "properties": {
@@ -6456,6 +6719,27 @@
         "2.0"
       ],
       "type": "string"
+    },
+    "LedgerLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
     },
     "Location": {
       "oneOf": [
@@ -9790,6 +10074,12 @@
     },
     {
       "$ref": "#/$defs/AuthorityBootstrapManifest"
+    },
+    {
+      "$ref": "#/$defs/AdoptionEvidence"
+    },
+    {
+      "$ref": "#/$defs/ExternalHistoryEvidence"
     },
     {
       "$ref": "#/$defs/BootstrapReport"

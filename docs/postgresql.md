@@ -65,6 +65,28 @@ Add `--live` with a target, scope, and graph to observe the database. The curren
 migra status --live --target "$target_id" --scope "$scope_id" --graph "$graph_id"
 ```
 
+## Adopt an existing database
+
+Use adoption when the selected schemas already contain tables but have no Migra history. The registered connection policy needs the same owner grant that first authority initialization uses.
+
+1. Create the adoption plan. Planning reads the database and stores a fixed plan locally. It writes nothing to the database.
+
+   ```sh
+   migra plan create --adopt-existing --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+     --request-id adopt-orders
+   ```
+
+2. Set `plan_id` to the returned plan ID. `plan show` lists the physical target and the observed schema that becomes the baseline. Apply the plan with its own request ID.
+
+   ```sh
+   migra plan show "$plan_id"
+   migra apply --plan "$plan_id" --request-id apply-adopt-orders
+   ```
+
+The apply step writes only Migra metadata and its receipt. It stops with a conflict if the tables or columns changed after planning; create a new plan in that case. Repeating `apply` with the same request ID returns the original receipt. After adoption, `migra status --live` reports the evidence as `adoption_ref`, and later plans continue from the adopted baseline.
+
+Adoption refuses an empty database. Initialize it with an explicit baseline plan instead. It also refuses a database that already has Migra history.
+
 ## Bootstrap an empty database from a squash
 
 Use the source database's first migration after Migra authority initialization. The bootstrap rewrite supports an atomic create-table and add-column pair on the same table. The candidate must have no base candidate or declared external effects. Use a separate, empty destination database at its first Migra authority revision.

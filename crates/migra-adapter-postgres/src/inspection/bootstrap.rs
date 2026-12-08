@@ -38,6 +38,7 @@ pub struct PostgresBootstrapper<'a> {
     inspector: &'a PostgresInspector<'a>,
     prepared: BootstrapPreparation,
     metadata: BootstrapMetadata,
+    adoption: Option<ArtifactRef>,
     creation_started: AtomicBool,
 }
 
@@ -64,7 +65,17 @@ impl<'a> PostgresBootstrapper<'a> {
             raw_core::artifact(&manifest.management_scope).map_err(|_| BootstrapNotAdmitted)?;
         let format =
             raw_core::schema(&manifest.authority_format).map_err(|_| BootstrapNotAdmitted)?;
-        if manifest.authority_namespace.0 != "_migra"
+        // Ledger comparison inside the bootstrap transaction is not available
+        // here; such a premise is refused rather than silently ignored.
+        let adoption = match &manifest.adoption {
+            Some(premise) if premise.ledgers.is_empty() => {
+                Some(raw_core::artifact(&premise.evidence).map_err(|_| BootstrapNotAdmitted)?)
+            }
+            Some(_) => return Err(BootstrapNotAdmitted),
+            None => None,
+        };
+        if manifest.bootstrap_version != if adoption.is_some() { 2 } else { 1 }
+            || manifest.authority_namespace.0 != "_migra"
             || format != prepared.authority_format
             || manifest.intended_incarnation.0 != binding.intended_incarnation.as_str()
             || manifest.context.project_id.0 != binding.context.project_id.as_str()
@@ -94,6 +105,7 @@ impl<'a> PostgresBootstrapper<'a> {
             inspector,
             prepared,
             metadata,
+            adoption,
             creation_started: AtomicBool::new(false),
         })
     }
@@ -134,6 +146,7 @@ impl<'a> PostgresBootstrapper<'a> {
             || request.bootstrap_manifest != prepared.manifest
             || request.expected_absence_evidence != prepared.expected_absence_evidence
             || request.creation_effect_id != prepared.creation_effect_id
+            || request.adoption != self.adoption
         {
             return Err(issue(F::BootstrapNotAdmitted, request.ctx));
         }

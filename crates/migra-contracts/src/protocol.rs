@@ -151,6 +151,8 @@ artifacts! {
     Ir,"migra.ir",crate::domain::RecipeIr;
     Candidate,"migra.candidate",crate::domain::CandidateManifest;
     AuthorityBootstrap,"migra.authority_bootstrap",crate::execution::AuthorityBootstrapManifest;
+    AdoptionEvidence,"migra.adoption_evidence",crate::execution::AdoptionEvidence;
+    ExternalHistoryEvidence,"migra.external_history_evidence",crate::execution::ExternalHistoryEvidence;
     Plan,"migra.plan",crate::domain::BoundPlanManifest;
     PlanRecord,"migra.plan_record",crate::cli::PlanRecord;
     ExecutionManifest,"migra.execution",crate::execution::ExecutionManifest;

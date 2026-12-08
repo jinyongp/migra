@@ -229,6 +229,84 @@
       ],
       "type": "object"
     },
+    "AdoptionSourceView": {
+      "additionalProperties": false,
+      "properties": {
+        "normalized_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ExternalHistoryProvenance"
+        },
+        "source_format_revision": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_type",
+        "source_format_revision",
+        "provenance",
+        "normalized_ref"
+      ],
+      "type": "object"
+    },
+    "AdoptionView": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "external_history_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "intended_incarnation": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "management_scope": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "physical_target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/AdoptionSourceView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence_ref",
+        "physical_target_id",
+        "intended_incarnation",
+        "schema_ref",
+        "management_scope",
+        "sources"
+      ],
+      "type": "object"
+    },
     "AlwaysFalse": {
       "const": false,
       "type": "boolean"
@@ -8853,6 +8931,13 @@
       ],
       "type": "object"
     },
+    "ExternalHistoryProvenance": {
+      "enum": [
+        "operator_manifest",
+        "live_ledger"
+      ],
+      "type": "string"
+    },
     "FailureCategory": {
       "enum": [
         "input",
@@ -13050,6 +13135,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "Observe one existing target without Migra authority and fix it as the\nbaseline. Stored as `Baseline { initialize_authority: true }`.",
+          "properties": {
+            "type": {
+              "const": "adopt_existing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "correction_evidence": {
               "items": {
@@ -13328,6 +13427,19 @@
     "PlanShowData": {
       "additionalProperties": false,
       "properties": {
+        "adoption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdoptionView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "core": {
           "$ref": "#/$defs/Nullable59"
         },
@@ -28036,6 +28148,19 @@
             "$ref": "#/$defs/OpaqueId"
           },
           "type": "array"
+        },
+        "adoption_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "authority_state": {
           "$ref": "#/$defs/AuthorityState"

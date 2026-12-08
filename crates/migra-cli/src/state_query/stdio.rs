@@ -11,6 +11,18 @@ use migra_host::{
 };
 use w::{documents::CredentialReference, execution as x};
 
+/// stdio v1 `InspectParams` carries only requested facts, so a ledger
+/// observation request is refused before any program launch or transport.
+pub(crate) fn observe_ledgers(
+    ledgers: &[migra_app::execution::LedgerObservationSpec],
+    publications: &Publications,
+) -> Result<(), PortError> {
+    if ledgers.is_empty() {
+        return Ok(());
+    }
+    Err(publications.error(ErrorCode::Unsupported, "adoption.stdio-ledger"))
+}
+
 pub(super) async fn inspect<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
     registration: plan_selection::RegisteredSelection,

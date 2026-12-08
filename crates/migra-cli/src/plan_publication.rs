@@ -320,6 +320,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                     },
                     management_scope: plan.scope.artifact().clone(),
                     metadata_only: true,
+                    adoption: None,
                 },
                 corrupt
             ),

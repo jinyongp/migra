@@ -160,6 +160,55 @@ pub struct AuthorityBootstrapRequest<'a> {
     pub expected_absence_evidence: ArtifactRef,
     pub creation_effect_id: EffectId,
     pub credential: Option<CredentialLease<'a>>,
+    /// Adoption evidence named by a `bootstrap_version` 2 manifest premise.
+    /// Providers reject a premise that differs from their admitted manifest or
+    /// names ledgers they cannot compare.
+    pub adoption: Option<ArtifactRef>,
+}
+/// One ledger location requested by a registered history reader. Providers read
+/// only these columns there; reader normalization stays outside the adapter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LedgerObservationSpec {
+    pub source_id: Name,
+    pub schema: Option<String>,
+    pub table: String,
+    pub columns: Vec<LedgerColumn>,
+    pub key: Vec<String>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LedgerColumn {
+    pub name: String,
+    pub scalar: LedgerScalar,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LedgerScalar {
+    Integer,
+    Text,
+    Blob,
+    Boolean,
+    Timestamp,
+}
+/// `InspectRequest` carries only requested facts. Ledger reads use this
+/// separate request so providers without ledger support can refuse it before
+/// any transport.
+pub struct LedgerObservationRequest<'a> {
+    pub ctx: &'a CallContext,
+    pub auth: &'a AuthHandle,
+    pub actor: &'a ActorScope,
+    pub target: InspectionTarget,
+    pub ledgers: Vec<LedgerObservationSpec>,
+    pub credential: Option<CredentialLease<'a>>,
+}
+/// Adapter definition and raw rows of one ledger as separate references.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedLedger {
+    pub source_id: Name,
+    pub definition: ArtifactRef,
+    pub rows: ArtifactRef,
+}
+pub struct LedgerObservationReport {
+    pub ledgers: Vec<ObservedLedger>,
+    pub stamp: ObservationStamp,
 }
 pub enum BootstrapReport {
     Confirmed {
@@ -208,6 +257,14 @@ pub trait TargetInspector: Send + Sync {
         &'a self,
         req: InspectRequest<'a>,
     ) -> PortFuture<'a, Result<Inspection, PortError>>;
+}
+/// Read-only ledger capability, separate from `TargetInspector` so existing
+/// inspectors and stdio v1 providers keep their request shape.
+pub trait LedgerInspector: Send + Sync {
+    fn observe_ledgers<'a>(
+        &'a self,
+        req: LedgerObservationRequest<'a>,
+    ) -> PortFuture<'a, Result<LedgerObservationReport, PortError>>;
 }
 pub trait AuthorityBootstrapper: Send + Sync {
     fn initialize_authority<'a>(
