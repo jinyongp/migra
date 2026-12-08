@@ -739,12 +739,16 @@ where
     if sources.iter().any(|source| !seen.insert(&source.source_id)) {
         return Err(publications.error(ErrorCode::InvalidInput, "adoption.source-id"));
     }
-    if !matches!(
-        selected.connection.adapter.0.as_str(),
-        "postgresql" | "migra.postgres"
-    ) {
-        crate::state_query::stdio::observe_ledgers(&ledgers, publications)?;
-        return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
+    match crate::execution_profile::route(&selected.connection) {
+        crate::execution_profile::Route::Postgres => {}
+        crate::execution_profile::Route::Stdio => {
+            crate::state_query::stdio::observe_ledgers(&ledgers, publications)?;
+            return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
+        }
+        // No built-in atomic profile observes existing databases yet.
+        crate::execution_profile::Route::Atomic(_) => {
+            return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
+        }
     }
     // No built-in provider registers ledger observation for this profile yet.
     if !ledgers.is_empty() {
@@ -854,6 +858,7 @@ pub(crate) async fn adoption_view<E: Fn(CodecFailure) -> CodecError>(
                 source_id: source.source_id.0,
                 source_type: source.source_type.0,
                 source_format_revision: source.source_format_revision.0,
+                normalization_revision: source.normalization_revision.0,
                 provenance: source.provenance,
                 normalized_ref: source.normalized,
             })

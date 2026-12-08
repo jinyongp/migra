@@ -11467,6 +11467,9 @@
             "type": "null"
           }
         },
+        "normalization_revision": {
+          "$ref": "#/$defs/PositiveInt"
+        },
         "normalized": {
           "$ref": "#/$defs/ArtifactRef"
         },
@@ -11487,6 +11490,7 @@
         "source_id",
         "source_type",
         "source_format_revision",
+        "normalization_revision",
         "provenance",
         "normalized"
       ],

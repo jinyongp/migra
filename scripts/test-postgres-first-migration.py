@@ -258,10 +258,13 @@ def main():
         products = ["--bin", "migra"]
         if options.adapter_cli:
             products += ["--example", "stdio-adapter-fixture"]
+        # The journeys copy these executables into budgeted local stores
+        # (`lock.running-image`, artifact export); debug info alone exceeds them.
         build = subprocess.run(
             ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "bundled-sqlite",
              *products, "--message-format=json"],
             check=True, stdout=subprocess.PIPE, text=True, timeout=FIXTURE_BUILD_TIMEOUT,
+            env=os.environ | {"CARGO_PROFILE_DEV_STRIP": "debuginfo"},
         )
         candidates = {
             event["target"]["name"]: event["executable"] for line in build.stdout.splitlines()

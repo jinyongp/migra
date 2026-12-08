@@ -225,6 +225,10 @@ pub enum ConnectionEndpoint {
         database: SourceName,
         user: SourceName,
         tls: TlsPolicy,
+        /// Execution profile of the adapter; when omitted the registered
+        /// connection policy names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_ref: Option<SourceName>,
     },
     LocalDatabase {
         path: SourcePath,

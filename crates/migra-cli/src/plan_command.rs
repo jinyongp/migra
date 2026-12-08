@@ -302,12 +302,19 @@ where
         publications,
     )
     .await?;
+    let route = crate::execution_profile::route(&admitted.connection);
     if matches!(input.intent, PlanIntentInput::AdoptExisting {}) {
-        // SQLite and D1 adoption profiles are registered by their own adapters.
-        if frozen_history.is_some()
-            || crate::atomic_target::connection(&admitted.connection.adapter.0).is_some()
-        {
+        if frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
+        }
+        // Built-in SQLite and D1 profiles adopt only when they declare it.
+        if let crate::execution_profile::Route::Atomic(entry) = route {
+            let capabilities = entry.map(|entry| entry.adoption()).unwrap_or_default();
+            crate::execution_profile::require(
+                &capabilities,
+                migra_app::adoption::AdoptionUse::Plan,
+            )
+            .map_err(|_| publications.error(ErrorCode::Unsupported, "adoption.profile"))?;
         }
         return crate::bootstrap_plan::adopt(
             command_project,
@@ -324,7 +331,7 @@ where
         )
         .await;
     }
-    if crate::atomic_target::connection(&admitted.connection.adapter.0).is_some() {
+    if route.is_atomic() {
         if frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
         }

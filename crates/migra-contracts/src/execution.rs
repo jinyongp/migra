@@ -451,6 +451,8 @@ record!(ExternalHistorySource {
     source_id: Name,
     source_type: Name,
     source_format_revision: PositiveInt,
+    // Revision of the reader output in `normalized`; later plans compare it.
+    normalization_revision: PositiveInt,
     provenance: ExternalHistoryProvenance,
     normalized: ArtifactRef
 } optional { ledger: ExternalLedgerRef });

@@ -68,7 +68,7 @@ where
         publications,
     )
     .await?;
-    let atomic = crate::atomic_target::connection(&registered.connection.adapter.0).is_some();
+    let atomic = crate::execution_profile::route(&registered.connection).is_atomic();
     let (registered, extent, profile, observed) = if atomic {
         let (extent, profile, observed) =
             crate::atomic_target::read::observe(project, &registered, publications).await?;

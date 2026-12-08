@@ -41,6 +41,8 @@ pub mod environment_command;
 mod environment_mutation;
 mod environment_outcome;
 pub mod event_stream;
+#[cfg(migra_native_local)]
+mod execution_profile;
 mod help;
 #[cfg(migra_native_local)]
 mod history_query;

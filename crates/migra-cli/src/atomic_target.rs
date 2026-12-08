@@ -34,6 +34,7 @@ pub(crate) mod profile;
 pub(crate) mod read;
 pub(crate) mod run;
 
+use crate::execution_profile::Provider;
 use credentials::Access;
 
 pub(crate) const OBSERVATION: &str = "migra.sqlite_plan_observation";
@@ -41,18 +42,7 @@ const MEANING: &str = crate::plan_publication::MEANING;
 const UNIT: &str = "migra/unit_template/1/jcs-rfc8785-v1";
 
 pub(crate) fn builtin(profile: &d::FixedRuntimeProfileRef) -> bool {
-    matches!(
-        (profile.adapter_id.0.as_str(), profile.profile_id.0.as_str()),
-        ("migra.sqlite", "sqlite-local-v1") | ("migra.d1", "d1-rest-v1")
-    )
-}
-
-pub(crate) fn connection(adapter: &str) -> Option<(&'static str, &'static str)> {
-    match adapter {
-        "sqlite" | "migra.sqlite" => Some(("migra.sqlite", "sqlite-local-v1")),
-        "d1" | "migra.d1" => Some(("migra.d1", "d1-rest-v1")),
-        _ => None,
-    }
+    crate::execution_profile::builtin(profile).is_some()
 }
 
 #[derive(Deserialize)]
@@ -193,13 +183,15 @@ impl Prepared {
         let SourceSelector::Registered(scope) = &registration.declaration.selector else {
             return Err(denied());
         };
-        let Some((adapter, profile)) = connection(&registration.connection.adapter.0) else {
+        let crate::execution_profile::Route::Atomic(Some(entry)) =
+            crate::execution_profile::route(&registration.connection)
+        else {
             return Err(denied());
         };
+        let adapter = entry.adapter_id;
         if policy.format_revision != 1
-            || !builtin(&policy.profile)
             || policy.profile.adapter_id.0 != adapter
-            || policy.profile.profile_id.0 != profile
+            || policy.profile.profile_id.0 != entry.profile_id
             || policy.target_binding != registration.target.payload
             || policy.target_revision != registration.target.revision
             || policy.graph_id != registration.selected.graph
@@ -220,7 +212,7 @@ impl Prepared {
                 Endpoint::Sqlite { root, file },
                 ConnectionEndpoint::LocalDatabase { path, profile_ref },
                 CredentialReference::None,
-            ) if adapter == "migra.sqlite" && profile_ref.0 == profile => {
+            ) if entry.provider == Provider::Sqlite && profile_ref.0 == entry.profile_id => {
                 let ctx = crate::local_initialization::native(call);
                 let path = std::path::Path::new(&path.0);
                 let name = path
@@ -291,8 +283,8 @@ impl Prepared {
                     provider: requested,
                     reference: requested_ref,
                 },
-            ) if adapter == "migra.d1"
-                && profile_ref.0 == profile
+            ) if entry.provider == Provider::D1
+                && profile_ref.0 == entry.profile_id
                 && provider == &requested.0
                 && reference == &requested_ref.0
                 && payload.bindings.is_empty()

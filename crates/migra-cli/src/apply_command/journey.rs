@@ -149,7 +149,7 @@ selector = {{ type = "postgresql.schemas", version = 1, names = ["warehouse"] }}
 [[connections]]
 id = "fixture"
 adapter = "postgresql"
-endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "fixture" }} }}
+endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "fixture" }}, profile_ref = "fixture-reader" }}
 credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
 [[connections]]
 id = "second-fixture"

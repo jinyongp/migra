@@ -171,6 +171,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
             database,
             user,
             tls: TlsPolicy::VerifyFull { trust_ref },
+            profile_ref,
         },
         CredentialReference::Provider {
             provider,
@@ -186,6 +187,9 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         return Err(failure(ErrorCode::Unsupported));
     };
     if trust_ref.0 != document.trust_ref
+        || profile_ref
+            .as_ref()
+            .is_some_and(|name| name.0 != document.target.profile.profile_id.0)
         || provider.0 != document.credential_provider_id
         || reference.0 != document.secret_ref
     {

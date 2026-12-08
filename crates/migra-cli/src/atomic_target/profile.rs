@@ -9,11 +9,6 @@ use migra_contracts::{
 };
 use migra_store::management::LocalManagementStore;
 
-const BUILTINS: [(&str, &str); 2] = [
-    ("migra.sqlite", "sqlite-local-v1"),
-    ("migra.d1", "d1-rest-v1"),
-];
-
 pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -31,7 +26,9 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     let invalid = || corrupt(publications);
     let conflict = || error(publications, ErrorCode::Conflict);
     let mut selected = Vec::new();
-    for (adapter, id) in BUILTINS {
+    // Built-in profiles that this exact release also lists.
+    for entry in &crate::execution_profile::BUILTIN {
+        let id = entry.profile_id;
         if let Some(declared) = released
             .reader_profiles
             .iter()
@@ -44,7 +41,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             if declared.revision != 1 || declared.digest != runtime.artifact().digest {
                 return Err(conflict());
             }
-            selected.push((adapter, id, runtime));
+            selected.push((entry, runtime));
         }
     }
     if selected.is_empty() {
@@ -114,7 +111,9 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     }
     let key = json!({"namespace":"sqlite.schema","name":"transactional","semantic_revision":1});
     let mut profiles = Vec::new();
-    for (adapter, id, runtime) in selected {
+    for (entry, runtime) in selected {
+        let (adapter, id) = (entry.adapter_id, entry.profile_id);
+        let capabilities = serde_json::to_value(entry.declarations()).map_err(|_| invalid())?;
         let descriptor = freeze(
             "migra.adapter",
             json!({
@@ -122,7 +121,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
                 "roles":["inspect","execute","bootstrap","authority"],
                 "operations":[{"key":key,"payload_schema":payload_ref,"roles":["execute"],"supports_atomic_group":false,
                     "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_ref}],
-                "profiles":[{"profile_id":id,"runtime_manifest":runtime.artifact(),"operations":[key],"capabilities":[],
+                "profiles":[{"profile_id":id,"runtime_manifest":runtime.artifact(),"operations":[key],"capabilities":capabilities,
                     "requirements":runtime.artifact()}],
             }),
         )?;

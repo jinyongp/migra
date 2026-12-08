@@ -331,7 +331,9 @@ records! {
     WorktreeView { worktree_id: OpaqueId, source_root: OpaqueId, path: AbsolutePath, revision: Nullable<Revision>, linked: bool, primary: bool } optional {}
     WorktreeListData { project_id: OpaqueId, worktrees: Vec<WorktreeView> } optional {}
     RemovalPayload { previous: ArtifactRef, request_id: OpaqueId, operation_id: OpaqueId, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] evidence_refs: Vec<ArtifactRef> } optional {}
-    AdapterView { id: String, version: ExactVersion, descriptor_ref: ArtifactRef, packaging: Packaging, runtime_profile: ProfileRef, installed: bool, installation_ref: Nullable<ArtifactRef>, locked: bool, trust: crate::ConditionStatus } optional {}
+    AdapterView { id: String, version: ExactVersion, descriptor_ref: ArtifactRef, packaging: Packaging, runtime_profile: ProfileRef, installed: bool, installation_ref: Nullable<ArtifactRef>, locked: bool, trust: crate::ConditionStatus } optional { adoption: AdapterAdoptionView }
+    AdapterAdoptionView { #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] capabilities: Vec<String>, history_sources: Vec<HistorySourceView>, status: crate::ConditionStatus } optional {}
+    HistorySourceView { source_type: String, #[cfg_attr(feature = "schema", schemars(range(min = 1)))] format_revision: u32 } optional {}
     AdapterShowInput { adapter_id: String } optional { version: ExactVersion }
     AdapterCheckInput {} optional { adapter_id: String, lock_file: PathInput }
     AdapterInstallData { adapters: Vec<AdapterView>, materialized: Vec<BlobRef>, reused: Vec<BlobRef>, missing: Vec<BlobRef>, receipt_ref: Nullable<ArtifactRef> } optional {}
@@ -465,7 +467,7 @@ records! {
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
     PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView }
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef }
-    AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
+    AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, normalization_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
     ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId }
     VerifyInput { selection: SelectionInput, contract_ref: ArtifactInput, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] predicates: Vec<String> } optional {}
     VerifyData { selection: BoundSelectionView, gate: GateResult, observation_refs: Vec<ArtifactRef> } optional {}

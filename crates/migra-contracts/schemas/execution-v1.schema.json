@@ -3425,6 +3425,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "profile_ref": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OpaqueId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Execution profile of the adapter; when omitted the registered\nconnection policy names it."
+            },
             "tls": {
               "$ref": "#/$defs/TlsPolicy"
             },
@@ -5974,6 +5985,9 @@
             "type": "null"
           }
         },
+        "normalization_revision": {
+          "$ref": "#/$defs/PositiveInt"
+        },
         "normalized": {
           "$ref": "#/$defs/ArtifactRef"
         },
@@ -5994,6 +6008,7 @@
         "source_id",
         "source_type",
         "source_format_revision",
+        "normalization_revision",
         "provenance",
         "normalized"
       ],

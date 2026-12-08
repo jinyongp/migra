@@ -45,6 +45,33 @@
       ],
       "type": "object"
     },
+    "AdapterAdoptionView": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "history_sources": {
+          "items": {
+            "$ref": "#/$defs/HistorySourceView"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ConditionStatus"
+        }
+      },
+      "required": [
+        "capabilities",
+        "history_sources",
+        "status"
+      ],
+      "type": "object"
+    },
     "AdapterCheckInput": {
       "additionalProperties": false,
       "properties": {
@@ -188,6 +215,19 @@
     "AdapterView": {
       "additionalProperties": false,
       "properties": {
+        "adoption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdapterAdoptionView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "descriptor_ref": {
           "$ref": "#/$defs/ArtifactRef"
         },
@@ -232,6 +272,11 @@
     "AdoptionSourceView": {
       "additionalProperties": false,
       "properties": {
+        "normalization_revision": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "normalized_ref": {
           "$ref": "#/$defs/ArtifactRef"
         },
@@ -254,6 +299,7 @@
         "source_id",
         "source_type",
         "source_format_revision",
+        "normalization_revision",
         "provenance",
         "normalized_ref"
       ],
@@ -9173,6 +9219,24 @@
         "project_id",
         "scope_id",
         "graph_id"
+      ],
+      "type": "object"
+    },
+    "HistorySourceView": {
+      "additionalProperties": false,
+      "properties": {
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_type",
+        "format_revision"
       ],
       "type": "object"
     },

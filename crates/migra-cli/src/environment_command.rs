@@ -1893,10 +1893,24 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .collect(),
             matches!(page.next_cursor, Nullable::Value(_)),
         ),
-        Some(CommandData::AdapterShow(view)) => vec![
-            adapter_line(view).into(),
-            Detail::exact("Profile", view.runtime_profile.id.0.clone()),
-        ],
+        Some(CommandData::AdapterShow(view)) => {
+            let mut lines = vec![
+                adapter_line(view).into(),
+                Detail::exact("Profile", view.runtime_profile.id.0.clone()),
+            ];
+            if let Some(adoption) = &view.adoption {
+                lines.push(Detail::exact("Adoption", adoption.capabilities.join(", ")));
+                let sources: Vec<_> = adoption
+                    .history_sources
+                    .iter()
+                    .map(|source| format!("{}@{}", source.source_type, source.format_revision))
+                    .collect();
+                if !sources.is_empty() {
+                    lines.push(Detail::exact("History", sources.join(", ")));
+                }
+            }
+            lines
+        }
         Some(CommandData::TestRun(view)) => {
             let rows: Vec<_> = view
                 .cases

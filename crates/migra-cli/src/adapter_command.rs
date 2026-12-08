@@ -8,8 +8,9 @@ use migra_app::{
 use migra_contracts::{
     self as w, ArtifactRef, BlobRef, ConditionStatus, Nullable, OpaqueId, Revision,
     cli::{
-        AdapterCheckInput, AdapterInstallData, AdapterShowInput, AdapterView, CheckResult,
-        GateResult, OmittedScope, Packaging, Page, PageInput, UncheckedLayer,
+        AdapterAdoptionView, AdapterCheckInput, AdapterInstallData, AdapterShowInput, AdapterView,
+        CheckResult, GateResult, HistorySourceView, OmittedScope, Packaging, Page, PageInput,
+        UncheckedLayer,
     },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError, LockDocument},
@@ -544,6 +545,7 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
             continue;
         }
         let mut trust = failure_status;
+        let mut adoption = None;
         let package = match objects::document(
             stores,
             registry,
@@ -568,6 +570,7 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
                 if known {
                     trust = ConditionStatus::Satisfied;
                 }
+                adoption = adoption_view(&actual, profile);
                 Some(actual.package.clone())
             }
             Ok(_) => return Err(invalid()),
@@ -602,6 +605,7 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
                 installation_ref: Nullable::Null,
                 locked: true,
                 trust,
+                adoption: adoption.map(|view| view.with_runtime(trust)),
             },
             package,
         ));
@@ -610,6 +614,70 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
         (&left.id, &left.runtime_profile.id.0).cmp(&(&right.id, &right.runtime_profile.id.0))
     });
     Ok(inventory)
+}
+
+/// Adoption capabilities a locked profile declares, with the built-in history
+/// readers that may use it. `None` when the profile declares no adoption.
+fn adoption_view(
+    descriptor: &w::execution::AdapterDescriptor,
+    profile: &w::domain::FixedRuntimeProfileRef,
+) -> Option<AdoptionDeclaration> {
+    use migra_app::adoption::{AdoptionCapabilities, ProfileKey};
+    let declared = descriptor
+        .profiles
+        .iter()
+        .find(|entry| entry.profile_id == profile.profile_id)?;
+    let mut capabilities: Vec<String> = declared
+        .capabilities
+        .iter()
+        .filter(|item| item.declared && item.name.0.starts_with("adoption."))
+        .map(|item| item.name.0.clone())
+        .collect();
+    if capabilities.is_empty() {
+        return None;
+    }
+    capabilities.sort();
+    capabilities.dedup();
+    let valid = AdoptionCapabilities::from_declarations(&declared.capabilities).is_ok();
+    let key = ProfileKey {
+        adapter_id: profile.adapter_id.0.clone(),
+        profile_id: profile.profile_id.0.clone(),
+    };
+    let history_sources = crate::execution_profile::readers()
+        .readable(&key)
+        .into_iter()
+        .map(|source| HistorySourceView {
+            source_type: source.source_type,
+            format_revision: source.format_revision,
+        })
+        .collect();
+    Some(AdoptionDeclaration {
+        capabilities,
+        history_sources,
+        valid,
+    })
+}
+
+struct AdoptionDeclaration {
+    capabilities: Vec<String>,
+    history_sources: Vec<HistorySourceView>,
+    valid: bool,
+}
+
+impl AdoptionDeclaration {
+    /// Invalid declarations are never eligible; otherwise eligibility follows
+    /// whether the current runtime admits the profile.
+    fn with_runtime(self, trust: ConditionStatus) -> AdapterAdoptionView {
+        AdapterAdoptionView {
+            capabilities: self.capabilities,
+            history_sources: self.history_sources,
+            status: if self.valid {
+                trust
+            } else {
+                ConditionStatus::Unsatisfied
+            },
+        }
+    }
 }
 
 fn admit_stdio(
@@ -706,6 +774,10 @@ async fn inspect_stdio<E: Fn(CodecFailure) -> CodecError>(
             installation_ref: Nullable::Null,
             locked: true,
             trust,
+            // stdio v1 carries no ledger or adoption methods, so declared
+            // adoption capabilities cannot be served by this transport.
+            adoption: adoption_view(&descriptor, profile)
+                .map(|view| view.with_runtime(ConditionStatus::Unsatisfied)),
         },
         Some(descriptor.package),
     )))
@@ -897,6 +969,15 @@ impl Inventory {
             } else {
                 ConditionStatus::Unsatisfied
             };
+            if let Some(adoption) = &view.adoption {
+                gate.checks.push(CheckResult {
+                    code: "adapter.adoption_capabilities".into(),
+                    status: adoption.status,
+                    subject_ref: name.clone(),
+                    evidence_refs: vec![self.lock.clone(), view.descriptor_ref.clone()],
+                    diagnostics: vec![],
+                });
+            }
             let mut evidence = vec![self.lock.clone(), view.descriptor_ref];
             if view.installed
                 && let Some(package) = package

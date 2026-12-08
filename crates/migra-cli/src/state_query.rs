@@ -554,15 +554,20 @@ where
         context,
         host,
     };
-    if crate::atomic_target::connection(&registration.connection.adapter.0).is_some() {
-        return crate::atomic_target::read::inspect(&project, registration, input, publications)
+    match crate::execution_profile::route(&registration.connection) {
+        crate::execution_profile::Route::Atomic(_) => {
+            return crate::atomic_target::read::inspect(
+                &project,
+                registration,
+                input,
+                publications,
+            )
             .await;
-    }
-    if !matches!(
-        registration.connection.adapter.0.as_str(),
-        "postgresql" | "migra.postgres"
-    ) {
-        return stdio::inspect(&project, registration, input, publications).await;
+        }
+        crate::execution_profile::Route::Stdio => {
+            return stdio::inspect(&project, registration, input, publications).await;
+        }
+        crate::execution_profile::Route::Postgres => {}
     }
     let (registration, scope, profile, observation) = observe_registered_postgres(
         &project,
