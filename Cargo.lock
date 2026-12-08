@@ -953,6 +953,7 @@ dependencies = [
 name = "migra-adapter-sqlite"
 version = "0.0.0"
 dependencies = [
+ "fallible-iterator 0.3.0",
  "migra-platform",
  "migra-sqlite-schema",
  "rusqlite",

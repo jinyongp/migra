@@ -12,6 +12,7 @@ Because the descriptor is frozen, never change the capabilities or operations of
 | --- | --- | --- | --- |
 | `sqlite-local-v1` | `migra.sqlite` | `sqlite`, `migra.sqlite` | none |
 | `d1-rest-v1` | `migra.d1` | `d1`, `migra.d1` | none |
+| `sqlite-local-v2` | `migra.sqlite` | `sqlite`, `migra.sqlite` | `adoption.observe`, `adoption.write` |
 
 PostgreSQL connections (`postgresql`, `migra.postgres`) take their profile from the registered connection policy.
 

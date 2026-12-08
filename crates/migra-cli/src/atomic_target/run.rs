@@ -31,6 +31,7 @@ struct Bound {
     manifest: Box<x::ExecutionManifest>,
     scope: w::ArtifactRef,
     bootstrap: Option<w::ArtifactRef>,
+    adoption: Option<Box<adapter::Adoption>>,
     operation: Option<Operation>,
     unit: Option<PlannedUnit>,
     lock: Option<w::storage::ProjectRecord>,
@@ -48,6 +49,7 @@ impl Bound {
                 run,
                 operation: self.operation.as_ref(),
                 bootstrap: self.bootstrap.as_ref(),
+                adoption: self.adoption.as_deref(),
                 known_authority: self.known_authority,
                 absence: match &input.core.intent {
                     d::PlanIntent::Baseline { state, .. } => Some(state),
@@ -258,6 +260,7 @@ where
     }
     let target = crate::apply_command::target_binding(&observation.target, publications)?;
     prepared.validate_target(&target)?;
+    let mut adoption = None;
     let bootstrap = if observation.initialize_authority {
         let [reference] = core.guard_contracts.as_slice() else {
             return Err(invalid());
@@ -273,8 +276,24 @@ where
             || bootstrap.context.scope_id.0 != prepared.owner.scope
             || bootstrap.context.graph_id.as_ref() != Some(&selected.selected.graph)
             || !descriptor.roles.contains(&x::Role::Bootstrap)
+            || bootstrap.bootstrap_version != if bootstrap.adoption.is_some() { 2 } else { 1 }
         {
             return Err(invalid());
+        }
+        if let Some(premise) = &bootstrap.adoption {
+            adoption = Some(Box::new(
+                adopted(
+                    registry,
+                    stores,
+                    premise,
+                    core,
+                    &prepared,
+                    &scope,
+                    call,
+                    publications,
+                )
+                .await?,
+            ));
         }
         Some(reference.clone())
     } else {
@@ -340,10 +359,63 @@ where
         manifest,
         scope,
         bootstrap,
+        adoption,
         operation,
         unit,
         lock,
         known_authority: None,
+    })
+}
+
+/// The fixed adoption baseline named by a version 2 bootstrap manifest.
+#[allow(clippy::too_many_arguments)]
+async fn adopted<E: Fn(CodecFailure) -> CodecError>(
+    registry: &migra_contracts::registry::BuiltinRegistry<E>,
+    stores: &migra_store::management::LocalManagementStore,
+    premise: &x::AdoptionPremise,
+    core: &d::BoundPlanCore,
+    prepared: &Prepared,
+    scope: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<adapter::Adoption, PortError> {
+    let invalid = || corrupt(publications);
+    let d::PlanIntent::Baseline { state, .. } = &core.intent else {
+        return Err(invalid());
+    };
+    let ArtifactDocument::AdoptionEvidence(evidence) =
+        objects::document(stores, registry, &premise.evidence, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    if *state != premise.evidence
+        || evidence.schema != premise.schema
+        || evidence.authority_absence != core.candidate
+        || evidence.physical_target_id.0 != prepared.owner.physical
+        || evidence.intended_incarnation != prepared.policy.incarnation
+        || evidence.profile != prepared.policy.profile
+        || evidence.management_scope != *scope
+    {
+        return Err(publications.error(ErrorCode::Conflict, "adoption.original-evidence"));
+    }
+    // Ledger comparison arrives with the history readers that request it.
+    if !premise.ledgers.is_empty() {
+        return Err(publications.error(ErrorCode::Unsupported, "adoption.ledger-observation"));
+    }
+    let ArtifactDocument::Data(schema) =
+        objects::document(stores, registry, &premise.schema, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    let schema = serde_json::to_value(schema).map_err(|_| invalid())?;
+    let catalog: migra_sqlite_schema::catalog::Catalog =
+        serde_json::from_value(schema["catalog"].clone()).map_err(|_| invalid())?;
+    if schema != plan::adoption_schema(&catalog) {
+        return Err(invalid());
+    }
+    Ok(adapter::Adoption {
+        evidence: premise.evidence.clone(),
+        catalog,
     })
 }
 
@@ -604,6 +676,29 @@ where
             .await?;
         read::check_authority(bound.known_authority, snapshot.head.as_ref(), publications)?;
     }
+    // Refuse a changed schema before any run exists; the bootstrap guard
+    // repeats the comparison inside its transaction.
+    if let Some(adoption) = &bound.adoption
+        && alias.is_none()
+        && input.original.is_none()
+    {
+        let subject = CredentialTarget::Unresolved {
+            target: read::target(&bound.prepared, &bound.selected, &bound.scope)?,
+        };
+        let snapshot = bound
+            .prepared
+            .observe_snapshot(context, &auth, subject.clone(), None)
+            .await?;
+        if snapshot.head.is_none()
+            && bound
+                .prepared
+                .observe_catalog(context, &auth, subject)
+                .await?
+                != adoption.catalog
+        {
+            return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
+        }
+    }
     let (reserved, replay) = if let Some(alias) = alias {
         (alias, true)
     } else if let Some(original) = input.original {
@@ -851,7 +946,12 @@ where
                 )
                 .map_err(|_| invalid())?,
                 credential: credential.take(),
-                adoption: None,
+                adoption: bound
+                    .adoption
+                    .as_ref()
+                    .map(|adoption| w::raw_core::artifact(&adoption.evidence))
+                    .transpose()
+                    .map_err(|_| invalid())?,
             })
             .await
         {

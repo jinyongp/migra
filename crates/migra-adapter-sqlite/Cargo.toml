@@ -10,7 +10,11 @@ description = "Native SQLite transaction transport for Migra"
 migra-platform = { path = "../migra-platform" }
 migra-sqlite-schema = { path = "../migra-sqlite-schema" }
 rusqlite.workspace = true
+fallible-iterator.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
 
 [lints]
 workspace = true

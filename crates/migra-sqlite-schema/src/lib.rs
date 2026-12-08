@@ -1,8 +1,10 @@
 //! SQL and records shared by native SQLite and D1. I/O belongs to the adapters.
 #![forbid(unsafe_code)]
 
+pub mod catalog;
 mod ddl;
 pub mod journal;
+pub mod ledger;
 
 pub use ddl::{Object, SchemaOperation};
 pub use migra_contracts::sqlite::{Column, Operation, Scalar, Witness};

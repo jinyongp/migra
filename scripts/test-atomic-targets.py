@@ -20,6 +20,10 @@ def main():
                 parser.error(f"{key} must point to a fixture file")
     # Keep debug assertions for the fixture and fit the normal image hash budget.
     env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+    if not options.d1:
+        # Shadow file processing and the shared SQLite/D1 catalog and ledger SQL.
+        subprocess.run(["cargo", "test", "--locked", "-p", "migra-adapter-sqlite"], check=True,
+                       timeout=600, env=env)
     cargo = ["cargo", "build", "--locked", "-p", "migra-cli", "--features", "atomic-test-fixtures"]
     artifacts = subprocess.run([*cargo, "--bin", "migra", "--message-format=json"], check=True, text=True,
                                 stdout=subprocess.PIPE, timeout=600, env=env).stdout

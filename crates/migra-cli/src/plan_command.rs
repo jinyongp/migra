@@ -338,11 +338,12 @@ where
         return crate::atomic_target::plan::create(
             command_project,
             crate::atomic_target::plan::Create {
-                input,
+                intent: &input.intent,
                 requested: selection,
-                selected: admitted,
+                selected: &admitted,
                 request: &id,
                 meaning,
+                adoption: None,
             },
             publications,
             progress,

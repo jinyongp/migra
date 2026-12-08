@@ -8,6 +8,8 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params_from_iter, typ
 use serde_json::Value;
 use std::time::Duration;
 
+pub mod shadow;
+
 pub struct Sqlite(pub SqliteTargetFile);
 
 impl Transport for Sqlite {
@@ -151,7 +153,10 @@ fn before_dispatch(error: rusqlite::Error) -> Failure {
     }
 }
 
-fn execute(connection: &Connection, batch: &[Statement]) -> Result<BatchResult, Failure> {
+pub(crate) fn execute(
+    connection: &Connection,
+    batch: &[Statement],
+) -> Result<BatchResult, Failure> {
     let mut output = Vec::with_capacity(batch.len());
     let mut bytes = 0usize;
     for statement in batch {

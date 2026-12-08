@@ -16,7 +16,7 @@ use migra_platform::{
     paths::native_path,
 };
 use migra_sqlite_schema::{
-    Failure, Object, Operation, SchemaOperation, Statement, Transport,
+    Failure, Object, Operation, SchemaOperation, Statement, Transport, catalog,
     journal::{self, Head, Owner, Revisions},
 };
 use serde::Deserialize;
@@ -451,6 +451,42 @@ impl Prepared {
         .await
     }
 
+    /// Schema evidence of the whole database, for profiles that adopt.
+    async fn observe_catalog(
+        &self,
+        context: &UseCaseContext,
+        auth: &AuthHandle,
+        target: CredentialTarget,
+    ) -> Result<catalog::Catalog, PortError> {
+        let mut credential = self
+            .credentials(context, auth, target.clone(), Access::Observe)
+            .await?;
+        self.connect(
+            call(context, auth, credential.take()),
+            target,
+            Access::Observe,
+        )?
+        .catalog()
+        .await
+    }
+
+    fn adopts(&self) -> bool {
+        crate::execution_profile::builtin(&self.policy.profile)
+            .is_some_and(|entry| entry.adoption().observe)
+    }
+
+    fn catalog_fault(&self, failure: catalog::CatalogFailure) -> PortError {
+        match failure {
+            catalog::CatalogFailure::Truncated => self
+                .publications
+                .error(ErrorCode::BudgetExceeded, "adoption.schema-coverage"),
+            catalog::CatalogFailure::Changed => self
+                .publications
+                .error(ErrorCode::Conflict, "adoption.schema-drift"),
+            catalog::CatalogFailure::Invalid => corrupt(&self.publications),
+        }
+    }
+
     fn fault(&self, failure: Failure) -> PortError {
         error(
             &self.publications,
@@ -551,6 +587,26 @@ impl Connection<'_> {
         })
         .await
         .map_err(|_| Failure::Indeterminate)?
+    }
+
+    /// Two read batches, the second also rereading the schema table.
+    async fn catalog(&mut self) -> Result<catalog::Catalog, PortError> {
+        let prepared = self.prepared;
+        let d1 = prepared.is_d1();
+        let mut first = self
+            .query(vec![catalog::objects()], false)
+            .await
+            .map_err(|f| prepared.fault(f))?;
+        let (entries, batch) = catalog::details(
+            first.pop().ok_or_else(|| corrupt(&prepared.publications))?,
+            d1,
+        )
+        .map_err(|f| prepared.catalog_fault(f))?;
+        let second = self
+            .query(batch, false)
+            .await
+            .map_err(|f| prepared.fault(f))?;
+        catalog::assemble(entries, second, d1).map_err(|f| prepared.catalog_fault(f))
     }
 
     async fn snapshot(&mut self, operation: Option<&Operation>) -> Result<Snapshot, PortError> {

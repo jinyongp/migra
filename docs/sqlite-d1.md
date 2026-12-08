@@ -61,6 +61,21 @@ migra status --live --target "$target_id" --scope orders-db --graph "$graph_id"
 
 The first profiles cover new Migra-managed databases. Proceed with baseline initialization when the target contains no user schema objects. Migra stops planning and applying new changes if the same database generation loses history or falls behind a commit already recorded by the project.
 
+## Adopt an existing SQLite file
+
+To bring an existing local file with tables under Migra, select the `sqlite-local-v2` profile in the connection (`profile_ref = "sqlite-local-v2"`) and in its `atomic-policy.json`. It behaves like `sqlite-local-v1` and also declares adoption. The policy needs `initialize: true`.
+
+```sh
+migra plan create --adopt-existing --target "$target_id" --scope orders-db --graph "$graph_id" \
+  --request-id adopt-orders
+migra plan show "$plan_id"
+migra apply --plan "$plan_id" --request-id apply-adopt-orders
+```
+
+Planning only reads the file. The baseline records each `sqlite_schema` row except `rootpage`, together with the columns, indexes (including the ones SQLite creates for `UNIQUE` and `PRIMARY KEY`) and foreign keys of each table. It never reads business rows. Objects whose names start with `sqlite_` or `_migra_` are outside the baseline. Planning refuses an empty file (`adoption.empty-target`), a file with Migra history, a virtual table (`adoption.unsupported-object`) and a file with more than 10,000 schema objects.
+
+Apply writes only Migra's tables and the receipt, in the same `BEGIN IMMEDIATE` transaction that compares every schema definition byte for byte with the baseline. Any change after planning, including a change in letter case, stops with `adoption.schema-drift` and leaves the file as it was; create a new plan. Keep other tools from changing the schema until apply returns. Recover a lost reply as described below.
+
 ## Recover an interrupted apply
 
 Run `migra request show apply-orders` to find the original run ID if the apply response was lost. Then run `migra run reconcile "$run_id"`. Migra uses the current read grant for the originally bound database and returns the same receipt once it confirms the transaction. If the run is still unknown, preserve the request ID and run ID for the next reconciliation. [Automation and retries](automation.md#recover-an-original-result)

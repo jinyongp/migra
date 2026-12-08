@@ -53,6 +53,18 @@ async fn journey() {
             r#"{ kind = "none" }"#,
         )
     };
+    // A second SQLite file is adopted through the profile that declares it.
+    let adopted_connection = if d1 {
+        ""
+    } else {
+        r#"
+[[connections]]
+id = "adopted"
+adapter = "migra.sqlite"
+endpoint = { kind = "local_database", path = "adopted.sqlite", profile_ref = "sqlite-local-v2" }
+credential = { kind = "none" }
+"#
+    };
     fs::write(source.join("migra.toml"), format!(r#"kind = "migra.project"
 project_id = "atomic-project"
 store_ref = "local"
@@ -68,8 +80,8 @@ id = "fixture"
 adapter = "{adapter}"
 endpoint = {endpoint}
 credential = {credential}
-"#)).unwrap();
-    let register = |name| {
+{adopted_connection}"#)).unwrap();
+    let register_with = |name, connection| {
         cli.invoke(&[
             "target",
             "register",
@@ -77,7 +89,7 @@ credential = {credential}
             "--adapter",
             adapter,
             "--connection-ref",
-            "fixture",
+            connection,
             "--scope-ref",
             "fixture-scope",
         ])["data"]["resource"]["id"]
@@ -85,8 +97,10 @@ credential = {credential}
             .unwrap()
             .to_owned()
     };
+    let register = |name| register_with(name, "fixture");
     let target = register("Atomic fixture database");
     let sibling = register("Second registration of the same database");
+    let adopted_target = (!d1).then(|| register_with("Existing SQLite database", "adopted"));
     let selection = SelectionInput {
         target: Some(OpaqueId(target.clone())),
         scope: Some(OpaqueId("fixture-scope".into())),
@@ -157,7 +171,7 @@ credential = {credential}
         .await,
         &publications,
     );
-    let reader_profiles = ["sqlite-local-v1", "d1-rest-v1"].map(|id| {
+    let reader_profiles = ["sqlite-local-v1", "d1-rest-v1", "sqlite-local-v2"].map(|id| {
         let runtime = freeze(
             "migra.data",
             json!({"kind":"migra.builtin_profile","profile":id,"version":1}),
@@ -207,6 +221,7 @@ credential = {credential}
     };
     let dir = policy_dir(&target);
     let sibling_dir = policy_dir(&sibling);
+    let mut adopted: Option<(String, Value, Box<dyn Transport>)> = None;
     let (policy_endpoint, database): (_, Box<dyn Transport>) = if d1 {
         let file = PathBuf::from(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap());
         let endpoint: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
@@ -229,7 +244,7 @@ credential = {credential}
         let file = databases.join("target.sqlite");
         let template = root.join("template.sqlite");
         if template.exists() {
-            private_file(&file, &fs::read(template).unwrap());
+            private_file(&file, &fs::read(&template).unwrap());
         } else {
             private_file(&file, &[]);
         }
@@ -246,12 +261,40 @@ credential = {credential}
         let file = owner
             .sqlite_target("target.sqlite", &ctx)
             .unwrap_or_else(|_| panic!("fixture sqlite identity"));
+        let existing = databases.join("adopted.sqlite");
+        if template.exists() {
+            private_file(&existing, &fs::read(&template).unwrap());
+        } else {
+            private_file(&existing, &[]);
+        }
+        let existing = owner
+            .sqlite_target("adopted.sqlite", &ctx)
+            .unwrap_or_else(|_| panic!("fixture sqlite identity"));
+        adopted = Some((
+            adopted_target.clone().unwrap(),
+            json!({"kind":"sqlite","root":databases,"file":existing.identity()}),
+            Box::new(migra_adapter_sqlite::Sqlite(existing)),
+        ));
         (
             json!({"kind":"sqlite","root":databases,"file":file.identity()}),
             Box::new(migra_adapter_sqlite::Sqlite(file)),
         )
     };
-    for (target, dir) in [(&target, &dir), (&sibling, &sibling_dir)] {
+    let mut registrations = vec![
+        (&target, dir.clone(), profile, &policy_endpoint),
+        (&sibling, sibling_dir, profile, &policy_endpoint),
+    ];
+    if let Some((target, endpoint, _)) = &adopted {
+        let profile = lock
+            .profiles
+            .iter()
+            .find(|profile| {
+                profile.profile_id.0 == "sqlite-local-v2" && profile.adapter_id.0 == adapter
+            })
+            .unwrap();
+        registrations.push((target, policy_dir(target), profile, endpoint));
+    }
+    for (target, dir, profile, policy_endpoint) in registrations {
         let row = must(
             stores
                 .projects
@@ -283,6 +326,10 @@ credential = {credential}
         &dir.join("atomic-policy.json"),
         &sibling,
     );
+    if let Some((target, _, existing)) = &adopted {
+        adopt_existing(&cli, target, existing.as_ref());
+    }
+    drop(adopted);
     drop(database);
     let inspect = [
         "inspect",
@@ -429,7 +476,8 @@ fn exercise(
     let state = || database_state(database, mode == "d1");
     let adapters = cli.invoke(&["adapter", "list"]);
     let adapters = adapters["data"]["items"].as_array().unwrap();
-    assert_eq!(adapters.len(), 2);
+    // sqlite-local-v1, d1-rest-v1 and the adopting sqlite-local-v2.
+    assert_eq!(adapters.len(), 3);
     assert!(adapters.iter().all(|adapter| adapter["installed"] == true));
     let inspect_args = [
         "inspect",
@@ -767,6 +815,222 @@ fn exercise(
     println!(
         "{mode}: baseline, rollback, competing plans, lost reply with renewed policy, process exit recovery, exact receipt replay, live status and history rewind checks passed"
     );
+}
+
+/// Adopt an existing file: refuse an empty one and every schema change
+/// between planning and the bootstrap transaction, recover a lost reply, and
+/// write nothing but Migra metadata.
+fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport) {
+    let write = |sql: &[&str]| {
+        let batch: Vec<_> = sql.iter().map(|sql| Statement::sql(*sql)).collect();
+        database
+            .query(&batch, true, Duration::from_secs(12))
+            .unwrap();
+    };
+    let count = |sql: &str| -> i64 {
+        database
+            .query(&[Statement::sql(sql)], false, Duration::from_secs(12))
+            .unwrap()[0][0]["n"]
+            .as_i64()
+            .unwrap()
+    };
+    let authority =
+        || count("SELECT count(*) AS n FROM main.sqlite_schema WHERE name GLOB '_migra_*'");
+    let selection = SelectionInput {
+        target: Some(OpaqueId(target.into())),
+        scope: Some(OpaqueId("fixture-scope".into())),
+        graph: Some(OpaqueId("fixture-graph".into())),
+        ..Default::default()
+    };
+    let plan = |id: &str| {
+        write_plan_input(cli, &selection, json!({"type":"adopt_existing"}), id);
+        cli.output(&["plan", "create", "--input", "plan.json"])
+    };
+    // An empty database is initialized, not adopted.
+    let empty = plan("adopt-empty");
+    assert_eq!(empty.status.code(), Some(2));
+    assert_eq!(result(empty)["effect_status"], "none");
+    write(&[
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE, total INTEGER)",
+        "CREATE INDEX orders_customer ON orders(customer)",
+        "CREATE VIEW order_totals AS SELECT customer, sum(total) AS total FROM orders GROUP BY customer",
+        "CREATE TRIGGER orders_positive BEFORE INSERT ON orders WHEN NEW.total < 0 BEGIN SELECT RAISE(ABORT, 'negative'); END",
+        "INSERT INTO customers (id, email) VALUES (1, 'a@example.com')",
+        "INSERT INTO orders (id, customer, total) VALUES (1, 1, 10)",
+    ]);
+    let rows =
+        || count("SELECT (SELECT count(*) FROM customers) + (SELECT count(*) FROM orders) AS n");
+    let planned = plan("adopt-plan");
+    assert!(planned.status.success(), "{}", result(planned));
+    let planned = result(planned);
+    assert_eq!(planned["data"]["plan"]["intent"], "adopt_existing");
+    let plan_id = planned["data"]["plan"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(authority(), 0);
+    let shown = cli.invoke(&["plan", "show", &plan_id]);
+    let evidence = shown["data"]["adoption"]["evidence_ref"].clone();
+    assert_eq!(evidence["kind"], "migra.adoption_evidence");
+    assert_eq!(shown["data"]["core"]["intent"]["state"], evidence);
+    // Each change is refused before a run exists and leaves no metadata. A
+    // view whose text differs only in letter case is a different definition.
+    let drifts = [
+        (
+            "CREATE INDEX orders_total ON orders(total)",
+            "DROP INDEX orders_total",
+        ),
+        (
+            "DROP VIEW order_totals; CREATE VIEW order_totals AS SELECT customer, SUM(total) AS total FROM orders GROUP BY customer",
+            "DROP VIEW order_totals; CREATE VIEW order_totals AS SELECT customer, sum(total) AS total FROM orders GROUP BY customer",
+        ),
+    ];
+    for (index, (change, revert)) in drifts.into_iter().enumerate() {
+        write(&change.split("; ").collect::<Vec<_>>());
+        let drifted = cli.invoke_status(
+            &[
+                "apply",
+                "--plan",
+                &plan_id,
+                "--request-id",
+                &format!("adopt-drift-{index}"),
+            ],
+            4,
+        );
+        assert_eq!(drifted["effect_status"], "none");
+        assert_eq!(authority(), 0);
+        write(&revert.split("; ").collect::<Vec<_>>());
+    }
+    // A change after the last read reaches the guard inside the bootstrap
+    // transaction, which rolls the authority tables back with it.
+    let gate = cli.source.join("adopt-race-gate");
+    private_dir(&gate);
+    let raced = await_gate(
+        apply(cli, &plan_id, "adopt-race", Some("hold-before")),
+        &gate,
+    );
+    write(&["CREATE INDEX orders_total ON orders(total)"]);
+    private_file(&gate.join("continue"), b"");
+    let raced = raced.wait_with_output().unwrap();
+    assert!(!raced.status.success(), "{}", result(raced));
+    assert_eq!(authority(), 0);
+    write(&["DROP INDEX orders_total"]);
+    // A lost reply is recovered from the original receipt.
+    let planned = plan("adopt-plan-again");
+    assert!(planned.status.success(), "{}", result(planned));
+    let plan_id = result(planned)["data"]["plan"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let gate = cli.source.join("adopt-reply-gate");
+    private_dir(&gate);
+    let lost = await_gate(
+        apply(cli, &plan_id, "adopt-apply", Some("drop-reply")),
+        &gate,
+    );
+    private_file(&gate.join("continue"), b"");
+    let uncertain = result(lost.wait_with_output().unwrap());
+    assert_eq!(uncertain["data"]["run"]["status"], "unknown", "{uncertain}");
+    let run = uncertain["data"]["run"]["id"].as_str().unwrap();
+    let created = cli.invoke(&["run", "reconcile", run]);
+    assert_eq!(created["data"]["run"]["status"], "succeeded", "{created}");
+    let replayed = cli.invoke(&["apply", "--plan", &plan_id, "--request-id", "adopt-apply"]);
+    assert_eq!(
+        replayed["data"]["receipt_ref"],
+        created["data"]["receipt_ref"]
+    );
+    let evidence =
+        cli.invoke(&["plan", "show", &plan_id])["data"]["adoption"]["evidence_ref"].clone();
+    let status = cli.invoke(&[
+        "status",
+        "--live",
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(status["data"]["items"][0]["authority_state"], "initialized");
+    assert_eq!(status["data"]["items"][0]["adoption_ref"], evidence);
+    // Only Migra metadata was written.
+    assert_eq!(authority(), 4);
+    assert_eq!(rows(), 2);
+    let again = plan("adopt-again");
+    assert_eq!(again.status.code(), Some(4));
+    assert_eq!(result(again)["effect_status"], "none");
+    observe_ledger(database);
+}
+
+/// Raw ledger reads and their comparison guard on the same journal mode.
+fn observe_ledger(database: &dyn Transport) {
+    use migra_sqlite_schema::{
+        Failure,
+        ledger::{self, Cell, Refusal, Scalar},
+    };
+    let timeout = Duration::from_secs(12);
+    let write = |sql: &str| {
+        database
+            .query(&[Statement::sql(sql)], true, timeout)
+            .unwrap();
+    };
+    write("CREATE TABLE history (id INTEGER, name TEXT COLLATE NOCASE, checksum BLOB)");
+    write("INSERT INTO history VALUES (2, 'second.sql', NULL), (1, 'First.sql', x'00ff')");
+    let spec = ledger::Spec {
+        table: "history".into(),
+        columns: vec![
+            ("id".into(), Scalar::Integer),
+            ("name".into(), Scalar::Text),
+            ("checksum".into(), Scalar::Blob),
+        ],
+        key: vec!["id".into()],
+    };
+    let observe = || {
+        let definition = database
+            .query(&ledger::definition(&spec), false, timeout)
+            .unwrap();
+        let definition = ledger::admit(&spec, definition)?;
+        let mut rows = database
+            .query(&[ledger::rows(&spec)], false, timeout)
+            .unwrap();
+        ledger::read(&spec, definition, rows.pop().unwrap())
+    };
+    let observed = observe().unwrap();
+    let text = |value: &str| Cell::Text(value.into());
+    assert_eq!(
+        observed.rows,
+        [
+            vec![
+                Cell::Integer("1".into()),
+                text("First.sql"),
+                Cell::Blob("00ff".into())
+            ],
+            vec![Cell::Integer("2".into()), text("second.sql"), Cell::Null],
+        ]
+    );
+    let guard = |canonical: &[String]| {
+        let (condition, params) = ledger::unchanged(&spec, canonical).unwrap();
+        database.query(
+            &[
+                Statement::new(
+                    format!("INSERT INTO _migra_guard (id) VALUES (CASE WHEN {condition} THEN 1 ELSE 0 END)"),
+                    params,
+                ),
+                Statement::sql("DELETE FROM _migra_guard"),
+            ],
+            true,
+            timeout,
+        )
+    };
+    assert!(guard(&observed.canonical).is_ok());
+    // Equal under NOCASE, different bytes.
+    write("UPDATE history SET name = 'first.sql' WHERE id = 1");
+    assert_eq!(guard(&observed.canonical).unwrap_err(), Failure::RolledBack);
+    write("INSERT INTO history VALUES (2, 'again.sql', NULL)");
+    assert_eq!(observe().unwrap_err(), Refusal::DuplicateKey);
+    write("DELETE FROM history WHERE name = 'again.sql'");
+    write("INSERT INTO history VALUES (NULL, 'null.sql', NULL)");
+    assert_eq!(observe().unwrap_err(), Refusal::NullKey);
+    write("UPDATE history SET id = 'x3' WHERE id IS NULL");
+    assert_eq!(observe().unwrap_err(), Refusal::ColumnType);
 }
 
 fn replace_token_file(token: &std::path::Path, prior_version: &str) {

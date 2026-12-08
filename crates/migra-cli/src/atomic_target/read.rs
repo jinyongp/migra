@@ -210,8 +210,13 @@ where
         })
         .await?;
     let snapshot = prepared
-        .observe_snapshot(context, &auth, subject, None)
+        .observe_snapshot(context, &auth, subject.clone(), None)
         .await?;
+    let catalog = if prepared.adopts() {
+        Some(prepared.observe_catalog(context, &auth, subject).await?)
+    } else {
+        None
+    };
     let mut state = json!({
         "authority_presence":if snapshot.head.is_some() {"present"} else {"absent"},
         "physical_target_id":prepared.owner.physical,
@@ -220,6 +225,9 @@ where
     if let Some(head) = &snapshot.head {
         state["authority_revision"] = json!(head.authority);
         state["schema_revision"] = json!(head.schema_version);
+    }
+    if let Some(catalog) = &catalog {
+        state[crate::state_query::CATALOG] = json!(catalog);
     }
     let presence = match &observation.actual_identity {
         IdentityObservation::Observed { value, .. } => matches!(

@@ -764,22 +764,24 @@ where
     if sources.iter().any(|source| !seen.insert(&source.source_id)) {
         return Err(publications.error(ErrorCode::InvalidInput, "adoption.source-id"));
     }
-    match crate::execution_profile::route(&selected.connection) {
-        crate::execution_profile::Route::Postgres => {}
+    let atomic = match crate::execution_profile::route(&selected.connection) {
+        crate::execution_profile::Route::Postgres => false,
         crate::execution_profile::Route::Stdio => {
             crate::state_query::stdio::observe_ledgers(&ledgers, publications)?;
             return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
         }
-        // No built-in atomic profile observes existing databases yet.
-        crate::execution_profile::Route::Atomic(_) => {
-            return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
-        }
-    }
+        // The caller admitted only profiles that declare adoption.
+        crate::execution_profile::Route::Atomic(_) => true,
+    };
     // No built-in provider registers ledger observation for this profile yet.
     if !ledgers.is_empty() {
         return Err(publications.error(ErrorCode::Unsupported, "adoption.ledger-observation"));
     }
-    let layer = crate::state_query::RELATION_COLUMNS;
+    let layer = if atomic {
+        "sqlite_schema"
+    } else {
+        crate::state_query::RELATION_COLUMNS
+    };
     let inspected = crate::state_query::inspect(
         registry,
         host,
@@ -817,6 +819,44 @@ where
             return Err(publications.error(ErrorCode::Conflict, "adoption.authority-present"));
         }
         _ => return Err(publications.error(ErrorCode::Unavailable, "adoption.authority-unknown")),
+    }
+    if atomic {
+        // SQLite keeps the whole schema, unsupported objects included, in one catalog.
+        let catalog = &snapshot["state"][crate::state_query::CATALOG];
+        match catalog["unsupported"].as_array() {
+            Some(unsupported) if unsupported.is_empty() => {}
+            Some(_) => {
+                return Err(
+                    publications.error(ErrorCode::Unsupported, "adoption.unsupported-object")
+                );
+            }
+            None => {
+                return Err(publications.error(ErrorCode::Unavailable, "adoption.schema-coverage"));
+            }
+        }
+        if catalog["objects"]
+            .as_array()
+            .is_none_or(|objects| objects.is_empty())
+        {
+            return Err(publications.error(ErrorCode::InvalidInput, "adoption.empty-target"));
+        }
+        return crate::atomic_target::plan::create(
+            command_project,
+            crate::atomic_target::plan::Create {
+                intent: &w::cli::PlanIntentInput::AdoptExisting {},
+                requested,
+                selected,
+                request,
+                meaning: meaning.clone(),
+                adoption: Some(crate::atomic_target::plan::Adoption {
+                    state: &inspected.observation_ref,
+                    sources,
+                }),
+            },
+            publications,
+            progress,
+        )
+        .await;
     }
     let Some(schemas) = snapshot["state"][layer].as_object() else {
         return Err(publications.error(ErrorCode::Unavailable, "adoption.schema-coverage"));

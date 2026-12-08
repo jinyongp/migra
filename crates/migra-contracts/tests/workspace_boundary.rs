@@ -194,6 +194,8 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "migra-installer" => &["serde_json", "jsonschema", "schemars"],
             "migra-app" | "migra-catalog" => &["serde_json"],
             "migra-test-support" => &["serde_json", "taplo"],
+            // Engine tests link a bundled SQLite.
+            "migra-adapter-sqlite" => &["rusqlite"],
             _ => &[],
         };
     }
@@ -238,7 +240,7 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
         "migra-authoring" => &["serde", "serde_json", "taplo", "jsonschema"],
         "migra-presentation" => &["serde_json", "unicode-width", "unicode-segmentation"],
         "migra-sqlite-schema" => &["serde", "serde_json"],
-        "migra-adapter-sqlite" => &["rusqlite", "serde_json"],
+        "migra-adapter-sqlite" => &["rusqlite", "serde_json", "fallible-iterator"],
         "migra-adapter-d1" => &["serde", "serde_json", "rustls", "ureq", "zeroize"],
         "migra-cli" => &[
             "serde",

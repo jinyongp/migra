@@ -14,8 +14,15 @@ pub(super) struct Fixed<'a> {
     pub run: &'a x::RetainedRun,
     pub operation: Option<&'a Operation>,
     pub bootstrap: Option<&'a w::ArtifactRef>,
+    pub adoption: Option<&'a Adoption>,
     pub absence: Option<&'a w::ArtifactRef>,
     pub known_authority: Option<i64>,
+}
+
+/// The fixed baseline a version 2 bootstrap compares inside its transaction.
+pub(super) struct Adoption {
+    pub evidence: w::ArtifactRef,
+    pub catalog: catalog::Catalog,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -750,8 +757,12 @@ impl Adapter<'_> {
         let binding = request.binding;
         let bootstrap = fixed.bootstrap.ok_or_else(|| self.invalid())?;
         let expected_absence = fixed.absence.ok_or_else(|| self.invalid())?;
-        // Adoption premises need the SQLite/D1 comparison guard, not this path.
-        if request.adoption.is_some()
+        let adoption = fixed.adoption;
+        let premise = adoption
+            .map(|adoption| w::raw_core::artifact(&adoption.evidence))
+            .transpose()
+            .map_err(|_| self.invalid())?;
+        if request.adoption != premise
             || !self.prepared.policy.initialize
             || !fixed.observation.initialize_authority
             || binding.plan != w::raw_core::artifact(&fixed.run.plan).map_err(|_| self.invalid())?
@@ -801,13 +812,27 @@ impl Adapter<'_> {
                 replayed: true,
             });
         }
-        if self
-            .prepared
-            .user_objects(&snapshot.objects)
-            .next()
-            .is_some()
-        {
-            return Err(self.conflict());
+        let drift = || {
+            self.prepared
+                .publications
+                .error(ErrorCode::Conflict, "adoption.schema-drift")
+        };
+        match adoption {
+            Some(adoption) => {
+                if connection.catalog().await? != adoption.catalog {
+                    return Err(drift());
+                }
+            }
+            None => {
+                if self
+                    .prepared
+                    .user_objects(&snapshot.objects)
+                    .next()
+                    .is_some()
+                {
+                    return Err(self.conflict());
+                }
+            }
         }
         let physical_target_id = binding.observed_physical_target_id.clone();
         let target_incarnation = binding.intended_incarnation.clone();
@@ -828,13 +853,23 @@ impl Adapter<'_> {
         };
         let wire =
             w::semantic_json::bootstrap_record(&record, MEANING).map_err(|_| self.invalid())?;
-        let sql = journal::bootstrap(
-            serde_json::to_string(&self.prepared.owner).map_err(|_| self.invalid())?,
-            serde_json::to_string(&wire).map_err(|_| self.invalid())?,
-            self.prepared.is_d1(),
-        );
+        let owner = serde_json::to_string(&self.prepared.owner).map_err(|_| self.invalid())?;
+        let wire = serde_json::to_string(&wire).map_err(|_| self.invalid())?;
+        let sql = match adoption {
+            // The schema read above may be stale; the guard decides.
+            Some(adoption) => journal::adopt(
+                owner,
+                wire,
+                vec![
+                    catalog::unchanged(&adoption.catalog.objects, self.prepared.is_d1())
+                        .map_err(|failure| self.prepared.fault(failure))?,
+                ],
+            ),
+            None => journal::bootstrap(owner, wire, self.prepared.is_d1()),
+        };
         let result = connection.query(sql, true).await;
         match result {
+            Err(Failure::RolledBack) if adoption.is_some() => Err(drift()),
             Ok(_) => Ok(BootstrapReport::Confirmed {
                 record,
                 creation_receipt,

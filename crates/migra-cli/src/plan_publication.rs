@@ -171,6 +171,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }
         },
     };
+    let mut adopted = None;
     let (policy, scope_kind, schema_value, credential_value, sqlite_unit, initialization) =
         match plan.observed {
             PlanObservation::Postgres(observed) => {
@@ -222,6 +223,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                 )
             }
             PlanObservation::Sqlite(observed) => {
+                adopted = observed.adoption;
                 let policy = freeze(
                     "migra.sqlite_plan_observation",
                     wire!(
@@ -309,7 +311,8 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             wire!(
                 x::AuthorityBootstrapManifest {
                     kind: x::BootstrapManifestKind::AuthorityBootstrap,
-                    bootstrap_version: 1,
+                    // Version 2 carries the adoption comparison premise.
+                    bootstrap_version: if adopted.is_some() { 2 } else { 1 },
                     authority_namespace: d::Name("_migra".into()),
                     authority_format: schema_ref.clone(),
                     intended_incarnation: incarnation.clone(),
@@ -320,13 +323,17 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
                     },
                     management_scope: plan.scope.artifact().clone(),
                     metadata_only: true,
-                    adoption: None,
+                    adoption: adopted.as_ref().map(|adopted| adopted.premise.clone()),
                 },
                 corrupt
             ),
         )?;
         guard_contracts.push(manifest.artifact().clone());
+        // Publish the adoption artifacts before the manifest that names them.
+        bootstrap_material.extend(adopted.into_iter().flat_map(|adopted| adopted.material));
         bootstrap_material.extend([schema, manifest]);
+    } else if adopted.is_some() {
+        return Err(corrupt());
     }
     let runtime = freeze(
         "migra.runtime_closure",

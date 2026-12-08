@@ -1,0 +1,331 @@
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
+use migra_adapter_sqlite::shadow::{
+    Action, CascadePair, FileRefusal, Kind, Position, Reason, Shadow,
+};
+use migra_sqlite_schema::catalog::Entry;
+
+fn table(name: &str, sql: &str) -> Entry {
+    Entry {
+        kind: "table".into(),
+        name: name.into(),
+        table: name.into(),
+        sql: Some(sql.into()),
+    }
+}
+
+fn shadow(objects: &[Entry]) -> Shadow {
+    let mut shadow = Shadow::empty().unwrap();
+    shadow.load(objects).unwrap();
+    shadow
+}
+
+fn refused(shadow: &mut Shadow, file: &str, protected: &[&str]) -> FileRefusal {
+    let protected: Vec<String> = protected.iter().map(|name| (*name).into()).collect();
+    shadow.apply(file.as_bytes(), &protected).unwrap_err()
+}
+
+fn at(line: usize, column: usize) -> Option<Position> {
+    Some(Position { line, column })
+}
+
+#[test]
+fn allowed_statements_keep_their_exact_spans() {
+    let mut shadow = shadow(&[]);
+    let file = "-- first file\nCREATE TABLE t (a INTEGER, b TEXT);\n  CREATE UNIQUE INDEX t_a ON t (a);\nCREATE VIEW v AS SELECT a FROM t;\nCREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET b = 'x' WHERE a = new.a; END;\nALTER TABLE t ADD COLUMN c TEXT;\nALTER TABLE t RENAME COLUMN c TO d;\nALTER TABLE t DROP COLUMN d;\nINSERT INTO t (a) VALUES (1);;\nUPDATE t SET b = 'y';\nDELETE FROM t WHERE a = 2;\nPRAGMA foreign_keys = OFF;\nPRAGMA defer_foreign_keys = TRUE;\nDROP TRIGGER tr;\nDROP VIEW v;\nDROP INDEX t_a;\nALTER TABLE t RENAME TO u;\nDROP TABLE u";
+    let report = shadow.apply(file.as_bytes(), &[]).unwrap();
+    let kinds: Vec<_> = report.statements.iter().map(|s| s.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::CreateTable,
+            Kind::CreateIndex,
+            Kind::CreateView,
+            Kind::CreateTrigger,
+            Kind::AlterTable,
+            Kind::AlterTable,
+            Kind::AlterTable,
+            Kind::Insert,
+            Kind::Update,
+            Kind::Delete,
+            Kind::ForeignKeys(false),
+            Kind::DeferForeignKeys(true),
+            Kind::DropTrigger,
+            Kind::DropView,
+            Kind::DropIndex,
+            Kind::AlterTable,
+            Kind::DropTable,
+        ]
+    );
+    // Spans tile the file exactly; an empty statement joins the next span.
+    let joined: String = report.statements.iter().map(|s| s.sql.as_str()).collect();
+    assert_eq!(joined, file);
+    assert_eq!(
+        report.statements[8].position,
+        Position {
+            line: 10,
+            column: 1
+        }
+    );
+    assert_eq!(
+        report.statements[0].position,
+        Position { line: 2, column: 1 }
+    );
+    assert_eq!(
+        report.statements[1].position,
+        Position { line: 3, column: 3 }
+    );
+    assert!(report.statements[0].sql.starts_with("-- first file\n"));
+    assert!(report.before.objects.is_empty() && report.after.objects.is_empty());
+}
+
+#[test]
+fn other_statements_are_refused_before_effects() {
+    let mut shadow = shadow(&[table("t", "CREATE TABLE t (a INTEGER)")]);
+    for (file, reason) in [
+        ("BEGIN;", Reason::Denied),
+        ("SELECT 1;", Reason::Kind),
+        ("CREATE TEMP TABLE x (a);", Reason::Denied),
+        ("CREATE TEMPORARY VIEW x AS SELECT 1;", Reason::Denied),
+        ("ATTACH ':memory:' AS other;", Reason::Denied),
+        ("PRAGMA journal_mode = WAL;", Reason::Denied),
+        ("PRAGMA foreign_keys;", Reason::Kind),
+        ("REPLACE INTO t VALUES (1);", Reason::Kind),
+        ("INSERT INTO t VALUES (?);", Reason::Parameter),
+        ("INSERT INTO t VALUES (:a);", Reason::Parameter),
+        ("INSERT INTO t VALUES (1) RETURNING a;", Reason::Rows),
+        ("CREATE TABLE y (a);\nVACUUM;", Reason::Kind),
+    ] {
+        let refusal = refused(&mut shadow, file, &[]);
+        assert_eq!(refusal.reason, reason, "{file}");
+    }
+    // The build decides whether these exist; either way nothing runs.
+    for file in [
+        "CREATE VIRTUAL TABLE f USING fts5(a);",
+        "INSERT INTO t SELECT load_extension('x');",
+    ] {
+        let refusal = refused(&mut shadow, file, &[]);
+        assert!(
+            matches!(
+                refusal.reason,
+                Reason::Denied | Reason::Engine | Reason::Kind
+            ),
+            "{file}: {refusal:?}"
+        );
+    }
+    assert_eq!(
+        shadow
+            .apply(b"INSERT INTO t VALUES (1);\0", &[])
+            .unwrap_err()
+            .reason,
+        Reason::Nul
+    );
+    assert_eq!(
+        shadow
+            .apply(b"INSERT INTO t VALUES ('\xff');", &[])
+            .unwrap_err()
+            .reason,
+        Reason::Encoding
+    );
+    // Nothing from a refused file stays.
+    let after = shadow.snapshot(&[]).unwrap();
+    assert_eq!(after.objects, [table("t", "CREATE TABLE t (a INTEGER)")]);
+}
+
+#[test]
+fn protected_names_are_refused_in_any_quoting() {
+    let ledger = table(
+        "d1_migrations",
+        "CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT)",
+    );
+    let orders = table(
+        "orders",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT)",
+    );
+    let mut shadow = shadow(&[ledger, orders]);
+    for file in [
+        "CREATE TABLE \"_migra_x\" (a);",
+        "INSERT INTO [sqlite_sequence] VALUES ('t', 1);",
+        "CREATE TABLE `_CF_x` (a);",
+        "CREATE VIEW v AS SELECT * FROM `D1_MIGRATIONS`;",
+        "CREATE TRIGGER t AFTER INSERT ON orders BEGIN DELETE FROM \"d1_migrations\"; END;",
+        "SELECT 1;\nDELETE FROM d1_migrations;",
+    ] {
+        // The authorizer usually refuses while preparing; the token check
+        // covers the rest.
+        let refusal = refused(&mut shadow, file, &["d1_migrations"]);
+        assert!(
+            matches!(
+                refusal.reason,
+                Reason::Protected | Reason::Denied | Reason::Kind
+            ),
+            "{file}: {refusal:?}"
+        );
+    }
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "\n  DELETE FROM d1_migrations;",
+            &["d1_migrations"]
+        ),
+        FileRefusal {
+            reason: Reason::Denied,
+            position: at(2, 3)
+        }
+    );
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "INSERT INTO orders VALUES (1);\n INSERT INTO orders SELECT length(sqlite_version());",
+            &[]
+        ),
+        FileRefusal {
+            reason: Reason::Protected,
+            position: at(2, 2)
+        }
+    );
+    // The ledger leaves both schemas.
+    let report = shadow
+        .apply(b"CREATE TABLE extra (a);", &["d1_migrations".into()])
+        .unwrap();
+    assert!(
+        report
+            .after
+            .objects
+            .iter()
+            .all(|entry| entry.name != "d1_migrations")
+    );
+}
+
+#[test]
+fn authorizer_refuses_ledger_writes_through_triggers() {
+    let mut shadow = shadow(&[
+        table("d1_migrations", "CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT)"),
+        table("orders", "CREATE TABLE orders (id INTEGER PRIMARY KEY)"),
+        Entry {
+            kind: "trigger".into(),
+            name: "orders_log".into(),
+            table: "orders".into(),
+            sql: Some("CREATE TRIGGER orders_log AFTER INSERT ON orders BEGIN INSERT INTO d1_migrations (name) VALUES ('x'); END".into()),
+        },
+        Entry {
+            kind: "view".into(),
+            name: "history".into(),
+            table: "history".into(),
+            sql: Some("CREATE VIEW history AS SELECT name FROM d1_migrations".into()),
+        },
+    ]);
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "INSERT INTO orders VALUES (1);",
+            &["d1_migrations"]
+        )
+        .reason,
+        Reason::Denied
+    );
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "CREATE TABLE copy AS SELECT * FROM history;",
+            &["d1_migrations"]
+        )
+        .reason,
+        Reason::Denied
+    );
+    // Without that ledger protected the same file runs.
+    shadow
+        .apply(b"INSERT INTO orders VALUES (1);", &[])
+        .unwrap();
+}
+
+#[test]
+fn deferred_foreign_keys_are_checked_when_turned_off() {
+    let mut shadow = shadow(&[
+        table("parent", "CREATE TABLE parent (id INTEGER PRIMARY KEY)"),
+        table(
+            "child",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parent(id))",
+        ),
+    ]);
+    let file = "PRAGMA defer_foreign_keys = ON;\nINSERT INTO child VALUES (1, 9);\nPRAGMA defer_foreign_keys = OFF;\nINSERT INTO parent VALUES (9);";
+    assert_eq!(
+        refused(&mut shadow, file, &[]),
+        FileRefusal {
+            reason: Reason::ForeignKey,
+            position: at(3, 1)
+        }
+    );
+    // `foreign_keys = OFF` has no effect inside the file's transaction.
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "PRAGMA foreign_keys = OFF;\nINSERT INTO child VALUES (1, 9);",
+            &[]
+        )
+        .reason,
+        Reason::ForeignKey
+    );
+    // Fixed before the end, the deferred violation passes.
+    shadow
+        .apply(b"PRAGMA defer_foreign_keys = ON;\nINSERT INTO child VALUES (1, 9);\nINSERT INTO parent VALUES (9);", &[])
+        .unwrap();
+}
+
+#[test]
+fn drop_table_reports_existing_cascading_children() {
+    let mut shadow = shadow(&[
+        table("parent", "CREATE TABLE parent (id INTEGER PRIMARY KEY)"),
+        table(
+            "cascade_child",
+            "CREATE TABLE cascade_child (p INTEGER REFERENCES parent(id) ON DELETE CASCADE)",
+        ),
+        table(
+            "null_child",
+            "CREATE TABLE null_child (p INTEGER REFERENCES Parent(id) ON DELETE SET NULL)",
+        ),
+        table(
+            "default_child",
+            "CREATE TABLE default_child (p INTEGER DEFAULT 0 REFERENCES parent(id) ON DELETE SET DEFAULT)",
+        ),
+        table(
+            "plain_child",
+            "CREATE TABLE plain_child (p INTEGER REFERENCES parent(id))",
+        ),
+    ]);
+    let file = "CREATE TABLE fresh (p INTEGER REFERENCES parent(id) ON DELETE CASCADE);\n  DROP TABLE IF EXISTS \"parent\";";
+    let report = shadow.apply(file.as_bytes(), &[]).unwrap();
+    let position = Position { line: 2, column: 3 };
+    let pair = |child: &str, action| CascadePair {
+        parent: "parent".into(),
+        child: child.into(),
+        action,
+        position,
+    };
+    let mut pairs = report.cascades.clone();
+    pairs.sort_by(|a, b| a.child.cmp(&b.child));
+    assert_eq!(
+        pairs,
+        [
+            pair("cascade_child", Action::Cascade),
+            pair("default_child", Action::SetDefault),
+            pair("null_child", Action::SetNull),
+        ]
+    );
+    let names = |catalog: &migra_sqlite_schema::catalog::Catalog| {
+        catalog
+            .objects
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(names(&report.before).contains(&"parent".into()));
+    assert!(!names(&report.after).contains(&"parent".into()));
+    assert!(names(&report.after).contains(&"fresh".into()));
+    assert!(
+        report
+            .after
+            .foreign_keys
+            .iter()
+            .any(|key| key.table == "fresh")
+    );
+}

@@ -4,7 +4,7 @@ use crate::{
     local_project_session::ProjectCommand, lock_command, plan_publication,
 };
 use migra_contracts::{
-    cli::{PlanCreateData, PlanCreateInput, PlanIntentInput, SelectionInput},
+    cli::{PlanCreateData, PlanIntentInput, SelectionInput},
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     protocol::FrozenProtocolArtifact,
@@ -22,6 +22,27 @@ pub(crate) struct Evidence {
     pub operation: Option<Lowered>,
     pub witness: Option<migra_sqlite_schema::Witness>,
     pub initialize: bool,
+    /// Version 2 bootstrap premise and the artifacts it names.
+    pub adoption: Option<Adopted>,
+}
+
+pub(crate) struct Adopted {
+    pub premise: x::AdoptionPremise,
+    pub material: Vec<FrozenProtocolArtifact>,
+}
+
+/// Inputs of `--adopt-existing`: the target observation proving absent
+/// authority and the external history sources, if any.
+pub(crate) struct Adoption<'a> {
+    pub state: &'a w::ArtifactRef,
+    pub sources: Vec<x::ExternalHistorySource>,
+}
+
+/// The business schema fixed by an adoption plan.
+pub(crate) fn adoption_schema(
+    catalog: &migra_sqlite_schema::catalog::Catalog,
+) -> serde_json::Value {
+    json!({"kind":"migra.adoption_schema","version":1,"layer":"sqlite_schema","catalog":catalog})
 }
 
 pub(crate) struct Lowered {
@@ -254,11 +275,12 @@ async fn lower<E: Fn(CodecFailure) -> CodecError>(
 }
 
 pub(crate) struct Create<'a> {
-    pub input: &'a PlanCreateInput,
+    pub intent: &'a PlanIntentInput,
     pub requested: &'a SelectionInput,
-    pub selected: RegisteredSelection,
+    pub selected: &'a RegisteredSelection,
     pub request: &'a c::RequestId,
     pub meaning: w::Digest,
+    pub adoption: Option<Adoption<'a>>,
 }
 
 pub(crate) async fn create<E, S, P>(
@@ -273,11 +295,12 @@ where
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
     let Create {
-        input,
+        intent: requested_intent,
         requested,
         selected,
         request,
         meaning,
+        adoption,
     } = create;
     let ProjectCommand {
         registry,
@@ -289,7 +312,7 @@ where
     let prepared = Prepared::load(
         host.roots(),
         stores.project_id(),
-        &selected,
+        selected,
         host.shared_policy_source(),
         call,
         publications,
@@ -298,12 +321,13 @@ where
     prepared.authorize(call, &auth, &context.actor, false)?;
     let profile = &prepared.policy.profile;
     let pinned = pin(registry, stores, host.roots(), profile, call, publications).await?;
-    let scope = extent(registry, &selected, publications)?;
+    let scope = extent(registry, selected, publications)?;
     let expected = d::CandidateContext::Graph {
         project_id: OpaqueId(stores.project_id().as_str().into()),
         graph_id: selected.selected.graph.clone(),
     };
-    let (candidate, recipe, operation, alias, intent) = match &input.intent {
+    let mut adopted = None;
+    let (candidate, recipe, operation, alias, intent) = match requested_intent {
         PlanIntentInput::Forward { to } => {
             let (candidate, alias) = if let Some(reference) = to {
                 let (candidate, alias) = crate::artifact_command::resolve(
@@ -361,7 +385,7 @@ where
             management_scope,
             initialize_authority: true,
         } if prepared.policy.initialize && management_scope == scope.artifact() => {
-            let role = read::marker(&prepared, &selected, scope.artifact());
+            let role = read::marker(&prepared, selected, scope.artifact());
             let ArtifactDocument::Data(saved) =
                 objects::document(stores, registry, state, call, publications).await?
             else {
@@ -376,61 +400,150 @@ where
             {
                 return Err(error(publications, ErrorCode::Conflict));
             }
-            let intent = d::PlanIntent::Baseline {
-                state: state.clone(),
-                initialize_authority: true,
-                management_scope: d::ObjectSelector {
-                    r#type: d::Name(migra_sqlite_schema::SCOPE.into()),
-                    version: d::PositiveInt(1),
-                    schema: w::SchemaRef {
-                        id: migra_sqlite_schema::SCOPE.into(),
-                        revision: 1,
-                        digest: objects::freeze(
-                            registry,
-                            "migra.schema",
-                            scope_schema(),
-                            publications,
-                        )?
-                        .artifact()
-                        .digest
-                        .clone(),
+            let intent = baseline(registry, state, management_scope, publications)?;
+            (
+                state.clone(),
+                empty_recipe(expected, request),
+                None,
+                None,
+                Some(intent),
+            )
+        }
+        PlanIntentInput::AdoptExisting {} if prepared.policy.initialize => {
+            let Some(Adoption { state, sources }) = adoption else {
+                return Err(error(publications, ErrorCode::InvalidInput));
+            };
+            let role = read::marker(&prepared, selected, scope.artifact());
+            let ArtifactDocument::Data(saved) =
+                objects::document(stores, registry, state, call, publications).await?
+            else {
+                return Err(corrupt(publications));
+            };
+            let saved = json!(*saved);
+            if saved.get("target") != Some(&role)
+                || saved["state"]["authority_presence"] != "absent"
+            {
+                return Err(error(publications, ErrorCode::Conflict));
+            }
+            let catalog: migra_sqlite_schema::catalog::Catalog =
+                serde_json::from_value(saved["state"][crate::state_query::CATALOG].clone())
+                    .map_err(|_| {
+                        publications.error(ErrorCode::Unavailable, "adoption.schema-coverage")
+                    })?;
+            if !catalog.unsupported.is_empty() {
+                return Err(
+                    publications.error(ErrorCode::Unsupported, "adoption.unsupported-object")
+                );
+            }
+            let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
+            let physical = OpaqueId(prepared.owner.physical.clone());
+            let context = x::BootstrapContext {
+                project_id: OpaqueId(stores.project_id().as_str().into()),
+                scope_id: selected.selected.scope.clone(),
+                graph_id: Some(selected.selected.graph.clone()),
+            };
+            let schema = freeze("migra.data", adoption_schema(&catalog))?;
+            let ledgers = sources
+                .iter()
+                .filter_map(|source| source.ledger.clone())
+                .collect();
+            let history = if sources.is_empty() {
+                None
+            } else {
+                Some(freeze(
+                    "migra.external_history_evidence",
+                    json!(x::ExternalHistoryEvidence {
+                        kind: x::ExternalHistoryEvidenceKind::Evidence,
+                        format_revision: 1,
+                        physical_target_id: physical.clone(),
+                        context: context.clone(),
+                        management_scope: scope.artifact().clone(),
+                        sources,
+                    }),
+                )?)
+            };
+            let evidence = freeze(
+                crate::bootstrap_plan::ADOPTION,
+                json!(x::AdoptionEvidence {
+                    kind: x::AdoptionEvidenceKind::Evidence,
+                    format_revision: 1,
+                    target: x::InspectionTarget {
+                        registered_target_id: selected.selected.target.clone(),
+                        binding: selected.target.payload.clone(),
+                        binding_revision: selected.target.revision.clone(),
+                        profile: prepared.policy.profile.clone(),
+                        expected_identity: None,
+                        requested_scope: Some(scope.artifact().clone()),
                     },
-                    value: management_scope.clone(),
+                    physical_target_id: physical,
+                    intended_incarnation: prepared.policy.incarnation.clone(),
+                    context,
+                    profile: prepared.policy.profile.clone(),
+                    policy_digest: prepared.reference.digest.clone(),
+                    authority_absence: state.clone(),
+                    schema: schema.artifact().clone(),
+                    management_scope: scope.artifact().clone(),
+                    observed_at: d::Timestamp(
+                        start_stamp(publications)?.observed_at.as_str().into()
+                    ),
+                    external_history_ref: history.as_ref().map(|item| item.artifact().clone()),
+                    wrangler_binding_ref: None,
+                }),
+            )?;
+            let intent = baseline(
+                registry,
+                evidence.artifact(),
+                scope.artifact(),
+                publications,
+            )?;
+            adopted = Some((
+                catalog,
+                Adopted {
+                    premise: x::AdoptionPremise {
+                        evidence: evidence.artifact().clone(),
+                        schema: schema.artifact().clone(),
+                        ledgers,
+                    },
+                    material: [Some(schema), history, Some(evidence)]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
                 },
-            };
-            let recipe = d::RecipeIr {
-                kind: d::RecipeKind::MigraIr,
-                ir_version: 1,
-                context: expected,
-                change_id: plan_publication::id(request),
-                resources: vec![],
-                inputs: vec![],
-                secrets: vec![],
-                steps: vec![],
-                obligations: vec![],
-                reverse: vec![],
-            };
-            (state.clone(), recipe, None, None, Some(intent))
+            ));
+            (
+                state.clone(),
+                empty_recipe(expected, request),
+                None,
+                None,
+                Some(intent),
+            )
         }
         _ => return Err(error(publications, ErrorCode::Unsupported)),
     };
     let known = read::known_authority(project, &prepared, publications).await?;
     let subject = CredentialTarget::Unresolved {
-        target: read::target(&prepared, &selected, scope.artifact())?,
+        target: read::target(&prepared, selected, scope.artifact())?,
     };
     let snapshot = prepared
         .observe_snapshot(
             context,
             &auth,
-            subject,
+            subject.clone(),
             operation.as_ref().map(|value| &value.ddl),
         )
         .await?;
     read::check_authority(known, snapshot.head.as_ref(), publications)?;
+    // The schema must still be the one the evidence fixed.
+    if let Some((catalog, _)) = &adopted
+        && (snapshot.head.is_some()
+            || prepared.observe_catalog(context, &auth, subject).await? != *catalog)
+    {
+        return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
+    }
     let initialize = intent.is_some();
     let schema_revision = if initialize
         && snapshot.head.is_none()
-        && prepared.user_objects(&snapshot.objects).next().is_none()
+        && (adopted.is_some() || prepared.user_objects(&snapshot.objects).next().is_none())
     {
         0
     } else if !initialize && snapshot.witness.is_some() {
@@ -451,6 +564,7 @@ where
         operation,
         witness: snapshot.witness,
         initialize,
+        adoption: adopted.map(|(_, adopted)| adopted),
     };
     plan_publication::publish(
         registry,
@@ -459,7 +573,7 @@ where
             request_id: request,
             meaning,
             requested,
-            selected: &selected,
+            selected,
             candidate,
             recipe,
             operation: None,
@@ -484,4 +598,44 @@ where
         progress,
     )
     .await
+}
+
+fn baseline<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    state: &w::ArtifactRef,
+    management_scope: &w::ArtifactRef,
+    publications: &Publications,
+) -> Result<d::PlanIntent, PortError> {
+    Ok(d::PlanIntent::Baseline {
+        state: state.clone(),
+        initialize_authority: true,
+        management_scope: d::ObjectSelector {
+            r#type: d::Name(migra_sqlite_schema::SCOPE.into()),
+            version: d::PositiveInt(1),
+            schema: w::SchemaRef {
+                id: migra_sqlite_schema::SCOPE.into(),
+                revision: 1,
+                digest: objects::freeze(registry, "migra.schema", scope_schema(), publications)?
+                    .artifact()
+                    .digest
+                    .clone(),
+            },
+            value: management_scope.clone(),
+        },
+    })
+}
+
+fn empty_recipe(context: d::CandidateContext, request: &c::RequestId) -> d::RecipeIr {
+    d::RecipeIr {
+        kind: d::RecipeKind::MigraIr,
+        ir_version: 1,
+        context,
+        change_id: plan_publication::id(request),
+        resources: vec![],
+        inputs: vec![],
+        secrets: vec![],
+        steps: vec![],
+        obligations: vec![],
+        reverse: vec![],
+    }
 }

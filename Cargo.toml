@@ -39,7 +39,8 @@ calcifer-macos-acl = { version = "=0.1.0", default-features = false }
 libproc = { version = "=0.15.0", default-features = false }
 libc = { version = "=0.2.191", default-features = false }
 windows-sys = { version = "=0.61.2", default-features = false }
-rusqlite = { version = "=0.43.0", default-features = false, features = ["cache", "modern_sqlite", "limits"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["cache", "modern_sqlite", "limits", "hooks"] }
+fallible-iterator = { version = "=0.3.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

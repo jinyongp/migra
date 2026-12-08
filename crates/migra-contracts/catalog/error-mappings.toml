@@ -484,6 +484,18 @@ item = "AdapterRpcErrorBody"
 kind = "protocol_numeric_with_optional_diagnostic"
 required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
 
+# The private in-memory shadow that replays SQLite files. It never touches a target.
+[[families]]
+id = "sqlite_shadow"
+source = "crates/migra-adapter-sqlite/src/shadow.rs"
+item = "ShadowError"
+required_facts = ["responsibility_scope", "phase", "original_identity", "dispatch_boundary", "effect_knowledge", "supplier_claim_evidence"]
+[families.policy]
+kind = "mapped"
+[families.policy.variants]
+Engine = { candidates = ["migra.dependency.unavailable"], required_facts = ["dependency_identity"] }
+Schema = { candidates = ["migra.input.invalid_value"], required_facts = ["validation_evidence"] }
+
 [[families]]
 id = "object_validation"
 source = "crates/migra-store/src/errors.rs"

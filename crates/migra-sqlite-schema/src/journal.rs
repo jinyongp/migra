@@ -210,6 +210,29 @@ pub fn bootstrap(owner: String, bootstrap: String, d1: bool) -> Vec<Statement> {
     ]
 }
 
+/// Create authority over an existing schema. Each condition must hold inside
+/// the same transaction, or the guard rolls the whole batch back.
+pub fn adopt(
+    owner: String,
+    bootstrap: String,
+    conditions: Vec<(String, Vec<String>)>,
+) -> Vec<Statement> {
+    let mut batch = vec![
+        Statement::sql(CREATE_GUARD),
+        Statement::sql(CREATE_HEAD),
+        Statement::sql(CREATE_RUN),
+        Statement::sql(CREATE_REQUEST),
+    ];
+    for (condition, params) in conditions {
+        batch.extend([assert_sql(&condition, params), unguard()]);
+    }
+    batch.push(Statement::new(
+        "INSERT INTO _migra_head (id, owner, bootstrap, authority, schema_version) VALUES (1, ?, ?, 1, 0)",
+        vec![owner, bootstrap],
+    ));
+    batch
+}
+
 pub fn admit(
     owner: &str,
     expected: i64,

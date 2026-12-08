@@ -31,7 +31,7 @@ pub(crate) struct BuiltinProfile {
     pub capabilities: &'static [&'static str],
 }
 
-pub(crate) const BUILTIN: [BuiltinProfile; 2] = [
+pub(crate) const BUILTIN: [BuiltinProfile; 3] = [
     BuiltinProfile {
         adapter_id: "migra.sqlite",
         profile_id: "sqlite-local-v1",
@@ -45,6 +45,14 @@ pub(crate) const BUILTIN: [BuiltinProfile; 2] = [
         connection_adapters: &["d1", "migra.d1"],
         provider: Provider::D1,
         capabilities: &[],
+    },
+    // v1 behavior plus schema observation and adoption of an existing file.
+    BuiltinProfile {
+        adapter_id: "migra.sqlite",
+        profile_id: "sqlite-local-v2",
+        connection_adapters: &["sqlite", "migra.sqlite"],
+        provider: Provider::Sqlite,
+        capabilities: &[adoption::OBSERVE, adoption::WRITE],
     },
 ];
 
