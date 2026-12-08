@@ -4,6 +4,7 @@ use crate::{
     initialization_command::Publications, lock_command, plan_observation, plan_publication,
     plan_selection::RegisteredSelection,
 };
+use migra_adapter_postgres::{catalog, history::AdoptionExpectation};
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w, ArtifactRef, Nullable, OpaqueId,
@@ -219,7 +220,24 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "baseline.original-binding"));
     }
-    if let Some(adopted) = &adopted
+    // The adopted business schema. The bootstrapper compares it again inside
+    // its transaction; the early check below only avoids starting a run.
+    let adoption_schema = match &adopted {
+        Some(adopted) => {
+            let ArtifactDocument::Data(schema) =
+                objects::document(stores, registry, &adopted.schema, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            let schema = serde_json::to_value(schema).map_err(|_| invalid())?;
+            if !schema["catalog"].is_object() {
+                return Err(invalid());
+            }
+            Some(schema)
+        }
+        None => None,
+    };
+    if let Some(schema) = &adoption_schema
         && !recovering
     {
         let observed = plan_observation::observe(
@@ -248,16 +266,11 @@ where
                     ..
                 }
             )
-        ) {
-            let ArtifactDocument::Data(schema) =
-                objects::document(stores, registry, &adopted.schema, call, publications).await?
-            else {
-                return Err(invalid());
-            };
-            let schema = serde_json::to_value(schema).map_err(|_| invalid())?;
-            if observed.relation_columns.as_ref() != Some(&schema["schemas"]) {
-                return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
-            }
+        ) && (observed.relation_columns.as_ref() != Some(&schema["schemas"])
+            || observed.catalog.as_ref().map(catalog::comparable)
+                != Some(catalog::comparable(&schema["catalog"])))
+        {
+            return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
         }
     }
     let physical = physical_target_id.clone();
@@ -383,7 +396,13 @@ where
     };
     let issue = |failure: migra_adapter_postgres::inspection::InspectionFailure,
                  _: &CallContext| {
-        publications.error(failure.code(), "baseline.postgresql")
+        let detail = match failure {
+            migra_adapter_postgres::inspection::InspectionFailure::AdoptionDrift => {
+                "adoption.schema-drift"
+            }
+            _ => "baseline.postgresql",
+        };
+        publications.error(failure.code(), detail)
     };
     let inspector = PostgresInspector::new(
         prepared.registration,
@@ -407,6 +426,12 @@ where
             } else {
                 BootstrapMode::Create
             },
+            // Ledger premises are admitted with mapped history input.
+            adoption: adoption_schema.map(|schema| AdoptionExpectation {
+                catalog: schema["catalog"].clone(),
+                ledgers: vec![],
+                allowed: vec![],
+            }),
         },
         &protocol,
         &manifest_bytes,
@@ -803,6 +828,15 @@ where
     {
         return Err(publications.error(ErrorCode::InvalidInput, "adoption.empty-target"));
     }
+    // A baseline that silently omits objects could not detect their drift.
+    // The observation artifact lists them under `state.catalog.unsupported`.
+    match snapshot["state"][crate::state_query::CATALOG]["unsupported"].as_array() {
+        Some(unsupported) if unsupported.is_empty() => {}
+        Some(_) => {
+            return Err(publications.error(ErrorCode::Unsupported, "adoption.unsupported-object"));
+        }
+        None => return Err(publications.error(ErrorCode::Unavailable, "adoption.schema-coverage")),
+    }
     create(
         command_project,
         request,
@@ -1163,6 +1197,7 @@ where
                     "kind": "migra.adoption_schema", "version": 1,
                     "layer": crate::state_query::RELATION_COLUMNS,
                     "schemas": snapshot["state"][crate::state_query::RELATION_COLUMNS],
+                    "catalog": snapshot["state"][crate::state_query::CATALOG],
                 }),
             )?;
             let ledgers = sources

@@ -83,9 +83,38 @@ Use adoption when the selected schemas already contain tables but have no Migra 
    migra apply --plan "$plan_id" --request-id apply-adopt-orders
    ```
 
-The apply step writes only Migra metadata and its receipt. It stops with a conflict if the tables or columns changed after planning; create a new plan in that case. Repeating `apply` with the same request ID returns the original receipt. After adoption, `migra status --live` reports the evidence as `adoption_ref`, and later plans continue from the adopted baseline.
+The apply step writes only Migra metadata and its receipt. It stops with a conflict (`adoption.schema-drift`) if the business schema changed after planning; create a new plan in that case. Repeating `apply` with the same request ID returns the original receipt. After adoption, `migra status --live` reports the evidence as `adoption_ref`, and later plans continue from the adopted baseline.
 
 Adoption refuses an empty database. Initialize it with an explicit baseline plan instead. It also refuses a database that already has Migra history.
+
+### What the baseline covers
+
+The plan reads the definitions of the selected schemas from `pg_catalog`. It never reads business rows or sequence counters. The baseline records these objects by kind and name:
+
+- tables with their columns, types, defaults, identity, generated columns, collations, partitioning, inheritance and row security settings
+- constraints, indexes, views, materialized views, triggers, functions and procedures
+- sequences and the columns that own them
+- enum, domain, composite and range types
+- row security policies and extensions installed in the selected schemas
+
+It also records which of these objects depend on objects in other user schemas. Column `NOT NULL` is part of the column on both PostgreSQL 17 and 18, so PostgreSQL 18 `NOT NULL` constraints do not change the baseline.
+
+Planning refuses (`adoption.unsupported-object`) when a selected schema contains aggregates, operators, operator classes or families, collations, conversions, text search objects, rules, extended statistics, foreign tables or base types. The observation from `migra inspect` with the `relations_and_columns` layer lists them under `state.catalog.unsupported`. Move or drop them, or leave their schema out of the scope, then plan again.
+
+Apply compares the baseline again inside the transaction that creates `_migra`, after it takes the Migra guard. A patch release of the same PostgreSQL major keeps the baseline valid. A different major version is drift.
+
+### Stop schema changes while adopting
+
+The Migra guard does not stop other tools. Keep the database stable from planning until apply returns:
+
+1. Pause deployments, migration tools and jobs that run DDL against the selected schemas, and any tool that writes the migration history tables you plan to import.
+2. Create the adoption plan and review it with `migra plan show`.
+3. Apply the plan.
+4. Resume the paused tools only after Migra owns the schema history, or keep them stopped if Migra replaces them.
+
+If apply reports `adoption.schema-drift`, something changed in between. Find the change, decide whether it belongs in the baseline, and create a new plan.
+
+The observed definitions are stored as one local artifact of at most 1 MiB and 10,000 items. Planning fails for a larger scope; split it into smaller scopes.
 
 ## Bootstrap an empty database from a squash
 

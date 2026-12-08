@@ -81,6 +81,8 @@ pub struct BootstrapDestination<'a> {
     pub endpoint: &'a Endpoint,
     pub required_schemas: &'a [String],
     pub mode: BootstrapMode,
+    /// Adoption premise compared under the guard before any write.
+    pub adoption: Option<&'a crate::history::AdoptionExpectation>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootstrapMode {
@@ -94,6 +96,9 @@ pub enum AuthorityBootstrapOutcome {
     Conflict,
     IdentityMismatch,
     ScopeMismatch,
+    /// The business schema or a named ledger differs from the adoption plan.
+    /// Nothing was written.
+    AdoptionDrift,
     AuthorityMissing,
     Rejected(PortError),
     /// No bootstrap metadata write was attempted. This is not a statement about
@@ -403,6 +408,28 @@ impl DatabaseGuard {
                     original,
                     failure: BootstrapFailure::Driver(error),
                 };
+            }
+        }
+        if let Some(expected) = destination.adoption {
+            match crate::history::unchanged(
+                &mut transaction.transaction,
+                destination.required_schemas,
+                expected,
+                deadline,
+            )
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = transaction.rollback(deadline).await;
+                    return AuthorityBootstrapOutcome::AdoptionDrift;
+                }
+                Err(error) => {
+                    return AuthorityBootstrapOutcome::NotSent {
+                        original,
+                        failure: BootstrapFailure::Driver(error),
+                    };
+                }
             }
         }
         if let Err(error) = authorize_creation.await {

@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     driver::{DriverStage, TransactionEndFailure},
     guard::DatabaseGuard,
+    history::AdoptionExpectation,
     ledger::{
         AuthorityBootstrapOutcome, BootstrapDestination, BootstrapFailure, BootstrapMetadata,
         BootstrapMode,
@@ -25,6 +26,9 @@ pub struct BootstrapPreparation {
     pub creation_effect_id: EffectId,
     pub authority_format: SchemaRef,
     pub mode: BootstrapMode,
+    /// Business schema and ledgers fixed by an adoption plan. Required exactly
+    /// when the manifest carries an adoption premise.
+    pub adoption: Option<AdoptionExpectation>,
 }
 
 pub fn bootstrap_credential_purpose(
@@ -65,14 +69,23 @@ impl<'a> PostgresBootstrapper<'a> {
             raw_core::artifact(&manifest.management_scope).map_err(|_| BootstrapNotAdmitted)?;
         let format =
             raw_core::schema(&manifest.authority_format).map_err(|_| BootstrapNotAdmitted)?;
-        // Ledger comparison inside the bootstrap transaction is not available
-        // here; such a premise is refused rather than silently ignored.
-        let adoption = match &manifest.adoption {
-            Some(premise) if premise.ledgers.is_empty() => {
+        // The premise names its ledgers; the host's expectation must compare
+        // exactly those locations, in order, inside the bootstrap transaction.
+        let adoption = match (&manifest.adoption, &prepared.adoption) {
+            (Some(premise), Some(expected))
+                if premise.ledgers.len() == expected.ledgers.len()
+                    && premise.ledgers.iter().zip(&expected.ledgers).all(
+                        |(named, (spec, observed))| {
+                            named.location.schema == spec.schema
+                                && named.location.table == spec.table
+                                && observed.source_id == spec.source_id
+                        },
+                    ) =>
+            {
                 Some(raw_core::artifact(&premise.evidence).map_err(|_| BootstrapNotAdmitted)?)
             }
-            Some(_) => return Err(BootstrapNotAdmitted),
-            None => None,
+            (None, None) => None,
+            _ => return Err(BootstrapNotAdmitted),
         };
         if manifest.bootstrap_version != if adoption.is_some() { 2 } else { 1 }
             || manifest.authority_namespace.0 != "_migra"
@@ -219,6 +232,7 @@ impl<'a> PostgresBootstrapper<'a> {
                     endpoint: &registration.endpoint,
                     required_schemas: &registered_scope.schemas,
                     mode,
+                    adoption: prepared.adoption.as_ref(),
                 },
                 self.metadata.clone(),
                 async {
@@ -243,6 +257,7 @@ impl<'a> PostgresBootstrapper<'a> {
                 return Err(issue(F::IdentityMismatch, &call));
             }
             AuthorityBootstrapOutcome::ScopeMismatch => return Err(issue(F::ScopeMismatch, &call)),
+            AuthorityBootstrapOutcome::AdoptionDrift => return Err(issue(F::AdoptionDrift, &call)),
             AuthorityBootstrapOutcome::Conflict => return Err(issue(F::AuthorityConflict, &call)),
             AuthorityBootstrapOutcome::AuthorityMissing
             | AuthorityBootstrapOutcome::Unknown { .. } => {

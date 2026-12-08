@@ -37,6 +37,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[path = "adoption.rs"]
+mod adoption;
+
 fn name(value: &str) -> Name {
     StandardScalars.name(value.into()).unwrap()
 }
@@ -278,6 +281,7 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
             schemas: vec!["public".into()],
             authority_context: None,
             absent_relations: vec![],
+            ledgers: vec![],
         }),
     }
 }
@@ -553,6 +557,7 @@ async fn bootstrap_scenario(fixture: Fixture) {
         creation_effect_id: effect.clone(),
         authority_format: w::raw_core::schema(&wire_format).unwrap(),
         mode,
+        adoption: None,
     };
     let create = PostgresBootstrapper::new(
         &observer,

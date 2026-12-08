@@ -2892,6 +2892,10 @@ async fn initialize_authority(
         for sql in [
             "CREATE TABLE public.adopted_orders (id bigint PRIMARY KEY, note text NOT NULL)",
             "INSERT INTO public.adopted_orders VALUES (1, 'before adoption')",
+            "CREATE FUNCTION public.adopted_touch() RETURNS trigger LANGUAGE plpgsql \
+             AS $$BEGIN RETURN NEW; END$$",
+            "CREATE TRIGGER adopted_orders_touch BEFORE UPDATE ON public.adopted_orders \
+             FOR EACH ROW EXECUTE FUNCTION public.adopted_touch()",
         ] {
             let command = session.prepare(sql, &[], deadline).await.unwrap();
             session.execute(&command, &[], deadline).await.unwrap();
@@ -3015,9 +3019,15 @@ async fn initialize_authority(
         );
         let evidence = adoption["evidence_ref"].clone();
         // A changed business schema after planning is drift, refused before dispatch.
+        // A trigger function body is outside the relation inventory and is
+        // compared through the business schema evidence.
         let drift = [
             "ALTER TABLE public.adopted_orders ADD COLUMN drift integer",
             "ALTER TABLE public.adopted_orders DROP COLUMN drift",
+            "CREATE OR REPLACE FUNCTION public.adopted_touch() RETURNS trigger \
+             LANGUAGE plpgsql AS $$BEGIN RETURN OLD; END$$",
+            "CREATE OR REPLACE FUNCTION public.adopted_touch() RETURNS trigger \
+             LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$",
         ];
         let alter = |sql: &'static str| {
             let endpoint = endpoint.clone();
@@ -3061,6 +3071,20 @@ async fn initialize_authority(
         assert_eq!(drifted["effect_status"], "none");
         assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
         alter(drift[1]).await;
+        alter(drift[2]).await;
+        let drifted = cli.invoke_status(
+            &[
+                "apply",
+                "--plan",
+                &plan_id,
+                "--request-id",
+                "journey-adopt-function-drift",
+            ],
+            4,
+        );
+        assert_eq!(drifted["effect_status"], "none");
+        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
+        alter(drift[3]).await;
         let request_id = format!("journey-adopt-apply:{database}");
         let command = ["apply", "--plan", &plan_id, "--request-id", &request_id];
         let created = cli.invoke(&command);

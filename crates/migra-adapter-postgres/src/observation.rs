@@ -75,6 +75,7 @@ pub(crate) struct ObservedDatabase {
     pub scope_matches: Option<bool>,
     pub required_relations_absent: bool,
     pub relation_columns: Option<Value>,
+    pub catalog: Option<Value>,
 }
 
 fn invalid() -> DriverFailure {
@@ -108,7 +109,7 @@ fn denied(error: &DriverFailure) -> bool {
     error.code == DriverFailureCode::ServerRejected && error.sqlstate.as_deref() == Some("42501")
 }
 
-fn finalize(error: TransactionEndFailure) -> DriverFailure {
+pub(crate) fn finalize(error: TransactionEndFailure) -> DriverFailure {
     match error {
         TransactionEndFailure::NotSent { failure, .. }
         | TransactionEndFailure::Rejected { failure, .. }
@@ -315,12 +316,14 @@ pub(crate) async fn read(
     };
     let mut required_relations_absent =
         relations_absent(&mut transaction, absent_relations, deadline).await?;
-    let relation_columns = match (scope.filter(|_| capture_relation_columns), scope_matches) {
-        (Some(schemas), Some(true)) => {
-            Some(relation_columns(&mut transaction, schemas, deadline).await?)
-        }
-        _ => None,
-    };
+    let (relation_columns, catalog) =
+        match (scope.filter(|_| capture_relation_columns), scope_matches) {
+            (Some(schemas), Some(true)) => (
+                Some(relation_columns(&mut transaction, schemas, deadline).await?),
+                Some(crate::catalog::snapshot(&mut transaction, schemas, deadline).await?),
+            ),
+            _ => (None, None),
+        };
     let observed = observe_metadata(&mut transaction, deadline).await;
     let (authority, incarnation, authority_revision) = match observed {
         Ok(AuthorityMetadataObservation::AbsentNamespace) => {
@@ -368,6 +371,7 @@ pub(crate) async fn read(
         scope_matches,
         required_relations_absent,
         relation_columns,
+        catalog,
     })
 }
 

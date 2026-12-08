@@ -33,6 +33,8 @@ pub(crate) mod stdio;
 
 const OBSERVATION: &str = "migra.target_observation";
 pub(crate) const RELATION_COLUMNS: &str = "relations_and_columns";
+/// Business schema evidence stored beside `RELATION_COLUMNS` when captured.
+pub(crate) const CATALOG: &str = "catalog";
 
 pub(crate) async fn verify<E, S, P>(
     registry: &BuiltinRegistry<E>,
@@ -645,6 +647,9 @@ where
         );
         if let Some(relations) = observation.relation_columns {
             state.insert(RELATION_COLUMNS.into(), relations);
+        }
+        if let Some(catalog) = observation.catalog {
+            state.insert(CATALOG.into(), catalog);
         }
         state.insert("facts".into(), Value::Object(observation.inspection.facts.iter().map(|fact| {
             let digest = w::semantic_json::digest(&fact.value.digest, "migra/blob/1/raw").map_err(|_| invalid())?;

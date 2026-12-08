@@ -250,6 +250,7 @@ where
             policy: prepared.reference,
             credential_observation: document,
             relation_columns: None,
+            catalog: None,
         },
     ))
 }

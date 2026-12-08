@@ -4,6 +4,7 @@ use crate::{
     driver::{
         DriverFailure, DriverFailureCode, DriverLimits, Endpoint, ServerRequirement, TlsTrust,
     },
+    history::{AllowedLedger, LedgerReadFailure, LedgerRefusal},
     observation,
     record_codec::PostgresRecordCodec,
 };
@@ -26,6 +27,9 @@ pub struct RegisteredScope {
     pub schemas: Vec<String>,
     pub authority_context: Option<BootstrapContext>,
     pub absent_relations: Vec<(String, String)>,
+    /// Ledgers outside `schemas` that the operator's external history policy
+    /// allows this observation to read.
+    pub ledgers: Vec<AllowedLedger>,
 }
 
 /// Exact admitted settings and credential route from the host's retained
@@ -83,6 +87,8 @@ pub enum InspectionFailure {
     BootstrapDenied,
     AuthorityConflict,
     GuardBusy,
+    AdoptionDrift,
+    LedgerRefused(LedgerRefusal),
     Driver(DriverFailure),
 }
 
@@ -102,6 +108,12 @@ impl InspectionFailure {
                 ErrorCode::Denied
             }
             Self::FactBudget => ErrorCode::BudgetExceeded,
+            Self::AdoptionDrift => ErrorCode::Conflict,
+            Self::LedgerRefused(refusal) => match refusal {
+                LedgerRefusal::Location | LedgerRefusal::RowSecurity => ErrorCode::Denied,
+                LedgerRefusal::NotPlainTable => ErrorCode::Unsupported,
+                LedgerRefusal::Missing | LedgerRefusal::ColumnType => ErrorCode::Conflict,
+            },
             Self::Deadline | Self::IdentityUnavailable => ErrorCode::Unavailable,
             Self::Driver(failure) => match failure.code {
                 DriverFailureCode::UnsupportedServer => ErrorCode::Unsupported,
@@ -140,6 +152,8 @@ pub struct PostgresInspection {
     pub observation: Inspection,
     pub authority_revision: Option<i64>,
     pub relation_columns: Option<serde_json::Value>,
+    /// Business schema evidence from `catalog`, read with `relation_columns`.
+    pub catalog: Option<serde_json::Value>,
 }
 
 impl<'a> PostgresInspector<'a> {
@@ -177,6 +191,18 @@ impl<'a> PostgresInspector<'a> {
                         || relation.is_empty()
                         || relation.len() > 63
                         || relation.chars().any(char::is_control)
+                })
+                || scope.ledgers.len() > 16
+                || scope.ledgers.iter().any(|ledger| {
+                    let invalid = |name: &str| {
+                        name.is_empty() || name.len() > 63 || name.chars().any(char::is_control)
+                    };
+                    ledger.schema == "_migra"
+                        || invalid(&ledger.schema)
+                        || invalid(&ledger.table)
+                        || ledger.columns.is_empty()
+                        || ledger.columns.len() > 32
+                        || ledger.columns.iter().any(|column| invalid(column))
                 })
             {
                 return Err(InspectionFailure::InvalidRegistration);
@@ -380,6 +406,7 @@ impl<'a> PostgresInspector<'a> {
                 return Ok(PostgresInspection {
                     authority_revision: None,
                     relation_columns: None,
+                    catalog: None,
                     observation: Inspection {
                         target: request.target,
                         actual_identity: IdentityObservation::NotChecked {
@@ -476,9 +503,9 @@ impl<'a> PostgresInspector<'a> {
                     let relation_columns = if matches!(identity, CheckResult::Satisfied { .. })
                         && matches!(scope, CheckResult::Satisfied { .. })
                     {
-                        observed.relation_columns
+                        (observed.relation_columns, observed.catalog)
                     } else {
-                        None
+                        (None, None)
                     };
                     (
                         IdentityObservation::Observed {
@@ -512,14 +539,16 @@ impl<'a> PostgresInspector<'a> {
                         identity,
                         not_checked(),
                         None,
-                        None,
+                        (None, None),
                     )
                 }
                 Err(error) => return Err((self.issue)(F::Driver(error), &call)),
             };
+        let (relation_columns, catalog) = relation_columns;
         Ok(PostgresInspection {
             authority_revision,
             relation_columns,
+            catalog,
             observation: Inspection {
                 target: request.target,
                 actual_identity,
@@ -614,6 +643,156 @@ impl TargetInspector for PostgresInspector<'_> {
             self.inspect_with_authority(request)
                 .await
                 .map(|result| result.observation)
+        })
+    }
+}
+
+impl PostgresInspector<'_> {
+    async fn read_ledgers(
+        &self,
+        request: LedgerObservationRequest<'_>,
+        credential: &mut Option<CredentialLease<'_>>,
+    ) -> Result<LedgerObservationReport, PortError> {
+        use InspectionFailure as F;
+        let registered = &self.registration;
+        self.admit_target(&request.target)
+            .map_err(|failure| (self.issue)(failure, request.ctx))?;
+        let Some(registered_scope) = &registered.scope else {
+            return Err((self.issue)(F::ScopeMismatch, request.ctx));
+        };
+        let (call, deadline) = self.bound_call(request.ctx)?;
+        let driver = |error| (self.issue)(F::Driver(error), &call);
+        let scope = AuthorizationScope::Connection {
+            target: request.target.clone(),
+        };
+        let authorize = || {
+            self.authorize(
+                &call,
+                request.actor,
+                request.auth,
+                scope.clone(),
+                AuthorizationAction::Observe,
+            )
+        };
+        authorize().await?;
+        let credential = credential
+            .as_mut()
+            .ok_or_else(|| (self.issue)(F::CredentialRequired, &call))?;
+        let mut session = connect_with_credential(
+            credential.lease.as_mut(),
+            BuiltinSecretUse {
+                ctx: &call,
+                auth: credential.auth,
+                recipient: BuiltinSecretRecipient {
+                    component: registered.component.clone(),
+                    profile: registered.profile.clone(),
+                    role: BuiltinSecretRole::Authentication,
+                },
+                purpose: credential_purpose(request.actor, &request.target),
+            },
+            CredentialConnect {
+                endpoint: registered.endpoint.clone(),
+                trust: registered.trust.clone(),
+                provider: registered.credential_provider.clone(),
+                requirement: registered.server,
+                limits: registered.limits,
+                deadline,
+            },
+            &|error, call| (self.issue)(F::Driver(error), call),
+        )
+        .await?
+        .session;
+        let original_pid = session.facts().backend_pid;
+        let mut transaction = session
+            .transaction(
+                crate::driver::TransactionMode {
+                    isolation: crate::driver::TransactionIsolation::RepeatableRead,
+                    read_only: true,
+                    deferrable: false,
+                },
+                deadline,
+            )
+            .await
+            .map_err(driver)?;
+        let physical = observation::physical_identity(
+            &mut transaction,
+            &registered.endpoint,
+            original_pid,
+            deadline,
+        )
+        .await
+        .map_err(driver)?;
+        if let Some(ObservedTargetIdentity::Database {
+            physical_target_id, ..
+        }) = &request.target.expected_identity
+            && physical_target_id != &physical
+        {
+            return Err((self.issue)(F::IdentityMismatch, &call));
+        }
+        if !observation::scope_matches(&mut transaction, &registered_scope.schemas, deadline)
+            .await
+            .map_err(driver)?
+        {
+            return Err((self.issue)(F::ScopeUnavailable, &call));
+        }
+        let ledgers = crate::history::read(
+            &mut transaction,
+            &request.ledgers,
+            &registered_scope.schemas,
+            &registered_scope.ledgers,
+            deadline,
+        )
+        .await
+        .map_err(|failure| match failure {
+            LedgerReadFailure::Refused(refusal) => (self.issue)(F::LedgerRefused(refusal), &call),
+            LedgerReadFailure::Driver(error) => driver(error),
+        })?;
+        transaction
+            .rollback(deadline)
+            .await
+            .map_err(|error| driver(observation::finalize(error)))?;
+        authorize().await?;
+        Ok(LedgerObservationReport {
+            ledgers,
+            stamp: self.stamp(&call)?,
+        })
+    }
+}
+
+impl LedgerInspector for PostgresInspector<'_> {
+    fn observe_ledgers<'a>(
+        &'a self,
+        mut request: LedgerObservationRequest<'a>,
+    ) -> PortFuture<'a, Result<LedgerObservationReport, PortError>> {
+        Box::pin(async move {
+            let ctx = request.ctx;
+            if tokio::runtime::Handle::try_current().is_err() {
+                return Err((self.issue)(
+                    InspectionFailure::Driver(DriverFailure {
+                        code: DriverFailureCode::NoRuntime,
+                        stage: crate::driver::DriverStage::BeforeRequest,
+                        sqlstate: None,
+                    }),
+                    ctx,
+                ));
+            }
+            let mut lease = request.credential.take();
+            let observed = self.read_ledgers(request, &mut lease).await;
+            let Some(lease) = lease else {
+                return observed;
+            };
+            let closed = tokio::time::timeout(Duration::from_secs(1), lease.lease.close())
+                .await
+                .map_err(|_| (self.issue)(InspectionFailure::Deadline, ctx))
+                .and_then(|outcome| outcome);
+            match (observed, closed) {
+                (Ok(report), Ok(_)) => Ok(report),
+                (Err(mut first), Err(close)) => {
+                    first.diagnostics.extend(close.diagnostics);
+                    Err(first)
+                }
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            }
         })
     }
 }

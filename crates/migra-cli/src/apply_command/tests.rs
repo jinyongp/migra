@@ -266,7 +266,8 @@ async fn foreground(case: ForegroundCase) {
                 BootstrapDestination {
                     endpoint: &endpoint,
                     required_schemas: &schemas,
-                    mode: BootstrapMode::Create
+                    mode: BootstrapMode::Create,
+                    adoption: None,
                 },
                 bootstrap,
                 async { Ok(()) },

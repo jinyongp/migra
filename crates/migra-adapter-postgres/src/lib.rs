@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+pub mod catalog;
 pub mod credentials;
 pub mod crypto;
 pub mod driver;
 pub mod guard;
+pub mod history;
 pub mod inspection;
 pub mod ledger;
 mod observation;

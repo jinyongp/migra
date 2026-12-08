@@ -39,6 +39,8 @@ pub(crate) struct TargetObservation {
     pub policy: w::ArtifactRef,
     pub credential_observation: serde_json::Value,
     pub relation_columns: Option<serde_json::Value>,
+    /// Business schema evidence, read together with `relation_columns`.
+    pub catalog: Option<serde_json::Value>,
 }
 
 pub(crate) enum ObservationExtent {
@@ -417,12 +419,16 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
                     parameters: 16,
                     columns: 16,
                     response_frame_bytes: 1_048_576,
-                    response_bytes: 4_194_304,
+                    // Business schema evidence of a large scope is read on
+                    // one connection.
+                    response_bytes: 33_554_432,
                 },
                 scope: Some(RegisteredScope {
                     reference: scope,
                     schemas: selector.names.iter().map(|name| name.0.clone()).collect(),
                     absent_relations,
+                    // Ledger observation arrives with mapped history input.
+                    ledgers: vec![],
                     authority_context: Some(BootstrapContext {
                         project_id: project.clone(),
                         scope_id: w::raw_core::identity(&registration.selected.scope)
@@ -563,6 +569,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         policy: w::semantic_json::artifact_ref(&actor.policy).map_err(|_| corrupt())?,
         credential_observation,
         relation_columns: inspection.relation_columns,
+        catalog: inspection.catalog,
     })
 }
 

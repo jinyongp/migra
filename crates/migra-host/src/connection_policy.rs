@@ -45,6 +45,36 @@ pub struct BootstrapGrant {
     pub incarnation: w::OpaqueId,
 }
 
+/// Operator file beside `policy.json` that allows ledger reads outside the
+/// registered schemas.
+pub const EXTERNAL_HISTORY_POLICY: &str = "external-history-policy.json";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalHistoryPolicy {
+    format_revision: u32,
+    target_binding: w::ArtifactRef,
+    target_revision: w::Revision,
+    graph_id: w::OpaqueId,
+    valid_until: w::domain::Timestamp,
+    tables: Vec<AllowedLedgerTable>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedLedgerTable {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+}
+
+/// A current external history allowance and the digest of its canonical file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExternalHistoryAllowance {
+    pub digest: w::Digest,
+    pub tables: Vec<AllowedLedgerTable>,
+}
+
 pub struct RegisteredConnectionPolicy {
     state: Arc<ManagedDirectory>,
     key: String,
@@ -146,6 +176,77 @@ impl RegisteredConnectionPolicy {
                 &context,
             )
             .map_err(platform)
+    }
+
+    /// The operator's allowance for ledgers outside the registered schemas.
+    /// A missing file allows none. A present file must be current, unexpired
+    /// and bound to this policy's target binding and the selected graph.
+    pub fn external_history(
+        &self,
+        graph: &w::OpaqueId,
+        call: &CallContext,
+    ) -> Result<Option<ExternalHistoryAllowance>, ErrorCode> {
+        let original = match read_policy_asset(
+            &self.state,
+            &self.key,
+            EXTERNAL_HISTORY_POLICY,
+            call,
+            65_536,
+        ) {
+            Ok(bytes) => bytes,
+            Err(ErrorCode::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let value = w::codec::parse_json(
+            &original,
+            &CodecLimits {
+                max_bytes: w::UInt64Decimal("65536".into()),
+                max_depth: 8,
+                max_items: w::UInt64Decimal("1024".into()),
+            },
+        )
+        .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let canonical = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value)
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        let document: ExternalHistoryPolicy =
+            serde_json::from_value(value).map_err(|_| ErrorCode::IntegrityFailed)?;
+        let valid = |name: &str| !name.is_empty() && name.len() <= 63 && !name.contains('\0');
+        let mut tables: Vec<_> = document
+            .tables
+            .iter()
+            .map(|table| (&table.schema, &table.table))
+            .collect();
+        tables.sort();
+        tables.dedup();
+        if document.format_revision != 1
+            || document.tables.is_empty()
+            || document.tables.len() > 16
+            || tables.len() != document.tables.len()
+            || document.tables.iter().any(|table| {
+                table.schema == "_migra"
+                    || !valid(&table.schema)
+                    || !valid(&table.table)
+                    || table.columns.is_empty()
+                    || table.columns.len() > 32
+                    || table.columns.iter().any(|column| !valid(column))
+            })
+        {
+            return Err(ErrorCode::IntegrityFailed);
+        }
+        let expiry = StandardScalars
+            .timestamp(document.valid_until.0.clone())
+            .map_err(|_| ErrorCode::IntegrityFailed)?;
+        if document.target_binding != self.document.target.binding
+            || document.target_revision != self.document.target.binding_revision
+            || &document.graph_id != graph
+            || expiry <= clock::observe().map_err(|_| ErrorCode::Unavailable)?.utc
+        {
+            return Err(ErrorCode::Denied);
+        }
+        Ok(Some(ExternalHistoryAllowance {
+            digest: canonical.digest,
+            tables: document.tables,
+        }))
     }
 
     fn current(&self, call: &CallContext) -> Result<(), ErrorCode> {
@@ -714,6 +815,58 @@ mod tests {
             &call,
         )
         .unwrap_or_else(|_| panic!("retained policy"));
+        let graph = w::OpaqueId("dispatch-allowed".into());
+        assert_eq!(registered.external_history(&graph, &call), Ok(None));
+        let allowance = |until: &str, revision: &str| {
+            let history = directory.join(EXTERNAL_HISTORY_POLICY);
+            let _ = fs::remove_file(&history);
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&history)
+                .unwrap()
+                .write_all(
+                    &serde_json::to_vec(&serde_json::json!({
+                        "format_revision": 1,
+                        "target_binding": original["target"]["binding"],
+                        "target_revision": revision,
+                        "graph_id": "dispatch-allowed",
+                        "valid_until": until,
+                        "tables": [{"schema":"ops","table":"history","columns":["id","name"]}],
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+        };
+        allowance("2099-01-01T00:00:00Z", "binding-1");
+        let allowed = registered
+            .external_history(&graph, &call)
+            .unwrap_or_else(|_| panic!("current allowance"))
+            .unwrap();
+        assert_eq!(
+            allowed.tables,
+            [AllowedLedgerTable {
+                schema: "ops".into(),
+                table: "history".into(),
+                columns: vec!["id".into(), "name".into()],
+            }]
+        );
+        assert_eq!(
+            registered.external_history(&w::OpaqueId("other".into()), &call),
+            Err(ErrorCode::Denied)
+        );
+        allowance("2000-01-01T00:00:00Z", "binding-1");
+        assert_eq!(
+            registered.external_history(&graph, &call),
+            Err(ErrorCode::Denied)
+        );
+        allowance("2099-01-01T00:00:00Z", "binding-2");
+        assert_eq!(
+            registered.external_history(&graph, &call),
+            Err(ErrorCode::Denied)
+        );
+        fs::remove_file(directory.join(EXTERNAL_HISTORY_POLICY)).unwrap();
         let base = LocalAuthorizationSource::new(
             LocalAuthorizationRegistration {
                 scope: AuthorizationScope::Project {

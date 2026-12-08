@@ -436,6 +436,7 @@ async fn scenario(cli: Option<&Path>) {
             },
             authority_revision: Some(1),
             relation_columns: None,
+            catalog: None,
             policy: provider.artifact().clone(),
             credential_observation: serde_json::json!({"kind":"fixture observed credentials"}),
         }

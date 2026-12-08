@@ -199,12 +199,41 @@ pub struct LedgerObservationRequest<'a> {
     pub ledgers: Vec<LedgerObservationSpec>,
     pub credential: Option<CredentialLease<'a>>,
 }
-/// Adapter definition and raw rows of one ledger as separate references.
+/// One observed cell in its provider-neutral spelling. Integers are decimal
+/// text, blobs lowercase hex and timestamps UTC RFC 3339 with microseconds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LedgerValue {
+    Null,
+    Integer(String),
+    Text(String),
+    Blob(String),
+    Boolean(bool),
+    Timestamp(String),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedLedgerColumn {
+    pub name: String,
+    /// The provider's own spelling of the declared type.
+    pub declared_type: String,
+    pub not_null: bool,
+}
+/// Definition of the requested columns as the provider found them.
+/// `attributes` holds provider-specific table properties, sorted by name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LedgerDefinition {
+    pub schema: Option<String>,
+    pub table: String,
+    pub columns: Vec<ObservedLedgerColumn>,
+    pub key: Vec<String>,
+    pub attributes: Vec<(String, String)>,
+}
+/// Adapter definition and raw rows of one ledger, kept apart so callers can
+/// freeze them as separate artifacts. Rows follow the requested key order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedLedger {
     pub source_id: Name,
-    pub definition: ArtifactRef,
-    pub rows: ArtifactRef,
+    pub definition: LedgerDefinition,
+    pub rows: Vec<Vec<LedgerValue>>,
 }
 pub struct LedgerObservationReport {
     pub ledgers: Vec<ObservedLedger>,
