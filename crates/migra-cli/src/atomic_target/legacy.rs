@@ -842,10 +842,9 @@ where
                 "canonical": canonical})
         })
         .collect();
-    prefix_entries.push(
-        json!({"id": next_id.to_string(), "name": name, "sha256": sha256,
-        "canonical": null}),
-    );
+    // The row this file adds has no canonical text until it is read again;
+    // data documents carry no `null`, so the field is left out.
+    prefix_entries.push(json!({"id": next_id.to_string(), "name": name, "sha256": sha256}));
     let prefix = freeze(
         "migra.data",
         json!({"kind": PREFIX, "format_revision": 1, "binding": fixed.binding_ref,
@@ -1094,6 +1093,54 @@ mod tests {
             before: catalog(&["a"]),
             after: catalog(&["a", "b"]),
         }
+    }
+
+    /// Data documents carry no `null`: a constraint index, a ledger without a
+    /// sequence row and a key without a default leave their fields out.
+    #[test]
+    fn a_payload_without_optional_values_freezes_as_data() {
+        let registry = BuiltinRegistry::load(|cause| CodecError {
+            code: cause.code,
+            diagnostics: vec![],
+        })
+        .unwrap();
+        let mut child = pair("child", s::CascadeAction::SetNull, false);
+        child.columns = vec![s::KeyColumn {
+            name: "p".into(),
+            default: None,
+        }];
+        let mut payload = loaded(vec![child]).payload;
+        payload.ledger.sequence = None;
+        payload.ledger.objects = vec![s::CatalogEntry {
+            kind: "index".into(),
+            name: "sqlite_autoindex_d1_migrations_1".into(),
+            table: "d1_migrations".into(),
+            sql: None,
+        }];
+        let value = serde_json::to_value(&payload).unwrap();
+        fn has_null(value: &Value) -> bool {
+            match value {
+                Value::Null => true,
+                Value::Array(items) => items.iter().any(has_null),
+                Value::Object(fields) => fields.values().any(has_null),
+                _ => false,
+            }
+        }
+        assert!(!has_null(&value), "{value}");
+        let frozen = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value).unwrap();
+        let reference = w::ArtifactRef {
+            kind: "migra.data".into(),
+            format_revision: 1,
+            digest: frozen.digest,
+            byte_length: w::UInt64Decimal(frozen.bytes.len().to_string()),
+        };
+        migra_contracts::protocol::ProtocolCodec::new(&registry)
+            .freeze_artifact(&reference, &frozen.bytes, crate::build_artifacts::limits())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_value::<s::MigrationFile>(value).unwrap(),
+            payload
+        );
     }
 
     #[test]

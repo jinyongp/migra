@@ -136,6 +136,20 @@ fn protected_name(name: &str, ledgers: &[String]) -> bool {
             .any(|ledger| ledger.eq_ignore_ascii_case(name))
 }
 
+/// `sqlite_autoindex_<table>_<n>`, the name SQLite gives the index of a
+/// constraint on `table`.
+fn automatic_index(index: &str, table: &str) -> bool {
+    let prefix = "sqlite_autoindex_";
+    index
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        && index[prefix.len()..]
+            .rsplit_once('_')
+            .is_some_and(|(name, n)| {
+                name == table && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            })
+}
+
 fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
     let mode = mode.lock().unwrap_or_else(PoisonError::into_inner);
     if !mode.business {
@@ -199,7 +213,12 @@ fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
         | AuthAction::DropIndex {
             index_name,
             table_name,
-        } => !guarded(index_name) && !guarded(table_name),
+        } => {
+            // SQLite checks the index a `UNIQUE` or `PRIMARY KEY` constraint
+            // creates under its own name.
+            (!guarded(index_name) || automatic_index(index_name, table_name))
+                && !guarded(table_name)
+        }
         AuthAction::CreateTrigger {
             trigger_name,
             table_name,

@@ -114,6 +114,8 @@ credential = {credential}
     let target = register("Atomic fixture database");
     let sibling = register("Second registration of the same database");
     let adopted_target = register_with("Existing database", "adopted");
+    // A deployment that keeps running Wrangler files, on D1 only.
+    let deployed_target = register_with("Wrangler deployment", "adopted");
     let selection = SelectionInput {
         target: Some(OpaqueId(target.clone())),
         scope: Some(OpaqueId("fixture-scope".into())),
@@ -241,6 +243,7 @@ credential = {credential}
     let dir = policy_dir(&target);
     let sibling_dir = policy_dir(&sibling);
     let adopted_dir = policy_dir(&adopted_target);
+    let deployed_dir = policy_dir(&deployed_target);
     let adopted: (Value, Box<dyn Transport>);
     let (policy_endpoint, database): (_, Box<dyn Transport>) = if d1 {
         let file = PathBuf::from(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap());
@@ -251,7 +254,7 @@ credential = {credential}
             fs::read_to_string(std::env::var_os("MIGRA_ATOMIC_D1_TOKEN_FILE").unwrap()).unwrap(),
         );
         let bytes = serde_json::to_vec(&endpoint).unwrap();
-        for dir in [&dir, &sibling_dir, &adopted_dir] {
+        for dir in [&dir, &sibling_dir, &adopted_dir, &deployed_dir] {
             private_file(&dir.join("d1.json"), &bytes);
             private_file(&dir.join("d1.token"), token.as_bytes());
         }
@@ -331,6 +334,13 @@ credential = {credential}
             &adopted.0,
             "adopted-generation",
         ),
+        (
+            &deployed_target,
+            deployed_dir,
+            adopting,
+            &adopted.0,
+            "deployed-generation",
+        ),
     ];
     for (target, dir, profile, policy_endpoint, incarnation) in registrations {
         let row = must(
@@ -358,6 +368,8 @@ credential = {credential}
     // The one dedicated D1 database is adopted first, then emptied again.
     if d1 {
         adopt_existing(&cli, &adopted_target, adopted.1.as_ref(), true);
+        empty_d1(adopted.1.as_ref());
+        wrangler_files(&cli, &deployed_target, adopted.1.as_ref());
         empty_d1(adopted.1.as_ref());
     }
     exercise(
@@ -876,17 +888,18 @@ fn empty_d1(database: &dyn Transport) {
         )
         .unwrap()
         .remove(0);
-    let batch: Vec<_> = names
-        .iter()
-        .map(|row| {
+    // `_migra_request` refers to `_migra_run`; foreign keys are checked once
+    // every table is gone, in whatever order they are dropped.
+    let batch: Vec<_> = std::iter::once(Statement::sql("PRAGMA defer_foreign_keys = ON"))
+        .chain(names.iter().map(|row| {
             Statement::sql(format!(
                 "DROP {} \"{}\"",
                 row["type"].as_str().unwrap().to_uppercase(),
                 row["name"].as_str().unwrap()
             ))
-        })
+        }))
         .collect();
-    if !batch.is_empty() {
+    if batch.len() > 1 {
         database.query(&batch, true, timeout).unwrap();
     }
 }
@@ -1077,6 +1090,376 @@ fn adopt_wrangler(
     // The later steps adopt without Wrangler.
     write(&["DROP TABLE d1_migrations"]);
     assert_eq!(authority(), 0);
+}
+
+/// A deployer that ran Wrangler hands each approved file to Migra: the file
+/// and its `d1_migrations` row commit together, a lost reply is reconciled,
+/// a rebuild that drops cascade children rolls back, and rows Wrangler adds
+/// after the handback block the plans made before it.
+fn wrangler_files(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport) {
+    use sha2::{Digest as _, Sha256};
+    let timeout = Duration::from_secs(12);
+    let write = |sql: &[&str]| {
+        let batch: Vec<_> = sql.iter().map(|sql| Statement::sql(*sql)).collect();
+        database.query(&batch, true, timeout).unwrap();
+    };
+    let count = |sql: &str| -> i64 {
+        database
+            .query(&[Statement::sql(sql)], false, timeout)
+            .unwrap()[0][0]["n"]
+            .as_i64()
+            .unwrap()
+    };
+    // What a Worker reads to learn the deployed migration.
+    let max_id = || count("SELECT max(id) AS n FROM d1_migrations");
+    let ledger_rows = || count("SELECT count(*) AS n FROM d1_migrations");
+    // Column checks read the stored definition: D1 refuses pragma functions.
+    let column = |table: &str, text: &str| {
+        count(&format!(
+            "SELECT count(*) AS n FROM main.sqlite_schema WHERE name = '{table}' AND sql LIKE '%{text}%'"
+        ))
+    };
+    let rows = || {
+        count("SELECT (SELECT count(*) FROM customers) * 100 + (SELECT count(*) FROM orders) AS n")
+    };
+    let names = || {
+        database
+            .query(
+                &[Statement::sql(
+                    "SELECT id, name, applied_at FROM d1_migrations ORDER BY id",
+                )],
+                false,
+                timeout,
+            )
+            .unwrap()
+            .remove(0)
+    };
+    let sha = |text: &str| -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let endpoint: Value = serde_json::from_slice(
+        &fs::read(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let (account, database_id) = (
+        endpoint["account_id"].as_str().unwrap(),
+        endpoint["database_id"].as_str().unwrap(),
+    );
+    let init = "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE, total INTEGER);
+";
+    let online = "ALTER TABLE orders ADD COLUMN note TEXT;\n";
+    // Rebuilding the parent drops it, which deletes every child order.
+    let unprotected = "PRAGMA defer_foreign_keys = ON;
+CREATE TABLE customers_new (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '');
+INSERT INTO customers_new (id, email) SELECT id, email FROM customers;
+DROP TABLE customers;
+ALTER TABLE customers_new RENAME TO customers;
+PRAGMA defer_foreign_keys = OFF;
+";
+    let restored = "CREATE TABLE orders_backup AS SELECT * FROM orders;
+PRAGMA defer_foreign_keys = ON;
+CREATE TABLE customers_new (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '');
+INSERT INTO customers_new (id, email) SELECT id, email FROM customers;
+DROP TABLE customers;
+ALTER TABLE customers_new RENAME TO customers;
+INSERT INTO orders SELECT * FROM orders_backup;
+DROP TABLE orders_backup;
+PRAGMA defer_foreign_keys = OFF;
+";
+    let audit = "CREATE TABLE audit (id INTEGER PRIMARY KEY, note TEXT);\n";
+    let files = cli.source.join("deploy/migrations");
+    fs::create_dir_all(&files).unwrap();
+    for (name, text) in [
+        ("0001_init.sql", init),
+        ("0002_note.sql", online),
+        ("0003_rebuild.sql", unprotected),
+        ("0004_audit.sql", audit),
+    ] {
+        fs::write(files.join(name), text).unwrap();
+    }
+    fs::write(
+        cli.source.join("deploy/wrangler.jsonc"),
+        format!(
+            "{{\n  \"name\": \"deploy\",\n  \"account_id\": \"{account}\",\n  \"d1_databases\": [\n    {{\"binding\": \"DB\", \"database_name\": \"deploy\", \"database_id\": \"{database_id}\"}}\n  ]\n}}\n"
+        ),
+    )
+    .unwrap();
+    // Wrangler 4.147.0 applied the first file before Migra.
+    let mut first: Vec<&str> = init
+        .trim()
+        .split(";\n")
+        .map(|sql| sql.trim_end_matches(';'))
+        .collect();
+    first.extend([
+        "CREATE TABLE IF NOT EXISTS \"d1_migrations\"(\n\t\tid         INTEGER PRIMARY KEY AUTOINCREMENT,\n\t\tname       TEXT UNIQUE,\n\t\tapplied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL\n)",
+        "INSERT INTO d1_migrations (name) VALUES ('0001_init.sql')",
+        "INSERT INTO customers (id, email) VALUES (1, 'a@example.com'), (2, 'b@example.com')",
+        "INSERT INTO orders (id, customer, total) VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30)",
+    ]);
+    write(&first);
+    assert_eq!(rows(), 203);
+    // The deploy manifest comes from the bytes of the original deployment
+    // commit and approves the applied run.
+    fs::write(
+        cli.source.join("deploy.json"),
+        serde_json::to_vec(
+            &json!({"format_revision":1,"account_id":account,"database_id":database_id,
+            "source_revision":"0123456789abcdef0123456789abcdef01234567",
+            "applied_migrations":[{"name":"0001_init.sql","sha256":sha(init)}]}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let selection = SelectionInput {
+        target: Some(OpaqueId(target.into())),
+        scope: Some(OpaqueId("fixture-scope".into())),
+        graph: Some(OpaqueId("fixture-graph".into())),
+        ..Default::default()
+    };
+    let adoption = plan_input(
+        cli,
+        &selection,
+        json!({"type":"adopt_existing","wrangler":{"config_path":"deploy/wrangler.jsonc",
+            "binding":"DB","applied_manifest_path":"deploy.json"}}),
+        "deploy-adopt",
+    );
+    let adopted = cli.invoke(&[
+        "apply",
+        "--plan",
+        &adoption,
+        "--request-id",
+        "deploy-adopt-apply",
+    ]);
+    assert_eq!(adopted["data"]["run"]["status"], "succeeded", "{adopted}");
+    let select = [
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ];
+    let status = || {
+        let mut args = vec!["status", "--live"];
+        args.extend(select);
+        let status = cli.invoke(&args);
+        status["data"]["items"][0]["external_history"].clone()
+    };
+    let live = status();
+    assert_eq!(live["schema_state"], "current", "{live}");
+    let source = &live["sources"][0];
+    assert_eq!(source["source_type"], "wrangler.d1", "{live}");
+    assert_eq!(source["state"], "current", "{live}");
+    assert_eq!(source["wrangler"]["trust"], "matched", "{live}");
+    assert_eq!(
+        source["wrangler"]["last_applied"],
+        json!({"id":"1","name":"0001_init.sql"}),
+        "{live}"
+    );
+    assert!(source["wrangler"].get("next").is_none(), "{live}");
+    // The deployer passes the approved name, SHA-256 and mode.
+    let plan = |request: &str, name: &str, sha256: &str, mode: &str| {
+        let mut args = vec!["plan", "create"];
+        args.extend(select);
+        args.extend([
+            "--wrangler-next",
+            name,
+            "--wrangler-expected-sha256",
+            sha256,
+            "--wrangler-mode",
+            mode,
+            "--request-id",
+            request,
+        ]);
+        cli.output(&args)
+    };
+    let planned = |output: std::process::Output| {
+        assert!(output.status.success(), "{}", result(output));
+        result(output)["data"]["plan"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = |output: std::process::Output, rule: &str| {
+        assert!(!output.status.success(), "{}", result(output));
+        let output = result(output);
+        assert!(output.to_string().contains(rule), "{rule}: {output}");
+        assert_eq!(max_id(), ledger_rows(), "{output}");
+    };
+    refused(
+        plan("deploy-wrong-sha", "0002_note.sql", &sha("other"), "online"),
+        "sha256-mismatch",
+    );
+    refused(
+        plan(
+            "deploy-skip",
+            "0003_rebuild.sql",
+            &sha(unprotected),
+            "maintenance",
+        ),
+        "file-not-next",
+    );
+    let note = planned(plan("deploy-note", "0002_note.sql", &sha(online), "online"));
+    let shown = cli.invoke(&["plan", "show", &note]);
+    let wrangler = &shown["data"]["external_history"]["sources"][0]["wrangler"];
+    assert_eq!(
+        wrangler["next"],
+        json!({"name":"0002_note.sql","sha256":sha(online),"mode":"online"}),
+        "{shown}"
+    );
+    assert_eq!(
+        wrangler["last_applied"],
+        json!({"id":"1","name":"0001_init.sql"})
+    );
+    assert_eq!(shown["data"]["legacy_apply"]["ledger_id"], "2", "{shown}");
+    // The checkpoint keeps the request ID; a lost reply is reconciled and
+    // the same request returns the same receipt.
+    let gate = cli.source.join("deploy-reply-gate");
+    private_dir(&gate);
+    let lost = await_gate(
+        apply(cli, &note, "deploy-note-apply", Some("drop-reply")),
+        &gate,
+    );
+    private_file(&gate.join("continue"), b"");
+    let uncertain = result(lost.wait_with_output().unwrap());
+    assert_eq!(uncertain["data"]["run"]["status"], "unknown", "{uncertain}");
+    let run = uncertain["data"]["run"]["id"].as_str().unwrap();
+    let settled = cli.invoke(&["run", "reconcile", run]);
+    assert_eq!(settled["data"]["run"]["status"], "succeeded", "{settled}");
+    let replayed = cli.invoke(&[
+        "apply",
+        "--plan",
+        &note,
+        "--request-id",
+        "deploy-note-apply",
+    ]);
+    assert_eq!(
+        replayed["data"]["receipt_ref"],
+        settled["data"]["receipt_ref"]
+    );
+    assert_eq!(max_id(), 2);
+    let ledger = names();
+    assert_eq!(ledger[1]["name"], "0002_note.sql", "{ledger:?}");
+    // Wrangler's own `CURRENT_TIMESTAMP` spelling.
+    assert_eq!(
+        ledger[1]["applied_at"].as_str().unwrap().len(),
+        19,
+        "{ledger:?}"
+    );
+    assert_eq!(column("orders", "note TEXT"), 1);
+    assert_eq!(rows(), 203);
+    let live = status();
+    assert_eq!(live["schema_state"], "current", "{live}");
+    assert_eq!(live["sources"][0]["state"], "current", "{live}");
+    assert_eq!(
+        live["sources"][0]["wrangler"]["last_applied"],
+        json!({"id":"2","name":"0002_note.sql"}),
+        "{live}"
+    );
+    // An unprotected rebuild deletes the child orders; the batch rolls back
+    // the file, its ledger row and the Migra version.
+    let rebuild = planned(plan(
+        "deploy-rebuild",
+        "0003_rebuild.sql",
+        &sha(unprotected),
+        "maintenance",
+    ));
+    let shown = cli.invoke(&["plan", "show", &rebuild]);
+    assert_eq!(
+        shown["data"]["legacy_apply"]["cascades"],
+        json!([{"parent":"customers","child":"orders","action":"cascade","allowed":false}]),
+        "{shown}"
+    );
+    let dropped = apply(cli, &rebuild, "deploy-rebuild-apply", None)
+        .output()
+        .unwrap();
+    assert!(!dropped.status.success(), "{}", result(dropped));
+    let dropped = result(dropped);
+    assert_eq!(dropped["effect_status"], "none", "{dropped}");
+    assert_eq!(max_id(), 2);
+    assert_eq!(rows(), 203);
+    assert_eq!(column("customers", "name TEXT"), 0);
+    // The approved file backs up and restores the children instead.
+    fs::write(files.join("0003_rebuild.sql"), restored).unwrap();
+    let rebuild = planned(plan(
+        "deploy-restored",
+        "0003_rebuild.sql",
+        &sha(restored),
+        "maintenance",
+    ));
+    let rebuilt = cli.invoke(&[
+        "apply",
+        "--plan",
+        &rebuild,
+        "--request-id",
+        "deploy-restored-apply",
+    ]);
+    assert_eq!(rebuilt["data"]["run"]["status"], "succeeded", "{rebuilt}");
+    assert_eq!(max_id(), 3);
+    assert_eq!(rows(), 203);
+    assert_eq!(column("customers", "name TEXT"), 1);
+    // Every order still has its customer.
+    assert_eq!(
+        count("SELECT count(*) AS n FROM orders WHERE customer NOT IN (SELECT id FROM customers)"),
+        0
+    );
+    let live = status();
+    assert_eq!(live["schema_state"], "current", "{live}");
+    assert_eq!(live["sources"][0]["state"], "current", "{live}");
+    // A plan made for the next file before the handback.
+    let stale = planned(plan(
+        "deploy-audit",
+        "0004_audit.sql",
+        &sha(audit),
+        "online",
+    ));
+    // Under the same lock the deployer returns to Wrangler, which applies
+    // the next file and records it after Migra's rows.
+    write(&[
+        audit.trim().trim_end_matches(';'),
+        "INSERT INTO d1_migrations (name) VALUES ('0004_audit.sql')",
+    ]);
+    assert_eq!(max_id(), 4);
+    let live = status();
+    assert_eq!(live["sources"][0]["state"], "external_advance", "{live}");
+    assert_eq!(live["schema_state"], "drift", "{live}");
+    let blocked = apply(cli, &stale, "deploy-audit-apply", None)
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success(), "{}", result(blocked));
+    assert_eq!(result(blocked)["effect_status"], "none");
+    assert_eq!(max_id(), 4);
+    assert_eq!(ledger_rows(), 4);
+    assert_eq!(rows(), 203);
+    // The refused run is settled, so planning the same file again stops at
+    // the changed ledger, which is compared before the schema.
+    let mut args = vec!["status", "--live"];
+    args.extend(select);
+    let settled = cli.invoke(&args);
+    assert_eq!(
+        settled["data"]["items"][0]["unresolved_effects"],
+        json!([]),
+        "{settled}"
+    );
+    assert_eq!(settled["data"]["items"][0]["active_runs"], json!([]));
+    let replanned = plan(
+        "deploy-after-handback",
+        "0004_audit.sql",
+        &sha(audit),
+        "online",
+    );
+    assert_eq!(replanned.status.code(), Some(4), "{}", result(replanned));
+    let replanned = result(replanned);
+    assert_eq!(
+        replanned["diagnostics"][0]["code"], "migra.storage.transition_conflict",
+        "{replanned}"
+    );
+    assert_eq!(replanned["effect_status"], "none", "{replanned}");
+    assert_eq!(ledger_rows(), 4);
 }
 
 fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, d1: bool) {

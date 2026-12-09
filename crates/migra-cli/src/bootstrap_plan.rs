@@ -828,7 +828,7 @@ async fn wrangler_schema<E, S, P>(
     prepared: &crate::history_wrangler::Prepared,
     observed: &crate::history_wrangler::Observed,
     files: &[crate::history_input::Captured<Vec<u8>>],
-    business: &migra_sqlite_schema::catalog::Catalog,
+    (business, ledgers): (&migra_sqlite_schema::catalog::Catalog, &[String]),
     publications: &Publications,
 ) -> Result<crate::history_wrangler::SchemaBasis, PortError>
 where
@@ -868,7 +868,9 @@ where
         {
             return Err(publications.history_input(h::SCHEMA_REF, "schema-ref-mismatch"));
         }
-        if !h::same_schema(&snapshot.catalog, business) {
+        // `inspect` leaves out only the Wrangler ledger; ledgers this adoption
+        // maps leave the snapshot too.
+        if !h::same_schema(&snapshot.catalog.business(ledgers), business) {
             return Err(drift());
         }
         return Ok(h::SchemaBasis::Snapshot(reference));
@@ -1080,7 +1082,7 @@ where
                     prepared,
                     &observed,
                     &inputs.files,
-                    &business,
+                    (&business, &ledger_tables),
                     publications,
                 )
                 .await?;

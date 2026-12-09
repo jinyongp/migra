@@ -1940,4 +1940,19 @@ mod tests {
         ];
         assert_eq!(replayed(&files, "d1_migrations").unwrap_err(), Some(1));
     }
+
+    #[test]
+    fn replay_keeps_the_indexes_of_unique_constraints() {
+        let files: [&[u8]; 1] = [
+            b"CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE);\n",
+        ];
+        let catalog = replayed(&files, "d1_migrations").unwrap();
+        assert!(
+            catalog
+                .objects
+                .iter()
+                .any(|o| o.name == "sqlite_autoindex_customers_1"),
+            "{catalog:?}"
+        );
+    }
 }

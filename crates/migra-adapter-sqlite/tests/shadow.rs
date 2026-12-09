@@ -197,6 +197,44 @@ fn protected_names_are_refused_in_any_quoting() {
 }
 
 #[test]
+fn constraint_indexes_are_created_and_dropped_under_their_own_names() {
+    let mut shadow = shadow(&[]);
+    let file = "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE);
+CREATE TABLE tags (name TEXT PRIMARY KEY, a INTEGER, b INTEGER, UNIQUE (a, b));
+CREATE TABLE customers_new (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+INSERT INTO customers_new SELECT id, email FROM customers;
+DROP TABLE customers;
+ALTER TABLE customers_new RENAME TO customers;";
+    let report = shadow.apply(file.as_bytes(), &[]).unwrap();
+    let mut indexes: Vec<_> = report
+        .after
+        .objects
+        .iter()
+        .filter(|entry| entry.kind == "index")
+        .map(|entry| entry.name.as_str())
+        .collect();
+    indexes.sort_unstable();
+    assert_eq!(
+        indexes,
+        [
+            "sqlite_autoindex_customers_1",
+            "sqlite_autoindex_tags_1",
+            "sqlite_autoindex_tags_2"
+        ]
+    );
+    // A constraint on the ledger is still refused.
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "CREATE TABLE d1_migrations (name TEXT UNIQUE);",
+            &["d1_migrations"]
+        )
+        .reason,
+        Reason::Denied
+    );
+}
+
+#[test]
 fn authorizer_refuses_ledger_writes_through_triggers() {
     let mut shadow = shadow(&[
         table("d1_migrations", "CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT)"),

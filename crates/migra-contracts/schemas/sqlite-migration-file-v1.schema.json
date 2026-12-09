@@ -90,6 +90,10 @@
           "type": "string"
         },
         "sql": {
+          "description": "Left out for an index SQLite creates for a constraint.",
+          "not": {
+            "type": "null"
+          },
           "type": [
             "string",
             "null"
@@ -134,7 +138,10 @@
           "type": "array"
         },
         "sequence": {
-          "description": "`sqlite_sequence.seq`, or `None` without a row.",
+          "description": "`sqlite_sequence.seq`, left out without a row.",
+          "not": {
+            "type": "null"
+          },
           "type": [
             "string",
             "null"
@@ -215,6 +222,10 @@
       "additionalProperties": false,
       "properties": {
         "default": {
+          "description": "The default expression as `sqlite_schema` spells it; left out for none.",
+          "not": {
+            "type": "null"
+          },
           "type": [
             "string",
             "null"

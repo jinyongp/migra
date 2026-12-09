@@ -136,7 +136,9 @@ pub struct FileLedger {
     pub objects: Vec<CatalogEntry>,
     /// Canonical rows in key order.
     pub rows: Vec<String>,
-    /// `sqlite_sequence.seq`, or `None` without a row.
+    /// `sqlite_sequence.seq`, left out without a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub sequence: Option<String>,
     /// The id the new row gets.
     pub next_id: String,
@@ -149,6 +151,9 @@ pub struct CatalogEntry {
     pub kind: String,
     pub name: String,
     pub table: String,
+    /// Left out for an index SQLite creates for a constraint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub sql: Option<String>,
 }
 
@@ -181,5 +186,8 @@ pub enum CascadeAction {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct KeyColumn {
     pub name: String,
+    /// The default expression as `sqlite_schema` spells it; left out for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub default: Option<String>,
 }
