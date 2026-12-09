@@ -307,12 +307,32 @@ credential = {credential}
         .iter()
         .find(|profile| profile.profile_id.0 == adopting_profile && profile.adapter_id.0 == adapter)
         .unwrap();
+    // The adopted D1 database is emptied again before the other checks, which
+    // the project would otherwise see as lost history of one generation.
     let registrations = [
-        (&target, dir.clone(), profile, &policy_endpoint),
-        (&sibling, sibling_dir, profile, &policy_endpoint),
-        (&adopted_target, adopted_dir, adopting, &adopted.0),
+        (
+            &target,
+            dir.clone(),
+            profile,
+            &policy_endpoint,
+            "fixture-generation",
+        ),
+        (
+            &sibling,
+            sibling_dir,
+            profile,
+            &policy_endpoint,
+            "fixture-generation",
+        ),
+        (
+            &adopted_target,
+            adopted_dir,
+            adopting,
+            &adopted.0,
+            "adopted-generation",
+        ),
     ];
-    for (target, dir, profile, policy_endpoint) in registrations {
+    for (target, dir, profile, policy_endpoint, incarnation) in registrations {
         let row = must(
             stores
                 .projects
@@ -329,7 +349,7 @@ credential = {credential}
         .unwrap();
         private_file(&dir.join("atomic-policy.json"), &serde_json::to_vec(&json!({
             "format_revision":1,"profile":profile,"target_binding":row.payload,"target_revision":row.revision,
-            "graph_id":"fixture-graph","incarnation":"fixture-generation","valid_until":"2099-01-01T00:00:00Z",
+            "graph_id":"fixture-graph","incarnation":incarnation,"valid_until":"2099-01-01T00:00:00Z",
             "initialize":true,"write":true,"endpoint":policy_endpoint,
         })).unwrap());
     }

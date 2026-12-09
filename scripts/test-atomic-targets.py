@@ -14,10 +14,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--d1", action="store_true", help="use a dedicated empty D1 test database")
     options = parser.parse_args()
-    if options.d1:
-        for key in ("MIGRA_ATOMIC_D1_CONFIG", "MIGRA_ATOMIC_D1_TOKEN_FILE"):
+    files = ("MIGRA_ATOMIC_D1_CONFIG", "MIGRA_ATOMIC_D1_TOKEN_FILE")
+    ids = ("MIGRA_ATOMIC_D1_ACCOUNT_ID", "MIGRA_ATOMIC_D1_DATABASE_ID")
+    if options.d1 and not all(os.environ.get(key) for key in ids):
+        for key in files:
             if not os.environ.get(key) or not Path(os.environ[key]).is_file():
-                parser.error(f"{key} must point to a fixture file")
+                parser.error(f"{key} must point to a fixture file, or set {' and '.join(ids)}")
     # Keep debug assertions for the fixture and fit the normal image hash budget.
     env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
     if not options.d1:
@@ -49,11 +51,38 @@ def main():
                         assert connection.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
                     finally:
                         connection.close()
-                subprocess.run(test, check=True, timeout=600, env=env | {
+                extra = d1_files(Path(directory)) if mode == "d1" and all(
+                    os.environ.get(key) for key in ids) else {}
+                subprocess.run(test, check=True, timeout=600, env=env | extra | {
                     "MIGRA_ATOMIC_FIXTURE": directory,
                     "MIGRA_ATOMIC_BACKEND": mode,
                     "MIGRA_JOURNEY_CLI": str(image),
                 })
+
+
+def d1_files(directory):
+    """Write the D1 fixture files from IDs and a bearer token.
+
+    The token comes from MIGRA_ATOMIC_D1_TOKEN, or else from the current
+    Wrangler login, read just before the run and never printed.
+    """
+    token = os.environ.get("MIGRA_ATOMIC_D1_TOKEN")
+    if not token:
+        wrangler = [shutil.which("wrangler")] if shutil.which("wrangler") else ["npx", "-y", "wrangler@4"]
+        output = subprocess.run([*wrangler, "auth", "token", "--json"], check=True, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120).stdout
+        token = json.loads(output[output.index("{"):])["token"]
+    secret = directory / "d1-credentials"
+    secret.mkdir(mode=0o700)
+    config = secret / "d1.json"
+    token_file = secret / "d1.token"
+    for path, text in ((config, json.dumps({"account_id": os.environ["MIGRA_ATOMIC_D1_ACCOUNT_ID"],
+                                             "database_id": os.environ["MIGRA_ATOMIC_D1_DATABASE_ID"]})),
+                       (token_file, token)):
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(text)
+    return {"MIGRA_ATOMIC_D1_CONFIG": str(config), "MIGRA_ATOMIC_D1_TOKEN_FILE": str(token_file)}
 
 
 if __name__ == "__main__":
