@@ -8984,6 +8984,119 @@
       ],
       "type": "string"
     },
+    "ExternalHistorySourceView": {
+      "additionalProperties": false,
+      "properties": {
+        "checksum_matched": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "entry_count": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UInt64Decimal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "evidence_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "heads": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "layout": {
+          "$ref": "#/$defs/HistoryLayout"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ExternalHistoryProvenance"
+        },
+        "source_format_revision": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/HistorySourceState"
+        },
+        "table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerLocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "source_id",
+        "source_type",
+        "source_format_revision",
+        "evidence_ref",
+        "provenance",
+        "layout",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ExternalHistoryView": {
+      "additionalProperties": false,
+      "properties": {
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schema_state": {
+          "$ref": "#/$defs/HistorySchemaState"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ExternalHistorySourceView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "format_revision",
+        "schema_state",
+        "sources"
+      ],
+      "type": "object"
+    },
     "FailureCategory": {
       "enum": [
         "input",
@@ -9221,6 +9334,31 @@
         "graph_id"
       ],
       "type": "object"
+    },
+    "HistoryLayout": {
+      "enum": [
+        "entries",
+        "checkpoint"
+      ],
+      "type": "string"
+    },
+    "HistorySchemaState": {
+      "enum": [
+        "current",
+        "drift",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "HistorySourceState": {
+      "enum": [
+        "archived",
+        "current",
+        "ledger_drift",
+        "external_advance",
+        "unknown"
+      ],
+      "type": "string"
     },
     "HistorySourceView": {
       "additionalProperties": false,
@@ -9895,6 +10033,27 @@
         "api_version",
         "command",
         "body"
+      ],
+      "type": "object"
+    },
+    "LedgerLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
       ],
       "type": "object"
     },
@@ -13523,6 +13682,19 @@
         },
         "execution_manifest": {
           "$ref": "#/$defs/Nullable12"
+        },
+        "external_history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalHistoryView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "set": {
           "$ref": "#/$defs/Nullable60"
@@ -28248,6 +28420,19 @@
             "$ref": "#/$defs/CheckResult"
           },
           "type": "array"
+        },
+        "external_history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalHistoryView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "frontier": {
           "items": {

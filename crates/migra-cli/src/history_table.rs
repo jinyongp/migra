@@ -1,0 +1,825 @@
+//! `mapped.table` sources: the ledger columns a table map asks for and the
+//! codec from the raw rows to the common history.
+//!
+//! Adapters read only the mapped columns and keep each cell in its storage
+//! class. The codec reads keys and revisions from text or integers, ordinals
+//! from integers, times from RFC 3339 text and states from text through the
+//! map's `states`. A null in an optional column leaves that field empty.
+use migra_app::execution::{LedgerColumn, LedgerObservationSpec, LedgerScalar, LedgerValue};
+use migra_contracts::external_history::{
+    Checksum, ChecksumEncoding, Entry, EntryState, History, Layout, TableMap, Violation, ordinal,
+    timestamp,
+};
+use migra_core::{ScalarSemantics, StandardScalars};
+
+/// Where the dirty flag of a checkpoint is stored: PostgreSQL booleans or
+/// SQLite integers 0 and 1.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Engine {
+    Postgres,
+    Sqlite,
+}
+
+/// The ledger request for one table map at a resolved schema.
+pub(crate) fn spec(
+    map: &TableMap,
+    schema: Option<String>,
+    engine: Engine,
+) -> Option<LedgerObservationSpec> {
+    let columns = &map.columns;
+    let scalar = |name: &String| {
+        if columns.key.contains(name) || columns.revision.iter().flatten().any(|c| c == name) {
+            LedgerScalar::IntegerOrText
+        } else if columns.ordinal.as_ref() == Some(name) {
+            LedgerScalar::Integer
+        } else if columns.dirty.as_ref() == Some(name) {
+            match engine {
+                Engine::Postgres => LedgerScalar::Boolean,
+                Engine::Sqlite => LedgerScalar::Integer,
+            }
+        } else if let Some(checksum) = columns.checksum.as_ref().filter(|c| &c.column == name) {
+            match checksum.encoding {
+                ChecksumEncoding::Text => LedgerScalar::Text,
+                ChecksumEncoding::Blob => LedgerScalar::Blob,
+            }
+        } else {
+            // state and recorded_at
+            LedgerScalar::Text
+        }
+    };
+    Some(LedgerObservationSpec {
+        source_id: StandardScalars.name(map.source_id.clone()).ok()?,
+        schema,
+        table: map.table.name.clone(),
+        columns: map
+            .read_columns()
+            .iter()
+            .map(|name| LedgerColumn {
+                name: name.clone(),
+                scalar: scalar(name),
+            })
+            .collect(),
+        key: columns.key.clone(),
+    })
+}
+
+fn refused(code: &'static str, row: usize) -> Violation {
+    Violation {
+        code,
+        pointer: format!("/rows/{row}"),
+    }
+}
+
+/// Normalize rows read for `spec`, in key order. Violations point at the
+/// row position, never at cell contents.
+pub(crate) fn normalize(
+    map: &TableMap,
+    spec: &LedgerObservationSpec,
+    rows: &[Vec<LedgerValue>],
+) -> Result<History, Violation> {
+    let index = |name: &String| {
+        spec.columns
+            .iter()
+            .position(|column| &column.name == name)
+            .expect("mapped column is requested")
+    };
+    let text = |value: &LedgerValue| match value {
+        LedgerValue::Integer(value) | LedgerValue::Text(value) => Some(value.clone()),
+        _ => None,
+    };
+    let parts = |row: &[LedgerValue], columns: &[String], at: usize| {
+        columns
+            .iter()
+            .map(|column| text(&row[index(column)]).ok_or_else(|| refused("history.row-type", at)))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let columns = &map.columns;
+    let history = match map.layout {
+        Layout::Entries => {
+            let mut entries = Vec::with_capacity(rows.len());
+            for (at, row) in rows.iter().enumerate() {
+                let record_key = parts(row, &columns.key, at)?;
+                let revision = match &columns.revision {
+                    Some(revision) => parts(row, revision, at)?,
+                    None => record_key.clone(),
+                };
+                let (state, source_status) = match &columns.state {
+                    None => (EntryState::Unknown, None),
+                    Some(column) => match &row[index(column)] {
+                        LedgerValue::Null => (EntryState::Unknown, None),
+                        LedgerValue::Text(value) => (
+                            *map.states
+                                .as_ref()
+                                .and_then(|states| states.get(value))
+                                .ok_or_else(|| refused("history.row-state", at))?,
+                            Some(value.clone()),
+                        ),
+                        _ => return Err(refused("history.row-type", at)),
+                    },
+                };
+                let ordinal = match columns.ordinal.as_ref().map(|c| &row[index(c)]) {
+                    None | Some(LedgerValue::Null) => None,
+                    Some(LedgerValue::Integer(value)) if ordinal(value) => Some(value.clone()),
+                    Some(_) => return Err(refused("history.row-type", at)),
+                };
+                let recorded_at = match columns.recorded_at.as_ref().map(|c| &row[index(c)]) {
+                    None | Some(LedgerValue::Null) => None,
+                    Some(LedgerValue::Text(value)) if timestamp(value) => Some(value.clone()),
+                    Some(_) => return Err(refused("history.row-type", at)),
+                };
+                let checksum = match &columns.checksum {
+                    None => None,
+                    Some(mapping) => match (&row[index(&mapping.column)], mapping.encoding) {
+                        (LedgerValue::Null, _) => None,
+                        (LedgerValue::Text(value), ChecksumEncoding::Text)
+                        | (LedgerValue::Blob(value), ChecksumEncoding::Blob) => Some(Checksum {
+                            algorithm: mapping.algorithm.clone(),
+                            scope: mapping.scope,
+                            value: value.clone(),
+                        }),
+                        _ => return Err(refused("history.row-type", at)),
+                    },
+                };
+                entries.push(Entry {
+                    record_key,
+                    revision,
+                    state,
+                    parents: None,
+                    ordinal,
+                    recorded_at,
+                    source_status,
+                    checksum,
+                });
+            }
+            History::Entries { entries }
+        }
+        Layout::Checkpoint => {
+            let mut heads = Vec::with_capacity(rows.len());
+            let mut dirty = columns.dirty.as_ref().map(|_| false);
+            for (at, row) in rows.iter().enumerate() {
+                heads.push(parts(row, &columns.key, at)?);
+                if let Some(column) = &columns.dirty {
+                    let set = match &row[index(column)] {
+                        LedgerValue::Null => false,
+                        LedgerValue::Boolean(value) => *value,
+                        LedgerValue::Integer(value) if value == "0" || value == "1" => value == "1",
+                        _ => return Err(refused("history.row-type", at)),
+                    };
+                    dirty = dirty.map(|dirty| dirty || set);
+                }
+            }
+            History::Checkpoint { heads, dirty }
+        }
+    };
+    // Entries follow the rows, so a position inside the history is a row.
+    history.validate("").map_err(|violation| Violation {
+        code: violation.code,
+        pointer: violation
+            .pointer
+            .strip_prefix("/entries/")
+            .or_else(|| violation.pointer.strip_prefix("/heads/"))
+            .map_or(violation.pointer.clone(), |rest| format!("/rows/{rest}")),
+    })?;
+    Ok(history)
+}
+
+/// Live ledgers hold at most this many rows; more is a refused observation.
+pub(crate) const MAX_ROWS: usize = 10_000;
+
+/// Normalize one observed ledger and hold the plan on an unresolved entry.
+/// Positions in diagnostics are rows of the named table map.
+pub(crate) fn admit(
+    map: &crate::history_input::Captured<TableMap>,
+    spec: &LedgerObservationSpec,
+    rows: &[Vec<LedgerValue>],
+    publications: &crate::initialization_command::Publications,
+) -> Result<History, migra_app::foundation::PortError> {
+    if rows.len() > MAX_ROWS {
+        return Err(publications.history_input(&map.pointer, "rows-limit"));
+    }
+    let history = normalize(&map.document, spec, rows).map_err(|violation| {
+        publications.history_input(
+            &format!("{}{}", map.pointer, violation.pointer),
+            violation.code,
+        )
+    })?;
+    if let Some((entry, state)) = history.incomplete().into_iter().next() {
+        let entry = entry
+            .strip_prefix("/entries/")
+            .map_or(entry.clone(), |row| format!("/rows/{row}"));
+        return Err(publications.history_incomplete(
+            &map.document.source_id,
+            &format!("{}{entry}", map.pointer),
+            state,
+        ));
+    }
+    Ok(history)
+}
+
+/// Observe the table maps of a PostgreSQL adoption and turn each into a
+/// `live_ledger` source. A table outside the registered schemas needs the
+/// operator's external history policy, whose digest is returned.
+pub(crate) async fn postgres<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    selected: &crate::plan_selection::RegisteredSelection,
+    maps: &[crate::history_input::Captured<TableMap>],
+    publications: &crate::initialization_command::Publications,
+) -> Result<
+    (
+        Vec<crate::history_input::PreparedSource>,
+        Option<migra_contracts::Digest>,
+    ),
+    migra_app::foundation::PortError,
+>
+where
+    E: Fn(migra_contracts::codec::CodecFailure) -> migra_contracts::commands::CodecError,
+    S: Fn(
+            migra_host::local_authorization::LocalAuthorizationFault,
+            &migra_app::foundation::CallContext,
+        ) -> migra_app::foundation::PortError
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    P: Fn(
+            migra_host::authorization::AuthorizationFault,
+            &migra_app::foundation::CallContext,
+        ) -> migra_app::foundation::PortError
+        + Send
+        + Sync
+        + Clone,
+{
+    use migra_contracts::documents::SourceSelector;
+    let SourceSelector::PostgresqlSchemas(selector) = &selected.declaration.selector else {
+        return Err(publications.error(migra_core::ErrorCode::Unsupported, "adoption.profile"));
+    };
+    let schemas: Vec<_> = selector.names.iter().map(|name| name.0.clone()).collect();
+    let mut specs = Vec::with_capacity(maps.len());
+    for map in maps {
+        // One registered schema may be implied; otherwise the map names it.
+        let schema = match (&map.document.table.schema, schemas.as_slice()) {
+            (Some(schema), _) => schema.clone(),
+            (None, [only]) => only.clone(),
+            (None, _) => {
+                return Err(publications
+                    .history_input(&format!("{}/table/schema", map.pointer), "schema-required"));
+            }
+        };
+        let spec = spec(&map.document, Some(schema), Engine::Postgres)
+            .ok_or_else(|| publications.history_input(&map.pointer, "source-id"))?;
+        if specs.iter().any(|known: &LedgerObservationSpec| {
+            known.schema == spec.schema && known.table == spec.table
+        }) {
+            return Err(publications.history_input(&map.pointer, "ledger-repeated"));
+        }
+        specs.push(spec);
+    }
+    let (observed, digest) = crate::state_query::observe_postgres_ledgers(
+        project,
+        selected,
+        specs.clone(),
+        publications,
+    )
+    .await?;
+    if observed.len() != maps.len() {
+        return Err(publications.error(
+            migra_core::ErrorCode::IntegrityFailed,
+            "adoption.ledger-observation",
+        ));
+    }
+    let mut sources = Vec::with_capacity(maps.len());
+    for ((map, spec), ledger) in maps.iter().zip(&specs).zip(observed) {
+        let history = admit(map, spec, &ledger.rows, publications)?;
+        let definition = &ledger.definition;
+        sources.push(crate::history_input::live_source(
+            project.registry,
+            crate::history_input::LiveLedger {
+                map,
+                spec,
+                history: &history,
+                definition: postgres_definition(definition),
+                rows: ledger
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "cells": row.iter().map(crate::history_input::cell).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect(),
+            },
+            publications,
+        )?);
+    }
+    Ok((sources, digest))
+}
+
+fn postgres_definition(definition: &migra_app::execution::LedgerDefinition) -> serde_json::Value {
+    serde_json::json!({
+        "engine": "postgresql",
+        "schema": definition.schema, "table": definition.table, "key": definition.key,
+        "columns": definition.columns.iter().map(|column| serde_json::json!({
+            "name": column.name, "declared_type": column.declared_type,
+            "not_null": column.not_null,
+        })).collect::<Vec<_>>(),
+        "attributes": definition.attributes,
+    })
+}
+
+fn sqlite_definition(definition: &migra_sqlite_schema::ledger::Definition) -> serde_json::Value {
+    serde_json::json!({
+        "engine": "sqlite", "table": definition.table, "sql": definition.sql,
+        "strict": definition.strict, "without_rowid": definition.without_rowid,
+        "columns": definition.columns.iter().map(|column| serde_json::json!({
+            "name": column.name, "declared_type": column.declared_type,
+            "not_null": column.not_null,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The state of each live ledger an adoption fixed, keyed by source ID:
+/// `current` while the table and rows are unchanged, `external_advance` when
+/// rows were only added, `ledger_drift` when a fixed row or the table
+/// definition changed or the table is gone, `unknown` when it cannot be read.
+/// Attached objects are compared by the apply guard, not here.
+pub(crate) async fn source_states<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    selected: &crate::plan_selection::RegisteredSelection,
+    adoption: &migra_contracts::ArtifactRef,
+    atomic: bool,
+    publications: &crate::initialization_command::Publications,
+) -> Result<
+    std::collections::BTreeMap<String, migra_contracts::cli::HistorySourceState>,
+    migra_app::foundation::PortError,
+>
+where
+    E: Fn(migra_contracts::codec::CodecFailure) -> migra_contracts::commands::CodecError,
+    S: Fn(
+            migra_host::local_authorization::LocalAuthorizationFault,
+            &migra_app::foundation::CallContext,
+        ) -> migra_app::foundation::PortError
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    P: Fn(
+            migra_host::authorization::AuthorizationFault,
+            &migra_app::foundation::CallContext,
+        ) -> migra_app::foundation::PortError
+        + Send
+        + Sync
+        + Clone,
+{
+    use migra_contracts::cli::HistorySourceState as State;
+    let call = &project.context.call;
+    let invalid =
+        || publications.error(migra_core::ErrorCode::IntegrityFailed, "adoption.evidence");
+    let migra_contracts::commands::ArtifactDocument::AdoptionEvidence(adopted) =
+        crate::build_artifacts::document(
+            project.stores,
+            project.registry,
+            adoption,
+            call,
+            publications,
+        )
+        .await?
+    else {
+        return Err(invalid());
+    };
+    let (frozen, _) = crate::history_input::frozen_ledgers(
+        project.registry,
+        project.stores,
+        &adopted,
+        call,
+        publications,
+    )
+    .await?;
+    if frozen.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut fixed = Vec::with_capacity(frozen.len());
+    for ledger in &frozen {
+        let mut definition = ledger.definition.clone();
+        if let Some(definition) = definition.as_object_mut() {
+            definition.remove("objects");
+        }
+        let rows = crate::history_input::cells(&ledger.rows).ok_or_else(invalid)?;
+        fixed.push((definition, rows));
+    }
+    // Each live read: the definition as frozen and the rows, or the state a
+    // failed read stands for.
+    type LiveRead = Result<(serde_json::Value, Vec<Vec<LedgerValue>>), State>;
+    let live: Vec<LiveRead> = if atomic {
+        use migra_sqlite_schema::ledger::Refusal;
+        let specs = frozen
+            .iter()
+            .map(|ledger| sqlite_spec(&ledger.spec))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid)?;
+        match crate::atomic_target::read::observe_ledgers(project, selected, &specs, publications)
+            .await
+        {
+            Ok(observed) => observed
+                .into_iter()
+                .map(|result| match result {
+                    Ok(observed) => Ok((
+                        sqlite_definition(&observed.definition),
+                        observed
+                            .rows
+                            .iter()
+                            .map(|row| row.iter().map(sqlite_value).collect())
+                            .collect(),
+                    )),
+                    Err(
+                        Refusal::Missing
+                        | Refusal::NotPlainTable
+                        | Refusal::Column
+                        | Refusal::ColumnType,
+                    ) => Err(State::LedgerDrift),
+                    Err(_) => Err(State::Unknown),
+                })
+                .collect(),
+            Err(_) => frozen.iter().map(|_| Err(State::Unknown)).collect(),
+        }
+    } else {
+        let specs = frozen.iter().map(|ledger| ledger.spec.clone()).collect();
+        match crate::state_query::observe_postgres_ledgers(project, selected, specs, publications)
+            .await
+        {
+            Ok((observed, _)) if observed.len() == frozen.len() => observed
+                .into_iter()
+                .map(|ledger| Ok((postgres_definition(&ledger.definition), ledger.rows)))
+                .collect(),
+            // A missing table or changed column type refuses the whole read.
+            Err(error) if error.code == migra_core::ErrorCode::Conflict => {
+                frozen.iter().map(|_| Err(State::LedgerDrift)).collect()
+            }
+            _ => frozen.iter().map(|_| Err(State::Unknown)).collect(),
+        }
+    };
+    let mut states = std::collections::BTreeMap::new();
+    for ((ledger, (definition, rows)), live) in frozen.iter().zip(&fixed).zip(live) {
+        let state = match live {
+            Err(state) => state,
+            Ok((live_definition, _)) if &live_definition != definition => State::LedgerDrift,
+            Ok((_, live_rows)) if &live_rows == rows => State::Current,
+            Ok((_, live_rows)) => {
+                // Rows are unique by key, so containment is set inclusion.
+                let live_rows: std::collections::BTreeSet<_> = live_rows
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(crate::history_input::cell)
+                            .collect::<Vec<_>>()
+                    })
+                    .map(|row| serde_json::Value::Array(row).to_string())
+                    .collect();
+                if rows.iter().all(|row| {
+                    live_rows.contains(
+                        &serde_json::Value::Array(
+                            row.iter().map(crate::history_input::cell).collect(),
+                        )
+                        .to_string(),
+                    )
+                }) {
+                    State::ExternalAdvance
+                } else {
+                    State::LedgerDrift
+                }
+            }
+        };
+        states.insert(ledger.spec.source_id.as_str().to_owned(), state);
+    }
+    Ok(states)
+}
+
+/// The SQLite request for a ledger spec; SQLite stores no boolean or
+/// timestamp class, which [`spec`] never asks of it.
+pub(crate) fn sqlite_spec(
+    spec: &LedgerObservationSpec,
+) -> Option<migra_sqlite_schema::ledger::Spec> {
+    use migra_sqlite_schema::ledger::Scalar;
+    Some(migra_sqlite_schema::ledger::Spec {
+        table: spec.table.clone(),
+        columns: spec
+            .columns
+            .iter()
+            .map(|column| {
+                Some((
+                    column.name.clone(),
+                    match column.scalar {
+                        LedgerScalar::Integer => Scalar::Integer,
+                        LedgerScalar::Text => Scalar::Text,
+                        LedgerScalar::Blob => Scalar::Blob,
+                        LedgerScalar::IntegerOrText => Scalar::IntegerOrText,
+                        LedgerScalar::Boolean | LedgerScalar::Timestamp => return None,
+                    },
+                ))
+            })
+            .collect::<Option<_>>()?,
+        key: spec.key.clone(),
+    })
+}
+
+fn sqlite_value(cell: &migra_sqlite_schema::ledger::Cell) -> LedgerValue {
+    use migra_sqlite_schema::ledger::Cell;
+    match cell {
+        Cell::Null => LedgerValue::Null,
+        Cell::Integer(value) => LedgerValue::Integer(value.clone()),
+        Cell::Text(value) => LedgerValue::Text(value.clone()),
+        Cell::Blob(value) => LedgerValue::Blob(value.clone()),
+    }
+}
+
+/// Observe the table maps of a SQLite or D1 adoption and turn each into a
+/// `live_ledger` source. Ledgers live in `main`; each row keeps the spelling
+/// the apply guard compares.
+pub(crate) async fn atomic<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    selected: &crate::plan_selection::RegisteredSelection,
+    maps: &[crate::history_input::Captured<TableMap>],
+    catalog: &migra_sqlite_schema::catalog::Catalog,
+    publications: &crate::initialization_command::Publications,
+) -> Result<
+    (Vec<crate::history_input::PreparedSource>, Vec<String>),
+    migra_app::foundation::PortError,
+>
+where
+    E: Fn(migra_contracts::codec::CodecFailure) -> migra_contracts::commands::CodecError,
+    S: Fn(
+            migra_host::local_authorization::LocalAuthorizationFault,
+            &migra_app::foundation::CallContext,
+        ) -> migra_app::foundation::PortError
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    P: Fn(
+            migra_host::authorization::AuthorizationFault,
+            &migra_app::foundation::CallContext,
+        ) -> migra_app::foundation::PortError
+        + Send
+        + Sync
+        + Clone,
+{
+    use migra_sqlite_schema::ledger::Refusal;
+    let mut specs = Vec::with_capacity(maps.len());
+    let mut requests = Vec::with_capacity(maps.len());
+    for map in maps {
+        if map
+            .document
+            .table
+            .schema
+            .as_deref()
+            .is_some_and(|schema| schema != "main")
+        {
+            return Err(publications.history_input(
+                &format!("{}/table/schema", map.pointer),
+                "schema-unsupported",
+            ));
+        }
+        let spec = spec(&map.document, None, Engine::Sqlite)
+            .ok_or_else(|| publications.history_input(&map.pointer, "source-id"))?;
+        if specs
+            .iter()
+            .any(|known: &LedgerObservationSpec| known.table.eq_ignore_ascii_case(&spec.table))
+        {
+            return Err(publications.history_input(&map.pointer, "ledger-repeated"));
+        }
+        requests.push(sqlite_spec(&spec).ok_or_else(|| {
+            publications.error(migra_core::ErrorCode::Internal, "adoption.ledger-spec")
+        })?);
+        specs.push(spec);
+    }
+    let observed =
+        crate::atomic_target::read::observe_ledgers(project, selected, &requests, publications)
+            .await?;
+    if observed.len() != maps.len() {
+        return Err(publications.error(
+            migra_core::ErrorCode::IntegrityFailed,
+            "adoption.ledger-observation",
+        ));
+    }
+    let mut sources = Vec::with_capacity(maps.len());
+    let mut tables = Vec::with_capacity(maps.len());
+    for ((map, spec), ledger) in maps.iter().zip(&specs).zip(observed) {
+        let ledger = ledger.map_err(|refusal| match refusal {
+            Refusal::Missing | Refusal::Column | Refusal::ColumnType => {
+                publications.error(migra_core::ErrorCode::Conflict, "adoption.ledger-shape")
+            }
+            Refusal::NotPlainTable => {
+                publications.error(migra_core::ErrorCode::Unsupported, "adoption.ledger-shape")
+            }
+            Refusal::NullKey => publications.history_input(&map.pointer, "row-key-null"),
+            Refusal::DuplicateKey => publications.history_input(&map.pointer, "row-key-repeated"),
+            Refusal::Truncated => publications.history_input(&map.pointer, "rows-limit"),
+            Refusal::Invalid => publications.error(
+                migra_core::ErrorCode::IntegrityFailed,
+                "adoption.ledger-observation",
+            ),
+        })?;
+        let rows: Vec<Vec<LedgerValue>> = ledger
+            .rows
+            .iter()
+            .map(|row| row.iter().map(sqlite_value).collect())
+            .collect();
+        let history = admit(map, spec, &rows, publications)?;
+        tables.push(ledger.definition.table.clone());
+        let definition = &ledger.definition;
+        sources.push(crate::history_input::live_source(
+            project.registry,
+            crate::history_input::LiveLedger {
+                map,
+                spec,
+                history: &history,
+                definition: {
+                    let mut value = sqlite_definition(definition);
+                    // The table and its attached objects as the business
+                    // schema read saw them; apply compares them again.
+                    value["objects"] = serde_json::json!(
+                        catalog
+                            .objects
+                            .iter()
+                            .filter(|entry| entry.table.eq_ignore_ascii_case(&definition.table))
+                            .collect::<Vec<_>>()
+                    );
+                    value
+                },
+                rows: rows
+                    .iter()
+                    .zip(&ledger.canonical)
+                    .map(|(row, canonical)| {
+                        serde_json::json!({
+                            "cells": row.iter().map(crate::history_input::cell).collect::<Vec<_>>(),
+                            "canonical": canonical,
+                        })
+                    })
+                    .collect(),
+            },
+            publications,
+        )?);
+    }
+    Ok((sources, tables))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map(value: serde_json::Value) -> TableMap {
+        let map: TableMap = serde_json::from_value(value).unwrap();
+        map.validate().unwrap();
+        map
+    }
+
+    fn entries() -> TableMap {
+        map(json!({
+            "kind":"migra.external_history_table_map","format_revision":1,
+            "source_id":"ops","table":{"name":"schema_history"},"layout":"entries",
+            "columns":{"key":["version"],"state":"status","ordinal":"rank",
+                "recorded_at":"applied_at",
+                "checksum":{"column":"digest","algorithm":"sha256","scope":"file_bytes",
+                    "encoding":"blob"}},
+            "states":{"ok":"applied","bad":"failed"}
+        }))
+    }
+
+    #[test]
+    fn columns_are_requested_once_with_their_scalar() {
+        let requested = spec(&entries(), Some("public".into()), Engine::Postgres).unwrap();
+        let scalars: Vec<_> = requested
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.scalar))
+            .collect();
+        assert_eq!(
+            scalars,
+            [
+                ("version", LedgerScalar::IntegerOrText),
+                ("status", LedgerScalar::Text),
+                ("rank", LedgerScalar::Integer),
+                ("applied_at", LedgerScalar::Text),
+                ("digest", LedgerScalar::Blob),
+            ]
+        );
+        assert_eq!(requested.key, ["version"]);
+        let checkpoint = map(json!({
+            "kind":"migra.external_history_table_map","format_revision":1,
+            "source_id":"ops","table":{"name":"head"},"layout":"checkpoint",
+            "columns":{"key":["id"],"dirty":"dirty"}
+        }));
+        for (engine, scalar) in [
+            (Engine::Postgres, LedgerScalar::Boolean),
+            (Engine::Sqlite, LedgerScalar::Integer),
+        ] {
+            assert_eq!(
+                spec(&checkpoint, None, engine).unwrap().columns[1].scalar,
+                scalar
+            );
+        }
+    }
+
+    #[test]
+    fn rows_become_entries_and_bad_cells_name_their_row() {
+        use LedgerValue as V;
+        let map = entries();
+        let spec = spec(&map, Some("public".into()), Engine::Postgres).unwrap();
+        let row = |version: V, status: V| {
+            vec![
+                version,
+                status,
+                V::Integer("-3".into()),
+                V::Text("2024-01-02T03:04:05Z".into()),
+                V::Blob("00ff".into()),
+            ]
+        };
+        let history = normalize(
+            &map,
+            &spec,
+            &[
+                row(V::Integer("1".into()), V::Text("ok".into())),
+                row(V::Text("2a".into()), V::Null),
+            ],
+        )
+        .unwrap();
+        let History::Entries { entries } = &history else {
+            panic!("{history:?}");
+        };
+        assert_eq!(entries[0].record_key, ["1"]);
+        assert_eq!(entries[0].revision, ["1"]);
+        assert_eq!(entries[0].state, EntryState::Applied);
+        assert_eq!(entries[0].source_status.as_deref(), Some("ok"));
+        assert_eq!(entries[0].ordinal.as_deref(), Some("-3"));
+        assert_eq!(entries[0].checksum.as_ref().unwrap().value, "00ff");
+        assert_eq!(entries[1].state, EntryState::Unknown);
+        assert_eq!(history.incomplete(), []);
+        let failed = normalize(
+            &map,
+            &spec,
+            &[row(V::Integer("1".into()), V::Text("bad".into()))],
+        )
+        .unwrap();
+        assert_eq!(failed.incomplete(), [("/entries/0".to_owned(), "failed")]);
+        let code = |rows: &[Vec<V>]| normalize(&map, &spec, rows).unwrap_err();
+        assert_eq!(
+            code(&[row(V::Integer("1".into()), V::Text("other".into()))]),
+            refused("history.row-state", 0)
+        );
+        let mut late = row(V::Integer("2".into()), V::Null);
+        late[3] = V::Text("yesterday".into());
+        assert_eq!(
+            code(&[row(V::Integer("1".into()), V::Null), late]),
+            refused("history.row-type", 1)
+        );
+        // An integer and a text key with the same spelling are one key.
+        let twice = code(&[
+            row(V::Integer("1".into()), V::Null),
+            row(V::Text("1".into()), V::Null),
+        ]);
+        assert_eq!(twice.pointer, "/rows/1/record_key");
+    }
+
+    #[test]
+    fn checkpoint_rows_are_heads_and_any_dirty_row_holds_the_source() {
+        use LedgerValue as V;
+        let map = map(json!({
+            "kind":"migra.external_history_table_map","format_revision":1,
+            "source_id":"ops","table":{"name":"head"},"layout":"checkpoint",
+            "columns":{"key":["id"],"dirty":"dirty"}
+        }));
+        let spec = spec(&map, None, Engine::Sqlite).unwrap();
+        let clean = normalize(
+            &map,
+            &spec,
+            &[vec![V::Integer("7".into()), V::Integer("0".into())]],
+        )
+        .unwrap();
+        assert_eq!(
+            clean,
+            History::Checkpoint {
+                heads: vec![vec!["7".into()]],
+                dirty: Some(false)
+            }
+        );
+        let dirty = normalize(
+            &map,
+            &spec,
+            &[
+                vec![V::Integer("7".into()), V::Integer("0".into())],
+                vec![V::Integer("8".into()), V::Integer("1".into())],
+            ],
+        )
+        .unwrap();
+        assert_eq!(dirty.incomplete(), [("/dirty".to_owned(), "dirty")]);
+        assert_eq!(
+            normalize(
+                &map,
+                &spec,
+                &[vec![V::Integer("7".into()), V::Integer("2".into())]]
+            )
+            .unwrap_err(),
+            refused("history.row-type", 0)
+        );
+    }
+}

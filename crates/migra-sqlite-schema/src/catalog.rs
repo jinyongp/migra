@@ -332,6 +332,38 @@ impl Catalog {
 /// `objects` byte for byte, compared in both directions. Columns, indexes and
 /// keys follow from these definitions in the same engine.
 pub fn unchanged(objects: &[Entry], d1: bool) -> Result<(String, Vec<String>), Failure> {
+    compared(objects, d1, Tables::Except(&[]))
+}
+
+/// [`unchanged`] for the business schema: objects of the named ledger tables
+/// are left to [`ledger_unchanged`].
+pub fn business_unchanged(
+    objects: &[Entry],
+    ledgers: &[String],
+    d1: bool,
+) -> Result<(String, Vec<String>), Failure> {
+    compared(objects, d1, Tables::Except(ledgers))
+}
+
+/// [`unchanged`] for one ledger table and the objects attached to it.
+pub fn ledger_unchanged(
+    objects: &[Entry],
+    table: &str,
+    d1: bool,
+) -> Result<(String, Vec<String>), Failure> {
+    compared(objects, d1, Tables::Only(table))
+}
+
+enum Tables<'a> {
+    Except(&'a [String]),
+    Only(&'a str),
+}
+
+fn compared(
+    objects: &[Entry],
+    d1: bool,
+    tables: Tables<'_>,
+) -> Result<(String, Vec<String>), Failure> {
     let rows: Vec<_> = objects
         .iter()
         .map(|entry| (&entry.kind, &entry.name, &entry.table, &entry.sql))
@@ -342,11 +374,24 @@ pub fn unchanged(objects: &[Entry], d1: bool) -> Result<(String, Vec<String>), F
         "json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]')",
         &rows,
     )?;
+    // Ledger names compare case-folded, as SQLite resolves them.
+    let (filter, bound) = match tables {
+        Tables::Except([]) => ("", None),
+        Tables::Except(names) => (
+            " AND lower(tbl_name) NOT IN (SELECT value FROM json_each(?))",
+            Some(serde_json::to_string(&folded(names)).map_err(|_| Failure::InvalidResult)?),
+        ),
+        Tables::Only(name) => (" AND lower(tbl_name) = ?", Some(name.to_ascii_lowercase())),
+    };
     let live = format!(
-        "SELECT type COLLATE BINARY, name COLLATE BINARY, tbl_name COLLATE BINARY, sql COLLATE BINARY FROM main.sqlite_schema WHERE {SCOPE_SQL}"
+        "SELECT type COLLATE BINARY, name COLLATE BINARY, tbl_name COLLATE BINARY, sql COLLATE BINARY FROM main.sqlite_schema WHERE {SCOPE_SQL}{filter}"
     );
     let flag = if d1 { "d1" } else { "sqlite" }.to_owned();
-    params.extend([flag.clone(), flag]);
+    // `live` appears twice; each copy binds its own parameters.
+    for _ in 0..2 {
+        params.push(flag.clone());
+        params.extend(bound.clone());
+    }
     Ok((
         format!(
             "NOT EXISTS ({fixed} SELECT 1 FROM ({live} EXCEPT SELECT t, n, b, s FROM fixed) UNION ALL SELECT 1 FROM (SELECT t, n, b, s FROM fixed EXCEPT {live}))"

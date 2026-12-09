@@ -287,6 +287,112 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
+    let (policy, profile, scope) = admitted_postgres(project, &registration, publications).await?;
+    let crate::local_project_session::ProjectCommand {
+        stores,
+        context,
+        host,
+        ..
+    } = *project;
+    let observation = plan_observation::observe(
+        Arc::new(policy),
+        host.shared_policy_source(),
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: &registration,
+            scope: scope.artifact(),
+            profile: &profile,
+        },
+        None,
+        if capture_relation_columns {
+            plan_observation::ObservationExtent::RelationColumns
+        } else {
+            plan_observation::ObservationExtent::RegisteredScope
+        },
+        &context.call,
+        publications,
+    )
+    .await?;
+    Ok((registration, scope, profile, observation))
+}
+
+/// Read external history ledgers of a registered PostgreSQL selection. The
+/// operator's external history policy admits tables outside the registered
+/// schemas; its digest is returned so plans can fix it.
+pub(crate) async fn observe_postgres_ledgers<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    registration: &plan_selection::RegisteredSelection,
+    ledgers: Vec<migra_app::execution::LedgerObservationSpec>,
+    publications: &Publications,
+) -> Result<(Vec<migra_app::execution::ObservedLedger>, Option<w::Digest>), PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let (policy, profile, scope) = admitted_postgres(project, registration, publications).await?;
+    let crate::local_project_session::ProjectCommand {
+        stores,
+        context,
+        host,
+        ..
+    } = *project;
+    let call = &context.call;
+    let allowance = policy
+        .external_history(&registration.selected.graph, call)
+        .map_err(|code| publications.error(code, "adoption.history-policy"))?;
+    let (allowed, digest) = match allowance {
+        Some(allowance) => (
+            allowance
+                .tables
+                .into_iter()
+                .map(|table| migra_adapter_postgres::history::AllowedLedger {
+                    schema: table.schema,
+                    table: table.table,
+                    columns: table.columns,
+                })
+                .collect(),
+            Some(allowance.digest),
+        ),
+        None => (vec![], None),
+    };
+    let observed = plan_observation::observe_ledgers(
+        Arc::new(policy),
+        host.shared_policy_source(),
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration,
+            scope: scope.artifact(),
+            profile: &profile,
+        },
+        ledgers,
+        allowed,
+        call,
+        publications,
+    )
+    .await?;
+    Ok((observed, digest))
+}
+
+/// The registered connection policy, profile and scope artifact of a
+/// PostgreSQL selection whose locked reader profile is installed.
+async fn admitted_postgres<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    registration: &plan_selection::RegisteredSelection,
+    publications: &Publications,
+) -> Result<
+    (
+        RegisteredConnectionPolicy,
+        w::domain::FixedRuntimeProfileRef,
+        w::protocol::FrozenProtocolArtifact,
+    ),
+    PortError,
+>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
     let crate::local_project_session::ProjectCommand {
         registry,
         stores,
@@ -335,26 +441,7 @@ where
         serde_json::to_value(&registration.declaration.selector).map_err(|_| invalid())?,
         publications,
     )?;
-    let observation = plan_observation::observe(
-        Arc::new(policy),
-        host.shared_policy_source(),
-        plan_observation::TargetBoundary {
-            project: stores.project_id(),
-            registration: &registration,
-            scope: scope.artifact(),
-            profile: &profile,
-        },
-        None,
-        if capture_relation_columns {
-            plan_observation::ObservationExtent::RelationColumns
-        } else {
-            plan_observation::ObservationExtent::RegisteredScope
-        },
-        call,
-        publications,
-    )
-    .await?;
-    Ok((registration, scope, profile, observation))
+    Ok((policy, profile, scope))
 }
 
 pub(crate) fn observation_checks(

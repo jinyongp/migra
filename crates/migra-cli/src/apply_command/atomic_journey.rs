@@ -1017,13 +1017,168 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     assert!(!raced.status.success(), "{}", result(raced));
     assert_eq!(authority(), 0);
     write(&["DROP INDEX orders_total"]);
+    // Operator manifests name the selection as `inspect` reports it.
+    let inspected = cli.invoke(&[
+        "inspect",
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    let chosen = &inspected["data"]["selection"]["selection"];
+    let named = json!({
+        "project_id": chosen["project_id"], "physical_target_id": chosen["physical_target_id"],
+        "scope_id": chosen["scope_id"], "graph_id": chosen["graph_id"],
+    });
+    let manifest = |target: &Value, sources: Value| {
+        json!({"kind":"migra.external_history_manifest","format_revision":1,
+            "target":target,"sources":sources})
+    };
+    let legacy = |state: &str| {
+        json!([{"source_id":"legacy","source_type":"operator.sql","source_format_revision":1,
+            "history":{"type":"entries","entries":[
+                {"record_key":["0002"],"revision":["0002"],"state":state},
+                {"record_key":["0001"],"revision":["0001"],"state":"applied","ordinal":"1",
+                 "recorded_at":"2024-01-02T03:04:05Z",
+                 "checksum":{"algorithm":"sha256","scope":"file_bytes","value":"00ff"}}]}}])
+    };
+    let snapshot = json!([{"source_id":"snapshot","source_type":"operator.checkpoint",
+        "source_format_revision":2,"history":{"type":"checkpoint","heads":[["v3"]]}}]);
+    let with_history = |id: &str, files: &[(&str, Value)]| {
+        let mut names = vec![];
+        for (name, document) in files {
+            fs::write(cli.source.join(name), serde_json::to_vec(document).unwrap()).unwrap();
+            names.push(*name);
+        }
+        write_plan_input(
+            cli,
+            &selection,
+            json!({"type":"adopt_existing","history_manifests":names}),
+            id,
+        );
+        cli.output(&["plan", "create", "--input", "plan.json"])
+    };
+    // The captured files are a local source snapshot, hence a partial effect;
+    // the target itself is never written.
+    let refused = |output: std::process::Output, exit: i32, code: &str| {
+        assert_eq!(output.status.code(), Some(exit), "{}", result(output));
+        let output = result(output);
+        assert_eq!(output["effect_status"], "partial", "{output}");
+        assert_eq!(output["diagnostics"][0]["code"], code, "{output}");
+        assert_eq!(authority(), 0);
+    };
+    let mut elsewhere = named.clone();
+    elsewhere["physical_target_id"] = json!("another-target");
+    refused(
+        with_history(
+            "adopt-history-target",
+            &[("history-a.json", manifest(&elsewhere, legacy("applied")))],
+        ),
+        2,
+        "migra.adoption.history_input_invalid",
+    );
+    let mut unknown = manifest(&named, legacy("applied"));
+    unknown["sources"][0]["note"] = json!("x");
+    refused(
+        with_history("adopt-history-field", &[("history-a.json", unknown)]),
+        2,
+        "migra.adoption.history_input_invalid",
+    );
+    for state in ["failed", "in_progress"] {
+        refused(
+            with_history(
+                &format!("adopt-history-{state}"),
+                &[("history-a.json", manifest(&named, legacy(state)))],
+            ),
+            4,
+            "migra.adoption.history_incomplete",
+        );
+    }
+    let mut dirty = snapshot.clone();
+    dirty[0]["history"]["dirty"] = json!(true);
+    refused(
+        with_history(
+            "adopt-history-dirty",
+            &[("history-b.json", manifest(&named, dirty))],
+        ),
+        4,
+        "migra.adoption.history_incomplete",
+    );
+    refused(
+        with_history(
+            "adopt-history-repeated",
+            &[
+                ("history-a.json", manifest(&named, legacy("applied"))),
+                ("history-b.json", manifest(&named, legacy("rolled_back"))),
+            ],
+        ),
+        2,
+        "migra.adoption.history_input_invalid",
+    );
+    assert_eq!(authority(), 0);
+    // An earlier tool's ledger in `main`, mapped by the operator. It leaves
+    // the business schema and is fixed with its rows.
+    write(&[
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, dirty INTEGER NOT NULL)",
+        "INSERT INTO schema_migrations VALUES (3, 0)",
+    ]);
+    fs::write(
+        cli.source.join("ledger-map.json"),
+        serde_json::to_vec(&json!({
+            "kind":"migra.external_history_table_map","format_revision":1,
+            "source_id":"migrate","table":{"name":"schema_migrations"},
+            "layout":"checkpoint","columns":{"key":["version"],"dirty":"dirty"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     // A lost reply is recovered from the original receipt.
-    let planned = plan("adopt-plan-again");
+    fs::write(
+        cli.source.join("history-a.json"),
+        serde_json::to_vec(&manifest(&named, legacy("rolled_back"))).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        cli.source.join("history-b.json"),
+        serde_json::to_vec(&manifest(&named, snapshot.clone())).unwrap(),
+    )
+    .unwrap();
+    write_plan_input(
+        cli,
+        &selection,
+        json!({"type":"adopt_existing","history_manifests":["history-a.json","history-b.json"],
+            "history_table_maps":["ledger-map.json"]}),
+        "adopt-plan-again",
+    );
+    let planned = cli.output(&["plan", "create", "--input", "plan.json"]);
     assert!(planned.status.success(), "{}", result(planned));
+    // Later edits of the files never reach the fixed plan.
+    fs::write(cli.source.join("history-a.json"), b"{}").unwrap();
     let plan_id = result(planned)["data"]["plan"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    // The fixed ledger rows and definition are compared again inside the
+    // bootstrap transaction.
+    for (change, undo) in [
+        (
+            "UPDATE schema_migrations SET version = 4",
+            "UPDATE schema_migrations SET version = 3",
+        ),
+        (
+            "CREATE INDEX schema_migrations_dirty ON schema_migrations(dirty)",
+            "DROP INDEX schema_migrations_dirty",
+        ),
+    ] {
+        write(&[change]);
+        let request = format!("adopt-ledger-drift:{}", change.len());
+        let drifted = apply(cli, &plan_id, &request, None).output().unwrap();
+        assert!(!drifted.status.success(), "{}", result(drifted));
+        assert_eq!(authority(), 0);
+        write(&[undo]);
+    }
     let gate = cli.source.join("adopt-reply-gate");
     private_dir(&gate);
     let lost = await_gate(
@@ -1041,8 +1196,33 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
         replayed["data"]["receipt_ref"],
         created["data"]["receipt_ref"]
     );
-    let evidence =
-        cli.invoke(&["plan", "show", &plan_id])["data"]["adoption"]["evidence_ref"].clone();
+    let shown = cli.invoke(&["plan", "show", &plan_id]);
+    let evidence = shown["data"]["adoption"]["evidence_ref"].clone();
+    let history = &shown["data"]["external_history"];
+    assert_eq!(history["format_revision"], 1, "{shown}");
+    assert_eq!(history["schema_state"], "current");
+    let sources = history["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 3, "{history}");
+    // Table maps come before manifests.
+    assert_eq!(sources[0]["source_id"], "migrate");
+    assert_eq!(sources[0]["source_type"], "mapped.table");
+    assert_eq!(sources[0]["provenance"], "live_ledger");
+    assert_eq!(sources[0]["layout"], "checkpoint");
+    assert_eq!(sources[0]["heads"], json!([["3"]]));
+    assert_eq!(sources[0]["table"], json!({"table":"schema_migrations"}));
+    assert_eq!(sources[1]["source_id"], "legacy");
+    assert_eq!(sources[1]["provenance"], "operator_manifest");
+    assert_eq!(sources[1]["layout"], "entries");
+    assert_eq!(sources[1]["entry_count"], "2");
+    assert_eq!(sources[1]["state"], "archived");
+    assert_eq!(sources[2]["source_id"], "snapshot");
+    assert_eq!(sources[2]["source_format_revision"], 2);
+    assert_eq!(sources[2]["layout"], "checkpoint");
+    assert_eq!(sources[2]["heads"], json!([["v3"]]));
+    assert_eq!(
+        shown["data"]["adoption"]["sources"][1]["normalized_ref"],
+        sources[1]["evidence_ref"]
+    );
     let status = cli.invoke(&[
         "status",
         "--live",
@@ -1055,12 +1235,96 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     ]);
     assert_eq!(status["data"]["items"][0]["authority_state"], "initialized");
     assert_eq!(status["data"]["items"][0]["adoption_ref"], evidence);
+    let live = &status["data"]["items"][0]["external_history"];
+    assert_eq!(live["schema_state"], "current", "{status}");
+    assert_eq!(live["sources"][1]["state"], "archived");
+    assert_eq!(live["sources"][2]["heads"], json!([["v3"]]));
+    // A business schema change after adoption is reported as drift.
+    let schema_state = || {
+        cli.invoke(&[
+            "status",
+            "--live",
+            "--target",
+            target,
+            "--scope",
+            "fixture-scope",
+            "--graph",
+            "fixture-graph",
+        ])["data"]["items"][0]["external_history"]["schema_state"]
+            .clone()
+    };
+    write(&["CREATE INDEX orders_total ON orders(total)"]);
+    assert_eq!(schema_state(), "drift");
+    write(&["DROP INDEX orders_total"]);
+    assert_eq!(schema_state(), "current");
+    // The adopted ledger is outside the business schema.
+    write(&["CREATE INDEX schema_migrations_dirty ON schema_migrations(dirty)"]);
+    assert_eq!(schema_state(), "current");
+    write(&["DROP INDEX schema_migrations_dirty"]);
+    // Its rows are read again: only added rows are an external advance.
+    let ledger_state = || {
+        cli.invoke(&[
+            "status",
+            "--live",
+            "--target",
+            target,
+            "--scope",
+            "fixture-scope",
+            "--graph",
+            "fixture-graph",
+        ])["data"]["items"][0]["external_history"]["sources"][0]["state"]
+            .clone()
+    };
+    assert_eq!(ledger_state(), "current");
+    write(&["INSERT INTO schema_migrations VALUES (5, 0)"]);
+    assert_eq!(ledger_state(), "external_advance");
+    write(&["UPDATE schema_migrations SET dirty = 1 WHERE version = 3"]);
+    assert_eq!(ledger_state(), "ledger_drift");
+    write(&[
+        "UPDATE schema_migrations SET dirty = 0 WHERE version = 3",
+        "DELETE FROM schema_migrations WHERE version = 5",
+    ]);
+    assert_eq!(ledger_state(), "current");
     // Only Migra metadata was written.
     assert_eq!(authority(), 4);
     assert_eq!(rows(), 2);
     let again = plan("adopt-again");
     assert_eq!(again.status.code(), Some(4));
     assert_eq!(result(again)["effect_status"], "none");
+    // A forward operation never writes to the adopted ledger.
+    fs::write(cli.source.join("change.toml"), CHANGE).unwrap();
+    fs::write(
+        cli.source.join("payload.json"),
+        serde_json::to_vec(&json!({"kind":"create_index","table":"Schema_Migrations",
+            "index":"ledger_dirty","columns":["dirty"]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let draft = cli.invoke(&[
+        "change",
+        "new",
+        "--name",
+        "Ledger write",
+        "--source-file",
+        "change.toml",
+    ]);
+    let draft = draft["data"]["resource"]["id"].as_str().unwrap();
+    let shown = cli.invoke(&["change", "show", draft]);
+    let built = cli.invoke(&[
+        "change",
+        "build",
+        draft,
+        "--if-revision",
+        shown["data"]["revision"].as_str().unwrap(),
+    ]);
+    write_plan_input(
+        cli,
+        &selection,
+        json!({"type":"forward","to":{"type":"exact","artifact":built["data"]["candidate"]}}),
+        "ledger-forward",
+    );
+    let protected = cli.output(&["plan", "create", "--input", "plan.json"]);
+    assert_eq!(protected.status.code(), Some(4), "{}", result(protected));
     observe_ledger(database, d1);
 }
 

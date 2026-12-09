@@ -1017,6 +1017,26 @@ summary = "A storage request violates its scoped input contract"
 template = "The storage request {request} does not satisfy its contract."
 parameters = { request = "label" }
 
+[diagnostics."migra.adoption.history_input_invalid"]
+group = "input"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch", "materialization", "observation"]
+summary = "An external history input breaks its document rules"
+template = "The history input value at {input} breaks the rule {rule}."
+parameters = { input = "field", rule = "label" }
+
+[diagnostics."migra.adoption.history_incomplete"]
+group = "input"
+owner = "migra-cli"
+context = "invocation"
+evidence = "validation"
+phases = ["before_dispatch", "materialization", "observation"]
+summary = "An external history source has an unresolved entry, so the baseline waits"
+template = "History source {source} has the entry at {entry} in state {state}. Confirm what happened, record that entry as rolled_back or marked_applied (or clear dirty) in a history manifest, and request the plan again."
+parameters = { source = "label", entry = "field", state = "label" }
+
 [diagnostics."migra.storage.budget_exceeded"]
 group = "input"
 owner = "migra-store"

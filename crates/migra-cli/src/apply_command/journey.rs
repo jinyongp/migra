@@ -2896,6 +2896,11 @@ async fn initialize_authority(
              AS $$BEGIN RETURN NEW; END$$",
             "CREATE TRIGGER adopted_orders_touch BEFORE UPDATE ON public.adopted_orders \
              FOR EACH ROW EXECUTE FUNCTION public.adopted_touch()",
+            // An earlier tool's ledger outside the registered schemas.
+            "CREATE SCHEMA legacy",
+            "CREATE TABLE legacy.schema_migrations (version bigint PRIMARY KEY, \
+             dirty boolean NOT NULL)",
+            "INSERT INTO legacy.schema_migrations VALUES (3, false)",
         ] {
             let command = session.prepare(sql, &[], deadline).await.unwrap();
             session.execute(&command, &[], deadline).await.unwrap();
@@ -2983,8 +2988,39 @@ async fn initialize_authority(
             "SELECT count(*)::int8 FROM public.adopted_orders WHERE note = 'before adoption'";
         let authority =
             "SELECT count(*)::int8 FROM pg_catalog.pg_namespace WHERE nspname = '_migra'";
+        fs::write(
+            cli.source.join("legacy-map.json"),
+            serde_json::to_vec(&json!({
+                "kind":"migra.external_history_table_map","format_revision":1,
+                "source_id":"legacy","table":{"schema":"legacy","name":"schema_migrations"},
+                "layout":"checkpoint","columns":{"key":["version"],"dirty":"dirty"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mapped = |request: &str| {
+            let mut args = adopt(request).to_vec();
+            args.extend(["--history-table-map".into(), "legacy-map.json".into()]);
+            args
+        };
+        // A ledger outside the registered schemas needs the operator's allowance.
+        let unallowed = cli.invoke_status(&strings(&mapped("journey-adopt-unallowed")), 3);
+        assert_eq!(unallowed["effect_status"], "partial", "{unallowed}");
+        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
+        private_file(
+            &policy.join("external-history-policy.json"),
+            &serde_json::to_vec(&json!({
+                "format_revision":1,"target_binding":payload["target"]["binding"],
+                "target_revision":payload["target"]["binding_revision"],
+                "graph_id":"fixture-graph",
+                "valid_until":"2099-01-01T00:00:00Z",
+                "tables":[{"schema":"legacy","table":"schema_migrations",
+                    "columns":["version","dirty"]}]
+            }))
+            .unwrap(),
+        );
         let plan_request = format!("journey-adopt-plan:{database}");
-        let plan_args = adopt(&plan_request);
+        let plan_args = mapped(&plan_request);
         let plan = cli.invoke(&strings(&plan_args));
         assert_eq!(plan["data"]["plan"]["intent"], "adopt_existing");
         let plan_id = plan["data"]["plan"]["id"].as_str().unwrap().to_owned();
@@ -3010,8 +3046,18 @@ async fn initialize_authority(
         let adoption = &shown["data"]["adoption"];
         assert_eq!(adoption["physical_target_id"], physical.as_str());
         assert_eq!(adoption["intended_incarnation"], incarnation.as_str());
-        assert_eq!(adoption["sources"], json!([]));
-        assert!(adoption.get("external_history_ref").is_none());
+        let history = &shown["data"]["external_history"];
+        assert_eq!(history["schema_state"], "current", "{shown}");
+        let legacy = &history["sources"][0];
+        assert_eq!(legacy["source_id"], "legacy");
+        assert_eq!(legacy["provenance"], "live_ledger");
+        assert_eq!(legacy["layout"], "checkpoint");
+        assert_eq!(legacy["heads"], json!([["3"]]));
+        assert_eq!(
+            legacy["table"],
+            json!({"schema":"legacy","table":"schema_migrations"})
+        );
+        assert!(adoption.get("external_history_ref").is_some(), "{adoption}");
         assert_eq!(adoption["evidence_ref"]["kind"], "migra.adoption_evidence");
         assert_eq!(
             shown["data"]["core"]["intent"]["state"],
@@ -3085,6 +3131,21 @@ async fn initialize_authority(
         assert_eq!(drifted["effect_status"], "none");
         assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
         alter(drift[3]).await;
+        // The fixed ledger is compared again inside the bootstrap transaction.
+        alter("UPDATE legacy.schema_migrations SET version = 4").await;
+        let drifted = cli.invoke_status(
+            &[
+                "apply",
+                "--plan",
+                &plan_id,
+                "--request-id",
+                "journey-adopt-ledger-drift",
+            ],
+            4,
+        );
+        assert_eq!(drifted["effect_status"], "none", "{drifted}");
+        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
+        alter("UPDATE legacy.schema_migrations SET version = 3").await;
         let request_id = format!("journey-adopt-apply:{database}");
         let command = ["apply", "--plan", &plan_id, "--request-id", &request_id];
         let created = cli.invoke(&command);
@@ -3106,6 +3167,41 @@ async fn initialize_authority(
         let status = inspect_live_status(cli, selection);
         assert_eq!(status["authority_state"], "initialized");
         assert_eq!(status["adoption_ref"], evidence);
+        // Live comparisons need the registered identity of the initialized
+        // database, as written for every database at the end of setup.
+        let mut initialized = target.clone();
+        initialized.expected_identity = Some(ObservedTargetIdentity::Database {
+            physical_target_id: physical.clone(),
+            target_incarnation: Some(incarnation.clone()),
+            authority_presence: AuthorityPresence::Present,
+        });
+        let mut current = payload.clone();
+        current.as_object_mut().unwrap().remove("bootstrap");
+        current["target"] = json!(w::semantic_json::inspection_target(&initialized).unwrap());
+        current["dispatch_graphs"] = json!(["fixture-graph"]);
+        fs::write(
+            policy.join("policy.json"),
+            serde_json::to_vec(&current).unwrap(),
+        )
+        .unwrap();
+        let status = inspect_live_status(cli, selection);
+        assert_eq!(
+            status["external_history"]["schema_state"], "current",
+            "{status}"
+        );
+        // The live ledger is read again: rows only added by the earlier tool
+        // are an external advance; a changed fixed row is drift.
+        let ledger_state = || {
+            inspect_live_status(cli, selection)["external_history"]["sources"][0]["state"].clone()
+        };
+        assert_eq!(ledger_state(), "current");
+        alter("INSERT INTO legacy.schema_migrations VALUES (5, false)").await;
+        assert_eq!(ledger_state(), "external_advance");
+        alter("DELETE FROM legacy.schema_migrations WHERE version = 3").await;
+        assert_eq!(ledger_state(), "ledger_drift");
+        alter("INSERT INTO legacy.schema_migrations VALUES (3, false)").await;
+        alter("DELETE FROM legacy.schema_migrations WHERE version = 5").await;
+        assert_eq!(ledger_state(), "current");
         // Only Migra metadata was written; business rows are unchanged.
         assert_eq!(fixture_count(&endpoint, credentials, authority).await, 1);
         assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);

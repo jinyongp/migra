@@ -785,7 +785,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:0443c2bb96bd1e5ceb83213f65e50c4f533ea77239c0d788b0d4eb913c850994",
+        "digest": "sha256:c08f4736924bfdb876ecfc23ed69e70bb1cb19419125b878f12b1a1329b5554f",
         "id": "migra.result.status",
         "revision": 1
       }
@@ -824,7 +824,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:20a576683f5e0a845b519a9171f97710282c7d1386fdcd3df5dd8bb3505b3243",
+        "digest": "sha256:6dde56ddd6b62d97f7848df17f27e036870ba796799982bf665e41e5b72da76d",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -2386,7 +2386,7 @@
       "definition": "Result_Status",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:0443c2bb96bd1e5ceb83213f65e50c4f533ea77239c0d788b0d4eb913c850994",
+        "digest": "sha256:c08f4736924bfdb876ecfc23ed69e70bb1cb19419125b878f12b1a1329b5554f",
         "id": "migra.result.status",
         "revision": 1
       },
@@ -2446,7 +2446,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:20a576683f5e0a845b519a9171f97710282c7d1386fdcd3df5dd8bb3505b3243",
+        "digest": "sha256:6dde56ddd6b62d97f7848df17f27e036870ba796799982bf665e41e5b72da76d",
         "id": "migra.result.plan_show",
         "revision": 1
       },
@@ -3356,7 +3356,7 @@
       "definition": "SourceSnapshotManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e7c8d24c732a628e5041c71388c29ba6d88d4e2f0e245f4430659882bb190a54",
+        "digest": "sha256:d5e845f7e712734fba9f03c6f3081fe62516496b9615d96b285195ddb7599cb2",
         "id": "migra.source_snapshot",
         "revision": 1
       },
@@ -3446,7 +3446,7 @@
       "definition": "AuthorityBootstrapManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a4705344136cc6bb25ea045b11e6562dfc515ea56faf1be456ec327544ba3fb1",
+        "digest": "sha256:82e24bf81c367448d036ffe67f48b0c62fb5630ec0599b3c446801b32c72c3c4",
         "id": "migra.authority_bootstrap",
         "revision": 1
       },
@@ -3466,7 +3466,7 @@
       "definition": "ExternalHistoryEvidence",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:784e14986a3cecfc5fdebaba66e3f533b202427021ac88739e5f81f49d1587e5",
+        "digest": "sha256:bf04abb3ba9656595e231d574ecad94f0182d54d17374ed7b8e92d8e152cf979",
         "id": "migra.external_history_evidence",
         "revision": 1
       },

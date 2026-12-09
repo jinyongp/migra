@@ -237,9 +237,102 @@ where
         }
         None => None,
     };
+    // Fixed ledgers are compared again inside the bootstrap transaction. A
+    // ledger outside the registered schemas needs the same policy file.
+    let (ledgers, allowed) = match &adopted {
+        Some(adopted) => {
+            let (frozen, digest) =
+                crate::history_input::frozen_ledgers(registry, stores, adopted, call, publications)
+                    .await?;
+            let allowed = match &digest {
+                Some(digest) => match admitted
+                    .policy
+                    .external_history(&current.selected.graph, call)
+                    .map_err(|code| publications.error(code, "adoption.history-policy"))?
+                {
+                    Some(allowance) if &allowance.digest == digest => allowance
+                        .tables
+                        .into_iter()
+                        .map(|table| migra_adapter_postgres::history::AllowedLedger {
+                            schema: table.schema,
+                            table: table.table,
+                            columns: table.columns,
+                        })
+                        .collect(),
+                    _ => {
+                        return Err(
+                            publications.error(ErrorCode::Conflict, "adoption.history-policy")
+                        );
+                    }
+                },
+                None => vec![],
+            };
+            let ledgers = frozen
+                .into_iter()
+                .map(|ledger| {
+                    let definition = &ledger.definition;
+                    let observed = migra_app::execution::ObservedLedger {
+                        source_id: ledger.spec.source_id.clone(),
+                        definition: migra_app::execution::LedgerDefinition {
+                            schema: definition["schema"].as_str().map(str::to_owned),
+                            table: definition["table"].as_str()?.to_owned(),
+                            columns: definition["columns"]
+                                .as_array()?
+                                .iter()
+                                .map(|column| {
+                                    Some(migra_app::execution::ObservedLedgerColumn {
+                                        name: column["name"].as_str()?.to_owned(),
+                                        declared_type: column["declared_type"].as_str()?.to_owned(),
+                                        not_null: column["not_null"].as_bool()?,
+                                    })
+                                })
+                                .collect::<Option<_>>()?,
+                            key: serde_json::from_value(definition["key"].clone()).ok()?,
+                            attributes: serde_json::from_value(definition["attributes"].clone())
+                                .ok()?,
+                        },
+                        rows: crate::history_input::cells(&ledger.rows)?,
+                    };
+                    Some((ledger.spec, observed))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(invalid)?;
+            (ledgers, allowed)
+        }
+        None => (vec![], vec![]),
+    };
     if let Some(schema) = &adoption_schema
         && !recovering
     {
+        // A changed ledger is refused before a run exists, like the schema.
+        if !ledgers.is_empty() {
+            let observed = plan_observation::observe_ledgers(
+                admitted.policy.clone(),
+                host.shared_policy_source(),
+                plan_observation::TargetBoundary {
+                    project: stores.project_id(),
+                    registration: &current,
+                    scope: &manifest.management_scope,
+                    profile: &admitted.profile,
+                },
+                ledgers.iter().map(|(spec, _)| spec.clone()).collect(),
+                allowed.clone(),
+                call,
+                publications,
+            )
+            .await;
+            let same = match observed {
+                Ok(observed) => observed
+                    .iter()
+                    .eq(ledgers.iter().map(|(_, expected)| expected)),
+                // A missing table or changed column type refuses the read.
+                Err(error) if error.code == ErrorCode::Conflict => false,
+                Err(error) => return Err(error),
+            };
+            if !same {
+                return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
+            }
+        }
         let observed = plan_observation::observe(
             admitted.policy.clone(),
             host.shared_policy_source(),
@@ -426,11 +519,10 @@ where
             } else {
                 BootstrapMode::Create
             },
-            // Ledger premises are admitted with mapped history input.
             adoption: adoption_schema.map(|schema| AdoptionExpectation {
                 catalog: schema["catalog"].clone(),
-                ledgers: vec![],
-                allowed: vec![],
+                ledgers,
+                allowed,
             }),
         },
         &protocol,
@@ -717,7 +809,9 @@ pub(crate) struct BaselineSelection<'a> {
     pub management_scope: &'a ArtifactRef,
     pub initialize: bool,
     /// External history sources of an adoption; `None` for a plain baseline.
-    pub adoption: Option<Vec<x::ExternalHistorySource>>,
+    pub adoption: Option<Vec<crate::history_input::PreparedSource>>,
+    /// Digest of the external history policy that admitted live ledgers.
+    pub history_policy: Option<w::Digest>,
 }
 
 pub(crate) const ADOPTION: &str = "migra.adoption_evidence";
@@ -725,10 +819,12 @@ pub(crate) const ADOPTION: &str = "migra.adoption_evidence";
 pub(crate) struct AdoptionSelection<'a> {
     pub requested: &'a SelectionInput,
     pub selected: &'a RegisteredSelection,
-    /// Readers and manifests add sources; an empty list adopts schema only.
-    pub sources: Vec<x::ExternalHistorySource>,
+    /// Readers add sources; with no source or input the baseline adopts schema only.
+    pub sources: Vec<crate::history_input::PreparedSource>,
     /// Ledger locations, columns and scalar types requested by registered readers.
     pub ledgers: Vec<migra_app::execution::LedgerObservationSpec>,
+    /// Captured operator manifests and table maps.
+    pub inputs: crate::history_input::HistoryInputs,
 }
 
 /// Observe one existing target with read access and fix it as a baseline.
@@ -755,15 +851,12 @@ where
     let AdoptionSelection {
         requested,
         selected,
-        sources,
+        mut sources,
         ledgers,
+        inputs,
     } = selection;
     let call = &ctx.call;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "adoption.evidence");
-    let mut seen = std::collections::BTreeSet::new();
-    if sources.iter().any(|source| !seen.insert(&source.source_id)) {
-        return Err(publications.error(ErrorCode::InvalidInput, "adoption.source-id"));
-    }
     let atomic = match crate::execution_profile::route(&selected.connection) {
         crate::execution_profile::Route::Postgres => false,
         crate::execution_profile::Route::Stdio => {
@@ -820,6 +913,63 @@ where
         }
         _ => return Err(publications.error(ErrorCode::Unavailable, "adoption.authority-unknown")),
     }
+    let mut history_policy = None;
+    let mut ledger_tables = vec![];
+    if !inputs.maps.is_empty() {
+        if atomic {
+            let catalog: migra_sqlite_schema::catalog::Catalog =
+                serde_json::from_value(snapshot["state"][crate::state_query::CATALOG].clone())
+                    .map_err(|_| {
+                        publications.error(ErrorCode::Unavailable, "adoption.schema-coverage")
+                    })?;
+            let (live, tables) = crate::history_table::atomic(
+                command_project,
+                selected,
+                &inputs.maps,
+                &catalog,
+                publications,
+            )
+            .await?;
+            sources.extend(live);
+            ledger_tables = tables;
+        } else {
+            let (live, digest) = crate::history_table::postgres(
+                command_project,
+                selected,
+                &inputs.maps,
+                publications,
+            )
+            .await?;
+            sources.extend(live);
+            history_policy = digest;
+        }
+    }
+    if !inputs.manifests.is_empty() {
+        let (Nullable::Value(physical), Nullable::Value(graph)) =
+            (&view.physical_target_id, &view.graph_id)
+        else {
+            return Err(publications.error(ErrorCode::Unavailable, "adoption.physical-identity"));
+        };
+        sources.extend(crate::history_input::operator_sources(
+            registry,
+            &inputs.manifests,
+            &crate::history_input::ManifestScope {
+                project_id: &view.project_id.0,
+                physical_target_id: &physical.0,
+                scope_id: &view.scope_id.0,
+                graph_id: &graph.0,
+            },
+            publications,
+        )?);
+    }
+    // Sources from readers, manifests and table maps share one ID space.
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(repeated) = sources
+        .iter()
+        .find(|source| !seen.insert(&source.source.source_id))
+    {
+        return Err(publications.history_input(&repeated.pointer, "source-id-repeated"));
+    }
     if atomic {
         // SQLite keeps the whole schema, unsupported objects included, in one catalog.
         let catalog = &snapshot["state"][crate::state_query::CATALOG];
@@ -854,6 +1004,7 @@ where
                 adoption: Some(crate::atomic_target::plan::Adoption {
                     state: &inspected.observation_ref,
                     sources,
+                    ledgers: ledger_tables,
                 }),
             },
             publications,
@@ -891,6 +1042,7 @@ where
             management_scope: extent,
             initialize: true,
             adoption: Some(sources),
+            history_policy,
         },
         publications,
         progress,
@@ -970,6 +1122,7 @@ where
         management_scope,
         initialize,
         adoption,
+        history_policy,
     } = selection;
     let call = &ctx.call;
     let roots = host.roots();
@@ -1243,6 +1396,9 @@ where
                     "catalog": snapshot["state"][crate::state_query::CATALOG],
                 }),
             )?;
+            let (sources, pages) = crate::history_input::split(sources);
+            // Pages first: the history evidence names them.
+            adopted.extend(pages);
             let ledgers = sources
                 .iter()
                 .filter_map(|source| source.ledger.clone())
@@ -1259,6 +1415,7 @@ where
                         context: context.clone(),
                         management_scope: management_scope.clone(),
                         sources,
+                        history_policy_digest: history_policy,
                     }),
                 )?)
             };

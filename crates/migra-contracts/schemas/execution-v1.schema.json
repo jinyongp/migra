@@ -5930,6 +5930,19 @@
           "minimum": 1,
           "type": "integer"
         },
+        "history_policy_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "kind": {
           "$ref": "#/$defs/ExternalHistoryEvidenceKind"
         },
@@ -5972,6 +5985,15 @@
     "ExternalHistorySource": {
       "additionalProperties": false,
       "properties": {
+        "checksum_matched": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "ledger": {
           "anyOf": [
             {
@@ -5990,6 +6012,18 @@
         },
         "normalized": {
           "$ref": "#/$defs/ArtifactRef"
+        },
+        "normalized_pages": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "provenance": {
           "$ref": "#/$defs/ExternalHistoryProvenance"
@@ -6022,6 +6056,18 @@
         },
         "location": {
           "$ref": "#/$defs/LedgerLocation"
+        },
+        "row_pages": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "rows": {
           "$ref": "#/$defs/ArtifactRef"

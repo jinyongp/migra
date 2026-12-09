@@ -45,7 +45,11 @@ pub mod event_stream;
 mod execution_profile;
 mod help;
 #[cfg(migra_native_local)]
+mod history_input;
+#[cfg(migra_native_local)]
 mod history_query;
+#[cfg(migra_native_local)]
+mod history_table;
 #[cfg(all(migra_native_local, unix))]
 mod homebrew;
 #[cfg(migra_native_local)]

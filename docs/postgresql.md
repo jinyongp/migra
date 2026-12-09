@@ -116,6 +116,29 @@ If apply reports `adoption.schema-drift`, something changed in between. Find the
 
 The observed definitions are stored as one local artifact of at most 1 MiB and 10,000 items. Planning fails for a larger scope; split it into smaller scopes.
 
+To import another tool's migration history with the adoption, see [Import existing migration history](adoption.md).
+
+### Read history tables outside the scope
+
+A history table map may name a table outside the registered schemas, such as a tool's own `legacy.schema_migrations`. Migra reads such a table only when the operator allows it in `external-history-policy.json`, a file beside the registered connection's `policy.json` in the same directory:
+
+```json
+{
+  "format_revision": 1,
+  "target_binding": {"kind": "…", "format_revision": 1, "digest": "…", "byte_length": "…"},
+  "target_revision": "…",
+  "graph_id": "orders",
+  "valid_until": "2027-01-01T00:00:00Z",
+  "tables": [
+    {"schema": "legacy", "table": "schema_migrations", "columns": ["version", "dirty"]}
+  ]
+}
+```
+
+`target_binding` and `target_revision` are the `target.binding` and `target.binding_revision` of `policy.json`. `graph_id` is the selected graph. `tables` lists at most 16 tables, each with the columns Migra may read; `_migra` is never allowed. A missing file allows no table outside the scope; planning then stops with `migra.authority.denied`. A malformed file is refused, and an expired file or one bound to another target or graph is denied.
+
+The adoption plan fixes the digest of the file. Apply reads the file again and stops with `adoption.history-policy` if it changed or was removed. Row security on an allowed table must let the connection role read every row.
+
 ## Bootstrap an empty database from a squash
 
 Use the source database's first migration after Migra authority initialization. The bootstrap rewrite supports an atomic create-table and add-column pair on the same table. The candidate must have no base candidate or declared external effects. Use a separate, empty destination database at its first Migra authority revision.

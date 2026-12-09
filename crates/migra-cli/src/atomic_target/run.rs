@@ -398,10 +398,33 @@ async fn adopted<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(publications.error(ErrorCode::Conflict, "adoption.original-evidence"));
     }
-    // Ledger comparison arrives with the history readers that request it.
-    if !premise.ledgers.is_empty() {
-        return Err(publications.error(ErrorCode::Unsupported, "adoption.ledger-observation"));
+    // Live ledgers are compared again inside the bootstrap transaction.
+    let (frozen, policy) =
+        crate::history_input::frozen_ledgers(registry, stores, &evidence, call, publications)
+            .await?;
+    if policy.is_some()
+        || frozen
+            .iter()
+            .map(|ledger| &ledger.reference)
+            .ne(premise.ledgers.iter())
+    {
+        return Err(invalid());
     }
+    let ledgers = frozen
+        .iter()
+        .map(|ledger| {
+            Some(adapter::FixedLedger {
+                spec: crate::history_table::sqlite_spec(&ledger.spec)?,
+                objects: serde_json::from_value(ledger.definition["objects"].clone()).ok()?,
+                rows: ledger
+                    .rows
+                    .iter()
+                    .map(|row| row["canonical"].as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)?;
     let ArtifactDocument::Data(schema) =
         objects::document(stores, registry, &premise.schema, call, publications).await?
     else {
@@ -416,6 +439,7 @@ async fn adopted<E: Fn(CodecFailure) -> CodecError>(
     Ok(adapter::Adoption {
         evidence: premise.evidence.clone(),
         catalog,
+        ledgers,
     })
 }
 
@@ -689,13 +713,47 @@ where
             .prepared
             .observe_snapshot(context, &auth, subject.clone(), None)
             .await?;
-        if snapshot.head.is_none()
-            && bound
+        let ledgers: Vec<_> = adoption
+            .ledgers
+            .iter()
+            .map(|ledger| ledger.spec.table.clone())
+            .collect();
+        let drifted = if snapshot.head.is_some() {
+            false
+        } else {
+            let catalog = bound
                 .prepared
-                .observe_catalog(context, &auth, subject)
-                .await?
-                != adoption.catalog
-        {
+                .observe_catalog(context, &auth, subject.clone())
+                .await?;
+            // Each fixed ledger: its objects and its rows.
+            let specs: Vec<_> = adoption
+                .ledgers
+                .iter()
+                .map(|ledger| ledger.spec.clone())
+                .collect();
+            let observed = if specs.is_empty() {
+                vec![]
+            } else {
+                bound
+                    .prepared
+                    .observe_ledgers(context, &auth, subject, &specs)
+                    .await?
+            };
+            catalog.business(&ledgers) != adoption.catalog
+                || adoption.ledgers.iter().zip(&observed).any(|(fixed, live)| {
+                    let objects: Vec<_> = catalog
+                        .objects
+                        .iter()
+                        .filter(|entry| entry.table.eq_ignore_ascii_case(&fixed.spec.table))
+                        .cloned()
+                        .collect();
+                    objects != fixed.objects
+                        || live
+                            .as_ref()
+                            .map_or(true, |live| live.canonical != fixed.rows)
+                })
+        };
+        if drifted {
             return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
         }
     }

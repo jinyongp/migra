@@ -101,20 +101,28 @@ fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
-fn carries(scalar: LedgerScalar, base: &str) -> bool {
+/// The scalar a column of `base` type is read as, if it carries `scalar`.
+fn carries(scalar: LedgerScalar, base: &str) -> Option<LedgerScalar> {
+    let integer = matches!(base, "int2" | "int4" | "int8");
+    let text = matches!(base, "text" | "varchar" | "bpchar");
     match scalar {
-        LedgerScalar::Integer => matches!(base, "int2" | "int4" | "int8"),
-        LedgerScalar::Text => matches!(base, "text" | "varchar" | "bpchar"),
-        LedgerScalar::Blob => base == "bytea",
-        LedgerScalar::Boolean => base == "bool",
-        LedgerScalar::Timestamp => matches!(base, "timestamptz" | "timestamp"),
+        LedgerScalar::Integer if integer => Some(scalar),
+        LedgerScalar::Text if text => Some(scalar),
+        LedgerScalar::Blob if base == "bytea" => Some(scalar),
+        LedgerScalar::Boolean if base == "bool" => Some(scalar),
+        LedgerScalar::Timestamp if matches!(base, "timestamptz" | "timestamp") => Some(scalar),
+        LedgerScalar::IntegerOrText if integer => Some(LedgerScalar::Integer),
+        LedgerScalar::IntegerOrText if text => Some(LedgerScalar::Text),
+        _ => None,
     }
 }
 
 fn expression(column: &LedgerColumn) -> String {
     let name = quoted(&column.name);
     match column.scalar {
-        LedgerScalar::Integer | LedgerScalar::Text => format!("{name}::pg_catalog.text"),
+        LedgerScalar::Integer | LedgerScalar::Text | LedgerScalar::IntegerOrText => {
+            format!("{name}::pg_catalog.text")
+        }
         LedgerScalar::Blob | LedgerScalar::Boolean => name,
         // TimeZone is UTC for this transaction, so a timestamp without time
         // zone is read as UTC.
@@ -194,16 +202,20 @@ async fn one(
         _ => return Err(invalid().into()),
     };
     let mut described = Vec::with_capacity(spec.columns.len());
+    // The scalar each column is read as, once its declared type is known.
+    let mut read_as = Vec::with_capacity(spec.columns.len());
     for column in &spec.columns {
         let observed = columns
             .get(&column.name)
             .ok_or(LedgerReadFailure::Refused(R::ColumnType))?;
-        if !observed["base"]
+        let scalar = observed["base"]
             .as_str()
-            .is_some_and(|base| carries(column.scalar, base))
-        {
-            return Err(LedgerReadFailure::Refused(R::ColumnType));
-        }
+            .and_then(|base| carries(column.scalar, base))
+            .ok_or(LedgerReadFailure::Refused(R::ColumnType))?;
+        read_as.push(LedgerColumn {
+            name: column.name.clone(),
+            scalar,
+        });
         described.push(ObservedLedgerColumn {
             name: column.name.clone(),
             declared_type: observed["type"].as_str().ok_or_else(invalid)?.to_owned(),
@@ -227,7 +239,7 @@ async fn one(
     };
     let sql = format!(
         "SELECT {} FROM ONLY {}.{} ORDER BY {}",
-        spec.columns
+        read_as
             .iter()
             .map(expression)
             .collect::<Vec<_>>()
@@ -257,7 +269,7 @@ async fn one(
         .into_iter()
         .map(|row| {
             row.into_iter()
-                .zip(&spec.columns)
+                .zip(&read_as)
                 .map(|(value, column)| match (value, column.scalar) {
                     (QueryValue::Null, _) => Ok(LedgerValue::Null),
                     (QueryValue::Text(text), LedgerScalar::Integer) => {
@@ -430,9 +442,22 @@ mod tests {
             "\"a\"\"b\"::pg_catalog.text"
         );
         assert!(expression(&column(LedgerScalar::Timestamp)).contains("US\"Z\""));
-        assert!(carries(LedgerScalar::Integer, "int8"));
-        assert!(!carries(LedgerScalar::Integer, "numeric"));
-        assert!(carries(LedgerScalar::Timestamp, "timestamp"));
-        assert!(!carries(LedgerScalar::Text, "jsonb"));
+        assert_eq!(
+            carries(LedgerScalar::Integer, "int8"),
+            Some(LedgerScalar::Integer)
+        );
+        assert_eq!(carries(LedgerScalar::Integer, "numeric"), None);
+        assert!(carries(LedgerScalar::Timestamp, "timestamp").is_some());
+        assert_eq!(carries(LedgerScalar::Text, "jsonb"), None);
+        // An integer-or-text column is read in the class it was declared as.
+        assert_eq!(
+            carries(LedgerScalar::IntegerOrText, "int4"),
+            Some(LedgerScalar::Integer)
+        );
+        assert_eq!(
+            carries(LedgerScalar::IntegerOrText, "varchar"),
+            Some(LedgerScalar::Text)
+        );
+        assert_eq!(carries(LedgerScalar::IntegerOrText, "bytea"), None);
     }
 }

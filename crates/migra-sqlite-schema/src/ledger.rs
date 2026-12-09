@@ -16,14 +16,17 @@ pub enum Scalar {
     Integer,
     Text,
     Blob,
+    /// Integer or text cells; each keeps its own storage class.
+    IntegerOrText,
 }
 
 impl Scalar {
-    fn storage(self) -> &'static str {
-        match self {
-            Self::Integer => "integer",
-            Self::Text => "text",
-            Self::Blob => "blob",
+    fn cell(self, storage: &str, value: String) -> Option<Cell> {
+        match (self, storage) {
+            (Self::Integer | Self::IntegerOrText, "integer") => Some(Cell::Integer(value)),
+            (Self::Text | Self::IntegerOrText, "text") => Some(Cell::Text(value)),
+            (Self::Blob, "blob") => Some(Cell::Blob(value)),
+            _ => None,
         }
     }
 }
@@ -241,13 +244,9 @@ pub fn read(spec: &Spec, definition: Definition, rows: Vec<Row>) -> Result<Obser
             .zip(&spec.columns)
             .map(|(pair, (_, scalar))| match (&pair[0], &pair[1]) {
                 (Value::String(storage), Value::Null) if storage == "null" => Ok(Cell::Null),
-                (Value::String(storage), Value::String(value)) if storage == scalar.storage() => {
-                    Ok(match scalar {
-                        Scalar::Integer => Cell::Integer(value.clone()),
-                        Scalar::Text => Cell::Text(value.clone()),
-                        Scalar::Blob => Cell::Blob(value.clone()),
-                    })
-                }
+                (Value::String(storage), Value::String(value)) => scalar
+                    .cell(storage, value.clone())
+                    .ok_or(Refusal::ColumnType),
                 (Value::String(_), _) => Err(Refusal::ColumnType),
                 _ => Err(Refusal::Invalid),
             })
@@ -353,6 +352,28 @@ mod tests {
         );
         assert_eq!(
             refused(vec![row(r#"["integer","1","real","1.5"]"#)]),
+            Refusal::ColumnType
+        );
+        let mut either = spec();
+        either.columns[0].1 = Scalar::IntegerOrText;
+        let observed = read(
+            &either,
+            definition(),
+            vec![
+                row(r#"["integer","1","text","a"]"#),
+                row(r#"["text","b","text","b"]"#),
+            ],
+        )
+        .unwrap();
+        assert_eq!(observed.rows[0][0], Cell::Integer("1".into()));
+        assert_eq!(observed.rows[1][0], Cell::Text("b".into()));
+        assert_eq!(
+            read(
+                &either,
+                definition(),
+                vec![row(r#"["blob","00","text","a"]"#)]
+            )
+            .unwrap_err(),
             Refusal::ColumnType
         );
     }

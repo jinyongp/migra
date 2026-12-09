@@ -500,7 +500,9 @@
         "squash_route_policy_absent",
         "squash_original_effect_unresolved",
         "squash_reverse_assets_absent",
-        "squash_publication_revision_changed"
+        "squash_publication_revision_changed",
+        "history_input_rejected",
+        "history_entry_unresolved"
       ],
       "type": "string"
     },

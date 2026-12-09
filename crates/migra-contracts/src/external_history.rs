@@ -340,18 +340,19 @@ impl History {
     }
 
     /// Entries or a dirty checkpoint that must be resolved before a baseline:
-    /// `(record_key or head, state)`.
-    pub fn incomplete(&self) -> Vec<(Vec<String>, &'static str)> {
+    /// `(pointer inside this history, state)`. The pointer names the entry
+    /// holding the `record_key`, so diagnostics never copy file contents.
+    pub fn incomplete(&self) -> Vec<(String, &'static str)> {
         match self {
             Self::Entries { entries } => entries
                 .iter()
-                .filter(|entry| entry.state.incomplete())
-                .map(|entry| (entry.record_key.clone(), entry.state.as_str()))
+                .enumerate()
+                .filter(|(_, entry)| entry.state.incomplete())
+                .map(|(index, entry)| (format!("/entries/{index}"), entry.state.as_str()))
                 .collect(),
             Self::Checkpoint {
-                dirty: Some(true),
-                heads,
-            } => vec![(heads.first().cloned().unwrap_or_default(), "dirty")],
+                dirty: Some(true), ..
+            } => vec![("/dirty".into(), "dirty")],
             Self::Checkpoint { .. } => vec![],
         }
     }
@@ -695,14 +696,14 @@ mod tests {
         assert_eq!(
             held.sources[0].history.incomplete(),
             [
-                (vec!["1".into()], "failed"),
-                (vec!["2".into()], "in_progress")
+                ("/entries/0".to_owned(), "failed"),
+                ("/entries/1".to_owned(), "in_progress")
             ]
         );
         let dirty = manifest(json!({"type":"checkpoint","heads":[["7"]],"dirty":true}));
         assert_eq!(
             dirty.sources[0].history.incomplete(),
-            [(vec!["7".into()], "dirty")]
+            [("/dirty".to_owned(), "dirty")]
         );
         let twice = manifest(json!({"type":"checkpoint","heads":[["7"],["7"]]}));
         assert_eq!(twice.validate().unwrap_err().code, "history.duplicate-head");

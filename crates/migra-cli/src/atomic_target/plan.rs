@@ -35,7 +35,9 @@ pub(crate) struct Adopted {
 /// authority and the external history sources, if any.
 pub(crate) struct Adoption<'a> {
     pub state: &'a w::ArtifactRef,
-    pub sources: Vec<x::ExternalHistorySource>,
+    pub sources: Vec<crate::history_input::PreparedSource>,
+    /// Adopted ledger tables, kept out of the business schema.
+    pub ledgers: Vec<String>,
 }
 
 /// The business schema fixed by an adoption plan.
@@ -378,6 +380,32 @@ where
                 publications,
             )
             .await?;
+            // An adopted live ledger belongs to its earlier tool.
+            let owner = &prepared.owner;
+            let ledgers = crate::history_input::adopted_ledgers(
+                registry,
+                stores,
+                &w::HistoryKey {
+                    physical_target_id: OpaqueId(owner.physical.clone()),
+                    target_incarnation: OpaqueId(owner.incarnation.clone()),
+                    project_id: OpaqueId(owner.project.clone()),
+                    scope_id: OpaqueId(owner.scope.clone()),
+                    graph_id: OpaqueId(owner.graph.clone()),
+                },
+                call,
+                publications,
+            )
+            .await?;
+            {
+                use migra_sqlite_schema::SchemaOperation;
+                let table = operation.ddl.table();
+                if ledgers
+                    .iter()
+                    .any(|ledger| ledger.table.eq_ignore_ascii_case(table))
+                {
+                    return Err(publications.error(ErrorCode::Conflict, "plan.ledger-protected"));
+                }
+            }
             (candidate, *recipe, Some(operation), alias, None)
         }
         PlanIntentInput::Baseline {
@@ -410,7 +438,12 @@ where
             )
         }
         PlanIntentInput::AdoptExisting { .. } if prepared.policy.initialize => {
-            let Some(Adoption { state, sources }) = adoption else {
+            let Some(Adoption {
+                state,
+                sources,
+                ledgers: ledger_tables,
+            }) = adoption
+            else {
                 return Err(error(publications, ErrorCode::InvalidInput));
             };
             let role = read::marker(&prepared, selected, scope.artifact());
@@ -436,7 +469,9 @@ where
                 );
             }
             // A plan whose guard cannot be sent would only fail at apply.
-            prepared.schema_guard(&catalog.objects)?;
+            // Adopted ledgers and their objects are fixed in the ledger evidence.
+            let catalog = catalog.business(&ledger_tables);
+            prepared.schema_guard(&catalog.objects, &ledger_tables)?;
             let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
             let physical = OpaqueId(prepared.owner.physical.clone());
             let context = x::BootstrapContext {
@@ -445,6 +480,7 @@ where
                 graph_id: Some(selected.selected.graph.clone()),
             };
             let schema = freeze("migra.data", adoption_schema(&catalog))?;
+            let (sources, pages) = crate::history_input::split(sources);
             let ledgers = sources
                 .iter()
                 .filter_map(|source| source.ledger.clone())
@@ -461,6 +497,7 @@ where
                         context: context.clone(),
                         management_scope: scope.artifact().clone(),
                         sources,
+                        history_policy_digest: None,
                     }),
                 )?)
             };
@@ -499,16 +536,21 @@ where
                 publications,
             )?;
             adopted = Some((
-                catalog,
+                (catalog, ledger_tables),
                 Adopted {
                     premise: x::AdoptionPremise {
                         evidence: evidence.artifact().clone(),
                         schema: schema.artifact().clone(),
                         ledgers,
                     },
-                    material: [Some(schema), history, Some(evidence)]
+                    // Pages first: the history evidence names them.
+                    material: pages
                         .into_iter()
-                        .flatten()
+                        .chain(
+                            [Some(schema), history, Some(evidence)]
+                                .into_iter()
+                                .flatten(),
+                        )
                         .collect(),
                 },
             ));
@@ -536,9 +578,13 @@ where
         .await?;
     read::check_authority(known, snapshot.head.as_ref(), publications)?;
     // The schema must still be the one the evidence fixed.
-    if let Some((catalog, _)) = &adopted
+    if let Some(((catalog, ledgers), _)) = &adopted
         && (snapshot.head.is_some()
-            || prepared.observe_catalog(context, &auth, subject).await? != *catalog)
+            || prepared
+                .observe_catalog(context, &auth, subject)
+                .await?
+                .business(ledgers)
+                != *catalog)
     {
         return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
     }

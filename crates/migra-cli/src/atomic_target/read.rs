@@ -263,6 +263,44 @@ where
     ))
 }
 
+/// Read external history ledgers of an atomic selection.
+pub(crate) async fn observe_ledgers<E, S, P>(
+    project: &ProjectCommand<'_, E, S, P>,
+    selected: &RegisteredSelection,
+    specs: &[migra_sqlite_schema::ledger::Spec],
+    publications: &Publications,
+) -> Result<
+    Vec<Result<migra_sqlite_schema::ledger::Observed, migra_sqlite_schema::ledger::Refusal>>,
+    PortError,
+>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let context = project.context;
+    let call = &context.call;
+    let prepared = Prepared::load(
+        project.host.roots(),
+        project.stores.project_id(),
+        selected,
+        project.host.shared_policy_source(),
+        call,
+        publications,
+    )?;
+    let scope = plan::extent(project.registry, selected, publications)?;
+    let auth = prepared.issue(context);
+    let target = target(&prepared, selected, scope.artifact())?;
+    prepared
+        .observe_ledgers(
+            context,
+            &auth,
+            CredentialTarget::Unresolved { target },
+            specs,
+        )
+        .await
+}
+
 pub(crate) async fn inspect<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
     registration: RegisteredSelection,

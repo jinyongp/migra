@@ -166,6 +166,8 @@ pub enum FailureObservation {
     SquashOriginalEffectUnresolved,
     SquashReverseAssetsAbsent,
     SquashPublicationRevisionChanged,
+    HistoryInputRejected,
+    HistoryEntryUnresolved,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]

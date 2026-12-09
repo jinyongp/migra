@@ -125,6 +125,14 @@ where
         None => History::default(),
     };
     let checks = state_query::observation_checks(&observed);
+    // A complete observation with a settled head either proves the recorded
+    // schema (current) or shows it changed (drift). An adoption baseline
+    // records no frontier; its fixed schema is compared directly.
+    let settled = !history.uncertain
+        && checks
+            .iter()
+            .all(|(_, status)| *status == ConditionStatus::Satisfied);
+    let head_frontier = history.head.as_ref().map(|head| head.frontier.is_some());
     let frontier = match history.head.take() {
         Some(head)
             if atomic
@@ -211,6 +219,86 @@ where
         diagnostics: vec![],
     });
     coverage.append(&mut history.failed);
+    // The current catalog, read only when an adoption baseline is the head.
+    let mut live_catalog = None;
+    let registered = if history.adoption.is_some() && settled && head_frontier == Some(false) {
+        if atomic {
+            live_catalog =
+                Some(observed.credential_observation["state"][state_query::CATALOG].clone())
+                    .filter(|catalog| !catalog.is_null());
+            registered
+        } else {
+            let (registered, _, _, observation) =
+                state_query::observe_registered_postgres(project, registered, true, publications)
+                    .await?;
+            live_catalog = observation.catalog;
+            registered
+        }
+    } else {
+        registered
+    };
+    let external_history = match &history.adoption {
+        Some(adoption) => {
+            use w::cli::HistorySchemaState as Schema;
+            let schema_state = match (settled, head_frontier, frontier.is_some()) {
+                (true, Some(true), true) => Schema::Current,
+                (true, Some(true), false) => Schema::Drift,
+                (true, Some(false), _) => match live_catalog {
+                    Some(live) => {
+                        if crate::history_input::schema_unchanged(
+                            registry,
+                            stores,
+                            adoption,
+                            &live,
+                            atomic,
+                            call,
+                            publications,
+                        )
+                        .await?
+                        {
+                            Schema::Current
+                        } else {
+                            Schema::Drift
+                        }
+                    }
+                    None => Schema::Unknown,
+                },
+                _ => Schema::Unknown,
+            };
+            // Live ledgers are read again only from a complete observation.
+            let ledgers = if settled {
+                crate::history_table::source_states(
+                    project,
+                    &registered,
+                    adoption,
+                    atomic,
+                    publications,
+                )
+                .await?
+            } else {
+                Default::default()
+            };
+            crate::history_input::view(
+                registry,
+                stores,
+                adoption,
+                schema_state,
+                |source| match source.provenance {
+                    w::execution::ExternalHistoryProvenance::OperatorManifest => {
+                        w::cli::HistorySourceState::Archived
+                    }
+                    w::execution::ExternalHistoryProvenance::LiveLedger => ledgers
+                        .get(source.source_id.0.as_str())
+                        .copied()
+                        .unwrap_or(w::cli::HistorySourceState::Unknown),
+                },
+                call,
+                publications,
+            )
+            .await?
+        }
+        None => None,
+    };
     let goal = registered.selected.goal.clone();
     let selection = state_query::selection_view(
         stores,
@@ -239,6 +327,7 @@ where
             active_runs: history.active,
             goal: goal.map_or(Nullable::Null, Nullable::Value),
             adoption_ref: history.adoption,
+            external_history,
         }],
         observed_at: w::domain::Timestamp(observed.inspection.stamp.observed_at.as_str().into()),
         scope: ReadScope {
@@ -270,6 +359,22 @@ pub(crate) async fn last_committed_authority<E: Fn(CodecFailure) -> CodecError>(
             .await?
             .head
             .map(|head| head.origin.revision),
+    )
+}
+
+/// The adoption evidence of the committed baseline of `key`, if the
+/// incarnation was adopted.
+pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    key: &HistoryKey,
+    publications: &Publications,
+) -> Result<Option<w::ArtifactRef>, PortError> {
+    Ok(
+        read_history(registry, stores, call, key, None, publications)
+            .await?
+            .adoption,
     )
 }
 

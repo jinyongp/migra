@@ -168,6 +168,7 @@ pub(crate) async fn status<E: Fn(CodecFailure) -> CodecError>(
                 unresolved_effects: vec![],
                 active_runs: vec![],
                 adoption_ref: None,
+                external_history: None,
             });
             entry.unresolved_effects.extend(run.unresolved_effects);
             match run.status {

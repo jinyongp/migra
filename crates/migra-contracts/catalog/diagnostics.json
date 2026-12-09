@@ -821,6 +821,41 @@
       "owner": "migra-adapter-postgres",
       "context": "selection"
     },
+    "migra.adoption.history_incomplete": {
+      "group": "input",
+      "summary": "An external history source has an unresolved entry, so the baseline waits",
+      "template": "History source {source} has the entry at {entry} in state {state}. Confirm what happened, record that entry as rolled_back or marked_applied (or clear dirty) in a history manifest, and request the plan again.",
+      "parameters": {
+        "entry": "field",
+        "source": "label",
+        "state": "label"
+      },
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation"
+      ]
+    },
+    "migra.adoption.history_input_invalid": {
+      "group": "input",
+      "summary": "An external history input breaks its document rules",
+      "template": "The history input value at {input} breaks the rule {rule}.",
+      "parameters": {
+        "input": "field",
+        "rule": "label"
+      },
+      "owner": "migra-cli",
+      "context": "invocation",
+      "evidence": "validation",
+      "phases": [
+        "before_dispatch",
+        "materialization",
+        "observation"
+      ]
+    },
     "migra.authoring.compilation_limit": {
       "group": "authoring",
       "summary": "Pure compilation stopped at its declared resource limit",

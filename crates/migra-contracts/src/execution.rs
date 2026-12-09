@@ -442,6 +442,10 @@ record!(ExternalHistoryEvidence {
     context: BootstrapContext,
     management_scope: ArtifactRef,
     sources: Vec<ExternalHistorySource>
+} optional {
+    // Digest of the operator's external history policy file that admitted
+    // live ledgers outside the registered schemas; apply compares it again.
+    history_policy_digest: Digest
 });
 states!(ExternalHistoryProvenance {
     OperatorManifest,
@@ -454,14 +458,24 @@ record!(ExternalHistorySource {
     // Revision of the reader output in `normalized`; later plans compare it.
     normalization_revision: PositiveInt,
     provenance: ExternalHistoryProvenance,
+    // First page of the normalized history; `normalized_pages` continues it
+    // in order so every page stays inside the artifact limits.
     normalized: ArtifactRef
-} optional { ledger: ExternalLedgerRef });
+} optional {
+    ledger: ExternalLedgerRef,
+    normalized_pages: Vec<ArtifactRef>,
+    // Whether a reader matched the entries against file bytes; absent when
+    // no file comparison ran.
+    checksum_matched: bool
+});
 // Adapter definition and raw-row observations of one ledger, kept apart from
-// the reader's normalized result.
+// the reader's normalized result. `row_pages` continues `rows` in order.
 record!(ExternalLedgerRef {
     location: LedgerLocation,
     definition: ArtifactRef,
     rows: ArtifactRef
+} optional {
+    row_pages: Vec<ArtifactRef>
 });
 record!(LedgerLocation { table: String } optional { schema: String });
 record!(BootstrapRecord {

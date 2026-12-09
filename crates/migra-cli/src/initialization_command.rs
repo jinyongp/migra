@@ -276,6 +276,57 @@ impl Publications {
             }
         })
     }
+    /// An external history input value breaks a document rule. `input` is
+    /// the JSON pointer of the value inside the request.
+    pub(crate) fn history_input(&self, input: &str, rule: &'static str) -> PortError {
+        self.issue_text(
+            "migra.adoption.history_input_invalid",
+            c::ErrorCode::InvalidInput,
+            &[("input", input), ("rule", rule)],
+        )
+    }
+    /// A history source holds an entry the operator must resolve first.
+    /// Entries are named by position: source contents never enter diagnostics.
+    pub(crate) fn history_incomplete(&self, source: &str, entry: &str, state: &str) -> PortError {
+        self.issue_text(
+            "migra.adoption.history_incomplete",
+            c::ErrorCode::Conflict,
+            &[("source", source), ("entry", entry), ("state", state)],
+        )
+    }
+    fn issue_text(
+        &self,
+        diagnostic: &str,
+        code: c::ErrorCode,
+        parameters: &[(&str, &str)],
+    ) -> PortError {
+        issued(
+            &self.catalog,
+            &self.archive,
+            self.facts.clone(),
+            diagnostic,
+            parameters
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        (*name).into(),
+                        DiagnosticParameterValue::TextSafe {
+                            value: (*value).into(),
+                        },
+                    )
+                })
+                .collect(),
+            code,
+            self.error_phase,
+        )
+        .unwrap_or_else(|_| {
+            self.failed.store(true, Ordering::Release);
+            PortError {
+                code,
+                ..self.fallback.clone()
+            }
+        })
+    }
     pub(crate) fn wire(&self, error: &PortError) -> Vec<CommandDiagnostic> {
         self.archive.export(&error.diagnostics).unwrap_or_else(|_| {
             self.failed.store(true, Ordering::Release);

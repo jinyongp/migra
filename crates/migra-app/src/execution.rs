@@ -187,6 +187,8 @@ pub enum LedgerScalar {
     Blob,
     Boolean,
     Timestamp,
+    /// An integer or text column; each cell keeps the class it was read as.
+    IntegerOrText,
 }
 /// `InspectRequest` carries only requested facts. Ledger reads use this
 /// separate request so providers without ledger support can refuse it before

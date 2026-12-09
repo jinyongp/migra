@@ -320,9 +320,18 @@ where
             )
             .map_err(|_| publications.error(ErrorCode::Unsupported, "adoption.profile"))?;
         }
-        if !history_manifests.is_empty() || !history_table_maps.is_empty() {
-            return Err(publications.error(ErrorCode::Unsupported, "adoption.history-input"));
-        }
+        // Inputs are captured once; the plan uses only the captured bytes.
+        let inputs = crate::history_input::read(
+            command_project.stores,
+            command_project.host.roots(),
+            &context.call,
+            &id,
+            history_manifests,
+            history_table_maps,
+            publications,
+            progress,
+        )
+        .await?;
         return crate::bootstrap_plan::adopt(
             command_project,
             &id,
@@ -332,6 +341,7 @@ where
                 selected: &admitted,
                 sources: vec![],
                 ledgers: vec![],
+                inputs,
             },
             publications,
             progress,
@@ -442,6 +452,7 @@ where
                     management_scope,
                     initialize: *initialize_authority,
                     adoption: None,
+                    history_policy: None,
                 },
                 publications,
                 progress,
@@ -713,6 +724,36 @@ where
             ErrorCode::Conflict,
             "plan.authority-initialization-required",
         ));
+    }
+    // An adopted live ledger belongs to its earlier tool, never to a forward
+    // operation.
+    if let (Some(operation), None, None, c::IdentityObservation::Observed { value, .. }) = (
+        &operation,
+        &original,
+        &adoption,
+        &observed.inspection.actual_identity,
+    ) && let c::ObservedTargetIdentity::Database {
+        physical_target_id,
+        target_incarnation: Some(incarnation),
+        ..
+    } = value.as_ref()
+    {
+        let key = w::HistoryKey {
+            physical_target_id: w::OpaqueId(physical_target_id.as_str().into()),
+            target_incarnation: w::OpaqueId(incarnation.as_str().into()),
+            project_id: w::OpaqueId(stores.project_id().as_str().into()),
+            scope_id: admitted.selected.scope.clone(),
+            graph_id: admitted.selected.graph.clone(),
+        };
+        let ledgers =
+            crate::history_input::adopted_ledgers(registry, stores, &key, call, publications)
+                .await?;
+        if ledgers.iter().any(|ledger| {
+            ledger.schema.as_deref() == Some(operation.schema.as_str())
+                && ledger.table == operation.name
+        }) {
+            return Err(publications.error(ErrorCode::Conflict, "plan.ledger-protected"));
+        }
     }
     if let Some(binding) = &bootstrap {
         if &binding.profile != profile || &binding.extent != scope.artifact() {
@@ -1003,14 +1044,32 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     if matches!(manifest.intent, PlanIntent::Prune { .. }) {
         crate::prune_plan::observe(stores, &mut summary, call, publications).await?;
     }
-    let adoption = match &manifest.intent {
-        PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => {
+    let (adoption, external_history) = match &manifest.intent {
+        PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => (
             Some(
                 crate::bootstrap_plan::adoption_view(registry, stores, state, call, publications)
                     .await?,
+            ),
+            // Plan-time values: the baseline schema and ledgers as observed.
+            crate::history_input::view(
+                registry,
+                stores,
+                state,
+                w::cli::HistorySchemaState::Current,
+                |source| match source.provenance {
+                    w::execution::ExternalHistoryProvenance::OperatorManifest => {
+                        w::cli::HistorySourceState::Archived
+                    }
+                    w::execution::ExternalHistoryProvenance::LiveLedger => {
+                        w::cli::HistorySourceState::Current
+                    }
+                },
+                call,
+                publications,
             )
-        }
-        _ => None,
+            .await?,
+        ),
+        _ => (None, None),
     };
     let core = BoundPlanCore {
         plan: record.manifest,
@@ -1040,6 +1099,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         execution_manifest: Nullable::Value(manifest.execution),
         set: Nullable::Null,
         adoption,
+        external_history,
     })
 }
 

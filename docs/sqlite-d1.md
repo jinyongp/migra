@@ -76,6 +76,8 @@ Planning only reads the file. The baseline records each `sqlite_schema` row exce
 
 Apply writes only Migra's tables and the receipt, in the same `BEGIN IMMEDIATE` transaction that compares every schema definition byte for byte with the baseline. Any change after planning, including a change in letter case, stops with `adoption.schema-drift` and leaves the file as it was; create a new plan. Keep other tools from changing the schema until apply returns. Recover a lost reply as described below.
 
+To import another tool's migration history table, such as `d1_migrations`, with the adoption, see [Import existing migration history](adoption.md). A mapped table and its indexes and triggers leave the baseline and are fixed with their rows instead.
+
 ## Adopt an existing D1 database
 
 Use the `d1-rest-v2` profile the same way: set `profile_ref = "d1-rest-v2"` in the connection endpoint and select the matching locked profile in `atomic-policy.json`, with `initialize: true`. The token needs D1 Read to plan and D1 Write to apply.

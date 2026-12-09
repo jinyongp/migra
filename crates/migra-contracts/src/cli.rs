@@ -170,6 +170,9 @@ values! {
     MeaningChange { Added, Removed, Replaced }
     DependencyKind { Schema, Compiler, Writer, Operation, Runtime }
     AuthorityState { Initialized, Uninitialized, Unavailable, Unknown }
+    HistorySchemaState { Current, Drift, Unknown }
+    HistorySourceState { Archived, Current, LedgerDrift, ExternalAdvance, Unknown }
+    HistoryLayout { Entries, Checkpoint }
     RunStatus { Accepted, Running, Paused, Succeeded, Failed, CancelRequested, Cancelled, Unknown }
     PublicEffectStatus { NotStarted, Running, Committed, RolledBack, Failed, Unknown }
     WaitUntil { Completed }
@@ -451,7 +454,9 @@ records! {
     StatusInput { filter: FilterInput, #[serde(default)] live: bool } optional {}
     DiffInput { left: StateRef, right: StateRef } optional {}
     InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional {}
-    StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional { adoption_ref: ArtifactRef }
+    StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional { adoption_ref: ArtifactRef, external_history: ExternalHistoryView }
+    ExternalHistoryView { format_revision: u32, schema_state: HistorySchemaState, sources: Vec<ExternalHistorySourceView> } optional {}
+    ExternalHistorySourceView { source_id: String, source_type: String, source_format_revision: u32, evidence_ref: ArtifactRef, provenance: crate::execution::ExternalHistoryProvenance, layout: HistoryLayout, state: HistorySourceState } optional { entry_count: UInt64Decimal, heads: Vec<Vec<String>>, table: crate::execution::LedgerLocation, checksum_matched: bool }
     DiffData { left: StateRef, right: StateRef, observations: Vec<ArtifactRef>, changes: Vec<MeaningDiff>, has_changes: bool, coverage: GateResult } optional {}
     #[cfg_attr(feature = "schema", schemars(extend("allOf" = [
       {"if":{"properties":{"selection":{"properties":{"type":{"const":"targets"}},"required":["type"]}},"required":["selection"]},"then":{"properties":{"intent":{"properties":{"type":{"enum":["forward","down"]}}}}}},
@@ -465,7 +470,7 @@ records! {
     PlanShowInput { plan_id: OpaqueId } optional {}
     PlanListInput { page: PageInput } optional {}
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
-    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView }
+    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView }
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef }
     AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, normalization_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
     ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId }

@@ -165,6 +165,41 @@ fn catalog_reads_definitions_and_guards_changes() {
         .unwrap();
     assert!(!holds(connection, guard()));
     assert_eq!(observe(connection).objects.len(), observed.objects.len());
+
+    // An adopted ledger leaves the business guard for its own guard; names
+    // fold as SQLite resolves them.
+    connection
+        .execute_batch("CREATE TABLE Ledger (version INTEGER PRIMARY KEY)")
+        .unwrap();
+    let current = observe(connection);
+    let ledgers = ["ledger".to_owned()];
+    let business = current.business(&ledgers);
+    let fixed: Vec<_> = current
+        .objects
+        .iter()
+        .filter(|entry| entry.table == "Ledger")
+        .cloned()
+        .collect();
+    assert_eq!(fixed.len(), 1);
+    let business_guard =
+        || catalog::business_unchanged(&business.objects, &ledgers, false).unwrap();
+    let ledger_guard = || catalog::ledger_unchanged(&fixed, "LEDGER", false).unwrap();
+    assert!(holds(connection, business_guard()));
+    assert!(holds(connection, ledger_guard()));
+    assert!(!holds(connection, guard()));
+    connection
+        .execute_batch("CREATE INDEX ledger_version ON Ledger (version DESC)")
+        .unwrap();
+    assert!(holds(connection, business_guard()));
+    assert!(!holds(connection, ledger_guard()));
+    connection
+        .execute_batch("DROP INDEX ledger_version")
+        .unwrap();
+    connection
+        .execute_batch("CREATE INDEX extra ON orders (code)")
+        .unwrap();
+    assert!(!holds(connection, business_guard()));
+    assert!(holds(connection, ledger_guard()));
 }
 
 #[test]

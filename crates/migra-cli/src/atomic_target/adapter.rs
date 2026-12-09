@@ -23,6 +23,15 @@ pub(super) struct Fixed<'a> {
 pub(super) struct Adoption {
     pub evidence: w::ArtifactRef,
     pub catalog: catalog::Catalog,
+    pub ledgers: Vec<FixedLedger>,
+}
+
+/// One adopted ledger: its request, the schema rows of the table and the
+/// objects attached to it, and its rows in the spelling the guard compares.
+pub(crate) struct FixedLedger {
+    pub spec: migra_sqlite_schema::ledger::Spec,
+    pub objects: Vec<catalog::Entry>,
+    pub rows: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -819,7 +828,12 @@ impl Adapter<'_> {
         };
         match adoption {
             Some(adoption) => {
-                if connection.catalog().await? != adoption.catalog {
+                let ledgers: Vec<_> = adoption
+                    .ledgers
+                    .iter()
+                    .map(|ledger| ledger.spec.table.clone())
+                    .collect();
+                if connection.catalog().await?.business(&ledgers) != adoption.catalog {
                     return Err(drift());
                 }
             }
@@ -857,11 +871,21 @@ impl Adapter<'_> {
         let wire = serde_json::to_string(&wire).map_err(|_| self.invalid())?;
         let sql = match adoption {
             // The schema read above may be stale; the guard decides.
-            Some(adoption) => journal::adopt(
-                owner,
-                wire,
-                vec![self.prepared.schema_guard(&adoption.catalog.objects)?],
-            ),
+            Some(adoption) => {
+                let tables: Vec<_> = adoption
+                    .ledgers
+                    .iter()
+                    .map(|ledger| ledger.spec.table.clone())
+                    .collect();
+                let mut conditions = vec![
+                    self.prepared
+                        .schema_guard(&adoption.catalog.objects, &tables)?,
+                ];
+                for ledger in &adoption.ledgers {
+                    conditions.extend(self.prepared.ledger_guards(ledger)?);
+                }
+                journal::adopt(owner, wire, conditions)
+            }
             None => journal::bootstrap(owner, wire, self.prepared.is_d1()),
         };
         let result = connection.query(sql, true).await;

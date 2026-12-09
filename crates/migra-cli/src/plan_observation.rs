@@ -478,6 +478,69 @@ fn database_expectation(
     })
 }
 
+/// Read external history ledgers at admitted locations: the registered
+/// schemas and the tables `allowed` by the operator's external history policy.
+pub(crate) async fn observe_ledgers<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    target: TargetBoundary<'_>,
+    ledgers: Vec<LedgerObservationSpec>,
+    allowed: Vec<migra_adapter_postgres::history::AllowedLedger>,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Vec<ObservedLedger>, PortError> {
+    let (
+        PreparedPostgres {
+            authority,
+            actor,
+            auth,
+            secret_auth,
+            mut registration,
+            codec,
+            call,
+            target,
+            ..
+        },
+        lease,
+    ) = prepare(
+        policy,
+        identity,
+        target,
+        vec![],
+        Access::Observe,
+        call,
+        publications,
+    )
+    .await?;
+    if let Some(scope) = &mut registration.scope {
+        scope.ledgers = allowed;
+    }
+    let time = |_: &CallContext| {
+        migra_host::clock::observe()
+            .map(|stamp| stamp.utc)
+            .map_err(|_| publications.error(ErrorCode::Unavailable, "plan.clock"))
+    };
+    let issue = |error: migra_adapter_postgres::inspection::InspectionFailure, _: &CallContext| {
+        publications.error(error.code(), "plan.postgresql-ledger")
+    };
+    let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
+        .map_err(|error| issue(error, &call))?;
+    let report = inspector
+        .observe_ledgers(LedgerObservationRequest {
+            ctx: &call,
+            auth: &auth,
+            actor: &actor,
+            target,
+            ledgers,
+            credential: Some(CredentialLease {
+                auth: &secret_auth,
+                lease,
+            }),
+        })
+        .await?;
+    Ok(report.ledgers)
+}
+
 pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
     identity: Arc<S>,

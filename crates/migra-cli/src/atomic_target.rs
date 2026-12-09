@@ -470,6 +470,50 @@ impl Prepared {
         .await
     }
 
+    /// External history ledgers in `main`, each read in two batches: its
+    /// definition, then its rows in key order. A refusal stays per ledger.
+    async fn observe_ledgers(
+        &self,
+        context: &UseCaseContext,
+        auth: &AuthHandle,
+        target: CredentialTarget,
+        specs: &[migra_sqlite_schema::ledger::Spec],
+    ) -> Result<
+        Vec<Result<migra_sqlite_schema::ledger::Observed, migra_sqlite_schema::ledger::Refusal>>,
+        PortError,
+    > {
+        use migra_sqlite_schema::ledger;
+        let mut credential = self
+            .credentials(context, auth, target.clone(), Access::Observe)
+            .await?;
+        let mut connection = self.connect(
+            call(context, auth, credential.take()),
+            target,
+            Access::Observe,
+        )?;
+        let mut out = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let result = connection
+                .query(ledger::definition(spec), false)
+                .await
+                .map_err(|f| self.fault(f))?;
+            let definition = match ledger::admit(spec, result) {
+                Ok(definition) => definition,
+                Err(refusal) => {
+                    out.push(Err(refusal));
+                    continue;
+                }
+            };
+            let mut rows = connection
+                .query(vec![ledger::rows(spec)], false)
+                .await
+                .map_err(|f| self.fault(f))?;
+            let rows = rows.pop().ok_or_else(|| corrupt(&self.publications))?;
+            out.push(ledger::read(spec, definition, rows));
+        }
+        Ok(out)
+    }
+
     fn adopts(&self) -> bool {
         crate::execution_profile::builtin(&self.policy.profile)
             .is_some_and(|entry| entry.adoption().observe)
@@ -490,16 +534,46 @@ impl Prepared {
     /// The schema guard of an adoption, refused with its source before any
     /// write when one statement cannot carry it. The transport still checks
     /// the whole request before sending it.
-    fn schema_guard(&self, objects: &[catalog::Entry]) -> Result<(String, Vec<String>), PortError> {
-        let limit = || {
-            self.publications
-                .error(ErrorCode::BudgetExceeded, "adoption.schema-guard-limit")
-        };
-        let (condition, params) =
-            catalog::unchanged(objects, self.is_d1()).map_err(|failure| match failure {
-                Failure::Limit => limit(),
-                failure => self.fault(failure),
-            })?;
+    fn schema_guard(
+        &self,
+        objects: &[catalog::Entry],
+        ledgers: &[String],
+    ) -> Result<(String, Vec<String>), PortError> {
+        self.guard(
+            "adoption.schema-guard-limit",
+            catalog::business_unchanged(objects, ledgers, self.is_d1()),
+        )
+    }
+
+    /// The guards of one fixed ledger: its own objects, then its rows. Each
+    /// is refused like [`Self::schema_guard`] when one statement cannot carry it.
+    fn ledger_guards(
+        &self,
+        ledger: &adapter::FixedLedger,
+    ) -> Result<[(String, Vec<String>); 2], PortError> {
+        let label = "adoption.ledger-guard-limit";
+        Ok([
+            self.guard(
+                label,
+                catalog::ledger_unchanged(&ledger.objects, &ledger.spec.table, self.is_d1()),
+            )?,
+            self.guard(
+                label,
+                migra_sqlite_schema::ledger::unchanged(&ledger.spec, &ledger.rows),
+            )?,
+        ])
+    }
+
+    fn guard(
+        &self,
+        label: &'static str,
+        built: Result<(String, Vec<String>), Failure>,
+    ) -> Result<(String, Vec<String>), PortError> {
+        let limit = || self.publications.error(ErrorCode::BudgetExceeded, label);
+        let (condition, params) = built.map_err(|failure| match failure {
+            Failure::Limit => limit(),
+            failure => self.fault(failure),
+        })?;
         let statement = Statement::new(condition, params);
         let size = serde_json::to_vec(&statement).map_or(usize::MAX, |bytes| bytes.len());
         if !statement.within_limits() || size > migra_sqlite_schema::MAX_REQUEST_BYTES {
