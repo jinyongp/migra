@@ -409,7 +409,7 @@ where
                 Some(intent),
             )
         }
-        PlanIntentInput::AdoptExisting {} if prepared.policy.initialize => {
+        PlanIntentInput::AdoptExisting { .. } if prepared.policy.initialize => {
             let Some(Adoption { state, sources }) = adoption else {
                 return Err(error(publications, ErrorCode::InvalidInput));
             };

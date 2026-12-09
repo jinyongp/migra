@@ -843,7 +843,10 @@ where
         return crate::atomic_target::plan::create(
             command_project,
             crate::atomic_target::plan::Create {
-                intent: &w::cli::PlanIntentInput::AdoptExisting {},
+                intent: &w::cli::PlanIntentInput::AdoptExisting {
+                    history_manifests: vec![],
+                    history_table_maps: vec![],
+                },
                 requested,
                 selected,
                 request,

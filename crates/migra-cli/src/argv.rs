@@ -646,6 +646,25 @@ mod tests {
                 "{values:?}"
             );
         }
+        let bound = bind(
+            spec,
+            &args(&[
+                "--adopt-existing",
+                "--history-manifest=a.json",
+                "--history-table-map=m.json",
+                "--history-manifest=b.json",
+            ]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            bound.request.pointer("/body/intent"),
+            Some(
+                &json!({"type":"adopt_existing","history_manifests":["a.json","b.json"],
+                "history_table_maps":["m.json"]})
+            )
+        );
         let structured = json!({"api_version":1,"command":["plan","create"],
             "body":{"intent":{"type":"forward"},"selection":{"type":"scalar","selection":{}}}});
         assert_eq!(

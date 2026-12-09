@@ -13199,8 +13199,22 @@
         },
         {
           "additionalProperties": false,
-          "description": "Observe one existing target without Migra authority and fix it as the\nbaseline. Stored as `Baseline { initialize_authority: true }`.",
+          "description": "Observe one existing target without Migra authority and fix it as the\nbaseline. Stored as `Baseline { initialize_authority: true }`.\n`history_manifests` and `history_table_maps` are operator files with\nexternal history; omission means none.",
           "properties": {
+            "history_manifests": {
+              "items": {
+                "$ref": "#/$defs/PathInput"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            "history_table_maps": {
+              "items": {
+                "$ref": "#/$defs/PathInput"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
             "type": {
               "const": "adopt_existing",
               "type": "string"

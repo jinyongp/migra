@@ -651,7 +651,16 @@ pub enum PlanIntentInput {
     },
     /// Observe one existing target without Migra authority and fix it as the
     /// baseline. Stored as `Baseline { initialize_authority: true }`.
-    AdoptExisting {},
+    /// `history_manifests` and `history_table_maps` are operator files with
+    /// external history; omission means none.
+    AdoptExisting {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
+        history_manifests: Vec<PathInput>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
+        history_table_maps: Vec<PathInput>,
+    },
     Repair {
         from_run: OpaqueId,
         #[cfg_attr(feature = "schema", schemars(length(min = 1)))]

@@ -303,7 +303,11 @@ where
     )
     .await?;
     let route = crate::execution_profile::route(&admitted.connection);
-    if matches!(input.intent, PlanIntentInput::AdoptExisting {}) {
+    if let PlanIntentInput::AdoptExisting {
+        history_manifests,
+        history_table_maps,
+    } = &input.intent
+    {
         if frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "adoption.profile"));
         }
@@ -315,6 +319,9 @@ where
                 migra_app::adoption::AdoptionUse::Plan,
             )
             .map_err(|_| publications.error(ErrorCode::Unsupported, "adoption.profile"))?;
+        }
+        if !history_manifests.is_empty() || !history_table_maps.is_empty() {
+            return Err(publications.error(ErrorCode::Unsupported, "adoption.history-input"));
         }
         return crate::bootstrap_plan::adopt(
             command_project,
