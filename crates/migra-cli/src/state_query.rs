@@ -125,6 +125,7 @@ where
         &InspectInput {
             selection: input.selection.clone(),
             coverage: vec![],
+            wrangler: None,
         },
         publications,
     )
@@ -597,6 +598,7 @@ where
         &InspectInput {
             selection: input.selection.clone(),
             coverage: vec!["proxy_mode".into(), "session_affinity".into()],
+            wrangler: None,
         },
         publications,
     )
@@ -643,7 +645,15 @@ where
         context,
         host,
     };
-    match crate::execution_profile::route(&registration.connection) {
+    let route = crate::execution_profile::route(&registration.connection);
+    // A Wrangler binding names a D1 database; other profiles have none.
+    if input.wrangler.is_some()
+        && !matches!(route, crate::execution_profile::Route::Atomic(Some(entry))
+            if entry.provider == crate::execution_profile::Provider::D1)
+    {
+        return Err(publications.error(ErrorCode::Unsupported, "inspect.wrangler-profile"));
+    }
+    match route {
         crate::execution_profile::Route::Atomic(_) => {
             return crate::atomic_target::read::inspect(
                 &project,
@@ -817,6 +827,7 @@ where
             observation_ref: artifact.artifact().clone(),
             observed_at: w::domain::Timestamp(observation_time.into()),
             gate: coverage,
+            adoption_schema_ref: None,
         },
         w::release::ProfileRef {
             id: profile.profile_id,
@@ -919,6 +930,7 @@ where
                     &InspectInput {
                         selection: selection.clone(),
                         coverage: coverage.clone(),
+                        wrangler: None,
                     },
                     publications,
                 )

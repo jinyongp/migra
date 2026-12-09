@@ -37,6 +37,9 @@ pub struct Spec {
     pub table: String,
     pub columns: Vec<(String, Scalar)>,
     pub key: Vec<String>,
+    /// Also read the table's `sqlite_sequence` value when it is an
+    /// `AUTOINCREMENT` table.
+    pub sequence: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,6 +73,9 @@ pub struct Observed {
     pub rows: Vec<Vec<Cell>>,
     /// Each row in the spelling [`unchanged`] compares, in key order.
     pub canonical: Vec<String>,
+    /// `sqlite_sequence.seq` as decimal text when [`Spec::sequence`] asked
+    /// for it: `Some(None)` when the table has no sequence row yet.
+    pub sequence: Option<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -266,7 +272,39 @@ pub fn read(spec: &Spec, definition: Definition, rows: Vec<Row>) -> Result<Obser
         definition,
         rows: decoded,
         canonical,
+        sequence: None,
     })
+}
+
+/// `sqlite_sequence` exists once an `AUTOINCREMENT` table was created, so
+/// only such a table's value is read.
+pub fn autoincrement(definition: &Definition) -> bool {
+    definition
+        .sql
+        .to_ascii_uppercase()
+        .contains("AUTOINCREMENT")
+}
+
+/// The sequence value of the table `sqlite_schema` spells as `table`.
+pub fn sequence(table: &str) -> Statement {
+    Statement::new(
+        "SELECT CAST(seq AS TEXT) AS seq, typeof(seq) AS storage FROM main.sqlite_sequence WHERE name = ?",
+        vec![table.to_owned()],
+    )
+}
+
+/// Decode [`sequence`]: no row, or one integer.
+pub fn read_sequence(rows: Vec<Row>) -> Result<Option<String>, Refusal> {
+    match <[Row; 1]>::try_from(rows) {
+        Err(rows) if rows.is_empty() => Ok(None),
+        Err(_) => Err(Refusal::Invalid),
+        Ok([row]) => match (row.get("seq"), row.get("storage")) {
+            (Some(Value::String(seq)), Some(Value::String(storage))) if storage == "integer" => {
+                Ok(Some(seq.clone()))
+            }
+            _ => Err(Refusal::Invalid),
+        },
+    }
 }
 
 /// A condition that holds only while the table holds exactly `canonical`
@@ -299,6 +337,7 @@ mod tests {
                 ("name".into(), Scalar::Text),
             ],
             key: vec!["id".into()],
+            sequence: false,
         }
     }
 

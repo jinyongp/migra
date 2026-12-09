@@ -14,6 +14,8 @@ pub const TABLE_MAP_KIND: &str = "migra.external_history_table_map";
 pub const MAPPED_TABLE: &str = "mapped.table";
 /// Source ID and type of the built-in SQLx 0.8.6 history reader.
 pub const SQLX: &str = "sqlx";
+/// Source type of the built-in Wrangler 4.147.0 D1 history reader.
+pub const WRANGLER_D1: &str = "wrangler.d1";
 /// Revision of the common history produced from both documents.
 pub const NORMALIZATION_REVISION: u32 = 1;
 pub const MAX_SOURCES: usize = 16;

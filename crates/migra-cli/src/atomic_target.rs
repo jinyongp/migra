@@ -504,12 +504,28 @@ impl Prepared {
                     continue;
                 }
             };
+            let sequence = spec.sequence && ledger::autoincrement(&definition);
+            let mut batch = vec![ledger::rows(spec)];
+            if sequence {
+                batch.push(ledger::sequence(&definition.table));
+            }
             let mut rows = connection
-                .query(vec![ledger::rows(spec)], false)
+                .query(batch, false)
                 .await
                 .map_err(|f| self.fault(f))?;
+            let seq = if sequence {
+                let seq = rows.pop().ok_or_else(|| corrupt(&self.publications))?;
+                Some(ledger::read_sequence(seq))
+            } else {
+                None
+            };
             let rows = rows.pop().ok_or_else(|| corrupt(&self.publications))?;
-            out.push(ledger::read(spec, definition, rows));
+            out.push(
+                ledger::read(spec, definition, rows).and_then(|mut observed| {
+                    observed.sequence = seq.transpose()?;
+                    Ok(observed)
+                }),
+            );
         }
         Ok(out)
     }

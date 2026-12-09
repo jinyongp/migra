@@ -307,6 +307,7 @@ where
         history_manifests,
         history_table_maps,
         sqlx,
+        wrangler,
     } = &input.intent
     {
         if frozen_history.is_some() {
@@ -328,6 +329,39 @@ where
                 return Err(publications.error(ErrorCode::Unsupported, "adoption.sqlx-profile"));
             }
         }
+        // The Wrangler reader is registered for d1-rest-v2 only.
+        let wrangler = match wrangler {
+            Some(input) => {
+                let d1 = match route {
+                    crate::execution_profile::Route::Atomic(Some(entry))
+                        if entry.provider == crate::execution_profile::Provider::D1 =>
+                    {
+                        crate::atomic_target::read::d1_database(
+                            command_project,
+                            &admitted,
+                            publications,
+                        )?
+                    }
+                    _ => None,
+                };
+                let database = d1.ok_or_else(|| {
+                    publications.error(ErrorCode::Unsupported, "adoption.wrangler-profile")
+                })?;
+                let registered = crate::history_wrangler::Registered {
+                    account_id: database.account_id,
+                    database_id: database.database_id,
+                };
+                let resolved = crate::history_wrangler::resolve(
+                    command_project.host.roots(),
+                    input,
+                    &registered,
+                    &context.call,
+                    publications,
+                )?;
+                Some((registered, resolved))
+            }
+            None => None,
+        };
         // SQLx files are found before capture; capture then fixes their bytes.
         let sqlx_files = match sqlx.as_ref().and_then(|sqlx| sqlx.migrations_dir.as_ref()) {
             Some(dir) => Some(crate::history_sqlx::discover(
@@ -349,7 +383,21 @@ where
             sqlx_files
                 .as_deref()
                 .map(crate::history_sqlx::requests)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into_iter()
+                .chain(
+                    wrangler
+                        .as_ref()
+                        .map(|(_, resolved)| {
+                            crate::history_wrangler::requests(
+                                &resolved.config,
+                                resolved.manifest_path.as_ref(),
+                                &resolved.found,
+                            )
+                        })
+                        .unwrap_or_default(),
+                )
+                .collect(),
             publications,
             progress,
         )
@@ -365,6 +413,7 @@ where
                 ledgers: vec![],
                 inputs,
                 sqlx: sqlx.as_ref().map(|sqlx| (sqlx, sqlx_files)),
+                wrangler,
             },
             publications,
             progress,

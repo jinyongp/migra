@@ -301,6 +301,108 @@ where
         .await
 }
 
+/// The D1 database the selected target's connection policy names, if it is
+/// a D1 target.
+pub(crate) fn d1_database<E, S, P>(
+    project: &ProjectCommand<'_, E, S, P>,
+    selected: &RegisteredSelection,
+    publications: &Publications,
+) -> Result<Option<migra_adapter_d1::Database>, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let prepared = Prepared::load(
+        project.host.roots(),
+        project.stores.project_id(),
+        selected,
+        project.host.shared_policy_source(),
+        &project.context.call,
+        publications,
+    )?;
+    Ok(match &prepared.policy.endpoint {
+        super::Endpoint::D1 { database, .. } => Some(database.clone()),
+        super::Endpoint::Sqlite { .. } => None,
+    })
+}
+
+/// Read the Wrangler binding, its files and its ledger next to an
+/// inspection, and build the schema snapshot of the applied run.
+async fn wrangler_snapshot<E, S, P>(
+    project: &ProjectCommand<'_, E, S, P>,
+    registration: &RegisteredSelection,
+    input: &w::cli::WranglerHistoryInput,
+    observation: &serde_json::Value,
+    identity: &IdentityObservation,
+    publications: &Publications,
+) -> Result<serde_json::Value, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    use crate::history_wrangler as h;
+    const BASE: &str = "/body/wrangler";
+    let call = &project.context.call;
+    if input.applied_manifest_path.is_some() {
+        return Err(
+            publications.history_input("/body/wrangler/applied_manifest_path", "manifest-unused")
+        );
+    }
+    let database = d1_database(project, registration, publications)?
+        .ok_or_else(|| publications.error(ErrorCode::Unsupported, "inspect.wrangler-profile"))?;
+    let registered = h::Registered {
+        account_id: database.account_id,
+        database_id: database.database_id,
+    };
+    let roots = project.host.roots();
+    let resolved = h::resolve_at(BASE, roots, input, &registered, call, publications)?;
+    let files = resolved
+        .found
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            h::read_input(
+                roots,
+                &file.path,
+                &h::file_at(BASE, index),
+                call,
+                publications,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let spec = crate::history_table::sqlite_spec(&h::spec(&resolved.selected.table))
+        .ok_or_else(|| corrupt(publications))?;
+    let ledger = observe_ledgers(project, registration, &[spec], publications)
+        .await?
+        .pop()
+        .ok_or_else(|| corrupt(publications))?
+        .map_err(|_| publications.error(ErrorCode::Conflict, "adoption.ledger-shape"))?;
+    let catalog: migra_sqlite_schema::catalog::Catalog =
+        serde_json::from_value(observation["state"][state_query::CATALOG].clone())
+            .map_err(|_| publications.error(ErrorCode::Unavailable, "adoption.schema-coverage"))?;
+    let IdentityObservation::Observed { value, .. } = identity else {
+        return Err(corrupt(publications));
+    };
+    let ObservedTargetIdentity::Database {
+        physical_target_id, ..
+    } = value.as_ref()
+    else {
+        return Err(corrupt(publications));
+    };
+    h::inspected(
+        BASE,
+        &resolved,
+        &files,
+        &ledger,
+        &catalog,
+        physical_target_id.as_str(),
+        &registration.selected.scope.0,
+        publications,
+    )
+}
+
 pub(crate) async fn inspect<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
     registration: RegisteredSelection,
@@ -345,6 +447,25 @@ where
         }
     }
     let invalid = || corrupt(publications);
+    // A Wrangler binding keeps the business schema of its applied run, for a
+    // deploy manifest to name as its schema_ref.
+    let schema_snapshot = match &input.wrangler {
+        Some(wrangler) => Some(objects::freeze(
+            project.registry,
+            "migra.data",
+            wrangler_snapshot(
+                project,
+                &registration,
+                wrangler,
+                &observed.credential_observation,
+                &observed.inspection.actual_identity,
+                publications,
+            )
+            .await?,
+            publications,
+        )?),
+        None => None,
+    };
     let artifact = objects::freeze(
         project.registry,
         "migra.data",
@@ -355,7 +476,10 @@ where
         .identity(format!("inspect:{}", call.correlation_id.as_str()))
         .map_err(|_| invalid())?;
     let mut progress = Progress::default();
-    for item in [&scope, &artifact] {
+    for item in [Some(&scope), Some(&artifact), schema_snapshot.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         objects::publish(
             project.stores,
             project.registry,
@@ -425,6 +549,7 @@ where
             observation_ref: artifact.artifact().clone(),
             observed_at: d::Timestamp(observed.inspection.stamp.observed_at.as_str().into()),
             gate: coverage,
+            adoption_schema_ref: schema_snapshot.map(|item| item.artifact().clone()),
         },
         ProfileRef {
             id: profile.profile_id,

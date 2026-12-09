@@ -341,6 +341,19 @@
             "$ref": "#/$defs/AdoptionSourceView"
           },
           "type": "array"
+        },
+        "wrangler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WranglerBindingView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         }
       },
       "required": [
@@ -9613,6 +9626,19 @@
     "InspectData": {
       "additionalProperties": false,
       "properties": {
+        "adoption_schema_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "gate": {
           "$ref": "#/$defs/GateResult"
         },
@@ -9646,6 +9672,19 @@
         },
         "selection": {
           "$ref": "#/$defs/SelectionInput"
+        },
+        "wrangler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WranglerHistoryInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         }
       },
       "required": [
@@ -13405,6 +13444,20 @@
             "type": {
               "const": "adopt_existing",
               "type": "string"
+            },
+            "wrangler": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WranglerHistoryInput"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read the Wrangler D1 ledger and migration files; omission reads none.",
+              "not": {
+                "type": "null"
+              }
             }
           },
           "required": [
@@ -29654,6 +29707,107 @@
         "primary"
       ],
       "type": "object"
+    },
+    "WranglerApproval": {
+      "enum": [
+        "observed_only",
+        "matched"
+      ],
+      "type": "string"
+    },
+    "WranglerBindingView": {
+      "additionalProperties": false,
+      "properties": {
+        "applied_count": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "approval": {
+          "$ref": "#/$defs/WranglerApproval"
+        },
+        "binding_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "pending_count": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "schema_basis": {
+          "$ref": "#/$defs/WranglerSchemaBasis"
+        },
+        "schema_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "binding_ref",
+        "approval",
+        "schema_basis",
+        "applied_count",
+        "pending_count"
+      ],
+      "type": "object"
+    },
+    "WranglerHistoryInput": {
+      "additionalProperties": false,
+      "description": "The Wrangler 4.147.0 configuration whose D1 binding names the adopted\ndatabase, its migration files and its `d1_migrations` ledger.",
+      "properties": {
+        "applied_manifest_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PathInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The deploy manifest of the reviewed deployment of these files.",
+          "not": {
+            "type": "null"
+          }
+        },
+        "binding": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "config_path": {
+          "$ref": "#/$defs/PathInput",
+          "description": "`wrangler.toml`, `wrangler.json` or `wrangler.jsonc`."
+        },
+        "env": {
+          "description": "The Wrangler environment; omission selects the root configuration.",
+          "maxLength": 256,
+          "minLength": 1,
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "config_path",
+        "binding"
+      ],
+      "type": "object"
+    },
+    "WranglerSchemaBasis": {
+      "enum": [
+        "replayed",
+        "snapshot"
+      ],
+      "type": "string"
     },
     "WriterExecution": {
       "enum": [

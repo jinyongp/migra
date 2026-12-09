@@ -2,7 +2,7 @@
 
 An adoption plan (`migra plan create --adopt-existing`) fixes the business schema of a database that already has tables. It can also fix the migration history that another tool kept, so `plan show` and `status --live` report what that tool had applied. Migra does not run or replay that history. It keeps it as evidence beside the adopted baseline.
 
-Two inputs describe history, and a built-in reader covers SQLx ([Read a SQLx ledger](#read-a-sqlx-ledger)). Both inputs can be repeated, up to 16 files each, and both work on PostgreSQL, SQLite and D1:
+Two inputs describe history, and built-in readers cover SQLx ([Read a SQLx ledger](#read-a-sqlx-ledger)) and Wrangler on D1 ([Read a Wrangler D1 ledger](#read-a-wrangler-d1-ledger)). Both inputs can be repeated, up to 16 files each, and both work on PostgreSQL, SQLite and D1:
 
 - `--history-manifest <path>`: a JSON file that you write. Use it when the old tool's history is not in the database, or when you want to record it as you understand it.
 - `--history-table-map <path>`: a JSON file that names a history table in the database and how to read its columns. Planning reads that table and fixes its definition and rows.
@@ -118,6 +118,61 @@ Each forward file is captured in the source snapshot (up to 1 MiB each) and hash
 
 After adoption, continue with typed Migra changes on this target; the SQLx ledger stays as evidence and is protected like a mapped table.
 
+## Read a Wrangler D1 ledger
+
+On a D1 target (`d1-rest-v2`), `--wrangler-config` and `--wrangler-binding` read the configuration, migration files and `d1_migrations` ledger that Wrangler 4.147.0 uses. Other profiles refuse them.
+
+```sh
+migra plan create --adopt-existing --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --wrangler-config app/wrangler.jsonc --wrangler-binding DB \
+  [--wrangler-env production] [--wrangler-applied-manifest deploy.json]
+```
+
+In a `plan create --input` request, set `body.intent.wrangler` to `{"config_path", "binding", "env", "applied_manifest_path"}`; the last two are optional.
+
+The configuration is `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, chosen by its extension. JSONC accepts comments and trailing commas; a property repeated in the same object is refused, where Wrangler would silently use the last one. With `--wrangler-env`, the binding comes from that environment's `d1_databases`; environments do not inherit the root list, as in Wrangler. Exactly one entry must have the binding name, and its `database_id` must be the registered D1 database. `account_id` is read from the environment, then the root; when it is set it must be the registered account. Register the target first with `migra init` and `migra target register`.
+
+Files are found the way Wrangler 4.147.0 finds them:
+
+- `migrations_dir` is relative to the configuration file (default `migrations`) and must stay inside the project root. The ledger is `migrations_table` (default `d1_migrations`).
+- The default pattern is `<migrations_dir>/*.sql`. `migrations_pattern` is accepted only with an explicit `migrations_dir` and must start with `<migrations_dir>/` once both are normalized like POSIX paths (`./migrations/` is `migrations`; with `migrations_dir` `.` there is no prefix). Migra supports plain segments, `*` inside a segment and a whole-segment `**`; braces, extglobs, `?`, character sets, a leading `!` or `#`, and segments starting with `.` are refused. Files and directories whose name starts with `.` are skipped. A pattern that matches non-`.sql` files takes them too.
+- A symbolic link the pattern could reach is refused, because Wrangler 4.147.0 does not list links.
+- The order compares paths segment by segment. In each segment the leading decimal digits before the first `_` are its number (`0x1_d` is 0, `1e3_e` and `1.sql` are 1); numbered segments come first, by value. Equal numbers and unnumbered segments compare by UTF-16 code units, and a path that ends first comes first. A segment starting with white space or a sign, or a number of 2^53 or more, is refused because Wrangler would read it differently or imprecisely.
+
+Each file is captured in the source snapshot (up to 1 MiB) and hashed with SHA-256 over its exact bytes; it must be UTF-8 text. Refusals about one file name it by its position in this order, as `/body/intent/wrangler/migrations/<index>`.
+
+The ledger must be exactly the table Wrangler creates — `id INTEGER PRIMARY KEY AUTOINCREMENT`, `name TEXT UNIQUE`, `applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL` — with no trigger and no other index. Its rows, in `id` order, must name exactly the first files of the order: a name with no file is refused with `file-missing`, one out of order with `file-order`. Each row becomes an applied entry (`ordinal` is the `id`, `recorded_at` is `applied_at` read as UTC) and every later file a `pending` entry. The rows and the ledger's `sqlite_sequence` value are kept in the evidence. The source is `wrangler` (`source_type: wrangler.d1`).
+
+The applied files must lead to the live business schema. Without other evidence, Migra replays them in order on an empty SQLite shadow, with the ledger protected, and compares the result with the business schema of the target; a difference stops planning with `adoption.wrangler-schema`. A file the shadow refuses is named with `replay-refused`.
+
+### Deploy manifest
+
+`--wrangler-applied-manifest` names a JSON file a reviewed deployment left:
+
+```json
+{
+  "format_revision": 1,
+  "account_id": "…",
+  "database_id": "…",
+  "source_revision": "0123456789abcdef0123456789abcdef01234567",
+  "applied_migrations": [{"name": "0001_init.sql", "sha256": "…"}],
+  "schema_ref": {"kind": "migra.data", "format_revision": 1, "digest": "sha256:…", "byte_length": "…"}
+}
+```
+
+`source_revision` is the 40-digit Git commit the files were deployed from, and each `sha256` is 64 lowercase hex digits. The manifest must name the registered account and database and list exactly the applied run, in order, with the current bytes of each file; a different hash is `file-changed` for that file. With a matching manifest the binding is `matched` and the source reports `checksum_matched: true`; without one it is `observed_only`.
+
+`schema_ref` is optional. When files no longer replay, keep the business schema at deployment time instead:
+
+```sh
+migra inspect --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --wrangler-config app/wrangler.jsonc --wrangler-binding DB --output json
+```
+
+`data.adoption_schema_ref` names a snapshot of the target, scope, ledger, applied run and business schema. Put it in the manifest as `schema_ref`. Planning then compares the snapshot with the target, scope, ledger and applied run, and its schema with the live business schema, instead of replaying.
+
+`plan show` reports `adoption.wrangler`: the `binding_ref` evidence, `approval` (`observed_only` or `matched`), `schema_basis` (`replayed` or `snapshot`, with `schema_ref`), and the applied and pending counts.
+
 ## What the plan fixes and apply checks
 
 A mapped table leaves the business schema, together with the objects attached to it: indexes and triggers, and on PostgreSQL also constraints, row security policies and owned sequences. Its definition and rows are fixed in the history evidence instead. On PostgreSQL the definition is the mapped columns with their types and `NOT NULL`, and the row security settings; attached objects are not compared. On SQLite and D1 it is the stored `CREATE TABLE` text with the attached indexes and triggers. Apply compares the business schema, each mapped table's definition and its rows again, first before a run starts and then inside the transaction that creates Migra's authority. Any change, such as a row the old tool wrote after planning, stops apply with `adoption.schema-drift` and writes nothing; create a new plan. Keep the old tool stopped until apply returns, as described for [PostgreSQL](postgresql.md#stop-schema-changes-while-adopting) and [SQLite and D1](sqlite-d1.md).
@@ -140,7 +195,7 @@ A mapped table leaves the business schema, together with the objects attached to
 ```
 
 - `schema_state` is `current` while the business schema matches the adopted baseline (or the last Migra change), `drift` when it differs, and `unknown` when Migra cannot tell. `plan show` reports the value at planning.
-- Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table or the SQLx ledger. Sources are listed in input order: the SQLx ledger, table maps, then manifests.
+- Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table or a SQLx or Wrangler ledger. Sources are listed in input order: the SQLx ledger, the Wrangler ledger, table maps, then manifests.
 - A manifest source is `archived`. A mapped table is `current` while its definition and rows are unchanged, `external_advance` when the old tool only added rows, `ledger_drift` when a fixed row or the table definition changed or the table is gone, and `unknown` when it could not be read.
 
 ## Protection after adoption

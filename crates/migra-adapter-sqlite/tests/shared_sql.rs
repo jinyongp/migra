@@ -234,6 +234,7 @@ fn spec(columns: &[(&str, Scalar)], key: &[&str]) -> Spec {
         table: "d1_migrations".into(),
         columns: columns.iter().map(|(n, s)| ((*n).into(), *s)).collect(),
         key: key.iter().map(|k| (*k).into()).collect(),
+        sequence: false,
     }
 }
 
@@ -241,6 +242,44 @@ fn read(connection: &Connection, spec: &Spec) -> Result<ledger::Observed, Refusa
     let definition = ledger::admit(spec, run(connection, &ledger::definition(spec)))?;
     let rows = run(connection, &[ledger::rows(spec)]).pop().unwrap();
     ledger::read(spec, definition, rows)
+}
+
+#[test]
+fn an_autoincrement_ledger_reports_its_sequence_row() {
+    let File(_, ref connection) = file("sequence");
+    // The ledger Wrangler 4.147.0 creates.
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS \"d1_migrations\"(
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                name       TEXT UNIQUE,
+                applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+            );",
+        )
+        .unwrap();
+    let spec = spec(&[("id", Scalar::Integer), ("name", Scalar::Text)], &["id"]);
+    let definition = ledger::admit(&spec, run(connection, &ledger::definition(&spec))).unwrap();
+    assert!(ledger::autoincrement(&definition));
+    let sequence = || {
+        ledger::read_sequence(
+            run(connection, &[ledger::sequence(&definition.table)])
+                .pop()
+                .unwrap(),
+        )
+    };
+    // No row until the first insert, then the highest id ever given.
+    assert_eq!(sequence(), Ok(None));
+    connection
+        .execute_batch(
+            "INSERT INTO d1_migrations (name) VALUES ('a.sql'), ('b.sql');
+             DELETE FROM d1_migrations WHERE name = 'b.sql';",
+        )
+        .unwrap();
+    assert_eq!(sequence(), Ok(Some("2".into())));
+    connection
+        .execute_batch("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'd1_migrations'")
+        .unwrap();
+    assert_eq!(sequence(), Ok(Some("0".into())));
 }
 
 #[test]

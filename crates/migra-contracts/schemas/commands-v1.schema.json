@@ -11977,6 +11977,19 @@
         },
         "selection": {
           "$ref": "#/$defs/SelectionInput"
+        },
+        "wrangler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WranglerHistoryInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         }
       },
       "required": [
@@ -15229,6 +15242,20 @@
             "type": {
               "const": "adopt_existing",
               "type": "string"
+            },
+            "wrangler": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WranglerHistoryInput"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read the Wrangler D1 ledger and migration files; omission reads none.",
+              "not": {
+                "type": "null"
+              }
             }
           },
           "required": [
@@ -22672,6 +22699,52 @@
       "required": [
         "worktree_id",
         "if_revision"
+      ],
+      "type": "object"
+    },
+    "WranglerHistoryInput": {
+      "additionalProperties": false,
+      "description": "The Wrangler 4.147.0 configuration whose D1 binding names the adopted\ndatabase, its migration files and its `d1_migrations` ledger.",
+      "properties": {
+        "applied_manifest_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PathInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The deploy manifest of the reviewed deployment of these files.",
+          "not": {
+            "type": "null"
+          }
+        },
+        "binding": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "config_path": {
+          "$ref": "#/$defs/PathInput",
+          "description": "`wrangler.toml`, `wrangler.json` or `wrangler.jsonc`."
+        },
+        "env": {
+          "description": "The Wrangler environment; omission selects the root configuration.",
+          "maxLength": 256,
+          "minLength": 1,
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "config_path",
+        "binding"
       ],
       "type": "object"
     },

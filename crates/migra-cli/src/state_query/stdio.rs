@@ -349,6 +349,7 @@ where
             observation_ref: artifact.artifact().clone(),
             observed_at: w::domain::Timestamp(time.as_str().into()),
             gate,
+            adoption_schema_ref: None,
         },
         w::release::ProfileRef {
             id: profile.profile_id.clone(),

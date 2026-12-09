@@ -840,6 +840,7 @@ where
         &w::cli::InspectInput {
             selection: input.selection.clone(),
             coverage: vec![],
+            wrangler: None,
         },
         publications,
     )

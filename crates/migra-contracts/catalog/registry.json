@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:c3f6b37b9d59598fba03f93baad24e227759744e17b5e706b7302f998cfdc5b6",
+        "digest": "sha256:90a51007d4222e962d02eda1a4c482c471f43b3db85a2f073c0267a7e213744b",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:a8c10444c4264eae31f77b1180213f3e1d0a0eefa1e2851735048ca2c3dae188",
+        "digest": "sha256:421ccb549258aa8f467bb31aea11a0d36c8ab582c3f4f0f57d8c8eb9743f8e73",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -767,12 +767,12 @@
     {
       "id": "inspect",
       "request": {
-        "digest": "sha256:bf1edb343a8116e394b5228a81f6878cd8241d28b0e3b4436b1047ad06007e19",
+        "digest": "sha256:000df51012e8d8236fd1fc628bb4f1bd7abe0d5b2d3ca9148938be2fb133c6bc",
         "id": "migra.request.inspect",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:1f321245da234cabaf6cdd3fd35a28d8c7092dbbaae38d8d443c1b4ea047e150",
+        "digest": "sha256:7dc1ce9e5846e00f03b47aad5f1e549b5bb064fd265cb668f7bb956a67a1fdbc",
         "id": "migra.result.inspect",
         "revision": 1
       }
@@ -806,7 +806,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:c4ef143810095ccb68e476bf17368336ce6c164f12addd5fcf18a6a0ac22c29e",
+        "digest": "sha256:9071cd52191fc37f2efd280a206bec67ba8e665d92fa7b8ceec5663cb8a8d258",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -824,7 +824,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:6dde56ddd6b62d97f7848df17f27e036870ba796799982bf665e41e5b72da76d",
+        "digest": "sha256:9de394141fb40b5e1f41c24aaadf0b1a10e85275f5857c46cdb24c130b5f6817",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -1466,7 +1466,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c3f6b37b9d59598fba03f93baad24e227759744e17b5e706b7302f998cfdc5b6",
+        "digest": "sha256:90a51007d4222e962d02eda1a4c482c471f43b3db85a2f073c0267a7e213744b",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1526,7 +1526,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a8c10444c4264eae31f77b1180213f3e1d0a0eefa1e2851735048ca2c3dae188",
+        "digest": "sha256:421ccb549258aa8f467bb31aea11a0d36c8ab582c3f4f0f57d8c8eb9743f8e73",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2356,7 +2356,7 @@
       "definition": "Request_Inspect",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bf1edb343a8116e394b5228a81f6878cd8241d28b0e3b4436b1047ad06007e19",
+        "digest": "sha256:000df51012e8d8236fd1fc628bb4f1bd7abe0d5b2d3ca9148938be2fb133c6bc",
         "id": "migra.request.inspect",
         "revision": 1
       },
@@ -2366,7 +2366,7 @@
       "definition": "Result_Inspect",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1f321245da234cabaf6cdd3fd35a28d8c7092dbbaae38d8d443c1b4ea047e150",
+        "digest": "sha256:7dc1ce9e5846e00f03b47aad5f1e549b5bb064fd265cb668f7bb956a67a1fdbc",
         "id": "migra.result.inspect",
         "revision": 1
       },
@@ -2416,7 +2416,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c4ef143810095ccb68e476bf17368336ce6c164f12addd5fcf18a6a0ac22c29e",
+        "digest": "sha256:9071cd52191fc37f2efd280a206bec67ba8e665d92fa7b8ceec5663cb8a8d258",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -2446,7 +2446,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6dde56ddd6b62d97f7848df17f27e036870ba796799982bf665e41e5b72da76d",
+        "digest": "sha256:9de394141fb40b5e1f41c24aaadf0b1a10e85275f5857c46cdb24c130b5f6817",
         "id": "migra.result.plan_show",
         "revision": 1
       },
@@ -5764,7 +5764,13 @@
         "summary": "CAS exactly one declared dependency, interpretation profile, adapter or CLI pin update."
       },
       {
-        "constraints": [],
+        "constraints": [
+          {
+            "code": "inspect_wrangler",
+            "description": "A Wrangler binding is read only on d1-rest-v2 targets; it keeps the business schema of the applied Wrangler run as adoption_schema_ref and takes no deploy manifest.",
+            "type": "semantic_check"
+          }
+        ],
         "default_variants": [],
         "id": "inspect",
         "output_modes": [
@@ -5774,7 +5780,50 @@
         "parameter_sets": [
           "selection"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/wrangler/config_path",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-config",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/wrangler/binding",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-binding",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/wrangler/env",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-env",
+              "type": "flag"
+            }
+          }
+        ],
         "path": [
           "inspect"
         ],
@@ -5837,7 +5886,7 @@
           },
           {
             "code": "plan_intent_shape",
-            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, and no other intent, goal or values field.",
+            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field.",
             "type": "semantic_check"
           },
           {
@@ -5979,6 +6028,62 @@
             "source": "semantic",
             "spelling": {
               "long": "--sqlx-migrations-dir",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/intent/wrangler/config_path",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-config",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/intent/wrangler/binding",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-binding",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/intent/wrangler/env",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-env",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/intent/wrangler/applied_manifest_path",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-applied-manifest",
               "type": "flag"
             }
           },

@@ -230,6 +230,19 @@ pub(crate) type Admit<'a> = Box<
         + 'a,
 >;
 
+/// A SQLite reader's check of the ledger table it found: its definition,
+/// the objects attached to it, and its `sqlite_sequence` value when asked.
+pub(crate) type Shape<'a> = Box<
+    dyn Fn(
+            &migra_sqlite_schema::ledger::Definition,
+            &[&migra_sqlite_schema::catalog::Entry],
+            Option<&str>,
+        ) -> Result<(), migra_app::foundation::PortError>
+        + Send
+        + Sync
+        + 'a,
+>;
+
 /// One live ledger an adoption reads: the input position diagnostics name,
 /// the columns it requests, and the codec from its rows to the history.
 pub(crate) struct LiveRequest<'a> {
@@ -241,6 +254,10 @@ pub(crate) struct LiveRequest<'a> {
     pub spec: LedgerObservationSpec,
     pub source_type: &'static str,
     pub input_digest: Option<migra_contracts::Digest>,
+    /// SQLite only: read the ledger's `sqlite_sequence` value too.
+    pub sequence: bool,
+    /// SQLite only: checked before the rows are admitted.
+    pub shape: Option<Shape<'a>>,
     pub admit: Admit<'a>,
 }
 
@@ -260,6 +277,8 @@ pub(crate) fn mapped<'a>(
         spec,
         source_type: migra_contracts::external_history::MAPPED_TABLE,
         input_digest: Some(map.digest.clone()),
+        sequence: false,
+        shape: None,
         admit: Box::new(move |rows| {
             admit(map, &requested, rows, publications).map(|history| Admitted {
                 history,
@@ -574,6 +593,7 @@ pub(crate) fn sqlite_spec(
             })
             .collect::<Option<_>>()?,
         key: spec.key.clone(),
+        sequence: false,
     })
 }
 
@@ -636,9 +656,11 @@ where
         {
             return Err(publications.history_input(&request.pointer, "ledger-repeated"));
         }
-        reads.push(sqlite_spec(&spec).ok_or_else(|| {
+        let mut read = sqlite_spec(&spec).ok_or_else(|| {
             publications.error(migra_core::ErrorCode::Internal, "adoption.ledger-spec")
-        })?);
+        })?;
+        read.sequence = request.sequence;
+        reads.push(read);
         specs.push(spec);
     }
     let observed =
@@ -669,6 +691,18 @@ where
                 "adoption.ledger-observation",
             ),
         })?;
+        if let Some(shape) = &request.shape {
+            let attached: Vec<_> = catalog
+                .objects
+                .iter()
+                .filter(|entry| entry.table.eq_ignore_ascii_case(&ledger.definition.table))
+                .collect();
+            shape(
+                &ledger.definition,
+                &attached,
+                ledger.sequence.as_ref().and_then(Option::as_deref),
+            )?;
+        }
         let rows: Vec<Vec<LedgerValue>> = ledger
             .rows
             .iter()

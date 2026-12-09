@@ -725,6 +725,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bound.request.pointer("/body/intent/sqlx"), Some(&json!({})));
+        let bound = bind(
+            spec,
+            &args(&[
+                "--adopt-existing",
+                "--wrangler-config=app/wrangler.toml",
+                "--wrangler-binding=DB",
+                "--wrangler-env=staging",
+                "--wrangler-applied-manifest=deploy.json",
+            ]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            bound.request.pointer("/body/intent/wrangler"),
+            Some(&json!({"config_path":"app/wrangler.toml","binding":"DB",
+                "env":"staging","applied_manifest_path":"deploy.json"}))
+        );
         // The nested flags only refine --sqlx-history.
         for values in [
             &["--adopt-existing", "--sqlx-schema=app"][..],

@@ -41,6 +41,8 @@ libc = { version = "=0.2.191", default-features = false }
 windows-sys = { version = "=0.61.2", default-features = false }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["cache", "modern_sqlite", "limits", "hooks"] }
 fallible-iterator = { version = "=0.3.0", default-features = false }
+jsonc-parser = { version = "=0.34.2", default-features = false }
+globset = { version = "=0.4.21", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

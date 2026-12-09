@@ -891,6 +891,194 @@ fn empty_d1(database: &dyn Transport) {
     }
 }
 
+/// Wrangler 4.147.0 keeps `d1_migrations` and applies the files its
+/// configuration selects in its own order. The applied files must replay to
+/// the live business schema, or match the snapshot a deploy manifest names.
+fn adopt_wrangler(
+    cli: &FixtureCli<'_>,
+    target: &str,
+    selection: &SelectionInput,
+    business: &[&str],
+    write: &dyn Fn(&[&str]),
+    authority: &dyn Fn() -> i64,
+) {
+    use sha2::{Digest as _, Sha256};
+    let endpoint: Value = serde_json::from_slice(
+        &fs::read(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let (account, database) = (
+        endpoint["account_id"].as_str().unwrap(),
+        endpoint["database_id"].as_str().unwrap(),
+    );
+    let init = format!("{};\n", business.join(";\n"));
+    fs::create_dir_all(cli.source.join("app/migrations/nested")).unwrap();
+    fs::write(cli.source.join("app/migrations/0001_init.sql"), &init).unwrap();
+    fs::write(
+        cli.source.join("app/migrations/0002_next.sql"),
+        "CREATE TABLE wrangler_next (id INTEGER);\n",
+    )
+    .unwrap();
+    // Not matched by the default `*.sql`, or below the top level.
+    fs::write(cli.source.join("app/migrations/notes.txt"), "x").unwrap();
+    fs::write(
+        cli.source.join("app/migrations/nested/0003_deep.sql"),
+        "SELECT 1;\n",
+    )
+    .unwrap();
+    let config = |database: &str, extra: &str| {
+        format!(
+            "{{\n  // Wrangler accepts comments and trailing commas.\n  \"name\": \"app\",\n  \"account_id\": \"{account}\",{extra}\n  \"d1_databases\": [\n    {{\"binding\": \"DB\", \"database_name\": \"app\", \"database_id\": \"{database}\"}},\n  ],\n}}\n"
+        )
+    };
+    fs::write(cli.source.join("app/wrangler.jsonc"), config(database, "")).unwrap();
+    write(&[
+        "CREATE TABLE IF NOT EXISTS \"d1_migrations\"(\n\t\tid         INTEGER PRIMARY KEY AUTOINCREMENT,\n\t\tname       TEXT UNIQUE,\n\t\tapplied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL\n)",
+        "INSERT INTO d1_migrations (name) VALUES ('0001_init.sql')",
+    ]);
+    let plan = |id: &str, manifest: Option<&str>| {
+        let mut wrangler = json!({"config_path":"app/wrangler.jsonc","binding":"DB"});
+        if let Some(manifest) = manifest {
+            wrangler["applied_manifest_path"] = json!(manifest);
+        }
+        write_plan_input(
+            cli,
+            selection,
+            json!({"type":"adopt_existing","wrangler":wrangler,
+                "history_table_maps":["ledger-map.json"]}),
+            id,
+        );
+        cli.output(&["plan", "create", "--input", "plan.json"])
+    };
+    let refused = |output: std::process::Output, exit: i32, code: &str, at: &str| {
+        assert_eq!(output.status.code(), Some(exit), "{}", result(output));
+        let output = result(output);
+        assert_eq!(output["diagnostics"][0]["code"], code, "{output}");
+        assert!(output.to_string().contains(at), "{at}: {output}");
+        assert_eq!(authority(), 0);
+    };
+    let shown = |output: std::process::Output| {
+        assert!(output.status.success(), "{}", result(output));
+        let id = result(output)["data"]["plan"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        cli.invoke(&["plan", "show", &id])["data"].clone()
+    };
+    // Without a manifest the ledger and current files are only observed.
+    let observed = shown(plan("adopt-wrangler", None));
+    let wrangler = &observed["adoption"]["wrangler"];
+    assert_eq!(wrangler["approval"], "observed_only", "{observed}");
+    assert_eq!(wrangler["schema_basis"], "replayed");
+    assert_eq!(wrangler["applied_count"], "1");
+    assert_eq!(wrangler["pending_count"], "1");
+    assert_eq!(wrangler["binding_ref"]["kind"], "migra.data");
+    let source = &observed["external_history"]["sources"][0];
+    assert_eq!(source["source_id"], "wrangler", "{observed}");
+    assert_eq!(source["source_type"], "wrangler.d1");
+    assert_eq!(source["provenance"], "live_ledger");
+    assert_eq!(source["entry_count"], "2");
+    assert_eq!(source["table"], json!({"table":"d1_migrations"}));
+    // A repeated JSONC property, another database or account, and a
+    // pattern without its directory are refused before any read.
+    let jsonc = cli.source.join("app/wrangler.jsonc");
+    for (text, at) in [
+        (
+            config(database, "\n  \"name\": \"twice\","),
+            "/body/intent/wrangler/config_path",
+        ),
+        (
+            config("00000000-0000-4000-8000-000000000000", ""),
+            "/body/intent/wrangler/binding",
+        ),
+        (
+            config(database, "").replace(account, &"0".repeat(32)),
+            "/body/intent/wrangler/binding",
+        ),
+        (
+            config(database, "").replace(
+                "\"database_id\"",
+                "\"migrations_pattern\": \"migrations/*.sql\", \"database_id\"",
+            ),
+            "/body/intent/wrangler/config_path",
+        ),
+    ] {
+        fs::write(&jsonc, text).unwrap();
+        refused(
+            plan("adopt-wrangler-config", None),
+            2,
+            "migra.adoption.history_input_invalid",
+            at,
+        );
+    }
+    fs::write(&jsonc, config(database, "")).unwrap();
+    // A deploy manifest approves the whole applied run by its hashes.
+    let sha = |text: &str| -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let manifest = |sha256: &str, schema: Option<&Value>| {
+        let mut value = json!({"format_revision":1,"account_id":account,"database_id":database,
+            "source_revision":"0123456789abcdef0123456789abcdef01234567",
+            "applied_migrations":[{"name":"0001_init.sql","sha256":sha256}]});
+        if let Some(schema) = schema {
+            value["schema_ref"] = schema.clone();
+        }
+        fs::write(
+            cli.source.join("deploy.json"),
+            serde_json::to_vec(&value).unwrap(),
+        )
+        .unwrap();
+    };
+    manifest(&sha(&init), None);
+    let matched = shown(plan("adopt-wrangler-matched", Some("deploy.json")));
+    assert_eq!(matched["adoption"]["wrangler"]["approval"], "matched");
+    assert_eq!(
+        matched["external_history"]["sources"][0]["checksum_matched"],
+        true
+    );
+    manifest(&sha("other"), None);
+    refused(
+        plan("adopt-wrangler-changed", Some("deploy.json")),
+        2,
+        "migra.adoption.history_input_invalid",
+        "/body/intent/wrangler/migrations/0",
+    );
+    // The schema the applied run left must be the live business schema.
+    write(&["CREATE INDEX orders_total ON orders(total)"]);
+    let drifted = plan("adopt-wrangler-drift", None);
+    assert_eq!(drifted.status.code(), Some(4), "{}", result(drifted));
+    // `inspect` keeps a snapshot of it for a manifest to name instead.
+    let inspected = cli.invoke(&[
+        "inspect",
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+        "--wrangler-config",
+        "app/wrangler.jsonc",
+        "--wrangler-binding",
+        "DB",
+    ]);
+    let snapshot = inspected["data"]["adoption_schema_ref"].clone();
+    assert_eq!(snapshot["kind"], "migra.data", "{inspected}");
+    manifest(&sha(&init), Some(&snapshot));
+    let kept = shown(plan("adopt-wrangler-snapshot", Some("deploy.json")));
+    assert_eq!(kept["adoption"]["wrangler"]["schema_basis"], "snapshot");
+    assert_eq!(kept["adoption"]["wrangler"]["schema_ref"], snapshot);
+    write(&["DROP INDEX orders_total"]);
+    // The snapshot no longer matches the live schema.
+    let stale = plan("adopt-wrangler-stale", Some("deploy.json"));
+    assert_eq!(stale.status.code(), Some(4), "{}", result(stale));
+    // The later steps adopt without Wrangler.
+    write(&["DROP TABLE d1_migrations"]);
+    assert_eq!(authority(), 0);
+}
+
 fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, d1: bool) {
     let write = |sql: &[&str]| {
         let batch: Vec<_> = sql.iter().map(|sql| Statement::sql(*sql)).collect();
@@ -921,12 +1109,15 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     let empty = plan("adopt-empty");
     assert_eq!(empty.status.code(), Some(2));
     assert_eq!(result(empty)["effect_status"], "none");
-    write(&[
+    let business = [
         "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE)",
         "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE, total INTEGER)",
         "CREATE INDEX orders_customer ON orders(customer)",
         "CREATE VIEW order_totals AS SELECT customer, sum(total) AS total FROM orders GROUP BY customer",
         "CREATE TRIGGER orders_positive BEFORE INSERT ON orders WHEN NEW.total < 0 BEGIN SELECT RAISE(ABORT, 'negative'); END",
+    ];
+    write(&business);
+    write(&[
         "INSERT INTO customers (id, email) VALUES (1, 'a@example.com')",
         "INSERT INTO orders (id, customer, total) VALUES (1, 1, 10)",
     ]);
@@ -1149,7 +1340,19 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
         // The SQLx reader is registered for local SQLite files only.
         let unsupported = sqlx_plan("adopt-sqlx-d1");
         assert!(!unsupported.status.success(), "{}", result(unsupported));
+        adopt_wrangler(cli, target, &selection, &business, &write, &authority);
     } else {
+        // The Wrangler reader is registered for d1-rest-v2 only.
+        write_plan_input(
+            cli,
+            &selection,
+            json!({"type":"adopt_existing",
+                "wrangler":{"config_path":"wrangler.jsonc","binding":"DB"}}),
+            "adopt-wrangler-sqlite",
+        );
+        let unsupported = cli.output(&["plan", "create", "--input", "plan.json"]);
+        assert!(!unsupported.status.success(), "{}", result(unsupported));
+        assert_eq!(authority(), 0);
         use sha2::{Digest as _, Sha384};
         let files = [
             ("1_init.sql", "CREATE TABLE sqlx_a (id INTEGER);\n"),
@@ -1508,6 +1711,7 @@ fn observe_ledger(database: &dyn Transport, d1: bool) {
             ("checksum".into(), Scalar::Blob),
         ],
         key: vec!["id".into()],
+        sequence: false,
     };
     let observe = || {
         let definition = database
@@ -1573,6 +1777,7 @@ fn observe_ledger(database: &dyn Transport, d1: bool) {
             ("name".into(), Scalar::Text),
         ],
         key: vec!["id".into()],
+        sequence: false,
     };
     let observe_bulk = || {
         let definition = database

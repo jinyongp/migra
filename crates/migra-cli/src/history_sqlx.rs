@@ -419,6 +419,8 @@ pub(crate) fn request<'a>(
         spec: spec(engine),
         source_type: SQLX,
         input_digest,
+        sequence: false,
+        shape: None,
         admit: Box::new(move |rows| {
             if rows.len() > crate::history_table::MAX_ROWS {
                 return Err(publications.history_input(POINTER, "rows-limit"));

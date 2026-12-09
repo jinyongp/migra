@@ -8,7 +8,7 @@ description = "Registry-driven CLI parsing, dispatch composition and presentatio
 
 [features]
 default = []
-native-local = ["migra-store/sqlite", "migra-host/release-cache", "migra-release/native-install", "dep:migra-adapter-postgres", "dep:migra-adapter-sqlite", "dep:migra-adapter-d1", "dep:migra-sqlite-schema", "dep:serde", "dep:zeroize", "dep:jiff", "dep:ureq", "dep:rustls", "dep:semver", "dep:sha2"]
+native-local = ["migra-store/sqlite", "migra-host/release-cache", "migra-release/native-install", "dep:migra-adapter-postgres", "dep:migra-adapter-sqlite", "dep:migra-adapter-d1", "dep:migra-sqlite-schema", "dep:serde", "dep:zeroize", "dep:jiff", "dep:ureq", "dep:rustls", "dep:semver", "dep:sha2", "dep:jsonc-parser", "dep:globset"]
 bundled-sqlite = ["native-local", "migra-store/sqlite-bundled"]
 atomic-test-fixtures = ["bundled-sqlite"]
 
@@ -39,6 +39,8 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-pr
 rustls = { workspace = true, features = ["aws_lc_rs"], optional = true }
 semver = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+jsonc-parser = { workspace = true, optional = true }
+globset = { workspace = true, optional = true }
 
 [[bin]]
 name = "migra"

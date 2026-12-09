@@ -254,6 +254,9 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "ureq",
             "semver",
             "sha2",
+            // Wrangler configuration and migration discovery for D1 adoption.
+            "jsonc-parser",
+            "globset",
         ],
         "migra-test-support" => &["serde"],
         _ => &[],
@@ -408,6 +411,18 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
                 {
                     errors.push(format!(
                         "update dependency exceeds its reviewed native scope: {edge}"
+                    ));
+                }
+                if name == "migra-cli"
+                    && matches!(dependency_name, "jsonc-parser" | "globset")
+                    && (dependency["target"]
+                        != r#"cfg(any(target_os = "linux", target_os = "macos", windows))"#
+                        || dependency["optional"] != true
+                        || dependency["uses_default_features"] != false
+                        || dependency["features"] != json!([]))
+                {
+                    errors.push(format!(
+                        "Wrangler reader dependency exceeds its reviewed native scope: {edge}"
                     ));
                 }
                 if name == "migra-platform"

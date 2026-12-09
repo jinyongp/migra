@@ -38,6 +38,8 @@ pub(crate) struct Adoption<'a> {
     pub sources: Vec<crate::history_input::PreparedSource>,
     /// Adopted ledger tables, kept out of the business schema.
     pub ledgers: Vec<String>,
+    /// The Wrangler binding the D1 adoption continues with, if one was read.
+    pub wrangler_binding: Option<serde_json::Value>,
 }
 
 /// The business schema fixed by an adoption plan.
@@ -442,6 +444,7 @@ where
                 state,
                 sources,
                 ledgers: ledger_tables,
+                wrangler_binding,
             }) = adoption
             else {
                 return Err(error(publications, ErrorCode::InvalidInput));
@@ -501,6 +504,9 @@ where
                     }),
                 )?)
             };
+            let binding = wrangler_binding
+                .map(|binding| freeze("migra.data", binding))
+                .transpose()?;
             let evidence = freeze(
                 crate::bootstrap_plan::ADOPTION,
                 json!(x::AdoptionEvidence {
@@ -526,7 +532,7 @@ where
                         start_stamp(publications)?.observed_at.as_str().into()
                     ),
                     external_history_ref: history.as_ref().map(|item| item.artifact().clone()),
-                    wrangler_binding_ref: None,
+                    wrangler_binding_ref: binding.as_ref().map(|item| item.artifact().clone()),
                 }),
             )?;
             let intent = baseline(
@@ -547,7 +553,7 @@ where
                     material: pages
                         .into_iter()
                         .chain(
-                            [Some(schema), history, Some(evidence)]
+                            [Some(schema), history, binding, Some(evidence)]
                                 .into_iter()
                                 .flatten(),
                         )

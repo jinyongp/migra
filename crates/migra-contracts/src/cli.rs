@@ -65,6 +65,29 @@ pub struct SqlxHistoryInput {
     pub migrations_dir: Option<PathInput>,
 }
 
+/// The Wrangler 4.147.0 configuration whose D1 binding names the adopted
+/// database, its migration files and its `d1_migrations` ledger.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WranglerHistoryInput {
+    /// `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`.
+    pub config_path: PathInput,
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 256)))]
+    pub binding: String,
+    /// The Wrangler environment; omission selects the root configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("not" = {"type":"null"}), length(min = 1, max = 256))
+    )]
+    pub env: Option<String>,
+    /// The deploy manifest of the reviewed deployment of these files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub applied_manifest_path: Option<PathInput>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -190,6 +213,8 @@ values! {
     HistorySchemaState { Current, Drift, Unknown }
     HistorySourceState { Archived, Current, LedgerDrift, ExternalAdvance, Unknown }
     HistoryLayout { Entries, Checkpoint }
+    WranglerApproval { ObservedOnly, Matched }
+    WranglerSchemaBasis { Replayed, Snapshot }
     RunStatus { Accepted, Running, Paused, Succeeded, Failed, CancelRequested, Cancelled, Unknown }
     PublicEffectStatus { NotStarted, Running, Committed, RolledBack, Failed, Unknown }
     WaitUntil { Completed }
@@ -467,10 +492,10 @@ records! {
     LockCheckData { lock_revision: Revision, gate: GateResult, required_cli: Nullable<CliPin>, actual_cli: Nullable<VersionData>, local_installations: Vec<InstallationRecord>, locked_closure: Vec<ArtifactRef> } optional {}
     LockUpdateData { mutation: MutationResult<LockView>, diff: Vec<MeaningDiff>, preserved_closure: Vec<ArtifactRef>, pending_pins: Vec<PinSummary> } optional {}
     LockView { r#ref: ArtifactRef, revision: Revision, project_config_schema: SchemaRef, normalizer: ProfileRef, defaults: ProfileRef, cli: Nullable<CliPin>, dependencies: Vec<ArtifactRef> } optional {}
-    InspectInput { selection: SelectionInput, #[serde(default)] coverage: Vec<String> } optional {}
+    InspectInput { selection: SelectionInput, #[serde(default)] coverage: Vec<String> } optional { wrangler: WranglerHistoryInput }
     StatusInput { filter: FilterInput, #[serde(default)] live: bool } optional {}
     DiffInput { left: StateRef, right: StateRef } optional {}
-    InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional {}
+    InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional { adoption_schema_ref: ArtifactRef }
     StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional { adoption_ref: ArtifactRef, external_history: ExternalHistoryView }
     ExternalHistoryView { format_revision: u32, schema_state: HistorySchemaState, sources: Vec<ExternalHistorySourceView> } optional {}
     ExternalHistorySourceView { source_id: String, source_type: String, source_format_revision: u32, evidence_ref: ArtifactRef, provenance: crate::execution::ExternalHistoryProvenance, layout: HistoryLayout, state: HistorySourceState } optional { entry_count: UInt64Decimal, heads: Vec<Vec<String>>, table: crate::execution::LedgerLocation, checksum_matched: bool }
@@ -488,7 +513,8 @@ records! {
     PlanListInput { page: PageInput } optional {}
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
     PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView }
-    AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef }
+    AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
+    WranglerBindingView { binding_ref: ArtifactRef, approval: WranglerApproval, schema_basis: WranglerSchemaBasis, applied_count: UInt64Decimal, pending_count: UInt64Decimal } optional { schema_ref: ArtifactRef }
     AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, normalization_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
     ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId }
     VerifyInput { selection: SelectionInput, contract_ref: ArtifactInput, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] predicates: Vec<String> } optional {}
@@ -686,6 +712,10 @@ pub enum PlanIntentInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
         sqlx: Option<SqlxHistoryInput>,
+        /// Read the Wrangler D1 ledger and migration files; omission reads none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        wrangler: Option<WranglerHistoryInput>,
     },
     Repair {
         from_run: OpaqueId,

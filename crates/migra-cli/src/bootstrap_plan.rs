@@ -816,6 +816,72 @@ pub(crate) struct BaselineSelection<'a> {
 
 pub(crate) const ADOPTION: &str = "migra.adoption_evidence";
 
+/// Establish the business schema the applied Wrangler run left: replay the
+/// applied files on an empty shadow, or load the schema snapshot the deploy
+/// manifest names. Either way it must be the live business schema.
+#[allow(clippy::too_many_arguments)]
+async fn wrangler_schema<E, S, P>(
+    command_project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    (physical, scope): (Option<&str>, &str),
+    resolved: &crate::history_wrangler::Resolved<'_>,
+    prepared: &crate::history_wrangler::Prepared,
+    observed: &crate::history_wrangler::Observed,
+    files: &[crate::history_input::Captured<Vec<u8>>],
+    business: &migra_sqlite_schema::catalog::Catalog,
+    publications: &Publications,
+) -> Result<crate::history_wrangler::SchemaBasis, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    use crate::history_wrangler as h;
+    let drift = || publications.error(ErrorCode::Conflict, "adoption.wrangler-schema");
+    let applied = &prepared.files[..observed.applied];
+    let reference = prepared
+        .manifest
+        .as_ref()
+        .and_then(|(manifest, _)| manifest.schema_ref.clone());
+    if let Some(reference) = reference {
+        let invalid = || publications.history_input(h::SCHEMA_REF, "schema-ref");
+        let ArtifactDocument::Data(saved) = objects::document(
+            command_project.stores,
+            command_project.registry,
+            &reference,
+            &command_project.context.call,
+            publications,
+        )
+        .await?
+        else {
+            return Err(invalid());
+        };
+        let saved = serde_json::json!(*saved);
+        let snapshot = h::snapshot(&saved).ok_or_else(invalid)?;
+        // The snapshot must be of this target, scope, ledger and run.
+        if Some(snapshot.physical_target_id.as_str()) != physical
+            || snapshot.scope_id != scope
+            || !snapshot
+                .table
+                .eq_ignore_ascii_case(&resolved.selected.table)
+            || snapshot.applied != applied
+        {
+            return Err(publications.history_input(h::SCHEMA_REF, "schema-ref-mismatch"));
+        }
+        if !h::same_schema(&snapshot.catalog, business) {
+            return Err(drift());
+        }
+        return Ok(h::SchemaBasis::Snapshot(reference));
+    }
+    let bytes = h::applied_bytes(files, observed.applied).ok_or_else(|| {
+        publications.error(ErrorCode::IntegrityFailed, "adoption.history-capture")
+    })?;
+    let replayed = h::replay(&bytes, &resolved.selected.table, publications)?;
+    if !h::same_schema(&replayed, business) {
+        return Err(drift());
+    }
+    Ok(h::SchemaBasis::Replayed)
+}
+
 pub(crate) struct AdoptionSelection<'a> {
     pub requested: &'a SelectionInput,
     pub selected: &'a RegisteredSelection,
@@ -830,6 +896,11 @@ pub(crate) struct AdoptionSelection<'a> {
     pub sqlx: Option<(
         &'a w::cli::SqlxHistoryInput,
         Option<Vec<crate::history_sqlx::Found>>,
+    )>,
+    /// The registered D1 database and the Wrangler binding resolved for it.
+    pub wrangler: Option<(
+        crate::history_wrangler::Registered,
+        crate::history_wrangler::Resolved<'a>,
     )>,
 }
 
@@ -861,6 +932,7 @@ where
         ledgers,
         inputs,
         sqlx,
+        wrangler,
     } = selection;
     let call = &ctx.call;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "adoption.evidence");
@@ -890,6 +962,7 @@ where
         &w::cli::InspectInput {
             selection: requested.clone(),
             coverage: vec![layer.into()],
+            wrangler: None,
         },
         publications,
     )
@@ -927,6 +1000,15 @@ where
     } else {
         crate::history_table::Engine::Postgres
     };
+    let wrangler_prepared = match &wrangler {
+        Some((_, resolved)) => Some(crate::history_wrangler::prepare(
+            resolved,
+            &inputs.files,
+            publications,
+        )?),
+        None => None,
+    };
+    let wrangler_observed = std::sync::Mutex::new(crate::history_wrangler::Observed::default());
     // Built-in readers first, then table maps, as their inputs are ordered.
     let mut live_requests = vec![];
     if let Some((input, found)) = &sqlx {
@@ -948,9 +1030,19 @@ where
             publications,
         ));
     }
+    if let (Some((registered, resolved)), Some(prepared)) = (&wrangler, &wrangler_prepared) {
+        live_requests.push(crate::history_wrangler::request(
+            resolved,
+            prepared,
+            registered,
+            &wrangler_observed,
+            publications,
+        ));
+    }
     for map in &inputs.maps {
         live_requests.push(crate::history_table::mapped(map, engine, publications)?);
     }
+    let mut wrangler_binding = None;
     if !live_requests.is_empty() {
         if atomic {
             let catalog: migra_sqlite_schema::catalog::Catalog =
@@ -968,6 +1060,35 @@ where
             .await?;
             sources.extend(live);
             ledger_tables = tables;
+            if let (Some((registered, resolved)), Some(prepared)) = (&wrangler, &wrangler_prepared)
+            {
+                let observed = std::mem::take(
+                    &mut *wrangler_observed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                let business = catalog.business(&ledger_tables);
+                let physical = match &view.physical_target_id {
+                    Nullable::Value(id) => Some(id.0.as_str()),
+                    Nullable::Null => None,
+                };
+                let basis = wrangler_schema(
+                    command_project,
+                    (physical, &view.scope_id.0),
+                    resolved,
+                    prepared,
+                    &observed,
+                    &inputs.files,
+                    &business,
+                    publications,
+                )
+                .await?;
+                let digest = crate::history_wrangler::files_digest(&resolved.found, &inputs.files)
+                    .ok_or_else(invalid)?;
+                wrangler_binding = Some(crate::history_wrangler::binding(
+                    resolved, prepared, registered, &observed, &basis, &digest,
+                ));
+            }
         } else {
             let (live, digest) = crate::history_table::postgres(
                 command_project,
@@ -1033,6 +1154,7 @@ where
                     history_manifests: vec![],
                     history_table_maps: vec![],
                     sqlx: None,
+                    wrangler: None,
                 },
                 requested,
                 selected,
@@ -1042,6 +1164,7 @@ where
                     state: &inspected.observation_ref,
                     sources,
                     ledgers: ledger_tables,
+                    wrangler_binding,
                 }),
             },
             publications,
@@ -1112,6 +1235,20 @@ pub(crate) async fn adoption_view<E: Fn(CodecFailure) -> CodecError>(
         }
         None => vec![],
     };
+    let wrangler = match &adopted.wrangler_binding_ref {
+        Some(reference) => {
+            let ArtifactDocument::Data(binding) =
+                objects::document(stores, registry, reference, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            Some(
+                crate::history_wrangler::view(reference, &serde_json::json!(*binding))
+                    .ok_or_else(invalid)?,
+            )
+        }
+        None => None,
+    };
     Ok(w::cli::AdoptionView {
         evidence_ref: evidence.clone(),
         physical_target_id: adopted.physical_target_id,
@@ -1130,6 +1267,7 @@ pub(crate) async fn adoption_view<E: Fn(CodecFailure) -> CodecError>(
             })
             .collect(),
         external_history_ref: adopted.external_history_ref,
+        wrangler,
     })
 }
 
