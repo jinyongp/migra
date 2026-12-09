@@ -1398,6 +1398,38 @@
       ],
       "type": "object"
     },
+    "CascadeAction": {
+      "enum": [
+        "cascade",
+        "set_null",
+        "set_default"
+      ],
+      "type": "string"
+    },
+    "CascadeView": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/CascadeAction"
+        },
+        "allowed": {
+          "type": "boolean"
+        },
+        "child": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent",
+        "child",
+        "action",
+        "allowed"
+      ],
+      "type": "object"
+    },
     "ChangeEdit": {
       "oneOf": [
         {
@@ -10110,6 +10142,76 @@
       ],
       "type": "object"
     },
+    "LegacyApplyView": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_cascade": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "approval": {
+          "$ref": "#/$defs/WranglerApproval"
+        },
+        "approval_recorded": {
+          "type": "boolean"
+        },
+        "cascades": {
+          "items": {
+            "$ref": "#/$defs/CascadeView"
+          },
+          "type": "array"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "ledger_id": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "mode": {
+          "$ref": "#/$defs/LegacyFileMode"
+        },
+        "payload_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string"
+        },
+        "statement_count": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "payload_ref",
+        "source_type",
+        "file_name",
+        "sha256",
+        "mode",
+        "approval",
+        "approval_recorded",
+        "ledger_id",
+        "statement_count",
+        "schema_ref",
+        "cascades",
+        "allow_cascade"
+      ],
+      "type": "object"
+    },
+    "LegacyFileMode": {
+      "enum": [
+        "online",
+        "maintenance",
+        "unspecified"
+      ],
+      "type": "string"
+    },
     "ListCommandWord": {
       "enum": [
         "list"
@@ -13276,6 +13378,28 @@
             "retention_scope"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Run one pending file of an adopted external tool under its own rules\nand record it in that tool's ledger. `binding` is the fixed reader\nbinding; `file` is the `sqlite.migration.file` payload.",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "file": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "legacy_apply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding",
+            "file"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -13462,6 +13586,71 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Run `name`, the first pending file of the adopted Wrangler binding,\nand record it in the Wrangler ledger in the same transaction. Stored\nas `LegacyApply`. `expected_sha256` and `mode` come together; without\nthem the observed hash and `unspecified` are fixed.",
+          "properties": {
+            "allow_cascade": {
+              "description": "Child tables whose rows the file may delete or change through a\ndropped parent's foreign key action.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "applied_manifest_path": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PathInput"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A deploy manifest that approves the applied run of an\n`observed_only` binding.",
+              "not": {
+                "type": "null"
+              }
+            },
+            "expected_sha256": {
+              "not": {
+                "type": "null"
+              },
+              "pattern": "^[0-9a-f]{64}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WranglerApplyMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "not": {
+                "type": "null"
+              }
+            },
+            "name": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "wrangler_forward",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
           ],
           "type": "object"
         },
@@ -13768,6 +13957,19 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ExternalHistoryView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "legacy_apply": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegacyApplyView"
             },
             {
               "type": "null"
@@ -29707,6 +29909,13 @@
         "primary"
       ],
       "type": "object"
+    },
+    "WranglerApplyMode": {
+      "enum": [
+        "online",
+        "maintenance"
+      ],
+      "type": "string"
     },
     "WranglerApproval": {
       "enum": [

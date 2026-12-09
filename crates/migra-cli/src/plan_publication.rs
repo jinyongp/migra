@@ -172,6 +172,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         },
     };
     let mut adopted = None;
+    let mut payload_material = Vec::new();
     let (policy, scope_kind, schema_value, credential_value, sqlite_unit, initialization) =
         match plan.observed {
             PlanObservation::Postgres(observed) => {
@@ -224,6 +225,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
             }
             PlanObservation::Sqlite(observed) => {
                 adopted = observed.adoption;
+                payload_material = observed.material;
                 let policy = freeze(
                     "migra.sqlite_plan_observation",
                     wire!(
@@ -293,7 +295,8 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         },
         value: plan.scope.artifact().clone(),
     };
-    let mut bootstrap_material = Vec::new();
+    // The payload's artifacts go before the plan that names them.
+    let mut bootstrap_material = payload_material;
     let mut guard_contracts: Vec<_> = plan.bootstrap.cloned().into_iter().collect();
     if initialization {
         let schema_ref = registry

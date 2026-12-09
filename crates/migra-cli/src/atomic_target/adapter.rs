@@ -17,6 +17,8 @@ pub(super) struct Fixed<'a> {
     pub adoption: Option<&'a Adoption>,
     pub absence: Option<&'a w::ArtifactRef>,
     pub known_authority: Option<i64>,
+    /// A fixed migration file of an adopted external tool.
+    pub legacy: Option<&'a super::legacy::Loaded>,
 }
 
 /// The fixed baseline a version 2 bootstrap compares inside its transaction.
@@ -146,6 +148,7 @@ pub(super) fn receipt(
         effect_id: run.effect_id.clone(),
         authority_revision: Some(w::UInt64Decimal(authority.to_string())),
         authority_bootstrap: bootstrap,
+        legacy_apply: None,
     }
 }
 
@@ -581,34 +584,30 @@ impl Adapter<'_> {
                 .parse()
                 .map_err(|_| self.invalid())?,
         };
-        let statement = fixed
-            .operation
-            .and_then(Operation::statement)
-            .ok_or_else(|| self.invalid())?;
-        let witness = fixed
-            .observation
-            .witness
-            .as_ref()
-            .ok_or_else(|| self.invalid())?;
-        let terminal = Terminal::Committed {
-            receipt: serde_json::to_string(&receipt(fixed.run, 0, None))
-                .map_err(|_| self.invalid())?,
+        let mut committed = receipt(fixed.run, 0, None);
+        committed.legacy_apply = fixed.legacy.map(super::legacy::Loaded::receipt);
+        let terminal = serde_json::to_string(&Terminal::Committed {
+            receipt: serde_json::to_string(&committed).map_err(|_| self.invalid())?,
+        })
+        .map_err(|_| self.invalid())?;
+        // A fixed file runs with its checks in the same batch; it is never
+        // split, so a batch over the limits is refused as no effect.
+        let sql = if let Some(file) = fixed.legacy {
+            let (before, body) = file.batch().ok_or_else(|| self.invalid())?;
+            fence.apply_body(schema, before, body, terminal)
+        } else {
+            let statement = fixed
+                .operation
+                .and_then(Operation::statement)
+                .ok_or_else(|| self.invalid())?;
+            let witness = fixed
+                .observation
+                .witness
+                .as_ref()
+                .ok_or_else(|| self.invalid())?;
+            fence.apply(schema, witness, statement, terminal)
         };
-        let sql = fence.apply(
-            schema,
-            witness,
-            statement,
-            serde_json::to_string(&terminal).map_err(|_| self.invalid())?,
-        );
-        let failure = reference(
-            "migra.data",
-            &json!({"result":"no_effect","run":id,"reservation":ticket.reservation_revision.as_str()}),
-        )
-        .ok_or_else(|| self.invalid())?;
-        let no_effect = Terminal::Rejected {
-            receipt: serde_json::to_string(&failure).map_err(|_| self.invalid())?,
-        };
-        let reject = fence.reject(serde_json::to_string(&no_effect).map_err(|_| self.invalid())?);
+        let reject = fence.reject(self.no_effect(id, ticket.reservation_revision.as_str())?);
         let submission = connection.query(sql, true).await;
         if matches!(
             submission,
@@ -628,6 +627,58 @@ impl Adapter<'_> {
             return Ok(outcome);
         }
         Ok(unknown(ticket))
+    }
+
+    fn no_effect(&self, run: &str, reservation: &str) -> Result<String, PortError> {
+        let failure = reference(
+            "migra.data",
+            &json!({"result":"no_effect","run":run,"reservation":reservation}),
+        )
+        .ok_or_else(|| self.invalid())?;
+        serde_json::to_string(&Terminal::Rejected {
+            receipt: serde_json::to_string(&failure).map_err(|_| self.invalid())?,
+        })
+        .map_err(|_| self.invalid())
+    }
+
+    /// Settle an effect whose submission got no answer as no effect, unless
+    /// the run already has a result. D1 answers a failed statement of a
+    /// fixed file the same way as a lost request; the batch is atomic, so a
+    /// run without a result changed nothing, and the recorded result fences
+    /// out any late copy of the batch.
+    pub(super) async fn fence_absent(
+        &self,
+        call: AtomicCall<'_>,
+        target: TargetBinding,
+        run: &str,
+    ) -> Result<(), PortError> {
+        let fixed = self.fixed.as_ref().ok_or_else(|| self.invalid())?;
+        let mut connection = self.prepared.connect(
+            call,
+            CredentialTarget::Resolved { target },
+            Access::Dispatch,
+        )?;
+        let (_, row) = self.one(Lookup::Run(run), &mut connection).await?;
+        let Some(row) = row.filter(|row| row.result.is_none()) else {
+            return Ok(());
+        };
+        let ticket = self.ticket(&row)?;
+        let owner = serde_json::to_string(&self.prepared.owner).map_err(|_| self.invalid())?;
+        let fence = Effect {
+            owner: &owner,
+            run,
+            reservation: row.reservation.as_deref().ok_or_else(|| self.invalid())?,
+            minimum_authority: fixed.known_authority.unwrap_or(1),
+            reservation_revision: ticket
+                .reservation_revision
+                .as_str()
+                .parse()
+                .map_err(|_| self.invalid())?,
+        };
+        let reject = fence.reject(self.no_effect(run, ticket.reservation_revision.as_str())?);
+        // The outcome is read back by the caller.
+        let _ = connection.query(reject, true).await;
+        Ok(())
     }
 
     fn outcome(

@@ -957,6 +957,10 @@ pub enum PlanIntent {
         objects: Vec<ArtifactRef>,
         retention_scope: ArtifactRef,
     },
+    LegacyApply {
+        binding: ArtifactRef,
+        file: ArtifactRef,
+    },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceRevision {

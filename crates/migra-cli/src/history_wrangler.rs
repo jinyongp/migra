@@ -454,7 +454,7 @@ fn order(found: &mut Vec<Found>) -> Result<(), Refused> {
 }
 
 /// List the migrations directory inside the project root and find its files.
-fn discover(
+pub(crate) fn discover(
     base: &str,
     roots: &migra_host::local_roots::RegisteredLocalRoots,
     selected: &Selected,

@@ -724,7 +724,8 @@ tagged_enum!(PlanSelection { Single=>"single" { target },Resources=>"resources" 
 tagged_enum!(PlanIntent {
     Forward=>"forward" { goal },Down=>"down" { goal },Revert=>"revert" { change_id },Recover=>"recover" { from_run },
     Adopt=>"adopt" { squash },Baseline=>"baseline" { state,management_scope,initialize_authority },Repair=>"repair" { from_run,correction_evidence },
-    Scope=>"scope" { to_scope_revision },Restore=>"restore" { source,concurrent_write_policy },Prune=>"prune" { objects,retention_scope }
+    Scope=>"scope" { to_scope_revision },Restore=>"restore" { source,concurrent_write_policy },Prune=>"prune" { objects,retention_scope },
+    LegacyApply=>"legacy_apply" { binding,file }
 });
 
 impl SemanticJson for c::PublicValue {

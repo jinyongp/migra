@@ -310,9 +310,32 @@ pub fn read_sequence(rows: Vec<Row>) -> Result<Option<String>, Refusal> {
 /// A condition that holds only while the table holds exactly `canonical`
 /// rows, counting repeats, compared in both directions.
 pub fn unchanged(spec: &Spec, canonical: &[String]) -> Result<(String, Vec<String>), Failure> {
+    compared(spec, canonical, "")
+}
+
+/// [`unchanged`] for every row whose integer `key` is not `except`: the rows
+/// a single insert at `except` must leave as they were.
+pub fn unchanged_except(
+    spec: &Spec,
+    canonical: &[String],
+    key: &str,
+    except: i64,
+) -> Result<(String, Vec<String>), Failure> {
+    compared(
+        spec,
+        canonical,
+        &format!(" WHERE {} IS NOT {except}", quoted(key)),
+    )
+}
+
+fn compared(
+    spec: &Spec,
+    canonical: &[String],
+    filter: &str,
+) -> Result<(String, Vec<String>), Failure> {
     let (fixed, params) = crate::json_rows("fixed", "r", "value", canonical)?;
     let live = format!(
-        "SELECT r, count(*) FROM (SELECT {} AS r FROM main.{}) GROUP BY r",
+        "SELECT r, count(*) FROM (SELECT {} AS r FROM main.{}{filter}) GROUP BY r",
         row_expression(spec),
         quoted(&spec.table)
     );

@@ -420,6 +420,33 @@ where
         )
         .await;
     }
+    if let PlanIntentInput::WranglerForward {
+        expected_sha256,
+        mode,
+        ..
+    } = &input.intent
+    {
+        // The hash and the mode are approved together, or neither is.
+        if expected_sha256.is_some() != mode.is_some() {
+            return Err(publications.error(ErrorCode::InvalidInput, "plan.wrangler-approval"));
+        }
+        // Only a profile that declares the Wrangler format runs its files.
+        let declared = match route {
+            crate::execution_profile::Route::Atomic(Some(entry))
+                if entry.legacy_apply == Some(migra_contracts::external_history::WRANGLER_D1) =>
+            {
+                crate::execution_profile::require(
+                    &entry.adoption(),
+                    migra_app::adoption::AdoptionUse::LegacyApply,
+                )
+                .is_ok()
+            }
+            _ => false,
+        };
+        if !declared || frozen_history.is_some() {
+            return Err(publications.error(ErrorCode::Unsupported, "plan.wrangler-profile"));
+        }
+    }
     if route.is_atomic() {
         if frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "plan.selection-type"));
@@ -1143,6 +1170,12 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         ),
         _ => (None, None),
     };
+    let legacy_apply = match &manifest.intent {
+        PlanIntent::LegacyApply { file, .. } => Some(
+            crate::atomic_target::legacy::view(registry, stores, file, call, publications).await?,
+        ),
+        _ => None,
+    };
     let core = BoundPlanCore {
         plan: record.manifest,
         candidate: manifest.candidate,
@@ -1172,6 +1205,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         set: Nullable::Null,
         adoption,
         external_history,
+        legacy_apply,
     })
 }
 
@@ -1191,6 +1225,7 @@ fn intent(value: &PlanIntent) -> &'static str {
         PlanIntent::Scope { .. } => "scope",
         PlanIntent::Restore { .. } => "restore",
         PlanIntent::Prune { .. } => "prune",
+        PlanIntent::LegacyApply { .. } => "wrangler_forward",
     }
 }
 

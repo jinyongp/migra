@@ -131,6 +131,9 @@ fn scalar(parameter: &ParameterDeclaration) -> Value {
         ScalarKind::String if parameter.field_path == "/body/update_sha256" => {
             json!(format!("sha256:{}", "a".repeat(64)))
         }
+        ScalarKind::String if parameter.field_path == "/body/intent/expected_sha256" => {
+            json!("a".repeat(64))
+        }
         ScalarKind::String if parameter.field_path.ends_with("/expires_at") => {
             json!("2026-12-01T00:00:00Z")
         }

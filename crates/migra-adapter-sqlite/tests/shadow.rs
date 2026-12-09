@@ -295,20 +295,21 @@ fn drop_table_reports_existing_cascading_children() {
     let file = "CREATE TABLE fresh (p INTEGER REFERENCES parent(id) ON DELETE CASCADE);\n  DROP TABLE IF EXISTS \"parent\";";
     let report = shadow.apply(file.as_bytes(), &[]).unwrap();
     let position = Position { line: 2, column: 3 };
-    let pair = |child: &str, action| CascadePair {
+    let pair = |child: &str, action, default: Option<&str>| CascadePair {
         parent: "parent".into(),
         child: child.into(),
         action,
         position,
+        columns: vec![("p".into(), default.map(Into::into))],
     };
     let mut pairs = report.cascades.clone();
     pairs.sort_by(|a, b| a.child.cmp(&b.child));
     assert_eq!(
         pairs,
         [
-            pair("cascade_child", Action::Cascade),
-            pair("default_child", Action::SetDefault),
-            pair("null_child", Action::SetNull),
+            pair("cascade_child", Action::Cascade, None),
+            pair("default_child", Action::SetDefault, Some("0")),
+            pair("null_child", Action::SetNull, None),
         ]
     );
     let names = |catalog: &migra_sqlite_schema::catalog::Catalog| {

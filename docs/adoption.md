@@ -173,6 +173,33 @@ migra inspect --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
 
 `plan show` reports `adoption.wrangler`: the `binding_ref` evidence, `approval` (`observed_only` or `matched`), `schema_basis` (`replayed` or `snapshot`, with `schema_ref`), and the applied and pending counts.
 
+### Apply pending Wrangler files
+
+After an adoption with a Wrangler binding is applied, Migra can run the binding's pending files one at a time, under Wrangler's rules, and record each in Wrangler's ledger. Only `d1-rest-v2` declares this (`adoption.legacy_apply` for `wrangler.d1` revision 1).
+
+```sh
+migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --wrangler-next 0002_orders.sql \
+  [--wrangler-expected-sha256 "$sha256" --wrangler-mode maintenance] \
+  [--wrangler-applied-manifest deploy.json] [--wrangler-allow-cascade order_items]
+```
+
+In a `plan create --input` request, set `body.intent` to `{"type": "wrangler_forward", "name", "expected_sha256", "mode", "applied_manifest_path", "allow_cascade"}`; only `name` is required. `plan show` reports the intent as `wrangler_forward`.
+
+The plan checks the history it continues: the adoption's ledger rows, or the rows and schema the last applied file left.
+
+- The files are found again with the binding's directory, pattern and ledger table. The earlier files must have the same names (`file-order`) and bytes (`file-changed`), and `name` must be the first pending file (`file-not-next`, or `file-not-pending` when none is left). Refusals name `/body/intent/name` or the file as `/body/intent/migrations/<index>`.
+- `--wrangler-expected-sha256` and `--wrangler-mode` (`online` or `maintenance`) are given together or not at all. A different hash is `sha256-mismatch`. Without them, the plan fixes the hash it read and the mode `unspecified`.
+- An `observed_only` binding needs a deploy manifest for the applied run before its first file. The manifest must match the ledger's names and the files' current hashes, as above; without one planning stops with `wrangler.approval-required`. The first applied file records the approval in its receipt, and later plans need no manifest.
+- The live ledger rows must be the fixed ones (`wrangler.ledger-drift`), and the live business schema the fixed one (`adoption.schema-drift`).
+- The file is replayed on an SQLite shadow of the fixed business schema, with every adopted ledger protected. A refused statement is named by the file's pointer: `file-encoding`, `file-nul`, `file-parameter`, `file-span`, `file-statement-kind`, `file-protected-name`, `file-denied`, `file-returns-rows`, `file-foreign-key`, `file-engine` or `file-schema`.
+
+A `DROP TABLE` of a parent whose children declare `ON DELETE CASCADE`, `SET NULL` or `SET DEFAULT` would delete or change child rows. For each such child the batch counts its rows before the file (for `SET NULL` and `SET DEFAULT`, only rows whose key is not null or not the default) and compares the count after it; a different count rolls everything back. To accept the change, name the child with `--wrangler-allow-cascade` (repeatable). A name that is no child of the file is `cascade-unknown`, and a counted child the file drops is `cascade-child-dropped`. `plan show` reports `legacy_apply`: the file name, `sha256`, `mode`, `approval`, `approval_recorded`, the new `ledger_id`, `statement_count`, the business `schema_ref` after the file, and each cascade pair with `allowed`.
+
+Apply sends one D1 batch, never split. It checks the Migra fence, the business schema, the ledger rows and their `sqlite_sequence` value. It then runs the file, with `PRAGMA foreign_key_check` before each `PRAGMA defer_foreign_keys = OFF` and after the file. It inserts the ledger row with Wrangler's default `applied_at`, and checks that the earlier rows are unchanged and that only the planned `id` and name were added. It compares the business schema and the ledger definition with the planned ones, and commits the Migra version and receipt in the same batch. A batch over D1's limits stops planning with `wrangler.batch-limit`.
+
+D1 reports a failed statement other than a constraint violation without a definite result, so such a run stays unknown. `migra run reconcile` records it as no effect when nothing was committed; it needs the write grant for that. Keep Wrangler from applying migrations to the database while Migra runs them.
+
 ## What the plan fixes and apply checks
 
 A mapped table leaves the business schema, together with the objects attached to it: indexes and triggers, and on PostgreSQL also constraints, row security policies and owned sequences. Its definition and rows are fixed in the history evidence instead. On PostgreSQL the definition is the mapped columns with their types and `NOT NULL`, and the row security settings; attached objects are not compared. On SQLite and D1 it is the stored `CREATE TABLE` text with the attached indexes and triggers. Apply compares the business schema, each mapped table's definition and its rows again, first before a run starts and then inside the transaction that creates Migra's authority. Any change, such as a row the old tool wrote after planning, stops apply with `adoption.schema-drift` and writes nothing; create a new plan. Keep the old tool stopped until apply returns, as described for [PostgreSQL](postgresql.md#stop-schema-changes-while-adopting) and [SQLite and D1](sqlite-d1.md).
@@ -200,4 +227,4 @@ A mapped table leaves the business schema, together with the objects attached to
 
 ## Protection after adoption
 
-A mapped table belongs to the tool that wrote it. A forward plan whose operation creates or changes that table stops with `plan.ledger-protected`. Migra never writes compatible records into it.
+A mapped table belongs to the tool that wrote it. A forward plan whose operation creates or changes that table stops with `plan.ledger-protected`. Migra never writes compatible records into it, except the row of a pending Wrangler file it applies (see [Apply pending Wrangler files](#apply-pending-wrangler-files)).

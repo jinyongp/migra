@@ -52,3 +52,134 @@ pub enum Witness {
         absent: Option<String>,
     },
 }
+
+/// `sqlite.migration.file` revision 1: one fixed migration file of an
+/// adopted external tool, the schemas around it, and the ledger row that
+/// records it. Every value is fixed when the plan is made.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MigrationFile {
+    pub kind: MigrationFileKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    pub format_revision: u32,
+    /// The external history format, such as `wrangler.d1`.
+    pub source_type: String,
+    /// The fixed reader binding the file belongs to.
+    pub binding: crate::ArtifactRef,
+    pub file: FileSource,
+    pub mode: FileMode,
+    /// The statements in file order, each the exact span SQLite prepared.
+    pub statements: Vec<FileStatement>,
+    /// The business schema before and after the file.
+    pub before: crate::ArtifactRef,
+    pub after: crate::ArtifactRef,
+    pub ledger: FileLedger,
+    /// Ledger tables the file must not touch.
+    pub protected: Vec<String>,
+    pub cascades: Vec<Cascade>,
+    pub allow_cascade: Vec<String>,
+    /// The approval of the applied run this plan records, if it is the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub approval: Option<crate::ArtifactRef>,
+    /// The ledger rows after the file, for the next plan.
+    pub prefix: crate::ArtifactRef,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum MigrationFileKind {
+    #[serde(rename = "sqlite.migration.file")]
+    File,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FileSource {
+    pub name: String,
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9a-f]{64}$")))]
+    pub sha256: String,
+    /// The file text as approved.
+    pub source: crate::ArtifactRef,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FileMode {
+    Online,
+    Maintenance,
+    Unspecified,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FileStatement {
+    pub line: u64,
+    pub column: u64,
+    pub sql: String,
+    /// `PRAGMA defer_foreign_keys = OFF`: no foreign key violation may be
+    /// pending before it.
+    pub releases_deferral: bool,
+}
+
+/// The ledger the file is recorded in, as read when the plan was made.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FileLedger {
+    pub table: String,
+    /// The ledger table and the objects attached to it.
+    pub objects: Vec<CatalogEntry>,
+    /// Canonical rows in key order.
+    pub rows: Vec<String>,
+    /// `sqlite_sequence.seq`, or `None` without a row.
+    pub sequence: Option<String>,
+    /// The id the new row gets.
+    pub next_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CatalogEntry {
+    pub kind: String,
+    pub name: String,
+    pub table: String,
+    pub sql: Option<String>,
+}
+
+/// A child table whose rows a `DROP TABLE` of `parent` deletes or changes.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Cascade {
+    pub parent: String,
+    pub child: String,
+    pub action: CascadeAction,
+    pub line: u64,
+    pub column: u64,
+    pub columns: Vec<KeyColumn>,
+    /// Allowed children are left out of the row check.
+    pub allowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CascadeAction {
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KeyColumn {
+    pub name: String,
+    pub default: Option<String>,
+}

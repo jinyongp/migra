@@ -214,6 +214,9 @@ values! {
     HistorySourceState { Archived, Current, LedgerDrift, ExternalAdvance, Unknown }
     HistoryLayout { Entries, Checkpoint }
     WranglerApproval { ObservedOnly, Matched }
+    WranglerApplyMode { Online, Maintenance }
+    LegacyFileMode { Online, Maintenance, Unspecified }
+    CascadeAction { Cascade, SetNull, SetDefault }
     WranglerSchemaBasis { Replayed, Snapshot }
     RunStatus { Accepted, Running, Paused, Succeeded, Failed, CancelRequested, Cancelled, Unknown }
     PublicEffectStatus { NotStarted, Running, Committed, RolledBack, Failed, Unknown }
@@ -512,7 +515,9 @@ records! {
     PlanShowInput { plan_id: OpaqueId } optional {}
     PlanListInput { page: PageInput } optional {}
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
-    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView }
+    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView, legacy_apply: LegacyApplyView }
+    LegacyApplyView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: LegacyFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
+    CascadeView { parent: String, child: String, action: CascadeAction, allowed: bool } optional {}
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
     WranglerBindingView { binding_ref: ArtifactRef, approval: WranglerApproval, schema_basis: WranglerSchemaBasis, applied_count: UInt64Decimal, pending_count: UInt64Decimal } optional { schema_ref: ArtifactRef }
     AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, normalization_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
@@ -716,6 +721,33 @@ pub enum PlanIntentInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
         wrangler: Option<WranglerHistoryInput>,
+    },
+    /// Run `name`, the first pending file of the adopted Wrangler binding,
+    /// and record it in the Wrangler ledger in the same transaction. Stored
+    /// as `LegacyApply`. `expected_sha256` and `mode` come together; without
+    /// them the observed hash and `unspecified` are fixed.
+    WranglerForward {
+        #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(regex(pattern = r"^[0-9a-f]{64}$"), extend("not" = {"type":"null"}))
+        )]
+        expected_sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        mode: Option<WranglerApplyMode>,
+        /// A deploy manifest that approves the applied run of an
+        /// `observed_only` binding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        applied_manifest_path: Option<PathInput>,
+        /// Child tables whose rows the file may delete or change through a
+        /// dropped parent's foreign key action.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
+        allow_cascade: Vec<String>,
     },
     Repair {
         from_run: OpaqueId,

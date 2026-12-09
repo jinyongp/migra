@@ -767,6 +767,53 @@ mod tests {
         );
     }
     #[test]
+    fn wrangler_next_selects_the_forward_file_intent() {
+        let registry = registry();
+        let spec = spec(&registry, &["plan", "create"]);
+        let bound = bind(
+            spec,
+            &args(&[
+                "--wrangler-next=0002_b.sql",
+                "--wrangler-expected-sha256=ab",
+                "--wrangler-mode=maintenance",
+                "--wrangler-applied-manifest=deploy.json",
+                "--wrangler-allow-cascade=child",
+                "--wrangler-allow-cascade=other",
+                "--target=t",
+            ]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            bound.request.pointer("/body/intent"),
+            Some(&json!({"type":"wrangler_forward","name":"0002_b.sql",
+                "expected_sha256":"ab","mode":"maintenance",
+                "applied_manifest_path":"deploy.json","allow_cascade":["child","other"]}))
+        );
+        let bound = bind(
+            spec,
+            &args(&["--wrangler-next=0002_b.sql"]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            bound.request.pointer("/body/intent"),
+            Some(&json!({"type":"wrangler_forward","name":"0002_b.sql"}))
+        );
+        for values in [
+            &["--wrangler-next=a.sql", "--adopt-existing"][..],
+            &["--wrangler-next=a.sql", "--intent=forward"][..],
+            &["--wrangler-mode=online", "--intent=forward"][..],
+        ] {
+            assert!(
+                bind(spec, &args(values), None, &BTreeMap::new()).is_err(),
+                "{values:?}"
+            );
+        }
+    }
+    #[test]
     fn stdin_has_one_consumer_and_terminator_preserves_literal_values() {
         let registry = registry();
         let spec = spec(&registry, &["env", "create"]);

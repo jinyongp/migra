@@ -28,6 +28,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             serde_json::to_value(schema_for!(migra_contracts::sqlite::Operation))?,
         ),
         (
+            "sqlite-migration-file-v1.schema.json",
+            serde_json::to_value(schema_for!(migra_contracts::sqlite::MigrationFile))?,
+        ),
+        (
             "result-envelope-v1.schema.json",
             serde_json::to_value(schema_for!(ResultEnvelope<Value>))?,
         ),

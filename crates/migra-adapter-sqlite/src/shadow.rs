@@ -64,6 +64,9 @@ pub struct CascadePair {
     pub child: String,
     pub action: Action,
     pub position: Position,
+    /// The foreign key columns of `child`, each with its default expression
+    /// as `sqlite_schema` spells it (`None` for no default).
+    pub columns: Vec<(String, Option<String>)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -534,15 +537,35 @@ impl Shadow {
             }
             let mut statement = self
                 .connection
-                .prepare("SELECT \"table\", on_delete FROM pragma_foreign_key_list(?, 'main') WHERE seq = 0")
+                .prepare(
+                    "SELECT k.id, k.\"table\", k.on_delete, k.\"from\", c.dflt_value \
+                     FROM pragma_foreign_key_list(?1, 'main') AS k \
+                     LEFT JOIN pragma_table_info(?1, 'main') AS c ON c.name = k.\"from\" \
+                     ORDER BY k.id, k.seq",
+                )
                 .map_err(|_| ShadowError::Engine)?;
-            let keys = statement
+            let rows = statement
                 .query_map([&child], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
                 })
                 .and_then(Iterator::collect::<Result<Vec<_>, _>>)
                 .map_err(|_| ShadowError::Engine)?;
-            for (target, action) in keys {
+            // One entry per foreign key id: target, action and its columns.
+            type Key = (i64, String, String, Vec<(String, Option<String>)>);
+            let mut keys: Vec<Key> = vec![];
+            for (id, target, action, column, default) in rows {
+                match keys.last_mut() {
+                    Some(key) if key.0 == id => key.3.push((column, default)),
+                    _ => keys.push((id, target, action, vec![(column, default)])),
+                }
+            }
+            for (_, target, action, columns) in keys {
                 let action = match action.to_ascii_uppercase().as_str() {
                     "CASCADE" => Action::Cascade,
                     "SET NULL" => Action::SetNull,
@@ -555,6 +578,7 @@ impl Shadow {
                         child: child.clone(),
                         action,
                         position,
+                        columns,
                     });
                 }
             }

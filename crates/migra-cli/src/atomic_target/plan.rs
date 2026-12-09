@@ -24,6 +24,8 @@ pub(crate) struct Evidence {
     pub initialize: bool,
     /// Version 2 bootstrap premise and the artifacts it names.
     pub adoption: Option<Adopted>,
+    /// Artifacts the operation payload names, published with the plan.
+    pub material: Vec<FrozenProtocolArtifact>,
 }
 
 pub(crate) struct Adopted {
@@ -53,10 +55,28 @@ pub(crate) struct Lowered {
     authored: d::Operation,
     digest: w::Digest,
     step: d::StepPath,
-    ddl: Operation,
+    /// The forward DDL; a fixed migration file has none.
+    ddl: Option<Operation>,
 }
 
 impl Lowered {
+    /// A fixed operation with no recipe step behind it.
+    pub(crate) fn fixed(
+        authored: d::Operation,
+        step: &str,
+        publications: &Publications,
+    ) -> Result<Self, PortError> {
+        let digest = w::codec::canonical_json(c::OPERATION_DIGEST_DOMAIN, &json!(authored))
+            .map_err(|_| corrupt(publications))?
+            .digest;
+        Ok(Self {
+            authored,
+            digest,
+            step: d::StepPath(vec![d::Name(step.into())]),
+            ddl: None,
+        })
+    }
+
     pub fn resource(&self) -> &d::Name {
         &self.authored.resource
     }
@@ -274,7 +294,7 @@ async fn lower<E: Fn(CodecFailure) -> CodecError>(
         authored: authored.clone(),
         digest,
         step: d::StepPath(vec![step.header.id.clone()]),
-        ddl,
+        ddl: Some(ddl),
     })
 }
 
@@ -331,7 +351,83 @@ where
         graph_id: selected.selected.graph.clone(),
     };
     let mut adopted = None;
+    let mut material = vec![];
     let (candidate, recipe, operation, alias, intent) = match requested_intent {
+        PlanIntentInput::WranglerForward {
+            name,
+            expected_sha256,
+            mode,
+            applied_manifest_path,
+            allow_cascade,
+        } => {
+            let unsupported =
+                || publications.error(ErrorCode::Unsupported, "plan.wrangler-profile");
+            let key = x::OperationKey {
+                namespace: x::RegistryKey("sqlite.migration".into()),
+                name: x::RegistryKey("file".into()),
+                semantic_revision: d::PositiveInt(1),
+            };
+            let registered = pinned
+                .lock
+                .document
+                .operations
+                .iter()
+                .find(|entry| {
+                    entry.r#type.0 == migra_sqlite_schema::legacy::OPERATION
+                        && entry.version.0 == 1
+                        && entry.profiles.contains(&profile.profile_id)
+                })
+                .ok_or_else(unsupported)?;
+            let described = pinned
+                .descriptor
+                .operations
+                .iter()
+                .find(|operation| {
+                    operation.key == key
+                        && operation.payload_schema == registered.payload_schema
+                        && operation.roles.contains(&x::Role::Execute)
+                })
+                .ok_or_else(unsupported)?;
+            if !pinned.descriptor.profiles.iter().any(|entry| {
+                entry.profile_id == profile.profile_id && entry.operations.contains(&key)
+            }) {
+                return Err(unsupported());
+            }
+            let planned = super::legacy::plan(
+                project,
+                &prepared,
+                selected,
+                &auth,
+                scope.artifact(),
+                registered.schema.clone(),
+                described.recovery_schema.clone().ok_or_else(unsupported)?,
+                registered.payload_schema.clone(),
+                super::legacy::Input {
+                    name,
+                    expected_sha256: expected_sha256.as_deref(),
+                    mode: *mode,
+                    manifest: applied_manifest_path.as_ref(),
+                    allow_cascade,
+                },
+                publications,
+            )
+            .await?;
+            let candidate = planned.payload.artifact().clone();
+            let intent = d::PlanIntent::LegacyApply {
+                binding: planned.binding,
+                file: candidate.clone(),
+            };
+            let operation = Lowered::fixed(planned.authored, "wrangler", publications)?;
+            material = planned.material;
+            material.push(planned.payload);
+            (
+                candidate,
+                empty_recipe(expected, request),
+                Some(operation),
+                None,
+                Some(intent),
+            )
+        }
         PlanIntentInput::Forward { to } => {
             let (candidate, alias) = if let Some(reference) = to {
                 let (candidate, alias) = crate::artifact_command::resolve(
@@ -398,9 +494,9 @@ where
                 publications,
             )
             .await?;
-            {
+            if let Some(ddl) = &operation.ddl {
                 use migra_sqlite_schema::SchemaOperation;
-                let table = operation.ddl.table();
+                let table = ddl.table();
                 if ledgers
                     .iter()
                     .any(|ledger| ledger.table.eq_ignore_ascii_case(table))
@@ -579,7 +675,7 @@ where
             context,
             &auth,
             subject.clone(),
-            operation.as_ref().map(|value| &value.ddl),
+            operation.as_ref().and_then(|value| value.ddl.as_ref()),
         )
         .await?;
     read::check_authority(known, snapshot.head.as_ref(), publications)?;
@@ -594,13 +690,15 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
     }
-    let initialize = intent.is_some();
+    let initialize = matches!(intent, Some(d::PlanIntent::Baseline { .. }));
+    // A fixed file has no witness; its batch compares the whole schema.
+    let legacy = matches!(intent, Some(d::PlanIntent::LegacyApply { .. }));
     let schema_revision = if initialize
         && snapshot.head.is_none()
         && (adopted.is_some() || prepared.user_objects(&snapshot.objects).next().is_none())
     {
         0
-    } else if !initialize && snapshot.witness.is_some() {
+    } else if !initialize && (snapshot.witness.is_some() || legacy) {
         snapshot
             .head
             .as_ref()
@@ -619,6 +717,7 @@ where
         witness: snapshot.witness,
         initialize,
         adoption: adopted.map(|(_, adopted)| adopted),
+        material,
     };
     plan_publication::publish(
         registry,

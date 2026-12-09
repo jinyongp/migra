@@ -33,6 +33,7 @@ struct Bound {
     bootstrap: Option<w::ArtifactRef>,
     adoption: Option<Box<adapter::Adoption>>,
     operation: Option<Operation>,
+    legacy: Option<Box<super::legacy::Loaded>>,
     unit: Option<PlannedUnit>,
     lock: Option<w::storage::ProjectRecord>,
     known_authority: Option<i64>,
@@ -51,6 +52,7 @@ impl Bound {
                 bootstrap: self.bootstrap.as_ref(),
                 adoption: self.adoption.as_deref(),
                 known_authority: self.known_authority,
+                legacy: self.legacy.as_deref(),
                 absence: match &input.core.intent {
                     d::PlanIntent::Baseline { state, .. } => Some(state),
                     _ => None,
@@ -150,7 +152,10 @@ where
                 }
             )
         || !observation.initialize_authority
-            && !matches!(&core.intent, d::PlanIntent::Forward { .. })
+            && !matches!(
+                &core.intent,
+                d::PlanIntent::Forward { .. } | d::PlanIntent::LegacyApply { .. }
+            )
     {
         return Err(invalid());
     }
@@ -299,11 +304,17 @@ where
     } else {
         None
     };
-    let (operation, unit) = match manifest.units.as_slice() {
-        [] if observation.initialize_authority && observation.witness.is_none() => (None, None),
+    let legacy_file = match &core.intent {
+        d::PlanIntent::LegacyApply { file, .. } => Some(file),
+        _ => None,
+    };
+    let (operation, legacy, unit) = match manifest.units.as_slice() {
+        [] if observation.initialize_authority && observation.witness.is_none() => {
+            (None, None, None)
+        }
         [unit]
             if !observation.initialize_authority
-                && observation.witness.is_some()
+                && observation.witness.is_some() != legacy_file.is_some()
                 && unit.target == observation.target =>
         {
             let x::UnitTemplate::Fixed {
@@ -313,8 +324,31 @@ where
             else {
                 return Err(invalid());
             };
-            let ddl =
-                plan::payload(registry, stores, &operation.operation, call, publications).await?;
+            let (ddl, legacy, key) = match (legacy_file, &core.intent) {
+                (Some(file), d::PlanIntent::LegacyApply { binding, .. }) => {
+                    let loaded = super::legacy::loaded(
+                        registry,
+                        stores,
+                        &operation.operation,
+                        file,
+                        call,
+                        publications,
+                    )
+                    .await?;
+                    if *file != core.candidate || loaded.payload.binding != *binding {
+                        return Err(invalid());
+                    }
+                    (None, Some(Box::new(loaded)), ("sqlite.migration", "file"))
+                }
+                _ => (
+                    Some(
+                        plan::payload(registry, stores, &operation.operation, call, publications)
+                            .await?,
+                    ),
+                    None,
+                    ("sqlite.schema", "transactional"),
+                ),
+            };
             if operation.profile != observation.target.profile
                 || operation.validation_evidence != core.policy
                 || operation.descriptor != observation.target.profile.descriptor
@@ -322,7 +356,7 @@ where
             {
                 return Err(invalid());
             }
-            let validated = validate_single(operation, &descriptor, &target, publications)?;
+            let validated = validate_single(operation, &descriptor, &target, key, publications)?;
             let recalculated = crate::plan_lowering::bind_fixed(
                 unit.target.clone(),
                 unit.step.clone(),
@@ -348,7 +382,7 @@ where
                 template_digest: w::raw_core::digest(&unit.template_digest, UNIT)
                     .map_err(|_| invalid())?,
             };
-            (Some(ddl), Some(planned))
+            (ddl, legacy, Some(planned))
         }
         _ => return Err(invalid()),
     };
@@ -361,6 +395,7 @@ where
         bootstrap,
         adoption,
         operation,
+        legacy,
         unit,
         lock,
         known_authority: None,
@@ -447,6 +482,7 @@ fn validate_single(
     wire: &x::ValidatedOperation,
     descriptor: &x::AdapterDescriptor,
     target: &TargetBinding,
+    (namespace, name): (&str, &str),
     publications: &Publications,
 ) -> Result<ValidatedOperation, PortError> {
     let invalid = || corrupt(publications);
@@ -468,17 +504,15 @@ fn validate_single(
     let op_key = || -> Result<c::OperationKey, PortError> {
         Ok(c::OperationKey {
             namespace: StandardScalars
-                .name("sqlite.schema".into())
+                .name(namespace.into())
                 .map_err(|_| invalid())?,
-            name: StandardScalars
-                .name("transactional".into())
-                .map_err(|_| invalid())?,
+            name: StandardScalars.name(name.into()).map_err(|_| invalid())?,
             semantic_revision: StandardScalars.positive_int(1).map_err(|_| invalid())?,
         })
     };
     let key = x::OperationKey {
-        namespace: x::RegistryKey("sqlite.schema".into()),
-        name: x::RegistryKey("transactional".into()),
+        namespace: x::RegistryKey(namespace.into()),
+        name: x::RegistryKey(name.into()),
         semantic_revision: d::PositiveInt(1),
     };
     let active = descriptor
@@ -1253,7 +1287,10 @@ where
                 .as_str()
                 .parse()
                 .map_err(|_| invalid())?;
-            Some((adapter::receipt(&run, revision, None), committed.receipt))
+            // The same receipt the batch committed, with its authority.
+            let mut receipt = adapter::receipt(&run, revision, None);
+            receipt.legacy_apply = bound.legacy.as_deref().map(super::legacy::Loaded::receipt);
+            Some((receipt, committed.receipt))
         }
         Terminal::Bootstrap(record) => {
             if record.run_id.as_str() != run.run_id.0 {
@@ -1402,6 +1439,29 @@ where
             Access::Observe,
         )
         .await?;
+    // D1 answers a failed statement of a fixed file like a lost request.
+    // A run without a result is fenced as no effect before it is read.
+    if bound.legacy.is_some() {
+        let target = bound.target(publications)?;
+        let mut dispatch = bound
+            .prepared
+            .credentials(
+                project.context,
+                &auth,
+                CredentialTarget::Resolved {
+                    target: target.clone(),
+                },
+                Access::Dispatch,
+            )
+            .await?;
+        adapter
+            .fence_absent(
+                call(project.context, &auth, dispatch.take()),
+                target,
+                &run.run_id.0,
+            )
+            .await?;
+    }
     let mut terminal = Terminal::Unknown;
     if let AtomicAuthorityObservation::Found { items, .. } = adapter
         .observe(AtomicAuthorityQuery {

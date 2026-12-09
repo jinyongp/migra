@@ -154,6 +154,10 @@ pub fn plan_intent(value: &d::PlanIntent, budget: &mut ValueBudget) -> Result<c:
                 retention_scope: artifact(retention_scope)?,
             }
         }
+        d::PlanIntent::LegacyApply { binding, file } => c::PlanIntent::LegacyApply {
+            binding: artifact(binding)?,
+            file: artifact(file)?,
+        },
     })
 }
 pub fn plan_selection(

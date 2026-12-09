@@ -184,6 +184,12 @@ fn assert_sql(condition: &str, params: Vec<String>) -> Statement {
     )
 }
 
+/// Inside a guarded batch: fail the batch unless `condition` holds. The
+/// guard row stays in place afterwards.
+pub fn check(condition: &str, params: Vec<String>) -> [Statement; 2] {
+    [unguard(), assert_sql(condition, params)]
+}
+
 fn unguard() -> Statement {
     Statement::sql("DELETE FROM _migra_guard WHERE id = 1")
 }
@@ -309,7 +315,7 @@ pub struct Effect<'a> {
 }
 
 impl Effect<'_> {
-    fn guard(&self, base: Option<(i64, &Witness)>) -> Statement {
+    fn guard(&self, schema: Option<i64>, witness: Option<&Witness>) -> Statement {
         let reservation = "EXISTS (SELECT 1 FROM _migra_run WHERE id = ? AND reservation = ? AND reservation_revision = ? AND result IS NULL)";
         let mut condition = format!("{OWNER_AT_OR_ABOVE} AND {reservation}");
         let mut params = vec![
@@ -319,9 +325,12 @@ impl Effect<'_> {
             self.reservation.into(),
             self.reservation_revision.to_string(),
         ];
-        if let Some((schema, witness)) = base {
-            condition.push_str(" AND EXISTS (SELECT 1 FROM _migra_head WHERE id = 1 AND schema_version = ? AND schema_version < 9223372036854775807) AND ");
+        if let Some(schema) = schema {
+            condition.push_str(" AND EXISTS (SELECT 1 FROM _migra_head WHERE id = 1 AND schema_version = ? AND schema_version < 9223372036854775807)");
             params.push(schema.to_string());
+        }
+        if let Some(witness) = witness {
+            condition.push_str(" AND ");
             condition.push_str(crate::ddl::condition(witness, &mut params));
         }
         assert_sql(&condition, params)
@@ -335,7 +344,7 @@ impl Effect<'_> {
         receipt_identity: String,
     ) -> Vec<Statement> {
         vec![
-            self.guard(Some((schema, witness))),
+            self.guard(Some(schema), Some(witness)),
             ddl,
             Statement::sql(
                 "UPDATE _migra_head SET authority = authority + 1, schema_version = schema_version + 1 WHERE id = 1",
@@ -345,9 +354,32 @@ impl Effect<'_> {
         ]
     }
 
+    /// Run `body` under the fence: the reservation and schema version, then
+    /// each condition of `before`. `body` keeps the guard row and checks
+    /// through [`check`]; the version and the result commit with it.
+    pub fn apply_body(
+        &self,
+        schema: i64,
+        before: Vec<(String, Vec<String>)>,
+        body: Vec<Statement>,
+        receipt_identity: String,
+    ) -> Vec<Statement> {
+        let mut batch = vec![self.guard(Some(schema), None)];
+        for (condition, params) in before {
+            batch.extend(check(&condition, params));
+        }
+        batch.extend(body);
+        batch.push(Statement::sql(
+            "UPDATE _migra_head SET authority = authority + 1, schema_version = schema_version + 1 WHERE id = 1",
+        ));
+        batch.push(self.terminal(receipt_identity));
+        batch.push(unguard());
+        batch
+    }
+
     pub fn reject(&self, receipt_identity: String) -> Vec<Statement> {
         vec![
-            self.guard(None),
+            self.guard(None, None),
             Statement::sql(TICK),
             self.terminal(receipt_identity),
             unguard(),

@@ -29,6 +29,7 @@ use std::{
 
 mod adapter;
 mod credentials;
+pub(crate) mod legacy;
 pub(crate) mod plan;
 pub(crate) mod profile;
 pub(crate) mod read;

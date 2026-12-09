@@ -5546,6 +5546,28 @@
             "retention_scope"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Run one pending file of an adopted external tool under its own rules\nand record it in that tool's ledger. `binding` is the fixed reader\nbinding; `file` is the `sqlite.migration.file` payload.",
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "file": {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            "kind": {
+              "const": "legacy_apply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "binding",
+            "file"
+          ],
+          "type": "object"
         }
       ]
     },

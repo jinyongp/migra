@@ -9,6 +9,9 @@ use migra_contracts::{
 };
 use migra_store::management::LocalManagementStore;
 
+/// The payload schema id of `sqlite.migration.file` revision 1.
+pub(crate) const LEGACY_PAYLOAD: &str = "sqlite.migration.file.payload";
+
 pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -75,11 +78,36 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     };
     let (operation_ref, operation_schema) = fixed_schema("migra.operation")?;
     let (receipt_ref, receipt_schema) = fixed_schema("migra.plan_run_receipt")?;
+    // Only profiles that run an external format's files carry this one.
+    let legacy = if selected
+        .iter()
+        .any(|(entry, _)| entry.legacy_apply.is_some())
+    {
+        let artifact = freeze(
+            "migra.schema",
+            serde_json::from_str(crate::execution_profile::MIGRATION_FILE_SCHEMA)
+                .map_err(|_| invalid())?,
+        )?;
+        let reference = w::SchemaRef {
+            id: LEGACY_PAYLOAD.into(),
+            revision: 1,
+            digest: artifact.artifact().digest.clone(),
+        };
+        Some((reference, artifact))
+    } else {
+        None
+    };
     for (reference, artifact) in [
         (&payload_ref, &payload),
         (&operation_ref, &operation_schema),
         (&receipt_ref, &receipt_schema),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        legacy
+            .as_ref()
+            .map(|(reference, artifact)| (reference, artifact)),
+    ) {
         let entry = d::ArtifactEntry {
             name: d::Name(reference.id.clone()),
             artifact: artifact.artifact().clone(),
@@ -110,18 +138,29 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         }
     }
     let key = json!({"namespace":"sqlite.schema","name":"transactional","semantic_revision":1});
+    let legacy_key = json!({"namespace":"sqlite.migration","name":"file","semantic_revision":1});
+    let described = |key: &serde_json::Value, payload: &w::SchemaRef| {
+        json!({"key":key,"payload_schema":payload,"roles":["execute"],"supports_atomic_group":false,
+            "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_ref})
+    };
     let mut profiles = Vec::new();
-    for (entry, runtime) in selected {
+    for (entry, runtime) in &selected {
         let (adapter, id) = (entry.adapter_id, entry.profile_id);
         let capabilities = serde_json::to_value(entry.declarations()).map_err(|_| invalid())?;
+        let mut operations = vec![described(&key, &payload_ref)];
+        let mut keys = vec![key.clone()];
+        if entry.legacy_apply.is_some() {
+            let (reference, _) = legacy.as_ref().ok_or_else(invalid)?;
+            operations.push(described(&legacy_key, reference));
+            keys.push(legacy_key.clone());
+        }
         let descriptor = freeze(
             "migra.adapter",
             json!({
                 "adapter_id":adapter,"provider_id":"migra","package":runtime.artifact(),
                 "roles":["inspect","execute","bootstrap","authority"],
-                "operations":[{"key":key,"payload_schema":payload_ref,"roles":["execute"],"supports_atomic_group":false,
-                    "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_ref}],
-                "profiles":[{"profile_id":id,"runtime_manifest":runtime.artifact(),"operations":[key],"capabilities":capabilities,
+                "operations":operations,
+                "profiles":[{"profile_id":id,"runtime_manifest":runtime.artifact(),"operations":keys,"capabilities":capabilities,
                     "requirements":runtime.artifact()}],
             }),
         )?;
@@ -140,44 +179,67 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         } else {
             lock.profiles.push(profile.clone());
         }
-        profiles.push((profile, runtime, descriptor));
+        profiles.push((profile, runtime, descriptor, entry.legacy_apply.is_some()));
     }
-    let mut registration = d::OperationRegistration {
-        r#type: d::Name(migra_sqlite_schema::OPERATION.into()),
-        version: d::PositiveInt(1),
-        schema: operation_ref,
-        payload_schema: payload_ref,
-        profiles: vec![],
-        required_capabilities: vec![],
-    };
-    let original = lock
-        .operations
-        .iter_mut()
-        .find(|entry| entry.r#type == registration.r#type && entry.version == registration.version);
-    if let Some(original) = original.as_ref() {
-        if original.schema != registration.schema
-            || original.payload_schema != registration.payload_schema
-            || !original.required_capabilities.is_empty()
-        {
-            return Err(conflict());
+    let mut registrations = vec![(
+        migra_sqlite_schema::OPERATION,
+        payload_ref.clone(),
+        profiles
+            .iter()
+            .map(|(profile, ..)| profile.profile_id.clone())
+            .collect::<Vec<_>>(),
+    )];
+    if let Some((reference, _)) = &legacy {
+        registrations.push((
+            migra_sqlite_schema::legacy::OPERATION,
+            reference.clone(),
+            profiles
+                .iter()
+                .filter(|(.., legacy)| *legacy)
+                .map(|(profile, ..)| profile.profile_id.clone())
+                .collect(),
+        ));
+    }
+    for (kind, payload_schema, members) in registrations {
+        let mut registration = d::OperationRegistration {
+            r#type: d::Name(kind.into()),
+            version: d::PositiveInt(1),
+            schema: operation_ref.clone(),
+            payload_schema,
+            profiles: vec![],
+            required_capabilities: vec![],
+        };
+        let original = lock.operations.iter_mut().find(|entry| {
+            entry.r#type == registration.r#type && entry.version == registration.version
+        });
+        if let Some(original) = original.as_ref() {
+            if original.schema != registration.schema
+                || original.payload_schema != registration.payload_schema
+                || !original.required_capabilities.is_empty()
+            {
+                return Err(conflict());
+            }
+            registration.profiles.clone_from(&original.profiles);
         }
-        registration.profiles.clone_from(&original.profiles);
-    }
-    for (profile, ..) in &profiles {
-        if !registration.profiles.contains(&profile.profile_id) {
-            registration.profiles.push(profile.profile_id.clone());
+        for member in members {
+            if !registration.profiles.contains(&member) {
+                registration.profiles.push(member);
+            }
+        }
+        // The core lock turns profile membership into an ordered set.
+        registration
+            .profiles
+            .sort_by(|left, right| left.0.cmp(&right.0));
+        if let Some(original) = original {
+            *original = registration;
+        } else {
+            lock.operations.push(registration);
         }
     }
-    // The core lock turns profile membership into an ordered set.
-    registration
-        .profiles
-        .sort_by(|left, right| left.0.cmp(&right.0));
-    if let Some(original) = original {
-        *original = registration;
-    } else {
-        lock.operations.push(registration);
-    }
-    for item in [&payload, &operation_schema, &receipt_schema] {
+    for item in [&payload, &operation_schema, &receipt_schema]
+        .into_iter()
+        .chain(legacy.as_ref().map(|(_, artifact)| artifact))
+    {
         objects::publish(
             stores,
             registry,
@@ -189,8 +251,8 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         )
         .await?;
     }
-    for (_, runtime, descriptor) in profiles {
-        for item in [&runtime, &descriptor] {
+    for (_, runtime, descriptor, _) in profiles {
+        for item in [runtime, &descriptor] {
             objects::publish(
                 stores,
                 registry,

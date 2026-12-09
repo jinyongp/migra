@@ -29,7 +29,15 @@ pub(crate) struct BuiltinProfile {
     /// Declared capabilities. Changing them changes the frozen descriptor, so
     /// an existing profile keeps its list and new behavior gets a new profile.
     pub capabilities: &'static [&'static str],
+    /// The external format whose pending files the profile runs under
+    /// `adoption.legacy_apply`, through the `sqlite.migration.file`
+    /// operation.
+    pub legacy_apply: Option<&'static str>,
 }
+
+/// The payload schema of `sqlite.migration.file` revision 1.
+pub(crate) const MIGRATION_FILE_SCHEMA: &str =
+    include_str!("../../migra-contracts/schemas/sqlite-migration-file-v1.schema.json");
 
 pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
     BuiltinProfile {
@@ -38,6 +46,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["sqlite", "migra.sqlite"],
         provider: Provider::Sqlite,
         capabilities: &[],
+        legacy_apply: None,
     },
     BuiltinProfile {
         adapter_id: "migra.d1",
@@ -45,6 +54,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["d1", "migra.d1"],
         provider: Provider::D1,
         capabilities: &[],
+        legacy_apply: None,
     },
     // v1 behavior plus schema observation and adoption of an existing file.
     BuiltinProfile {
@@ -53,14 +63,17 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["sqlite", "migra.sqlite"],
         provider: Provider::Sqlite,
         capabilities: &[adoption::OBSERVE, adoption::WRITE],
+        legacy_apply: None,
     },
-    // v1 behavior plus schema observation and adoption of an existing database.
+    // v1 behavior plus schema observation and adoption of an existing
+    // database, and the pending files of an adopted Wrangler binding.
     BuiltinProfile {
         adapter_id: "migra.d1",
         profile_id: "d1-rest-v2",
         connection_adapters: &["d1", "migra.d1"],
         provider: Provider::D1,
         capabilities: &[adoption::OBSERVE, adoption::WRITE],
+        legacy_apply: Some(migra_contracts::external_history::WRANGLER_D1),
     },
 ];
 
@@ -70,15 +83,30 @@ const POSTGRES: [&str; 2] = ["postgresql", "migra.postgres"];
 
 impl BuiltinProfile {
     pub(crate) fn declarations(&self) -> Vec<x::CapabilityDeclaration> {
-        self.capabilities
+        let declared = |name: &str, constraints| x::CapabilityDeclaration {
+            name: x::RegistryKey(name.into()),
+            declared: true,
+            conformance: x::ConformanceDeclaration::NotRun,
+            constraints,
+        };
+        let mut out: Vec<_> = self
+            .capabilities
             .iter()
-            .map(|name| x::CapabilityDeclaration {
-                name: x::RegistryKey((*name).into()),
-                declared: true,
-                conformance: x::ConformanceDeclaration::NotRun,
-                constraints: None,
-            })
-            .collect()
+            .map(|name| declared(name, None))
+            .collect();
+        // The format is the source type at revision 1; the digest names the
+        // payload rules its files run under.
+        if let Some(source) = self.legacy_apply {
+            out.push(declared(
+                adoption::LEGACY_APPLY,
+                Some(migra_contracts::SchemaRef {
+                    id: source.into(),
+                    revision: 1,
+                    digest: migra_contracts::codec::sha256(MIGRATION_FILE_SCHEMA.as_bytes()),
+                }),
+            ));
+        }
+        out
     }
 
     pub(crate) fn adoption(&self) -> AdoptionCapabilities {

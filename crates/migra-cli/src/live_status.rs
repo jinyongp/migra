@@ -36,6 +36,8 @@ struct History {
     uncertain: bool,
     failed: Vec<CheckResult>,
     adoption: Option<ArtifactRef>,
+    /// The committed legacy-file receipt with the highest authority revision.
+    legacy: Option<(u64, migra_contracts::execution::PlanRunReceipt)>,
 }
 
 pub(crate) async fn read<E, S, P>(
@@ -378,6 +380,30 @@ pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
+/// The adoption evidence of `key` and the latest committed legacy-file
+/// receipt after it, if any; uncertain runs are reported as `true`.
+pub(crate) async fn legacy_history<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    key: &HistoryKey,
+    publications: &Publications,
+) -> Result<
+    (
+        Option<w::ArtifactRef>,
+        Option<migra_contracts::execution::PlanRunReceipt>,
+        bool,
+    ),
+    PortError,
+> {
+    let history = read_history(registry, stores, call, key, None, publications).await?;
+    Ok((
+        history.adoption,
+        history.legacy.map(|(_, receipt)| receipt),
+        history.uncertain || !history.active.is_empty(),
+    ))
+}
+
 async fn read_history<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -446,6 +472,45 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                 && state.kind == crate::bootstrap_plan::ADOPTION
             {
                 result.adoption = Some(state.clone());
+            }
+            // The latest committed legacy file carries the external ledger on.
+            if let (
+                RetainedRunState::Committed { receipt },
+                w::domain::PlanIntent::LegacyApply { .. },
+            ) = (&run.state, &plan.intent)
+            {
+                let ArtifactDocument::PlanRunReceipt(receipt) =
+                    objects::document(stores, registry, receipt, call, publications).await?
+                else {
+                    return Err(invalid());
+                };
+                let revision = receipt
+                    .authority_revision
+                    .as_ref()
+                    .and_then(|value| value.0.parse::<u64>().ok());
+                let (Some(revision), true, Some(_)) = (
+                    revision,
+                    run_store::matches_receipt(run, &receipt),
+                    &receipt.legacy_apply,
+                ) else {
+                    return Err(invalid());
+                };
+                if result
+                    .legacy
+                    .as_ref()
+                    .is_some_and(|(known, _)| *known == revision)
+                {
+                    return Err(
+                        publications.error(ErrorCode::Conflict, "status.live-duplicate-revision")
+                    );
+                }
+                if result
+                    .legacy
+                    .as_ref()
+                    .is_none_or(|(known, _)| *known < revision)
+                {
+                    result.legacy = Some((revision, *receipt));
+                }
             }
             if run_store::uncertain(&run.state) {
                 result.uncertain = true;

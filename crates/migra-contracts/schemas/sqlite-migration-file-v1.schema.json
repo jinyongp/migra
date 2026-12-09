@@ -1,0 +1,344 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "digest",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "Cascade": {
+      "additionalProperties": false,
+      "description": "A child table whose rows a `DROP TABLE` of `parent` deletes or changes.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/CascadeAction"
+        },
+        "allowed": {
+          "description": "Allowed children are left out of the row check.",
+          "type": "boolean"
+        },
+        "child": {
+          "type": "string"
+        },
+        "column": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/KeyColumn"
+          },
+          "type": "array"
+        },
+        "line": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parent",
+        "child",
+        "action",
+        "line",
+        "column",
+        "columns",
+        "allowed"
+      ],
+      "type": "object"
+    },
+    "CascadeAction": {
+      "enum": [
+        "cascade",
+        "set_null",
+        "set_default"
+      ],
+      "type": "string"
+    },
+    "CatalogEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sql": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "table"
+      ],
+      "type": "object"
+    },
+    "Digest": {
+      "description": "A digest whose domain is fixed by the containing kind/schema/profile.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "FileLedger": {
+      "additionalProperties": false,
+      "description": "The ledger the file is recorded in, as read when the plan was made.",
+      "properties": {
+        "next_id": {
+          "description": "The id the new row gets.",
+          "type": "string"
+        },
+        "objects": {
+          "description": "The ledger table and the objects attached to it.",
+          "items": {
+            "$ref": "#/$defs/CatalogEntry"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "description": "Canonical rows in key order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sequence": {
+          "description": "`sqlite_sequence.seq`, or `None` without a row.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "objects",
+        "rows",
+        "next_id"
+      ],
+      "type": "object"
+    },
+    "FileMode": {
+      "enum": [
+        "online",
+        "maintenance",
+        "unspecified"
+      ],
+      "type": "string"
+    },
+    "FileSource": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ArtifactRef",
+          "description": "The file text as approved."
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "source"
+      ],
+      "type": "object"
+    },
+    "FileStatement": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "releases_deferral": {
+          "description": "`PRAGMA defer_foreign_keys = OFF`: no foreign key violation may be\npending before it.",
+          "type": "boolean"
+        },
+        "sql": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "column",
+        "sql",
+        "releases_deferral"
+      ],
+      "type": "object"
+    },
+    "KeyColumn": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "MigrationFileKind": {
+      "enum": [
+        "sqlite.migration.file"
+      ],
+      "type": "string"
+    },
+    "UInt64Decimal": {
+      "description": "Exact unsigned 64-bit decimal text, including the upper bound.",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`sqlite.migration.file` revision 1: one fixed migration file of an\nadopted external tool, the schemas around it, and the ledger row that\nrecords it. Every value is fixed when the plan is made.",
+  "properties": {
+    "after": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "allow_cascade": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The approval of the applied run this plan records, if it is the first.",
+      "not": {
+        "type": "null"
+      }
+    },
+    "before": {
+      "$ref": "#/$defs/ArtifactRef",
+      "description": "The business schema before and after the file."
+    },
+    "binding": {
+      "$ref": "#/$defs/ArtifactRef",
+      "description": "The fixed reader binding the file belongs to."
+    },
+    "cascades": {
+      "items": {
+        "$ref": "#/$defs/Cascade"
+      },
+      "type": "array"
+    },
+    "file": {
+      "$ref": "#/$defs/FileSource"
+    },
+    "format_revision": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "kind": {
+      "$ref": "#/$defs/MigrationFileKind"
+    },
+    "ledger": {
+      "$ref": "#/$defs/FileLedger"
+    },
+    "mode": {
+      "$ref": "#/$defs/FileMode"
+    },
+    "prefix": {
+      "$ref": "#/$defs/ArtifactRef",
+      "description": "The ledger rows after the file, for the next plan."
+    },
+    "protected": {
+      "description": "Ledger tables the file must not touch.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "source_type": {
+      "description": "The external history format, such as `wrangler.d1`.",
+      "type": "string"
+    },
+    "statements": {
+      "description": "The statements in file order, each the exact span SQLite prepared.",
+      "items": {
+        "$ref": "#/$defs/FileStatement"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "format_revision",
+    "source_type",
+    "binding",
+    "file",
+    "mode",
+    "statements",
+    "before",
+    "after",
+    "ledger",
+    "protected",
+    "cascades",
+    "allow_cascade",
+    "prefix"
+  ],
+  "title": "MigrationFile",
+  "type": "object"
+}
