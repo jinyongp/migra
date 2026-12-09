@@ -1134,6 +1134,108 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
         .unwrap(),
     )
     .unwrap();
+    // SQLx 0.8.6 keeps `_sqlx_migrations` in `main`; its applied versions
+    // are compared with the files by SHA-384 of their bytes.
+    let sqlx_plan = |id: &str| {
+        write_plan_input(
+            cli,
+            &selection,
+            json!({"type":"adopt_existing","sqlx":{"migrations_dir":"sqlx"}}),
+            id,
+        );
+        cli.output(&["plan", "create", "--input", "plan.json"])
+    };
+    if d1 {
+        // The SQLx reader is registered for local SQLite files only.
+        let unsupported = sqlx_plan("adopt-sqlx-d1");
+        assert!(!unsupported.status.success(), "{}", result(unsupported));
+    } else {
+        use sha2::{Digest as _, Sha384};
+        let files = [
+            ("1_init.sql", "CREATE TABLE sqlx_a (id INTEGER);\n"),
+            ("2_add.up.sql", "CREATE TABLE sqlx_b (id INTEGER);\r\n"),
+            ("2_add.down.sql", "DROP TABLE sqlx_b;\n"),
+            ("3_next.sql", "CREATE TABLE sqlx_c (id INTEGER);\n"),
+        ];
+        fs::create_dir_all(cli.source.join("sqlx/nested")).unwrap();
+        for (name, text) in files {
+            fs::write(cli.source.join("sqlx").join(name), text).unwrap();
+        }
+        // A link to a regular file inside the root is read at its target;
+        // one that leaves the root is refused.
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(cli.source.join("shared")).unwrap();
+            fs::write(cli.source.join("shared/0.sql"), "SELECT 0;\n").unwrap();
+            std::os::unix::fs::symlink("../shared/0.sql", cli.source.join("sqlx/0_shared.sql"))
+                .unwrap();
+            std::os::unix::fs::symlink("../../outside.sql", cli.source.join("sqlx/9_out.sql"))
+                .unwrap();
+            let outside = sqlx_plan("adopt-sqlx-link");
+            assert_eq!(outside.status.code(), Some(2), "{}", result(outside));
+            assert!(result(outside).to_string().contains("versions/9"));
+            fs::remove_file(cli.source.join("sqlx/9_out.sql")).unwrap();
+            // A broken link inside the root is refused the same way.
+            std::os::unix::fs::symlink("../shared/none.sql", cli.source.join("sqlx/8_gone.sql"))
+                .unwrap();
+            let broken = sqlx_plan("adopt-sqlx-broken-link");
+            assert_eq!(broken.status.code(), Some(2), "{}", result(broken));
+            assert!(result(broken).to_string().contains("versions/8"));
+            fs::remove_file(cli.source.join("sqlx/8_gone.sql")).unwrap();
+        }
+        let hex = |text: &str| -> String {
+            Sha384::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        write(&[
+            "CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY, description TEXT NOT NULL, installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, success BOOLEAN NOT NULL, checksum BLOB NOT NULL, execution_time BIGINT NOT NULL)",
+            &format!(
+                "INSERT INTO _sqlx_migrations VALUES (1, 'init', '2024-05-06 07:08:09', TRUE, X'{}', 1500), (2, 'add', '2024-05-06 07:09:00', TRUE, X'{}', -1)",
+                hex(files[0].1),
+                hex(files[1].1)
+            ),
+        ]);
+        // Changed bytes of an applied file name its version.
+        fs::write(
+            cli.source.join("sqlx/2_add.up.sql"),
+            "CREATE TABLE sqlx_b (id INTEGER);\n",
+        )
+        .unwrap();
+        let changed = sqlx_plan("adopt-sqlx-changed");
+        assert_eq!(changed.status.code(), Some(2), "{}", result(changed));
+        let changed = result(changed);
+        assert_eq!(
+            changed["diagnostics"][0]["code"],
+            "migra.adoption.history_input_invalid"
+        );
+        assert!(changed.to_string().contains("versions/2"), "{changed}");
+        fs::write(cli.source.join("sqlx/2_add.up.sql"), files[1].1).unwrap();
+        // A version SQLx marks unsuccessful holds the plan.
+        write(&["UPDATE _sqlx_migrations SET success = FALSE WHERE version = 2"]);
+        let dirty = sqlx_plan("adopt-sqlx-dirty");
+        assert_eq!(dirty.status.code(), Some(4), "{}", result(dirty));
+        assert_eq!(
+            result(dirty)["diagnostics"][0]["code"],
+            "migra.adoption.history_incomplete"
+        );
+        write(&["UPDATE _sqlx_migrations SET success = TRUE WHERE version = 2"]);
+        // A missing applied file is refused.
+        fs::rename(
+            cli.source.join("sqlx/1_init.sql"),
+            cli.source.join("sqlx-1_init.sql"),
+        )
+        .unwrap();
+        let missing = sqlx_plan("adopt-sqlx-missing");
+        assert_eq!(missing.status.code(), Some(2), "{}", result(missing));
+        fs::rename(
+            cli.source.join("sqlx-1_init.sql"),
+            cli.source.join("sqlx/1_init.sql"),
+        )
+        .unwrap();
+        assert_eq!(authority(), 0);
+    }
     // A lost reply is recovered from the original receipt.
     fs::write(
         cli.source.join("history-a.json"),
@@ -1145,13 +1247,15 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
         serde_json::to_vec(&manifest(&named, snapshot.clone())).unwrap(),
     )
     .unwrap();
-    write_plan_input(
-        cli,
-        &selection,
-        json!({"type":"adopt_existing","history_manifests":["history-a.json","history-b.json"],
-            "history_table_maps":["ledger-map.json"]}),
-        "adopt-plan-again",
-    );
+    let mut intent = json!({"type":"adopt_existing",
+        "history_manifests":["history-a.json","history-b.json"],
+        "history_table_maps":["ledger-map.json"]});
+    if !d1 {
+        intent["sqlx"] = json!({"migrations_dir":"sqlx"});
+    }
+    // Sources after the SQLx ledger, which comes first when read.
+    let o = usize::from(!d1);
+    write_plan_input(cli, &selection, intent, "adopt-plan-again");
     let planned = cli.output(&["plan", "create", "--input", "plan.json"]);
     assert!(planned.status.success(), "{}", result(planned));
     // Later edits of the files never reach the fixed plan.
@@ -1202,26 +1306,40 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     assert_eq!(history["format_revision"], 1, "{shown}");
     assert_eq!(history["schema_state"], "current");
     let sources = history["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 3, "{history}");
-    // Table maps come before manifests.
-    assert_eq!(sources[0]["source_id"], "migrate");
-    assert_eq!(sources[0]["source_type"], "mapped.table");
-    assert_eq!(sources[0]["provenance"], "live_ledger");
-    assert_eq!(sources[0]["layout"], "checkpoint");
-    assert_eq!(sources[0]["heads"], json!([["3"]]));
-    assert_eq!(sources[0]["table"], json!({"table":"schema_migrations"}));
-    assert_eq!(sources[1]["source_id"], "legacy");
-    assert_eq!(sources[1]["provenance"], "operator_manifest");
-    assert_eq!(sources[1]["layout"], "entries");
-    assert_eq!(sources[1]["entry_count"], "2");
-    assert_eq!(sources[1]["state"], "archived");
-    assert_eq!(sources[2]["source_id"], "snapshot");
-    assert_eq!(sources[2]["source_format_revision"], 2);
-    assert_eq!(sources[2]["layout"], "checkpoint");
-    assert_eq!(sources[2]["heads"], json!([["v3"]]));
+    assert_eq!(sources.len(), 3 + o, "{history}");
+    if !d1 {
+        // Two applied versions and one forward file not yet applied.
+        assert_eq!(sources[0]["source_id"], "sqlx");
+        assert_eq!(sources[0]["source_type"], "sqlx");
+        assert_eq!(sources[0]["provenance"], "live_ledger");
+        assert_eq!(sources[0]["layout"], "entries");
+        // On Unix the linked version 0 is pending too.
+        assert_eq!(
+            sources[0]["entry_count"],
+            if cfg!(unix) { "4" } else { "3" }
+        );
+        assert_eq!(sources[0]["checksum_matched"], true, "{history}");
+        assert_eq!(sources[0]["table"], json!({"table":"_sqlx_migrations"}));
+    }
+    // Readers and table maps come before manifests.
+    assert_eq!(sources[o]["source_id"], "migrate");
+    assert_eq!(sources[o]["source_type"], "mapped.table");
+    assert_eq!(sources[o]["provenance"], "live_ledger");
+    assert_eq!(sources[o]["layout"], "checkpoint");
+    assert_eq!(sources[o]["heads"], json!([["3"]]));
+    assert_eq!(sources[o]["table"], json!({"table":"schema_migrations"}));
+    assert_eq!(sources[o + 1]["source_id"], "legacy");
+    assert_eq!(sources[o + 1]["provenance"], "operator_manifest");
+    assert_eq!(sources[o + 1]["layout"], "entries");
+    assert_eq!(sources[o + 1]["entry_count"], "2");
+    assert_eq!(sources[o + 1]["state"], "archived");
+    assert_eq!(sources[o + 2]["source_id"], "snapshot");
+    assert_eq!(sources[o + 2]["source_format_revision"], 2);
+    assert_eq!(sources[o + 2]["layout"], "checkpoint");
+    assert_eq!(sources[o + 2]["heads"], json!([["v3"]]));
     assert_eq!(
-        shown["data"]["adoption"]["sources"][1]["normalized_ref"],
-        sources[1]["evidence_ref"]
+        shown["data"]["adoption"]["sources"][o + 1]["normalized_ref"],
+        sources[o + 1]["evidence_ref"]
     );
     let status = cli.invoke(&[
         "status",
@@ -1237,8 +1355,11 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     assert_eq!(status["data"]["items"][0]["adoption_ref"], evidence);
     let live = &status["data"]["items"][0]["external_history"];
     assert_eq!(live["schema_state"], "current", "{status}");
-    assert_eq!(live["sources"][1]["state"], "archived");
-    assert_eq!(live["sources"][2]["heads"], json!([["v3"]]));
+    assert_eq!(live["sources"][o + 1]["state"], "archived");
+    assert_eq!(live["sources"][o + 2]["heads"], json!([["v3"]]));
+    if !d1 {
+        assert_eq!(live["sources"][0]["state"], "current", "{status}");
+    }
     // A business schema change after adoption is reported as drift.
     let schema_state = || {
         cli.invoke(&[
@@ -1272,7 +1393,7 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
             "fixture-scope",
             "--graph",
             "fixture-graph",
-        ])["data"]["items"][0]["external_history"]["sources"][0]["state"]
+        ])["data"]["items"][0]["external_history"]["sources"][o]["state"]
             .clone()
     };
     assert_eq!(ledger_state(), "current");
@@ -1325,6 +1446,43 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     );
     let protected = cli.output(&["plan", "create", "--input", "plan.json"]);
     assert_eq!(protected.status.code(), Some(4), "{}", result(protected));
+    // A typed change continues from the adopted baseline.
+    fs::write(
+        cli.source.join("payload.json"),
+        serde_json::to_vec(&json!({"kind":"create_index","table":"orders",
+            "index":"orders_total","columns":["total"]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let state = cli.invoke(&["change", "show", draft]);
+    let built = cli.invoke(&[
+        "change",
+        "build",
+        draft,
+        "--if-revision",
+        state["data"]["revision"].as_str().unwrap(),
+    ]);
+    write_plan_input(
+        cli,
+        &selection,
+        json!({"type":"forward","to":{"type":"exact","artifact":built["data"]["candidate"]}}),
+        "adopted-forward",
+    );
+    let forward = cli.invoke(&["plan", "create", "--input", "plan.json"]);
+    let forward = forward["data"]["plan"]["id"].as_str().unwrap().to_owned();
+    let applied = cli.invoke(&[
+        "apply",
+        "--plan",
+        &forward,
+        "--request-id",
+        "adopted-forward-apply",
+    ]);
+    assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+    assert_eq!(
+        count("SELECT count(*) AS n FROM main.sqlite_schema WHERE name = 'orders_total'"),
+        1
+    );
+    assert_eq!(rows(), 2);
     observe_ledger(database, d1);
 }
 

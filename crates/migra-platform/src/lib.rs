@@ -41,6 +41,24 @@ pub struct RelativePath {
 
 pub type Sha256Bytes = [u8; 32];
 
+/// One child of a listed source directory, observed without following it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ListedEntry {
+    pub name: NativePath,
+    pub kind: ListedKind,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListedKind {
+    File,
+    Directory,
+    /// A symbolic link and its raw target, never resolved by the platform.
+    Link {
+        target: std::ffi::OsString,
+    },
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

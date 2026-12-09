@@ -2,7 +2,7 @@
 
 An adoption plan (`migra plan create --adopt-existing`) fixes the business schema of a database that already has tables. It can also fix the migration history that another tool kept, so `plan show` and `status --live` report what that tool had applied. Migra does not run or replay that history. It keeps it as evidence beside the adopted baseline.
 
-Two inputs describe history. Both can be repeated, up to 16 files each, and both work on PostgreSQL, SQLite and D1:
+Two inputs describe history, and a built-in reader covers SQLx ([Read a SQLx ledger](#read-a-sqlx-ledger)). Both inputs can be repeated, up to 16 files each, and both work on PostgreSQL, SQLite and D1:
 
 - `--history-manifest <path>`: a JSON file that you write. Use it when the old tool's history is not in the database, or when you want to record it as you understand it.
 - `--history-table-map <path>`: a JSON file that names a history table in the database and how to read its columns. Planning reads that table and fixes its definition and rows.
@@ -93,6 +93,31 @@ Keys and revisions can be integer or text columns. Migra reads only the mapped c
 
 On SQLite and D1 the table is in `main`; leave `schema` out or set it to `main`. On PostgreSQL, `schema` can be left out only when the scope registers exactly one schema. A table outside the registered schemas needs the external history policy described in [PostgreSQL](postgresql.md#read-history-tables-outside-the-scope).
 
+## Read a SQLx ledger
+
+On PostgreSQL and on SQLite files (`sqlite-local-v2`), `--sqlx-history` reads the `_sqlx_migrations` table that SQLx 0.8.6 keeps. D1 does not support it.
+
+```sh
+migra plan create --adopt-existing --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --sqlx-history --sqlx-migrations-dir migrations
+```
+
+In a `plan create --input` request, set `body.intent.sqlx` to an object with the optional `schema` and `migrations_dir`, for example `{"sqlx": {"migrations_dir": "migrations"}}`. `--sqlx-schema` and `--sqlx-migrations-dir` are accepted only together with `--sqlx-history`.
+
+SQLx creates `_sqlx_migrations` without a schema name, so the deployment connection's `search_path` decides where it is. On PostgreSQL, Migra reads it in `--sqlx-schema`, or in the scope's schema when the scope registers exactly one; with several registered schemas the option is required. If your application's `search_path` points to another schema, name that schema with `--sqlx-schema`; a schema outside the scope needs the [external history policy](postgresql.md#read-history-tables-outside-the-scope). On SQLite the table is in `main`.
+
+The source is `sqlx` (`source_type: sqlx`). Each row becomes one entry: `version` is the key, the revision and the ordinal; `installed_on` becomes `recorded_at` in UTC (PostgreSQL keeps microseconds; SQLite's `YYYY-MM-DD HH:MM:SS` is read as UTC); `checksum` is the 48-byte SHA-384 of the file. The raw rows, `execution_time` included, are kept as evidence. SQLx writes `execution_time = -1` before its commit and the real time afterwards, so `-1` is an applied version. A row with `success = false` (or 0) is a dirty version: SQLx itself refuses `migrate run` while it exists, and planning stops with `migra.adoption.history_incomplete` naming `/body/intent/sqlx/versions/<version>`. Resolve it with SQLx and plan again.
+
+With `--sqlx-migrations-dir`, Migra lists that project directory the way SQLx 0.8.6 does: only top-level files whose name splits at the first `_` into a 64-bit version and a rest ending in `.sql`. Subdirectories and other names are skipped; a name whose version part is not a 64-bit integer fails the whole directory, as in SQLx. Zero and negative versions are accepted. `<version>_<name>.sql` and `.up.sql` files are forward migrations; `.down.sql` files are ignored. Migra refuses before planning what SQLx would only notice later or would accept silently:
+
+- two forward files with the same version (`version-repeated`);
+- a file name that is not UTF-8 (`file-name-encoding`) or a file that is not UTF-8 text (`file-encoding`);
+- a symbolic link whose target is absolute, outside the project root, or not a regular file (`file-link`). A link to a regular file inside the root is read at its target.
+
+Each forward file is captured in the source snapshot (up to 1 MiB each) and hashed with SHA-384 over its exact bytes, without changing line endings. An applied version with no file stops planning with `file-missing`, and a version whose file hash differs from the ledger with `file-checksum`; both name `/body/intent/sqlx/migrations_dir/versions/<version>`. Forward files that the ledger does not list are recorded as `pending` entries. When the files match, the source reports `checksum_matched: true`. Without `--sqlx-migrations-dir` only the ledger is recorded.
+
+After adoption, continue with typed Migra changes on this target; the SQLx ledger stays as evidence and is protected like a mapped table.
+
 ## What the plan fixes and apply checks
 
 A mapped table leaves the business schema, together with the objects attached to it: indexes and triggers, and on PostgreSQL also constraints, row security policies and owned sequences. Its definition and rows are fixed in the history evidence instead. On PostgreSQL the definition is the mapped columns with their types and `NOT NULL`, and the row security settings; attached objects are not compared. On SQLite and D1 it is the stored `CREATE TABLE` text with the attached indexes and triggers. Apply compares the business schema, each mapped table's definition and its rows again, first before a run starts and then inside the transaction that creates Migra's authority. Any change, such as a row the old tool wrote after planning, stops apply with `adoption.schema-drift` and writes nothing; create a new plan. Keep the old tool stopped until apply returns, as described for [PostgreSQL](postgresql.md#stop-schema-changes-while-adopting) and [SQLite and D1](sqlite-d1.md).
@@ -115,7 +140,7 @@ A mapped table leaves the business schema, together with the objects attached to
 ```
 
 - `schema_state` is `current` while the business schema matches the adopted baseline (or the last Migra change), `drift` when it differs, and `unknown` when Migra cannot tell. `plan show` reports the value at planning.
-- Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table.
+- Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table or the SQLx ledger. Sources are listed in input order: the SQLx ledger, table maps, then manifests.
 - A manifest source is `archived`. A mapped table is `current` while its definition and rows are unchanged, `external_advance` when the old tool only added rows, `ledger_drift` when a fixed row or the table definition changed or the table is gone, and `unknown` when it could not be read.
 
 ## Protection after adoption

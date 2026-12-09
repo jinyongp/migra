@@ -37,6 +37,7 @@ fn default(value: &DefaultValue) -> Value {
         DefaultValue::String(v) => json!(v),
         DefaultValue::Uint32(v) => json!(v),
         DefaultValue::EmptyArray => json!([]),
+        DefaultValue::EmptyObject => json!({}),
     }
 }
 fn present(value: Option<&Value>) -> bool {
@@ -266,6 +267,36 @@ pub fn bind(
             })?;
         }
     }
+    // A flag nested under an object switch needs that switch (or the object
+    // in structured input); alone it would turn the input on implicitly.
+    for (index, _) in &supplied {
+        let parameter = &spec.parameters[*index];
+        for switch in &spec.parameters {
+            if matches!(
+                &switch.binding,
+                Some(ParameterBinding::Constant {
+                    value: DefaultValue::EmptyObject
+                })
+            ) && parameter
+                .field_path
+                .strip_prefix(switch.field_path.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+                && !supplied
+                    .iter()
+                    .any(|(other, _)| std::ptr::eq(&spec.parameters[*other], switch))
+                && original
+                    .as_ref()
+                    .and_then(|original| original.pointer(&switch.field_path))
+                    .is_none()
+            {
+                return Err(failure(
+                    spec,
+                    CodecErrorCode::MissingField,
+                    Some(&switch.field_path),
+                ));
+            }
+        }
+    }
     let mut assigned = BTreeSet::new();
     for (index, value) in supplied {
         let parameter = &spec.parameters[index];
@@ -287,6 +318,10 @@ pub fn bind(
             return Err(failure(spec, CodecErrorCode::DuplicateKey, Some(path)));
         }
         let value = match binding {
+            // The switch already wrote its object; nested flags fill it.
+            Some(ParameterBinding::Constant {
+                value: DefaultValue::EmptyObject,
+            }) if root.pointer(path).is_some_and(Value::is_object) => continue,
             Some(ParameterBinding::Constant { value: constant }) => default(constant),
             Some(ParameterBinding::RegisteredArtifact {}) => {
                 json!({"type":"registered","id":value})
@@ -665,6 +700,42 @@ mod tests {
                 "history_table_maps":["m.json"]})
             )
         );
+        let bound = bind(
+            spec,
+            &args(&[
+                "--adopt-existing",
+                "--sqlx-migrations-dir=migrations",
+                "--sqlx-history",
+                "--sqlx-schema=app",
+            ]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            bound.request.pointer("/body/intent"),
+            Some(&json!({"type":"adopt_existing",
+                "sqlx":{"schema":"app","migrations_dir":"migrations"}}))
+        );
+        let bound = bind(
+            spec,
+            &args(&["--adopt-existing", "--sqlx-history"]),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(bound.request.pointer("/body/intent/sqlx"), Some(&json!({})));
+        // The nested flags only refine --sqlx-history.
+        for values in [
+            &["--adopt-existing", "--sqlx-schema=app"][..],
+            &["--adopt-existing", "--sqlx-migrations-dir=m"][..],
+        ] {
+            assert_eq!(
+                code(bind(spec, &args(values), None, &BTreeMap::new())),
+                CodecErrorCode::MissingField,
+                "{values:?}"
+            );
+        }
         let structured = json!({"api_version":1,"command":["plan","create"],
             "body":{"intent":{"type":"forward"},"selection":{"type":"scalar","selection":{}}}});
         assert_eq!(

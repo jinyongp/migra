@@ -86,7 +86,8 @@ label!(SourceRole {
     Targets,
     NativeAsset,
     HistoryManifest,
-    HistoryTableMap
+    HistoryTableMap,
+    HistoryFile
 });
 impl SourceRole {
     pub fn digest_domain(self) -> &'static str {
@@ -101,6 +102,7 @@ impl SourceRole {
             Self::NativeAsset => "migra/source/native_asset/1/raw",
             Self::HistoryManifest => "migra/source/history_manifest/1/raw",
             Self::HistoryTableMap => "migra/source/history_table_map/1/raw",
+            Self::HistoryFile => "migra/source/history_file/1/raw",
         }
     }
 }

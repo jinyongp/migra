@@ -116,6 +116,7 @@ fn default_value(value: &DefaultValue) -> Value {
         DefaultValue::String(value) => json!(value),
         DefaultValue::Uint32(value) => json!(value),
         DefaultValue::EmptyArray => json!([]),
+        DefaultValue::EmptyObject => json!({}),
     }
 }
 

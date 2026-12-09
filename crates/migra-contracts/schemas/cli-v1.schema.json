@@ -7260,6 +7260,20 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An object with no fields; a flag that turns on a nested input.",
+          "properties": {
+            "type": {
+              "const": "empty_object",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -13373,6 +13387,20 @@
               },
               "maxItems": 16,
               "type": "array"
+            },
+            "sqlx": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SqlxHistoryInput"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Read the SQLx 0.8.6 `_sqlx_migrations` ledger; omission reads none.",
+              "not": {
+                "type": "null"
+              }
             },
             "type": {
               "const": "adopt_existing",
@@ -27963,6 +27991,37 @@
         "name",
         "source_file"
       ],
+      "type": "object"
+    },
+    "SqlxHistoryInput": {
+      "additionalProperties": false,
+      "description": "The SQLx ledger of an adoption: the PostgreSQL schema that holds\n`_sqlx_migrations` (SQLite uses `main`) and the migration files to compare.",
+      "properties": {
+        "migrations_dir": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PathInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "schema": {
+          "maxLength": 63,
+          "minLength": 1,
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SquashCreateInput": {

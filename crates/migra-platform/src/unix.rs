@@ -15,7 +15,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{FileExt, MetadataExt},
     },
     sync::atomic::{AtomicU64, Ordering},
@@ -431,6 +431,93 @@ impl Directory {
             fd = next;
         }
         Ok(Self { fd, writable, path })
+    }
+
+    /// List one directory below the root without following any component or
+    /// child. An empty path lists the root itself.
+    pub fn list(
+        &self,
+        relative: &RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Vec<ListedEntry>, PlatformError> {
+        live(ctx, PlatformPhase::BeforeOpen)?;
+        if relative.segments.len() as u64 > ctx.max_entries {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::BudgetExceeded,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        let mut directory = rustix::io::fcntl_dupfd_cloexec(&self.fd, 3)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::BeforeOpen, false))?;
+        for segment in &relative.segments {
+            let path = RelativePath {
+                segments: vec![match segment {
+                    NativePath::Unix { bytes } => NativePath::Unix {
+                        bytes: bytes.clone(),
+                    },
+                    NativePath::Windows { .. } => {
+                        return Err(error(
+                            ctx,
+                            PlatformErrorCode::InvalidPath,
+                            PlatformPhase::BeforeOpen,
+                            false,
+                        ));
+                    }
+                }],
+            };
+            paths::validate_relative(&path, paths::Encoding::Unix).map_err(|_| {
+                error(
+                    ctx,
+                    PlatformErrorCode::InvalidPath,
+                    PlatformPhase::BeforeOpen,
+                    false,
+                )
+            })?;
+            directory = directory_at(&directory, component(segment, ctx)?, ctx)?;
+        }
+        let mut entries = vec![];
+        for item in fs::Dir::read_from(&directory)
+            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?
+        {
+            live(ctx, PlatformPhase::Opened)?;
+            let item = item.map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+            let name = item.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            if entries.len() as u64 >= ctx.max_entries {
+                return Err(error(
+                    ctx,
+                    PlatformErrorCode::BudgetExceeded,
+                    PlatformPhase::Opened,
+                    false,
+                ));
+            }
+            let os = OsStr::from_bytes(name);
+            let stat = fs::statat(&directory, os, fs::AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?;
+            let kind = match fs::FileType::from_raw_mode(stat.st_mode) {
+                fs::FileType::RegularFile => ListedKind::File,
+                fs::FileType::Directory => ListedKind::Directory,
+                fs::FileType::Symlink => ListedKind::Link {
+                    target: OsString::from_vec(
+                        fs::readlinkat(&directory, os, Vec::new())
+                            .map_err(|e| native_error(ctx, e, PlatformPhase::Opened, false))?
+                            .into_bytes(),
+                    ),
+                },
+                _ => ListedKind::Other,
+            };
+            entries.push(ListedEntry {
+                name: NativePath::Unix {
+                    bytes: name.to_vec(),
+                },
+                kind,
+            });
+        }
+        Ok(entries)
     }
 
     pub fn read(&self, request: ReadOpen<Identity>) -> Result<OpenFile, PlatformError> {

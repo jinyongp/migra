@@ -306,6 +306,7 @@ where
     if let PlanIntentInput::AdoptExisting {
         history_manifests,
         history_table_maps,
+        sqlx,
     } = &input.intent
     {
         if frozen_history.is_some() {
@@ -319,7 +320,24 @@ where
                 migra_app::adoption::AdoptionUse::Plan,
             )
             .map_err(|_| publications.error(ErrorCode::Unsupported, "adoption.profile"))?;
+            // The SQLx reader is registered for local SQLite files only.
+            if sqlx.is_some()
+                && entry.map(|entry| entry.provider)
+                    != Some(crate::execution_profile::Provider::Sqlite)
+            {
+                return Err(publications.error(ErrorCode::Unsupported, "adoption.sqlx-profile"));
+            }
         }
+        // SQLx files are found before capture; capture then fixes their bytes.
+        let sqlx_files = match sqlx.as_ref().and_then(|sqlx| sqlx.migrations_dir.as_ref()) {
+            Some(dir) => Some(crate::history_sqlx::discover(
+                command_project.host.roots(),
+                dir,
+                &context.call,
+                publications,
+            )?),
+            None => None,
+        };
         // Inputs are captured once; the plan uses only the captured bytes.
         let inputs = crate::history_input::read(
             command_project.stores,
@@ -328,6 +346,10 @@ where
             &id,
             history_manifests,
             history_table_maps,
+            sqlx_files
+                .as_deref()
+                .map(crate::history_sqlx::requests)
+                .unwrap_or_default(),
             publications,
             progress,
         )
@@ -342,6 +364,7 @@ where
                 sources: vec![],
                 ledgers: vec![],
                 inputs,
+                sqlx: sqlx.as_ref().map(|sqlx| (sqlx, sqlx_files)),
             },
             publications,
             progress,

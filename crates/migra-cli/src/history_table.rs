@@ -216,13 +216,66 @@ pub(crate) fn admit(
     Ok(history)
 }
 
-/// Observe the table maps of a PostgreSQL adoption and turn each into a
+/// The history a live ledger's rows stand for, and whether files were
+/// compared with the ledger's checksums.
+pub(crate) struct Admitted {
+    pub history: History,
+    pub checksum_matched: Option<bool>,
+}
+
+pub(crate) type Admit<'a> = Box<
+    dyn Fn(&[Vec<LedgerValue>]) -> Result<Admitted, migra_app::foundation::PortError>
+        + Send
+        + Sync
+        + 'a,
+>;
+
+/// One live ledger an adoption reads: the input position diagnostics name,
+/// the columns it requests, and the codec from its rows to the history.
+pub(crate) struct LiveRequest<'a> {
+    pub pointer: String,
+    /// The schema the input names, and where it is named.
+    pub schema: Option<String>,
+    pub schema_pointer: String,
+    /// The request; PostgreSQL fills in the resolved schema.
+    pub spec: LedgerObservationSpec,
+    pub source_type: &'static str,
+    pub input_digest: Option<migra_contracts::Digest>,
+    pub admit: Admit<'a>,
+}
+
+/// The live request of one table map.
+pub(crate) fn mapped<'a>(
+    map: &'a crate::history_input::Captured<TableMap>,
+    engine: Engine,
+    publications: &'a crate::initialization_command::Publications,
+) -> Result<LiveRequest<'a>, migra_app::foundation::PortError> {
+    let spec = spec(&map.document, None, engine)
+        .ok_or_else(|| publications.history_input(&map.pointer, "source-id"))?;
+    let requested = spec.clone();
+    Ok(LiveRequest {
+        pointer: map.pointer.clone(),
+        schema: map.document.table.schema.clone(),
+        schema_pointer: format!("{}/table/schema", map.pointer),
+        spec,
+        source_type: migra_contracts::external_history::MAPPED_TABLE,
+        input_digest: Some(map.digest.clone()),
+        admit: Box::new(move |rows| {
+            admit(map, &requested, rows, publications).map(|history| Admitted {
+                history,
+                checksum_matched: None,
+            })
+        }),
+    })
+}
+
+/// Observe the live ledgers of a PostgreSQL adoption and turn each into a
 /// `live_ledger` source. A table outside the registered schemas needs the
 /// operator's external history policy, whose digest is returned.
 pub(crate) async fn postgres<E, S, P>(
     project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     selected: &crate::plan_selection::RegisteredSelection,
-    maps: &[crate::history_input::Captured<TableMap>],
+    requests: Vec<LiveRequest<'_>>,
     publications: &crate::initialization_command::Publications,
 ) -> Result<
     (
@@ -254,23 +307,23 @@ where
         return Err(publications.error(migra_core::ErrorCode::Unsupported, "adoption.profile"));
     };
     let schemas: Vec<_> = selector.names.iter().map(|name| name.0.clone()).collect();
-    let mut specs = Vec::with_capacity(maps.len());
-    for map in maps {
-        // One registered schema may be implied; otherwise the map names it.
-        let schema = match (&map.document.table.schema, schemas.as_slice()) {
+    let mut specs: Vec<LedgerObservationSpec> = Vec::with_capacity(requests.len());
+    for request in &requests {
+        // One registered schema may be implied; otherwise the input names it.
+        let schema = match (&request.schema, schemas.as_slice()) {
             (Some(schema), _) => schema.clone(),
             (None, [only]) => only.clone(),
             (None, _) => {
-                return Err(publications
-                    .history_input(&format!("{}/table/schema", map.pointer), "schema-required"));
+                return Err(publications.history_input(&request.schema_pointer, "schema-required"));
             }
         };
-        let spec = spec(&map.document, Some(schema), Engine::Postgres)
-            .ok_or_else(|| publications.history_input(&map.pointer, "source-id"))?;
-        if specs.iter().any(|known: &LedgerObservationSpec| {
-            known.schema == spec.schema && known.table == spec.table
-        }) {
-            return Err(publications.history_input(&map.pointer, "ledger-repeated"));
+        let mut spec = request.spec.clone();
+        spec.schema = Some(schema);
+        if specs
+            .iter()
+            .any(|known| known.schema == spec.schema && known.table == spec.table)
+        {
+            return Err(publications.history_input(&request.pointer, "ledger-repeated"));
         }
         specs.push(spec);
     }
@@ -281,22 +334,25 @@ where
         publications,
     )
     .await?;
-    if observed.len() != maps.len() {
+    if observed.len() != requests.len() {
         return Err(publications.error(
             migra_core::ErrorCode::IntegrityFailed,
             "adoption.ledger-observation",
         ));
     }
-    let mut sources = Vec::with_capacity(maps.len());
-    for ((map, spec), ledger) in maps.iter().zip(&specs).zip(observed) {
-        let history = admit(map, spec, &ledger.rows, publications)?;
+    let mut sources = Vec::with_capacity(requests.len());
+    for ((request, spec), ledger) in requests.iter().zip(&specs).zip(observed) {
+        let admitted = (request.admit)(&ledger.rows)?;
         let definition = &ledger.definition;
         sources.push(crate::history_input::live_source(
             project.registry,
             crate::history_input::LiveLedger {
-                map,
+                pointer: &request.pointer,
+                source_type: request.source_type,
+                input_digest: request.input_digest.as_ref(),
+                checksum_matched: admitted.checksum_matched,
                 spec,
-                history: &history,
+                history: &admitted.history,
                 definition: postgres_definition(definition),
                 rows: ledger
                     .rows
@@ -537,7 +593,7 @@ fn sqlite_value(cell: &migra_sqlite_schema::ledger::Cell) -> LedgerValue {
 pub(crate) async fn atomic<E, S, P>(
     project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     selected: &crate::plan_selection::RegisteredSelection,
-    maps: &[crate::history_input::Captured<TableMap>],
+    requests: Vec<LiveRequest<'_>>,
     catalog: &migra_sqlite_schema::catalog::Catalog,
     publications: &crate::initialization_command::Publications,
 ) -> Result<
@@ -563,46 +619,41 @@ where
         + Clone,
 {
     use migra_sqlite_schema::ledger::Refusal;
-    let mut specs = Vec::with_capacity(maps.len());
-    let mut requests = Vec::with_capacity(maps.len());
-    for map in maps {
-        if map
-            .document
-            .table
+    let mut specs: Vec<LedgerObservationSpec> = Vec::with_capacity(requests.len());
+    let mut reads = Vec::with_capacity(requests.len());
+    for request in &requests {
+        if request
             .schema
             .as_deref()
             .is_some_and(|schema| schema != "main")
         {
-            return Err(publications.history_input(
-                &format!("{}/table/schema", map.pointer),
-                "schema-unsupported",
-            ));
+            return Err(publications.history_input(&request.schema_pointer, "schema-unsupported"));
         }
-        let spec = spec(&map.document, None, Engine::Sqlite)
-            .ok_or_else(|| publications.history_input(&map.pointer, "source-id"))?;
+        let spec = request.spec.clone();
         if specs
             .iter()
-            .any(|known: &LedgerObservationSpec| known.table.eq_ignore_ascii_case(&spec.table))
+            .any(|known| known.table.eq_ignore_ascii_case(&spec.table))
         {
-            return Err(publications.history_input(&map.pointer, "ledger-repeated"));
+            return Err(publications.history_input(&request.pointer, "ledger-repeated"));
         }
-        requests.push(sqlite_spec(&spec).ok_or_else(|| {
+        reads.push(sqlite_spec(&spec).ok_or_else(|| {
             publications.error(migra_core::ErrorCode::Internal, "adoption.ledger-spec")
         })?);
         specs.push(spec);
     }
     let observed =
-        crate::atomic_target::read::observe_ledgers(project, selected, &requests, publications)
+        crate::atomic_target::read::observe_ledgers(project, selected, &reads, publications)
             .await?;
-    if observed.len() != maps.len() {
+    if observed.len() != requests.len() {
         return Err(publications.error(
             migra_core::ErrorCode::IntegrityFailed,
             "adoption.ledger-observation",
         ));
     }
-    let mut sources = Vec::with_capacity(maps.len());
-    let mut tables = Vec::with_capacity(maps.len());
-    for ((map, spec), ledger) in maps.iter().zip(&specs).zip(observed) {
+    let mut sources = Vec::with_capacity(requests.len());
+    let mut tables = Vec::with_capacity(requests.len());
+    for ((request, spec), ledger) in requests.iter().zip(&specs).zip(observed) {
+        let pointer = &request.pointer;
         let ledger = ledger.map_err(|refusal| match refusal {
             Refusal::Missing | Refusal::Column | Refusal::ColumnType => {
                 publications.error(migra_core::ErrorCode::Conflict, "adoption.ledger-shape")
@@ -610,9 +661,9 @@ where
             Refusal::NotPlainTable => {
                 publications.error(migra_core::ErrorCode::Unsupported, "adoption.ledger-shape")
             }
-            Refusal::NullKey => publications.history_input(&map.pointer, "row-key-null"),
-            Refusal::DuplicateKey => publications.history_input(&map.pointer, "row-key-repeated"),
-            Refusal::Truncated => publications.history_input(&map.pointer, "rows-limit"),
+            Refusal::NullKey => publications.history_input(pointer, "row-key-null"),
+            Refusal::DuplicateKey => publications.history_input(pointer, "row-key-repeated"),
+            Refusal::Truncated => publications.history_input(pointer, "rows-limit"),
             Refusal::Invalid => publications.error(
                 migra_core::ErrorCode::IntegrityFailed,
                 "adoption.ledger-observation",
@@ -623,15 +674,18 @@ where
             .iter()
             .map(|row| row.iter().map(sqlite_value).collect())
             .collect();
-        let history = admit(map, spec, &rows, publications)?;
+        let admitted = (request.admit)(&rows)?;
         tables.push(ledger.definition.table.clone());
         let definition = &ledger.definition;
         sources.push(crate::history_input::live_source(
             project.registry,
             crate::history_input::LiveLedger {
-                map,
+                pointer,
+                source_type: request.source_type,
+                input_digest: request.input_digest.as_ref(),
+                checksum_matched: admitted.checksum_matched,
                 spec,
-                history: &history,
+                history: &admitted.history,
                 definition: {
                     let mut value = sqlite_definition(definition);
                     // The table and its attached objects as the business

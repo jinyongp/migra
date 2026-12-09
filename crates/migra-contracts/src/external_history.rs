@@ -12,6 +12,8 @@ pub const MANIFEST_KIND: &str = "migra.external_history_manifest";
 pub const TABLE_MAP_KIND: &str = "migra.external_history_table_map";
 /// Fixed source type of a table mapping.
 pub const MAPPED_TABLE: &str = "mapped.table";
+/// Source ID and type of the built-in SQLx 0.8.6 history reader.
+pub const SQLX: &str = "sqlx";
 /// Revision of the common history produced from both documents.
 pub const NORMALIZATION_REVISION: u32 = 1;
 pub const MAX_SOURCES: usize = 16;

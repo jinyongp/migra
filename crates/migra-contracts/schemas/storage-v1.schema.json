@@ -6185,7 +6185,8 @@
         "targets",
         "native_asset",
         "history_manifest",
-        "history_table_map"
+        "history_table_map",
+        "history_file"
       ],
       "type": "string"
     },

@@ -402,6 +402,79 @@ impl Directory {
         })
     }
 
+    /// List one directory below the root. Each component is opened relative
+    /// to the root handle and refused when it is a reparse point; children
+    /// are observed without following them. An empty path lists the root.
+    pub fn list(
+        &self,
+        relative: &RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Vec<ListedEntry>, PlatformError> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let phase = PlatformPhase::BeforeOpen;
+        live(ctx, phase)?;
+        if relative.segments.len() as u64 > ctx.max_entries {
+            return Err(failure(ctx, phase, PlatformErrorCode::BudgetExceeded));
+        }
+        let io = |cause| io_failure(ctx, PlatformPhase::Opened, cause);
+        let mut directory = self.handle.try_clone().map_err(io)?;
+        let mut path = self.path.clone();
+        for segment in &relative.segments {
+            live(ctx, phase)?;
+            let NativePath::Windows { utf16 } = segment else {
+                return Err(failure(ctx, phase, PlatformErrorCode::InvalidPath));
+            };
+            let single = RelativePath {
+                segments: vec![NativePath::Windows {
+                    utf16: utf16.clone(),
+                }],
+            };
+            paths::validate_relative(&single, paths::Encoding::Windows)
+                .map_err(|_| failure(ctx, phase, PlatformErrorCode::InvalidPath))?;
+            directory =
+                migra_platform_sys::windows::open_relative(&directory, utf16, true).map_err(io)?;
+            attribute_check(&directory).map_err(io)?;
+            path.push(std::ffi::OsString::from_wide(utf16));
+        }
+        let mut entries = vec![];
+        for item in std::fs::read_dir(&path).map_err(io)? {
+            live(ctx, PlatformPhase::Opened)?;
+            let item = item.map_err(io)?;
+            if entries.len() as u64 >= ctx.max_entries {
+                return Err(failure(
+                    ctx,
+                    PlatformPhase::Opened,
+                    PlatformErrorCode::BudgetExceeded,
+                ));
+            }
+            let metadata = std::fs::symlink_metadata(item.path()).map_err(io)?;
+            let kind = if metadata.file_type().is_symlink()
+                || metadata.file_attributes() & REPARSE_POINT != 0
+            {
+                ListedKind::Link {
+                    target: std::fs::read_link(item.path())
+                        .map(|target| target.into_os_string())
+                        .unwrap_or_default(),
+                }
+            } else if metadata.is_dir() {
+                ListedKind::Directory
+            } else if metadata.is_file() {
+                ListedKind::File
+            } else {
+                ListedKind::Other
+            };
+            entries.push(ListedEntry {
+                name: NativePath::Windows {
+                    utf16: item.file_name().encode_wide().collect(),
+                },
+                kind,
+            });
+        }
+        // The directory still answers at the handle opened above.
+        attribute_check(&directory).map_err(io)?;
+        Ok(entries)
+    }
+
     pub fn read(&self, request: ReadOpen<Identity>) -> Result<OpenFile, PlatformError> {
         let ReadOpen {
             relative,

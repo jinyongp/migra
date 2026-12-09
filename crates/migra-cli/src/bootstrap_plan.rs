@@ -823,8 +823,14 @@ pub(crate) struct AdoptionSelection<'a> {
     pub sources: Vec<crate::history_input::PreparedSource>,
     /// Ledger locations, columns and scalar types requested by registered readers.
     pub ledgers: Vec<migra_app::execution::LedgerObservationSpec>,
-    /// Captured operator manifests and table maps.
+    /// Captured operator manifests, table maps and SQLx files.
     pub inputs: crate::history_input::HistoryInputs,
+    /// The SQLx ledger request and the forward files found for it, if a
+    /// migrations directory was given.
+    pub sqlx: Option<(
+        &'a w::cli::SqlxHistoryInput,
+        Option<Vec<crate::history_sqlx::Found>>,
+    )>,
 }
 
 /// Observe one existing target with read access and fix it as a baseline.
@@ -854,6 +860,7 @@ where
         mut sources,
         ledgers,
         inputs,
+        sqlx,
     } = selection;
     let call = &ctx.call;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "adoption.evidence");
@@ -915,7 +922,36 @@ where
     }
     let mut history_policy = None;
     let mut ledger_tables = vec![];
-    if !inputs.maps.is_empty() {
+    let engine = if atomic {
+        crate::history_table::Engine::Sqlite
+    } else {
+        crate::history_table::Engine::Postgres
+    };
+    // Built-in readers first, then table maps, as their inputs are ordered.
+    let mut live_requests = vec![];
+    if let Some((input, found)) = &sqlx {
+        let files =
+            match found {
+                Some(found) => Some(crate::history_sqlx::hashed(found, &inputs.files).map_err(
+                    |refused| publications.history_input(&refused.pointer, refused.rule),
+                )?),
+                None => None,
+            };
+        let digest = found
+            .as_deref()
+            .and_then(|found| crate::history_sqlx::files_digest(found, &inputs.files));
+        live_requests.push(crate::history_sqlx::request(
+            input,
+            engine,
+            files,
+            digest,
+            publications,
+        ));
+    }
+    for map in &inputs.maps {
+        live_requests.push(crate::history_table::mapped(map, engine, publications)?);
+    }
+    if !live_requests.is_empty() {
         if atomic {
             let catalog: migra_sqlite_schema::catalog::Catalog =
                 serde_json::from_value(snapshot["state"][crate::state_query::CATALOG].clone())
@@ -925,7 +961,7 @@ where
             let (live, tables) = crate::history_table::atomic(
                 command_project,
                 selected,
-                &inputs.maps,
+                live_requests,
                 &catalog,
                 publications,
             )
@@ -936,7 +972,7 @@ where
             let (live, digest) = crate::history_table::postgres(
                 command_project,
                 selected,
-                &inputs.maps,
+                live_requests,
                 publications,
             )
             .await?;
@@ -996,6 +1032,7 @@ where
                 intent: &w::cli::PlanIntentInput::AdoptExisting {
                     history_manifests: vec![],
                     history_table_maps: vec![],
+                    sqlx: None,
                 },
                 requested,
                 selected,

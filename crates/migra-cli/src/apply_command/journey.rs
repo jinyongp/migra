@@ -2901,10 +2901,29 @@ async fn initialize_authority(
             "CREATE TABLE legacy.schema_migrations (version bigint PRIMARY KEY, \
              dirty boolean NOT NULL)",
             "INSERT INTO legacy.schema_migrations VALUES (3, false)",
+            // SQLx 0.8.6 creates its ledger where search_path points.
+            "CREATE TABLE public._sqlx_migrations (version BIGINT PRIMARY KEY, \
+             description TEXT NOT NULL, installed_on TIMESTAMPTZ NOT NULL DEFAULT now(), \
+             success BOOLEAN NOT NULL, checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL)",
         ] {
             let command = session.prepare(sql, &[], deadline).await.unwrap();
             session.execute(&command, &[], deadline).await.unwrap();
         }
+        use sha2::{Digest as _, Sha384};
+        let file = "CREATE TABLE sqlx_note (id bigint);\n";
+        fs::create_dir_all(cli.source.join("sqlx")).unwrap();
+        fs::write(cli.source.join("sqlx/20240101000000_init.sql"), file).unwrap();
+        fs::write(cli.source.join("sqlx/20240102000000_next.sql"), file).unwrap();
+        let hex: String = Sha384::digest(file.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let insert = format!(
+            "INSERT INTO public._sqlx_migrations VALUES (20240101000000, 'init', \
+             '2024-01-01 00:00:00.123456+00', true, decode('{hex}', 'hex'), 1500)"
+        );
+        let command = session.prepare(&insert, &[], deadline).await.unwrap();
+        session.execute(&command, &[], deadline).await.unwrap();
     }
     let scope = artifact(json!({"type":"postgresql.schemas","version":1,"names":schemas})).1;
     let mut target = InspectionTarget {
@@ -3001,6 +3020,12 @@ async fn initialize_authority(
         let mapped = |request: &str| {
             let mut args = adopt(request).to_vec();
             args.extend(["--history-table-map".into(), "legacy-map.json".into()]);
+            // The only registered schema holds the SQLx ledger.
+            args.extend([
+                "--sqlx-history".into(),
+                "--sqlx-migrations-dir".into(),
+                "sqlx".into(),
+            ]);
             args
         };
         // A ledger outside the registered schemas needs the operator's allowance.
@@ -3019,6 +3044,12 @@ async fn initialize_authority(
             }))
             .unwrap(),
         );
+        // --sqlx-schema names where the deployment's search_path put the
+        // ledger; `legacy` is allowed only for the mapped table.
+        let mut elsewhere = mapped("journey-adopt-sqlx-schema");
+        elsewhere.extend(["--sqlx-schema".into(), "legacy".into()]);
+        let denied = cli.invoke_status(&strings(&elsewhere), 3);
+        assert_eq!(denied["effect_status"], "partial", "{denied}");
         let plan_request = format!("journey-adopt-plan:{database}");
         let plan_args = mapped(&plan_request);
         let plan = cli.invoke(&strings(&plan_args));
@@ -3048,7 +3079,19 @@ async fn initialize_authority(
         assert_eq!(adoption["intended_incarnation"], incarnation.as_str());
         let history = &shown["data"]["external_history"];
         assert_eq!(history["schema_state"], "current", "{shown}");
-        let legacy = &history["sources"][0];
+        // The built-in SQLx reader comes before table maps: one applied
+        // version with microseconds kept, one forward file not yet applied.
+        let sqlx = &history["sources"][0];
+        assert_eq!(sqlx["source_id"], "sqlx", "{history}");
+        assert_eq!(sqlx["source_type"], "sqlx");
+        assert_eq!(sqlx["provenance"], "live_ledger");
+        assert_eq!(sqlx["entry_count"], "2");
+        assert_eq!(sqlx["checksum_matched"], true);
+        assert_eq!(
+            sqlx["table"],
+            json!({"schema":"public","table":"_sqlx_migrations"})
+        );
+        let legacy = &history["sources"][1];
         assert_eq!(legacy["source_id"], "legacy");
         assert_eq!(legacy["provenance"], "live_ledger");
         assert_eq!(legacy["layout"], "checkpoint");
@@ -3192,9 +3235,22 @@ async fn initialize_authority(
         // The live ledger is read again: rows only added by the earlier tool
         // are an external advance; a changed fixed row is drift.
         let ledger_state = || {
-            inspect_live_status(cli, selection)["external_history"]["sources"][0]["state"].clone()
+            inspect_live_status(cli, selection)["external_history"]["sources"][1]["state"].clone()
         };
         assert_eq!(ledger_state(), "current");
+        // A version SQLx adds after adoption is an external advance.
+        let sqlx_state = || {
+            inspect_live_status(cli, selection)["external_history"]["sources"][0]["state"].clone()
+        };
+        assert_eq!(sqlx_state(), "current");
+        alter(
+            "INSERT INTO public._sqlx_migrations VALUES (20240102000000, 'next', now(), \
+             true, decode(repeat('00', 48), 'hex'), -1)",
+        )
+        .await;
+        assert_eq!(sqlx_state(), "external_advance");
+        alter("DELETE FROM public._sqlx_migrations WHERE version = 20240102000000").await;
+        assert_eq!(sqlx_state(), "current");
         alter("INSERT INTO legacy.schema_migrations VALUES (5, false)").await;
         assert_eq!(ledger_state(), "external_advance");
         alter("DELETE FROM legacy.schema_migrations WHERE version = 3").await;

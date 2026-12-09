@@ -630,6 +630,24 @@ impl SourceDirectory {
             },
         }
     }
+    /// List one source directory. Children are observed, never followed;
+    /// readers open each chosen file again through [`Self::read`].
+    pub fn list(
+        &self,
+        relative: &RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Vec<ListedEntry>, PlatformError> {
+        catalog::source_root_current(&self.root, ctx)?;
+        if root_identity(&self.root, ctx)?.0 != self.identity {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::IdentityChanged,
+                PlatformPhase::Opened,
+                false,
+            ));
+        }
+        self.root.list(relative, ctx)
+    }
     pub fn read(
         &self,
         relative: RelativePath,

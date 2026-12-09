@@ -403,8 +403,9 @@ mod tests {
         for (kind, digest) in [
             (
                 "migra.source_snapshot",
-                // Source roles gained history manifests and table maps.
-                "d5e845f7e712734fba9f03c6f3081fe62516496b9615d96b285195ddb7599cb2",
+                // Source roles gained history manifests, table maps and the
+                // migration files a history reader compares.
+                "81d759d7e86e2ba5fb6782de64f2608e365430d171d3de832afd19cca5099d7e",
             ),
             (
                 "migra.project_request",

@@ -131,6 +131,17 @@ impl SourceDirectory {
         })
     }
 
+    /// List one source directory. Children are observed, never followed;
+    /// readers open each chosen file again through [`Self::read`].
+    pub fn list(
+        &self,
+        relative: &RelativePath,
+        ctx: &PlatformContext,
+    ) -> Result<Vec<ListedEntry>, PlatformError> {
+        source_current(&self.root, self.creation_time, ctx)?;
+        self.root.list(relative, ctx)
+    }
+
     pub fn read(
         &self,
         relative: RelativePath,

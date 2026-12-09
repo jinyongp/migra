@@ -122,6 +122,8 @@ pub enum DefaultValue {
     String(String),
     Uint32(u32),
     EmptyArray,
+    /// An object with no fields; a flag that turns on a nested input.
+    EmptyObject,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

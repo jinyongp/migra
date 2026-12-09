@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:d4b2d1d61df437658b4fbb141dcc95161d78158c057dd946874f8e848a84a9bf",
+        "digest": "sha256:c3f6b37b9d59598fba03f93baad24e227759744e17b5e706b7302f998cfdc5b6",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:a0ac3ba58d1890ba9e5e8d6202474e67e8b3e160429e2c9fc72a4f4e368d3493",
+        "digest": "sha256:a8c10444c4264eae31f77b1180213f3e1d0a0eefa1e2851735048ca2c3dae188",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -806,7 +806,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:21eb0a5ef8e6b6fe3a9fb4c0e03e991fbf7d0a478060013f9061a8e4d5dbcd42",
+        "digest": "sha256:c4ef143810095ccb68e476bf17368336ce6c164f12addd5fcf18a6a0ac22c29e",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -1466,7 +1466,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:d4b2d1d61df437658b4fbb141dcc95161d78158c057dd946874f8e848a84a9bf",
+        "digest": "sha256:c3f6b37b9d59598fba03f93baad24e227759744e17b5e706b7302f998cfdc5b6",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1526,7 +1526,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a0ac3ba58d1890ba9e5e8d6202474e67e8b3e160429e2c9fc72a4f4e368d3493",
+        "digest": "sha256:a8c10444c4264eae31f77b1180213f3e1d0a0eefa1e2851735048ca2c3dae188",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2416,7 +2416,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:21eb0a5ef8e6b6fe3a9fb4c0e03e991fbf7d0a478060013f9061a8e4d5dbcd42",
+        "digest": "sha256:c4ef143810095ccb68e476bf17368336ce6c164f12addd5fcf18a6a0ac22c29e",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -3356,7 +3356,7 @@
       "definition": "SourceSnapshotManifest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:d5e845f7e712734fba9f03c6f3081fe62516496b9615d96b285195ddb7599cb2",
+        "digest": "sha256:81d759d7e86e2ba5fb6782de64f2608e365430d171d3de832afd19cca5099d7e",
         "id": "migra.source_snapshot",
         "revision": 1
       },
@@ -5837,7 +5837,7 @@
           },
           {
             "code": "plan_intent_shape",
-            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, and no other intent, goal or values field.",
+            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, and no other intent, goal or values field.",
             "type": "semantic_check"
           },
           {
@@ -5931,6 +5931,54 @@
             "source": "semantic",
             "spelling": {
               "long": "--history-table-map",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "binding": {
+              "type": "constant",
+              "value": {
+                "type": "empty_object"
+              }
+            },
+            "enum_values": [],
+            "field_path": "/body/intent/sqlx",
+            "kind": "bool",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--sqlx-history",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/intent/sqlx/schema",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--sqlx-schema",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/intent/sqlx/migrations_dir",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--sqlx-migrations-dir",
               "type": "flag"
             }
           },

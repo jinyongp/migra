@@ -49,6 +49,8 @@ mod history_input;
 #[cfg(migra_native_local)]
 mod history_query;
 #[cfg(migra_native_local)]
+mod history_sqlx;
+#[cfg(migra_native_local)]
 mod history_table;
 #[cfg(all(migra_native_local, unix))]
 mod homebrew;

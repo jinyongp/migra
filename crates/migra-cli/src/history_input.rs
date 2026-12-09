@@ -19,9 +19,7 @@ use migra_contracts::{
     codec::{CodecFailure, parse_json},
     commands::{ArtifactDocument, CodecError, CodecLimits},
     domain as d, execution as x,
-    external_history::{
-        ExternalHistoryManifest, History, MAPPED_TABLE, NORMALIZATION_REVISION, TableMap,
-    },
+    external_history::{ExternalHistoryManifest, History, NORMALIZATION_REVISION, TableMap},
     protocol::FrozenProtocolArtifact,
     registry::BuiltinRegistry,
     storage::SourceRole,
@@ -43,6 +41,15 @@ pub(crate) struct Captured<T> {
 pub(crate) struct HistoryInputs {
     pub manifests: Vec<Captured<ExternalHistoryManifest>>,
     pub maps: Vec<Captured<TableMap>>,
+    /// Migration files a built-in reader compares with its ledger, in the
+    /// order they were requested.
+    pub files: Vec<Captured<Vec<u8>>>,
+}
+
+/// One migration file a reader asks to capture, with its input position.
+pub(crate) struct FileRequest {
+    pub pointer: String,
+    pub path: w::storage::SourcePath,
 }
 
 const MANIFESTS: &str = "/body/intent/history_manifests";
@@ -64,31 +71,32 @@ pub(crate) async fn read(
     request: &c::RequestId,
     manifests: &[PathInput],
     maps: &[PathInput],
+    files: Vec<FileRequest>,
     publications: &Publications,
     progress: &mut Progress,
 ) -> Result<HistoryInputs, PortError> {
-    if manifests.is_empty() && maps.is_empty() {
+    if manifests.is_empty() && maps.is_empty() && files.is_empty() {
         return Ok(HistoryInputs::default());
     }
-    let inputs: Vec<_> =
-        manifests
-            .iter()
-            .enumerate()
-            .map(|(index, path)| {
-                (
-                    format!("{MANIFESTS}/{index}"),
-                    path,
-                    SourceRole::HistoryManifest,
-                )
-            })
-            .chain(maps.iter().enumerate().map(|(index, path)| {
-                (format!("{MAPS}/{index}"), path, SourceRole::HistoryTableMap)
-            }))
-            .collect();
+    let mut inputs = vec![];
+    for (index, path) in manifests.iter().enumerate() {
+        let pointer = format!("{MANIFESTS}/{index}");
+        let path =
+            drafts::path(&path.0).ok_or_else(|| publications.history_input(&pointer, "path"))?;
+        inputs.push((pointer, path, SourceRole::HistoryManifest));
+    }
+    for (index, path) in maps.iter().enumerate() {
+        let pointer = format!("{MAPS}/{index}");
+        let path =
+            drafts::path(&path.0).ok_or_else(|| publications.history_input(&pointer, "path"))?;
+        inputs.push((pointer, path, SourceRole::HistoryTableMap));
+    }
+    for file in files {
+        inputs.push((file.pointer, file.path, SourceRole::HistoryFile));
+    }
     let mut requests = Vec::with_capacity(inputs.len());
     for (pointer, path, role) in &inputs {
-        let path =
-            drafts::path(&path.0).ok_or_else(|| publications.history_input(pointer, "path"))?;
+        let path = path.clone();
         // The same file named twice would be two sources with one identity.
         if requests
             .iter()
@@ -126,9 +134,17 @@ pub(crate) async fn read(
                 publications.error(c::ErrorCode::IntegrityFailed, "adoption.history-capture")
             })?;
         let bytes = drafts::read_entry(stores, entry, call, publications).await?;
+        let digest = entry.blob.digest.clone();
+        if role == SourceRole::HistoryFile {
+            out.files.push(Captured {
+                pointer,
+                digest,
+                document: bytes,
+            });
+            continue;
+        }
         let value = parse_json(&bytes, &limits())
             .map_err(|_| publications.history_input(&pointer, "json"))?;
-        let digest = entry.blob.digest.clone();
         match role {
             SourceRole::HistoryManifest => {
                 let document: ExternalHistoryManifest = serde_json::from_value(value)
@@ -250,7 +266,7 @@ pub(crate) fn operator_sources<E: Fn(CodecFailure) -> CodecError>(
                     source_id: &source.source_id,
                     source_type: &source.source_type,
                     source_format_revision: source.source_format_revision,
-                    input_digest: &manifest.digest,
+                    input_digest: Some(&manifest.digest),
                 },
                 &source.history,
                 publications,
@@ -288,7 +304,7 @@ struct Described<'a> {
     source_id: &'a str,
     source_type: &'a str,
     source_format_revision: u32,
-    input_digest: &'a w::Digest,
+    input_digest: Option<&'a w::Digest>,
 }
 
 /// Freeze the normalized form of one history: a summary header and, for
@@ -330,7 +346,9 @@ fn normalized<E: Fn(CodecFailure) -> CodecError>(
         json!(described.source_format_revision),
     );
     header.insert("layout".into(), json!(layout));
-    header.insert("input_digest".into(), json!(described.input_digest));
+    if let Some(digest) = described.input_digest {
+        header.insert("input_digest".into(), json!(digest));
+    }
     pages(
         registry,
         NORMALIZED,
@@ -555,7 +573,12 @@ pub(crate) fn cells(rows: &[serde_json::Value]) -> Option<Vec<Vec<LedgerValue>>>
 /// history, the ledger definition (`definition`, engine spelling) and the raw
 /// rows, each row an object with `cells` and any engine extras.
 pub(crate) struct LiveLedger<'a> {
-    pub map: &'a Captured<TableMap>,
+    /// The input that asked for this ledger.
+    pub pointer: &'a str,
+    pub source_type: &'a str,
+    /// Digest of the captured input bytes, when an input file describes it.
+    pub input_digest: Option<&'a w::Digest>,
+    pub checksum_matched: Option<bool>,
     pub spec: &'a LedgerObservationSpec,
     pub history: &'a History,
     pub definition: serde_json::Value,
@@ -567,14 +590,14 @@ pub(crate) fn live_source<E: Fn(CodecFailure) -> CodecError>(
     live: LiveLedger<'_>,
     publications: &Publications,
 ) -> Result<PreparedSource, PortError> {
-    let source_id = &live.map.document.source_id;
+    let source_id = live.spec.source_id.as_str();
     let pages = normalized(
         registry,
         Described {
             source_id,
-            source_type: MAPPED_TABLE,
+            source_type: live.source_type,
             source_format_revision: 1,
-            input_digest: &live.map.digest,
+            input_digest: live.input_digest,
         },
         live.history,
         publications,
@@ -600,8 +623,8 @@ pub(crate) fn live_source<E: Fn(CodecFailure) -> CodecError>(
         schema: live.spec.schema.clone(),
     };
     let source = x::ExternalHistorySource {
-        source_id: d::Name(source_id.clone()),
-        source_type: d::Name(MAPPED_TABLE.into()),
+        source_id: d::Name(source_id.into()),
+        source_type: d::Name(live.source_type.into()),
         source_format_revision: d::PositiveInt(1),
         normalization_revision: d::PositiveInt(NORMALIZATION_REVISION),
         provenance: x::ExternalHistoryProvenance::LiveLedger,
@@ -613,13 +636,13 @@ pub(crate) fn live_source<E: Fn(CodecFailure) -> CodecError>(
             row_pages: rest(&rows),
         }),
         normalized_pages: rest(&pages),
-        checksum_matched: None,
+        checksum_matched: live.checksum_matched,
     };
     let mut material = pages;
     material.push(definition);
     material.extend(rows);
     Ok(PreparedSource {
-        pointer: live.map.pointer.clone(),
+        pointer: live.pointer.into(),
         source,
         material,
     })

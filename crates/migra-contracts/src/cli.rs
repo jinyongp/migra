@@ -48,6 +48,23 @@ pub struct PathInput(
     #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[^\x00]+$")))] pub String,
 );
 
+/// The SQLx ledger of an adoption: the PostgreSQL schema that holds
+/// `_sqlx_migrations` (SQLite uses `main`) and the migration files to compare.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SqlxHistoryInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("not" = {"type":"null"}), length(min = 1, max = 63))
+    )]
+    pub schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub migrations_dir: Option<PathInput>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -665,6 +682,10 @@ pub enum PlanIntentInput {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
         history_table_maps: Vec<PathInput>,
+        /// Read the SQLx 0.8.6 `_sqlx_migrations` ledger; omission reads none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        sqlx: Option<SqlxHistoryInput>,
     },
     Repair {
         from_run: OpaqueId,
