@@ -860,16 +860,18 @@ impl Adapter<'_> {
             Some(adoption) => journal::adopt(
                 owner,
                 wire,
-                vec![
-                    catalog::unchanged(&adoption.catalog.objects, self.prepared.is_d1())
-                        .map_err(|failure| self.prepared.fault(failure))?,
-                ],
+                vec![self.prepared.schema_guard(&adoption.catalog.objects)?],
             ),
             None => journal::bootstrap(owner, wire, self.prepared.is_d1()),
         };
         let result = connection.query(sql, true).await;
         match result {
             Err(Failure::RolledBack) if adoption.is_some() => Err(drift()),
+            // Refused before dispatch: nothing was sent.
+            Err(Failure::Limit) if adoption.is_some() => Err(self
+                .prepared
+                .publications
+                .error(ErrorCode::BudgetExceeded, "adoption.schema-guard-limit")),
             Ok(_) => Ok(BootstrapReport::Confirmed {
                 record,
                 creation_receipt,

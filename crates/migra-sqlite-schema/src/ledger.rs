@@ -273,19 +273,18 @@ pub fn read(spec: &Spec, definition: Definition, rows: Vec<Row>) -> Result<Obser
 /// A condition that holds only while the table holds exactly `canonical`
 /// rows, counting repeats, compared in both directions.
 pub fn unchanged(spec: &Spec, canonical: &[String]) -> Result<(String, Vec<String>), Failure> {
-    let bound = serde_json::to_string(canonical).map_err(|_| Failure::InvalidResult)?;
-    if bound.len() > crate::MAX_VALUE_BYTES {
-        return Err(Failure::Limit);
-    }
+    let (fixed, params) = crate::json_rows("fixed", "r", "value", canonical)?;
     let live = format!(
         "SELECT r, count(*) FROM (SELECT {} AS r FROM main.{}) GROUP BY r",
         row_expression(spec),
         quoted(&spec.table)
     );
-    let fixed = "SELECT value, count(*) FROM json_each(?) GROUP BY value";
+    let grouped = "SELECT r, count(*) FROM fixed GROUP BY r";
     Ok((
-        format!("NOT EXISTS ({live} EXCEPT {fixed}) AND NOT EXISTS ({fixed} EXCEPT {live})"),
-        vec![bound.clone(), bound],
+        format!(
+            "NOT EXISTS ({fixed} SELECT 1 FROM ({live} EXCEPT {grouped}) UNION ALL SELECT 1 FROM ({grouped} EXCEPT {live}))"
+        ),
+        params,
     ))
 }
 

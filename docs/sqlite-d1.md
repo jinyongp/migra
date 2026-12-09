@@ -76,6 +76,16 @@ Planning only reads the file. The baseline records each `sqlite_schema` row exce
 
 Apply writes only Migra's tables and the receipt, in the same `BEGIN IMMEDIATE` transaction that compares every schema definition byte for byte with the baseline. Any change after planning, including a change in letter case, stops with `adoption.schema-drift` and leaves the file as it was; create a new plan. Keep other tools from changing the schema until apply returns. Recover a lost reply as described below.
 
+## Adopt an existing D1 database
+
+Use the `d1-rest-v2` profile the same way: set `profile_ref = "d1-rest-v2"` in the connection endpoint and select the matching locked profile in `atomic-policy.json`, with `initialize: true`. The token needs D1 Read to plan and D1 Write to apply.
+
+Planning reads the schema in two REST batches. D1 does not allow pragma table functions over catalog columns, so the second batch binds the table names from the first as JSON and reads the schema table again. A change between the two batches stops planning with `adoption.schema-drift`. D1's own `_cf_KV` table is outside the baseline, like `sqlite_` and `_migra_` objects.
+
+Apply sends one REST batch that compares the schema with the baseline, creates Migra's tables and records the receipt. D1 runs the batch as one transaction, so a change after planning rolls everything back and stops with `adoption.schema-drift`. The comparison binds the baseline as JSON values of at most 512 KiB, split between objects. Migra refuses the plan with `adoption.schema-guard-limit` before sending anything when one object definition does not fit in a value, or when the comparison exceeds 100 parameters or a 2 MiB request. [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+
+If the batch ends without a definite result, for example because it exceeded D1's 30-second limit or the reply was lost, the run stays unknown. Recover it as described below; Migra reads the receipt of the original request ID.
+
 ## Recover an interrupted apply
 
 Run `migra request show apply-orders` to find the original run ID if the apply response was lost. Then run `migra run reconcile "$run_id"`. Migra uses the current read grant for the originally bound database and returns the same receipt once it confirms the transaction. If the run is still unknown, preserve the request ID and run ID for the next reconciliation. [Automation and retries](automation.md#recover-an-original-result)

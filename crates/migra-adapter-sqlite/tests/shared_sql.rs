@@ -334,3 +334,87 @@ fn ledger_rows_keep_storage_classes_and_detect_case_changes() {
     missing.table = "absent".into();
     assert_eq!(read(connection, &missing).unwrap_err(), Refusal::Missing);
 }
+
+/// Guards whose fixed rows exceed one bound value are split at row
+/// boundaries and still compare every row, as D1 needs for large schemas.
+#[test]
+fn guards_split_large_fixed_rows_and_refuse_oversized_rows() {
+    let File(_, ref connection) = file("split");
+    let filler = "x".repeat(4000);
+    for table in 0..200 {
+        connection
+            .execute_batch(&format!(
+                "CREATE TABLE t{table:03} (id INTEGER PRIMARY KEY, note TEXT DEFAULT '{filler}')"
+            ))
+            .unwrap();
+    }
+    let observed = observe(connection);
+    let (condition, params) = catalog::unchanged(&observed.objects, true).unwrap();
+    // Two or more chunks plus the D1 flag for each side of the comparison.
+    assert!(params.len() >= 4, "{}", params.len());
+    assert!(
+        params
+            .iter()
+            .all(|value| value.len() <= migra_sqlite_schema::MAX_VALUE_BYTES)
+    );
+    assert!(holds(connection, (condition, params)));
+    connection.execute_batch("DROP TABLE t199").unwrap();
+    assert!(!holds(
+        connection,
+        catalog::unchanged(&observed.objects, true).unwrap()
+    ));
+    connection
+        .execute_batch(&format!(
+            "CREATE TABLE t199 (id INTEGER PRIMARY KEY, note TEXT DEFAULT '{filler}')"
+        ))
+        .unwrap();
+    assert!(holds(
+        connection,
+        catalog::unchanged(&observed.objects, true).unwrap()
+    ));
+    connection
+        .execute_batch(&format!(
+            "CREATE TABLE huge (note TEXT DEFAULT '{}')",
+            "y".repeat(migra_sqlite_schema::MAX_VALUE_BYTES)
+        ))
+        .unwrap();
+    assert_eq!(
+        catalog::unchanged(&observe(connection).objects, true).unwrap_err(),
+        migra_sqlite_schema::Failure::Limit
+    );
+
+    connection
+        .execute_batch("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT)")
+        .unwrap();
+    let name = "n".repeat(80);
+    connection
+        .execute(
+            "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 10000) INSERT INTO d1_migrations SELECT i, ?1 || i FROM k",
+            [&name],
+        )
+        .unwrap();
+    let ledger = spec(&[("id", Scalar::Integer), ("name", Scalar::Text)], &["id"]);
+    let observed = read(connection, &ledger).unwrap();
+    assert_eq!(observed.rows.len(), ledger::MAX_ROWS);
+    let guard = || ledger::unchanged(&ledger, &observed.canonical).unwrap();
+    assert!(guard().1.len() >= 2);
+    assert!(holds(connection, guard()));
+    connection
+        .execute(
+            "UPDATE d1_migrations SET name = 'changed' WHERE id = 9999",
+            [],
+        )
+        .unwrap();
+    assert!(!holds(connection, guard()));
+    connection
+        .execute(
+            "UPDATE d1_migrations SET name = ?1 || 9999 WHERE id = 9999",
+            [&name],
+        )
+        .unwrap();
+    assert!(holds(connection, guard()));
+    connection
+        .execute("INSERT INTO d1_migrations VALUES (10001, 'over')", [])
+        .unwrap();
+    assert_eq!(read(connection, &ledger).unwrap_err(), Refusal::Truncated);
+}

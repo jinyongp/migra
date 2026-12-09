@@ -435,6 +435,8 @@ where
                     publications.error(ErrorCode::Unsupported, "adoption.unsupported-object")
                 );
             }
+            // A plan whose guard cannot be sent would only fail at apply.
+            prepared.schema_guard(&catalog.objects)?;
             let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
             let physical = OpaqueId(prepared.owner.physical.clone());
             let context = x::BootstrapContext {

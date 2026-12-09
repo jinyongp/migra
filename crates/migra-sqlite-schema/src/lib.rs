@@ -17,6 +17,8 @@ pub const SCOPE: &str = "sqlite.database";
 pub const MAX_SQL_BYTES: usize = 100_000;
 pub const MAX_PARAMS: usize = 100;
 pub const MAX_VALUE_BYTES: usize = 512 * 1024;
+/// One serialized D1 REST request.
+pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct Statement {
@@ -48,6 +50,43 @@ impl Statement {
 
 pub type Row = BTreeMap<String, Value>;
 pub type BatchResult = Vec<Vec<Row>>;
+
+/// A common table expression `name(columns)` over `rows`, bound as JSON
+/// arrays split at row boundaries so each value stays within
+/// [`MAX_VALUE_BYTES`]. `select` reads one `json_each` row as `value`.
+/// A single row that does not fit is a limit.
+pub(crate) fn json_rows<T: Serialize>(
+    name: &str,
+    columns: &str,
+    select: &str,
+    rows: &[T],
+) -> Result<(String, Vec<String>), Failure> {
+    let mut chunks = vec![String::from("[")];
+    for row in rows {
+        let row = serde_json::to_string(row).map_err(|_| Failure::InvalidResult)?;
+        if row.len() + 2 > MAX_VALUE_BYTES {
+            return Err(Failure::Limit);
+        }
+        let last = chunks.last_mut().expect("one chunk");
+        // The separator and the closing bracket must still fit.
+        if last.len() > 1 && last.len() + row.len() + 2 > MAX_VALUE_BYTES {
+            chunks.push(String::from("["));
+        }
+        let last = chunks.last_mut().expect("one chunk");
+        if last.len() > 1 {
+            last.push(',');
+        }
+        last.push_str(&row);
+    }
+    for chunk in &mut chunks {
+        chunk.push(']');
+    }
+    let parts = vec![format!("SELECT {select} FROM json_each(?)"); chunks.len()];
+    Ok((
+        format!("WITH {name}({columns}) AS ({})", parts.join(" UNION ALL ")),
+        chunks,
+    ))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {

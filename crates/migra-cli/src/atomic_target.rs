@@ -487,6 +487,27 @@ impl Prepared {
         }
     }
 
+    /// The schema guard of an adoption, refused with its source before any
+    /// write when one statement cannot carry it. The transport still checks
+    /// the whole request before sending it.
+    fn schema_guard(&self, objects: &[catalog::Entry]) -> Result<(String, Vec<String>), PortError> {
+        let limit = || {
+            self.publications
+                .error(ErrorCode::BudgetExceeded, "adoption.schema-guard-limit")
+        };
+        let (condition, params) =
+            catalog::unchanged(objects, self.is_d1()).map_err(|failure| match failure {
+                Failure::Limit => limit(),
+                failure => self.fault(failure),
+            })?;
+        let statement = Statement::new(condition, params);
+        let size = serde_json::to_vec(&statement).map_or(usize::MAX, |bytes| bytes.len());
+        if !statement.within_limits() || size > migra_sqlite_schema::MAX_REQUEST_BYTES {
+            return Err(limit());
+        }
+        Ok((statement.sql, statement.params))
+    }
+
     fn fault(&self, failure: Failure) -> PortError {
         error(
             &self.publications,
@@ -602,6 +623,14 @@ impl Connection<'_> {
             d1,
         )
         .map_err(|f| prepared.catalog_fault(f))?;
+        // Let a journey change the schema between the two read batches.
+        #[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
+        if std::env::var("MIGRA_ATOMIC_FIXTURE_FAULT").as_deref() == Ok("hold-catalog") {
+            tokio::task::spawn_blocking(fixture_gate)
+                .await
+                .map_err(|_| corrupt(&prepared.publications))?
+                .map_err(|_| corrupt(&prepared.publications))?;
+        }
         let second = self
             .query(batch, false)
             .await

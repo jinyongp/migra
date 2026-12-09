@@ -149,7 +149,7 @@ impl Transport for D1 {
         }
         let data = serde_json::to_vec(&serde_json::json!({"batch": batch}))
             .map_err(|_| Failure::BeforeDispatch)?;
-        if data.len() > 2 * 1024 * 1024 {
+        if data.len() > migra_sqlite_schema::MAX_REQUEST_BYTES {
             return Err(Failure::Limit);
         }
         // A fresh agent prevents reuse/retry of a stale pooled connection.

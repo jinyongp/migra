@@ -336,18 +336,22 @@ pub fn unchanged(objects: &[Entry], d1: bool) -> Result<(String, Vec<String>), F
         .iter()
         .map(|entry| (&entry.kind, &entry.name, &entry.table, &entry.sql))
         .collect();
-    let bound = serde_json::to_string(&rows).map_err(|_| Failure::InvalidResult)?;
-    if bound.len() > crate::MAX_VALUE_BYTES {
-        return Err(Failure::Limit);
-    }
+    let (fixed, mut params) = crate::json_rows(
+        "fixed",
+        "t, n, b, s",
+        "json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]')",
+        &rows,
+    )?;
     let live = format!(
         "SELECT type COLLATE BINARY, name COLLATE BINARY, tbl_name COLLATE BINARY, sql COLLATE BINARY FROM main.sqlite_schema WHERE {SCOPE_SQL}"
     );
-    let fixed = "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?)";
     let flag = if d1 { "d1" } else { "sqlite" }.to_owned();
+    params.extend([flag.clone(), flag]);
     Ok((
-        format!("NOT EXISTS ({live} EXCEPT {fixed}) AND NOT EXISTS ({fixed} EXCEPT {live})"),
-        vec![flag.clone(), bound.clone(), bound, flag],
+        format!(
+            "NOT EXISTS ({fixed} SELECT 1 FROM ({live} EXCEPT SELECT t, n, b, s FROM fixed) UNION ALL SELECT 1 FROM (SELECT t, n, b, s FROM fixed EXCEPT {live}))"
+        ),
+        params,
     ))
 }
 
@@ -454,11 +458,27 @@ mod tests {
     }
 
     #[test]
-    fn large_schemas_report_the_value_limit() {
+    fn large_schemas_split_and_oversized_objects_report_the_value_limit() {
         let sql = "x".repeat(1024);
         let objects: Vec<_> = (0..600)
             .map(|i| entry("table", &format!("t{i}"), &format!("t{i}"), Some(&sql)))
             .collect();
+        let (condition, params) = unchanged(&objects, false).unwrap();
+        // Two chunks, each bound once, and the scope flag on both sides.
+        assert_eq!(params.len(), 4);
+        assert_eq!(condition.matches("json_each(?)").count(), 2);
+        assert!(
+            params
+                .iter()
+                .all(|value| value.len() <= crate::MAX_VALUE_BYTES)
+        );
+        let rows: Vec<Value> = params[..2]
+            .iter()
+            .flat_map(|chunk| serde_json::from_str::<Vec<Value>>(chunk).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 600);
+        let huge = "x".repeat(crate::MAX_VALUE_BYTES);
+        let objects = [entry("table", "t", "t", Some(&huge))];
         assert_eq!(unchanged(&objects, false).unwrap_err(), Failure::Limit);
     }
 }
