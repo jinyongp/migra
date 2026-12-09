@@ -9118,6 +9118,19 @@
           "not": {
             "type": "null"
           }
+        },
+        "wrangler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WranglerSourceView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         }
       },
       "required": [
@@ -10723,7 +10736,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable78"
+          "$ref": "#/$defs/Nullable79"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -10755,7 +10768,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable79"
+          "$ref": "#/$defs/Nullable80"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -10787,7 +10800,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable84"
+          "$ref": "#/$defs/Nullable85"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11043,7 +11056,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable75"
+          "$ref": "#/$defs/Nullable76"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11700,7 +11713,7 @@
     "Nullable55": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DiffData"
+          "$ref": "#/$defs/WranglerLedgerEntry"
         },
         {
           "type": "null"
@@ -11711,7 +11724,7 @@
     "Nullable56": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PlanCreateData"
+          "$ref": "#/$defs/DiffData"
         },
         {
           "type": "null"
@@ -11722,7 +11735,7 @@
     "Nullable57": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PlanSummary"
+          "$ref": "#/$defs/PlanCreateData"
         },
         {
           "type": "null"
@@ -11733,7 +11746,7 @@
     "Nullable58": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PlanShowData"
+          "$ref": "#/$defs/PlanSummary"
         },
         {
           "type": "null"
@@ -11744,7 +11757,7 @@
     "Nullable59": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BoundPlanCore"
+          "$ref": "#/$defs/PlanShowData"
         },
         {
           "type": "null"
@@ -11766,6 +11779,17 @@
     "Nullable60": {
       "anyOf": [
         {
+          "$ref": "#/$defs/BoundPlanCore"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
+    },
+    "Nullable61": {
+      "anyOf": [
+        {
           "items": {
             "$ref": "#/$defs/PlanSetEntry"
           },
@@ -11777,7 +11801,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable61": {
+    "Nullable62": {
       "anyOf": [
         {
           "$ref": "#/$defs/Page5"
@@ -11788,7 +11812,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable62": {
+    "Nullable63": {
       "anyOf": [
         {
           "$ref": "#/$defs/RunData"
@@ -11799,7 +11823,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable63": {
+    "Nullable64": {
       "anyOf": [
         {
           "$ref": "#/$defs/RunSummary"
@@ -11810,7 +11834,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable64": {
+    "Nullable65": {
       "anyOf": [
         {
           "$ref": "#/$defs/VerifyData"
@@ -11821,7 +11845,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable65": {
+    "Nullable66": {
       "anyOf": [
         {
           "$ref": "#/$defs/TestRunData"
@@ -11832,7 +11856,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable66": {
+    "Nullable67": {
       "anyOf": [
         {
           "$ref": "#/$defs/TestListData"
@@ -11843,7 +11867,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable67": {
+    "Nullable68": {
       "anyOf": [
         {
           "$ref": "#/$defs/TestShowData"
@@ -11854,21 +11878,10 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable68": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Page6"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
-    },
     "Nullable69": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RunEventsData"
+          "$ref": "#/$defs/Page6"
         },
         {
           "type": "null"
@@ -11890,7 +11903,7 @@
     "Nullable70": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RunCancelData"
+          "$ref": "#/$defs/RunEventsData"
         },
         {
           "type": "null"
@@ -11901,7 +11914,7 @@
     "Nullable71": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WorkerData"
+          "$ref": "#/$defs/RunCancelData"
         },
         {
           "type": "null"
@@ -11912,7 +11925,7 @@
     "Nullable72": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Timestamp"
+          "$ref": "#/$defs/WorkerData"
         },
         {
           "type": "null"
@@ -11923,7 +11936,7 @@
     "Nullable73": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RequestData"
+          "$ref": "#/$defs/Timestamp"
         },
         {
           "type": "null"
@@ -11934,7 +11947,7 @@
     "Nullable74": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page7"
+          "$ref": "#/$defs/RequestData"
         },
         {
           "type": "null"
@@ -11945,7 +11958,7 @@
     "Nullable75": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ArtifactView"
+          "$ref": "#/$defs/Page7"
         },
         {
           "type": "null"
@@ -11956,7 +11969,7 @@
     "Nullable76": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult9"
+          "$ref": "#/$defs/ArtifactView"
         },
         {
           "type": "null"
@@ -11967,7 +11980,7 @@
     "Nullable77": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult10"
+          "$ref": "#/$defs/MutationResult9"
         },
         {
           "type": "null"
@@ -11978,7 +11991,7 @@
     "Nullable78": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ArtifactPublishView"
+          "$ref": "#/$defs/MutationResult10"
         },
         {
           "type": "null"
@@ -11989,7 +12002,7 @@
     "Nullable79": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SquashView"
+          "$ref": "#/$defs/ArtifactPublishView"
         },
         {
           "type": "null"
@@ -12011,7 +12024,7 @@
     "Nullable80": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SquashExplainData"
+          "$ref": "#/$defs/SquashView"
         },
         {
           "type": "null"
@@ -12022,7 +12035,7 @@
     "Nullable81": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult11"
+          "$ref": "#/$defs/SquashExplainData"
         },
         {
           "type": "null"
@@ -12033,7 +12046,7 @@
     "Nullable82": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SquashRestoreData"
+          "$ref": "#/$defs/MutationResult11"
         },
         {
           "type": "null"
@@ -12044,7 +12057,7 @@
     "Nullable83": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult12"
+          "$ref": "#/$defs/SquashRestoreData"
         },
         {
           "type": "null"
@@ -12055,7 +12068,7 @@
     "Nullable84": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WaiverView"
+          "$ref": "#/$defs/MutationResult12"
         },
         {
           "type": "null"
@@ -12066,7 +12079,7 @@
     "Nullable85": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page8"
+          "$ref": "#/$defs/WaiverView"
         },
         {
           "type": "null"
@@ -12077,7 +12090,7 @@
     "Nullable86": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PolicyData"
+          "$ref": "#/$defs/Page8"
         },
         {
           "type": "null"
@@ -12086,6 +12099,17 @@
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
     "Nullable87": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyData"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
+    },
+    "Nullable88": {
       "anyOf": [
         {
           "$ref": "#/$defs/ReportData"
@@ -13901,7 +13925,7 @@
       "additionalProperties": false,
       "properties": {
         "child": {
-          "$ref": "#/$defs/Nullable57"
+          "$ref": "#/$defs/Nullable58"
         },
         "diagnostics": {
           "items": {
@@ -13948,7 +13972,7 @@
           }
         },
         "core": {
-          "$ref": "#/$defs/Nullable59"
+          "$ref": "#/$defs/Nullable60"
         },
         "execution_manifest": {
           "$ref": "#/$defs/Nullable12"
@@ -13980,10 +14004,10 @@
           }
         },
         "set": {
-          "$ref": "#/$defs/Nullable60"
+          "$ref": "#/$defs/Nullable61"
         },
         "summary": {
-          "$ref": "#/$defs/Nullable57"
+          "$ref": "#/$defs/Nullable58"
         }
       },
       "required": [
@@ -20753,7 +20777,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable55"
+          "$ref": "#/$defs/Nullable56"
         },
         "diagnostics": {
           "items": {
@@ -20899,7 +20923,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable56"
+          "$ref": "#/$defs/Nullable57"
         },
         "diagnostics": {
           "items": {
@@ -21045,7 +21069,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable58"
+          "$ref": "#/$defs/Nullable59"
         },
         "diagnostics": {
           "items": {
@@ -21337,7 +21361,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable61"
+          "$ref": "#/$defs/Nullable62"
         },
         "diagnostics": {
           "items": {
@@ -21629,7 +21653,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable62"
+          "$ref": "#/$defs/Nullable63"
         },
         "diagnostics": {
           "items": {
@@ -21775,7 +21799,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable64"
+          "$ref": "#/$defs/Nullable65"
         },
         "diagnostics": {
           "items": {
@@ -21921,7 +21945,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable65"
+          "$ref": "#/$defs/Nullable66"
         },
         "diagnostics": {
           "items": {
@@ -22067,7 +22091,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable66"
+          "$ref": "#/$defs/Nullable67"
         },
         "diagnostics": {
           "items": {
@@ -22213,7 +22237,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable67"
+          "$ref": "#/$defs/Nullable68"
         },
         "diagnostics": {
           "items": {
@@ -22359,7 +22383,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable68"
+          "$ref": "#/$defs/Nullable69"
         },
         "diagnostics": {
           "items": {
@@ -22505,7 +22529,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable69"
+          "$ref": "#/$defs/Nullable70"
         },
         "diagnostics": {
           "items": {
@@ -22651,7 +22675,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable70"
+          "$ref": "#/$defs/Nullable71"
         },
         "diagnostics": {
           "items": {
@@ -22943,7 +22967,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable71"
+          "$ref": "#/$defs/Nullable72"
         },
         "diagnostics": {
           "items": {
@@ -23089,7 +23113,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable73"
+          "$ref": "#/$defs/Nullable74"
         },
         "diagnostics": {
           "items": {
@@ -23235,7 +23259,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable74"
+          "$ref": "#/$defs/Nullable75"
         },
         "diagnostics": {
           "items": {
@@ -23381,7 +23405,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable75"
+          "$ref": "#/$defs/Nullable76"
         },
         "diagnostics": {
           "items": {
@@ -23527,7 +23551,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable76"
+          "$ref": "#/$defs/Nullable77"
         },
         "diagnostics": {
           "items": {
@@ -23673,7 +23697,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable77"
+          "$ref": "#/$defs/Nullable78"
         },
         "diagnostics": {
           "items": {
@@ -23819,7 +23843,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable79"
+          "$ref": "#/$defs/Nullable80"
         },
         "diagnostics": {
           "items": {
@@ -23965,7 +23989,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable80"
+          "$ref": "#/$defs/Nullable81"
         },
         "diagnostics": {
           "items": {
@@ -24111,7 +24135,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable81"
+          "$ref": "#/$defs/Nullable82"
         },
         "diagnostics": {
           "items": {
@@ -24257,7 +24281,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable82"
+          "$ref": "#/$defs/Nullable83"
         },
         "diagnostics": {
           "items": {
@@ -24549,7 +24573,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable83"
+          "$ref": "#/$defs/Nullable84"
         },
         "diagnostics": {
           "items": {
@@ -24695,7 +24719,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable85"
+          "$ref": "#/$defs/Nullable86"
         },
         "diagnostics": {
           "items": {
@@ -24841,7 +24865,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable84"
+          "$ref": "#/$defs/Nullable85"
         },
         "diagnostics": {
           "items": {
@@ -24987,7 +25011,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable86"
+          "$ref": "#/$defs/Nullable87"
         },
         "diagnostics": {
           "items": {
@@ -25133,7 +25157,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable87"
+          "$ref": "#/$defs/Nullable88"
         },
         "diagnostics": {
           "items": {
@@ -27175,7 +27199,7 @@
           "type": "boolean"
         },
         "run": {
-          "$ref": "#/$defs/Nullable63"
+          "$ref": "#/$defs/Nullable64"
         }
       },
       "required": [
@@ -28335,7 +28359,7 @@
           "$ref": "#/$defs/GateResult"
         },
         "observed_at": {
-          "$ref": "#/$defs/Nullable72"
+          "$ref": "#/$defs/Nullable73"
         },
         "remaining_obligations": {
           "items": {
@@ -29748,7 +29772,7 @@
           "$ref": "#/$defs/Nullable11"
         },
         "observed_at": {
-          "$ref": "#/$defs/Nullable72"
+          "$ref": "#/$defs/Nullable73"
         },
         "owner": {
           "$ref": "#/$defs/Nullable"
@@ -30011,12 +30035,82 @@
       ],
       "type": "object"
     },
+    "WranglerLedgerEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "WranglerNextFile": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/LegacyFileMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "mode"
+      ],
+      "type": "object"
+    },
     "WranglerSchemaBasis": {
       "enum": [
         "replayed",
         "snapshot"
       ],
       "type": "string"
+    },
+    "WranglerSourceView": {
+      "additionalProperties": false,
+      "description": "The Wrangler binding a source continues: its trust, the last row Migra\nknows as applied (`null` before any), and in a fixed plan the file it runs.",
+      "properties": {
+        "binding_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "last_applied": {
+          "$ref": "#/$defs/Nullable55"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WranglerNextFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "trust": {
+          "$ref": "#/$defs/WranglerApproval"
+        }
+      },
+      "required": [
+        "binding_ref",
+        "trust",
+        "last_applied"
+      ],
+      "type": "object"
     },
     "WriterExecution": {
       "enum": [

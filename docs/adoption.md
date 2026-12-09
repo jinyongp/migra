@@ -223,6 +223,7 @@ A mapped table leaves the business schema, together with the objects attached to
 
 - `schema_state` is `current` while the business schema matches the adopted baseline (or the last Migra change), `drift` when it differs, and `unknown` when Migra cannot tell. `plan show` reports the value at planning.
 - Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table or a SQLx or Wrangler ledger. Sources are listed in input order: the SQLx ledger, the Wrangler ledger, table maps, then manifests.
+- A Wrangler source also reports `wrangler`: the `binding_ref`, `trust` (`observed_only`, or `matched` once a deploy manifest approved the applied run), and `last_applied`, the `id` and `name` of the last row of the fixed run, or `null` before any. In a plan that runs a pending file it adds `next` with the file's `name`, `sha256` and `mode`. After Migra applies a file, its row belongs to the fixed run, and later rows Wrangler adds are `external_advance`.
 - A manifest source is `archived`. A mapped table is `current` while its definition and rows are unchanged, `external_advance` when the old tool only added rows, `ledger_drift` when a fixed row or the table definition changed or the table is gone, and `unknown` when it could not be read.
 
 ## Protection after adoption

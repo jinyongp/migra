@@ -422,6 +422,8 @@ pub(crate) async fn source_states<E, S, P>(
     selected: &crate::plan_selection::RegisteredSelection,
     adoption: &migra_contracts::ArtifactRef,
     atomic: bool,
+    // A source whose fixed run is `(id, name)` rows a later file left.
+    continued: Option<(&str, &[(i64, String)])>,
     publications: &crate::initialization_command::Publications,
 ) -> Result<
     std::collections::BTreeMap<String, migra_contracts::cli::HistorySourceState>,
@@ -534,9 +536,15 @@ where
     };
     let mut states = std::collections::BTreeMap::new();
     for ((ledger, (definition, rows)), live) in frozen.iter().zip(&fixed).zip(live) {
+        let source = ledger.spec.source_id.as_str();
         let state = match live {
             Err(state) => state,
             Ok((live_definition, _)) if &live_definition != definition => State::LedgerDrift,
+            // Rows Migra recorded for later files extend the adopted run.
+            Ok((_, live_rows)) if continued.is_some_and(|(id, _)| id == source) => {
+                let fixed = continued.map(|(_, rows)| rows).unwrap_or_default();
+                continuation_state(fixed, &live_rows)
+            }
             Ok((_, live_rows)) if &live_rows == rows => State::Current,
             Ok((_, live_rows)) => {
                 // Rows are unique by key, so containment is set inclusion.
@@ -563,9 +571,48 @@ where
                 }
             }
         };
-        states.insert(ledger.spec.source_id.as_str().to_owned(), state);
+        states.insert(source.to_owned(), state);
     }
     Ok(states)
+}
+
+/// A Wrangler ledger after a file Migra applied: `current` with exactly the
+/// fixed rows, `external_advance` with only rows after them, else drift.
+/// Rows are `(id, name, applied_at)`; the fixed run is compared by id and name.
+fn continuation_state(
+    fixed: &[(i64, String)],
+    live: &[Vec<LedgerValue>],
+) -> migra_contracts::cli::HistorySourceState {
+    use migra_contracts::cli::HistorySourceState as State;
+    fn key(row: &[LedgerValue]) -> Option<(i64, &str)> {
+        match (row.first(), row.get(1)) {
+            (Some(LedgerValue::Integer(id)), Some(LedgerValue::Text(name))) => {
+                Some((id.parse().ok()?, name.as_str()))
+            }
+            _ => None,
+        }
+    }
+    let mut live_keys = Vec::with_capacity(live.len());
+    for row in live {
+        let Some(key) = key(row) else {
+            return State::LedgerDrift;
+        };
+        live_keys.push(key);
+    }
+    // Wrangler reads rows in id order; the live read keeps that order.
+    live_keys.sort_unstable();
+    if live_keys.len() < fixed.len()
+        || live_keys
+            .iter()
+            .zip(fixed)
+            .any(|((id, name), (fixed_id, fixed_name))| id != fixed_id || name != fixed_name)
+    {
+        State::LedgerDrift
+    } else if live_keys.len() == fixed.len() {
+        State::Current
+    } else {
+        State::ExternalAdvance
+    }
 }
 
 /// The SQLite request for a ledger spec; SQLite stores no boolean or
@@ -909,5 +956,40 @@ mod tests {
             .unwrap_err(),
             refused("history.row-type", 0)
         );
+    }
+
+    #[test]
+    fn rows_after_a_migra_file_are_an_external_advance() {
+        use migra_contracts::cli::HistorySourceState as State;
+        let row = |id: &str, name: &str| {
+            vec![
+                LedgerValue::Integer(id.into()),
+                LedgerValue::Text(name.into()),
+                LedgerValue::Text("2026-01-02 03:04:05".into()),
+            ]
+        };
+        let fixed = [(1, "0001_a.sql".to_owned()), (2, "0002_b.sql".to_owned())];
+        let state = |live: &[Vec<LedgerValue>]| super::continuation_state(&fixed, live);
+        assert_eq!(
+            state(&[row("1", "0001_a.sql"), row("2", "0002_b.sql")]),
+            State::Current
+        );
+        // Wrangler took over again and recorded the next file.
+        assert_eq!(
+            state(&[
+                row("1", "0001_a.sql"),
+                row("2", "0002_b.sql"),
+                row("3", "0003_c.sql")
+            ]),
+            State::ExternalAdvance
+        );
+        // A fixed row removed, renamed or renumbered.
+        for live in [
+            vec![row("1", "0001_a.sql")],
+            vec![row("1", "0001_a.sql"), row("2", "other.sql")],
+            vec![row("1", "0001_a.sql"), row("3", "0002_b.sql")],
+        ] {
+            assert_eq!(state(&live), State::LedgerDrift, "{live:?}");
+        }
     }
 }

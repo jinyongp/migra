@@ -88,6 +88,64 @@ Apply sends one REST batch that compares the schema with the baseline, creates M
 
 If the batch ends without a definite result, for example because it exceeded D1's 30-second limit or the reply was lost, the run stays unknown. Recover it as described below; Migra reads the receipt of the original request ID.
 
+## Run Wrangler migrations from an existing deployer
+
+A deployer that already runs `wrangler d1 migrations apply` can hand each file to Migra instead, after the database is adopted with its Wrangler binding ([Read a Wrangler D1 ledger](adoption.md#read-a-wrangler-d1-ledger)). Migra runs the file and records it in `d1_migrations` with Wrangler's own id and `applied_at` rules, in one D1 batch. Workers that read `max(id)` of `d1_migrations` keep working unchanged.
+
+Inside the lock the deployer already holds for a deployment:
+
+1. Read the approved file name, its SHA-256 and the mode (`online` or `maintenance`) from the deployment record, such as `deployment.json`.
+2. Before the first file, write the deploy manifest of the applied run from the bytes at the original deployment commit, not the working tree (`git show "$commit:migrations/0001_init.sql" | sha256sum`). Later files need no manifest.
+3. Create the plan and compare its `next` with the deployment record:
+
+   ```sh
+   migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+     --wrangler-next 0002_orders.sql \
+     --wrangler-expected-sha256 "$sha256" --wrangler-mode maintenance \
+     [--wrangler-applied-manifest deploy.json] \
+     --request-id "plan-$checkpoint" --output json
+   migra plan show "$plan_id" --output json
+   ```
+
+   The Wrangler source in `external_history.sources[]` has `wrangler.next` with `name`, `sha256` and `mode`, and `wrangler.last_applied` with the `id` and `name` of the row before it.
+4. When `next` equals the deployment record, apply with the checkpoint's stable request ID, so a retry returns the same result:
+
+   ```sh
+   migra apply --plan "$plan_id" --request-id "apply-$checkpoint" --output json
+   ```
+
+5. Record the request ID and the run ID in the checkpoint before releasing the lock.
+
+Planning refuses a history that no longer matches:
+
+| Diagnostic `rule` or label | Cause |
+| --- | --- |
+| `file-missing`, `file-order` | A file of the applied run is gone, or the files are in another order. |
+| `file-changed` | An applied file's bytes differ from the fixed run. |
+| `file-not-next`, `file-not-pending` | `--wrangler-next` is not the first pending file, or no file is pending. |
+| `sha256-mismatch` | The file's bytes differ from `--wrangler-expected-sha256`. |
+| `wrangler.ledger-drift` | A row of `d1_migrations` was removed, renamed or added since the fixed run. |
+| `wrangler.approval-required` | The binding is `observed_only` and no deploy manifest was given. |
+| `adoption.schema-drift` | The business schema differs from the one the fixed run left. |
+
+If apply ends without a definite result, keep the request ID and run ID in the checkpoint and continue with `migra run reconcile "$run_id"`, which needs the write grant for a Wrangler file. It returns the original receipt, or records no effect when the batch did not commit. Do not run Wrangler or plan the next file until the run is settled; planning refuses while a run is unresolved.
+
+### Hand the database back to Wrangler
+
+Once the last run is committed and its receipt read, the deployer can go back to `wrangler d1 migrations apply`. Do it under the same lock, so that no Migra plan is applied at the same time. Wrangler continues from `max(id)` and the files Migra recorded.
+
+After the handback, `migra status --live` reports the Wrangler source as `external_advance` while Wrangler has only added rows after the ones Migra fixed. It also reports `schema_state: drift` when those files changed the business schema. A Migra plan made before the handback no longer applies: its batch compares the ledger rows and the schema and rolls back with no effect. To run files with Migra again, adopt the database again.
+
+### Child rows and table rebuilds
+
+SQLite cannot change most column definitions in place, so migrations rebuild a table: create a new table, copy the rows, drop the old one and rename the new one. D1 enforces foreign keys, and `DROP TABLE` deletes the parent's rows first. Each child declared `ON DELETE CASCADE` loses the rows that refer to them; `ON DELETE SET NULL` or `SET DEFAULT` children lose their references. `PRAGMA defer_foreign_keys` does not stop these actions.
+
+Planning lists each such parent and child in `legacy_apply.cascades`. For every child that is not allowed, the batch counts its rows before the file (for `SET NULL` and `SET DEFAULT`, only rows whose key is not null or not its default) and compares the counts after it. A different count rolls back the file, the ledger row and the Migra version, and the run ends with no effect. `plan show` names the pair; the file must keep the rows itself.
+
+- Back up and restore: copy the child rows to a temporary table before the rebuild, and insert or update them back before `PRAGMA defer_foreign_keys = OFF`.
+- Guard an empty parent: when the parent is meant to be empty, a child has no row that refers to it, so the counts do not change. Make the file fail when the parent has rows rather than relying on it.
+- `--wrangler-allow-cascade <child>`: use it only when losing those child rows or references is the intended result of the file, for example a child table the file empties anyway. The allowed children are kept in the plan and the receipt. A name that is no child of the file is refused with `cascade-unknown`.
+
 ## Recover an interrupted apply
 
 Run `migra request show apply-orders` to find the original run ID if the apply response was lost. Then run `migra run reconcile "$run_id"`. Migra uses the current read grant for the originally bound database and returns the same receipt once it confirms the transaction. If the run is still unknown, preserve the request ID and run ID for the next reconciliation. [Automation and retries](automation.md#recover-an-original-result)

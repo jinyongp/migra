@@ -501,7 +501,12 @@ records! {
     InspectData { selection: BoundSelectionView, observation_ref: ArtifactRef, observed_at: Timestamp, gate: GateResult } optional { adoption_schema_ref: ArtifactRef }
     StatusRow { selection: BoundSelectionView, history_key: Nullable<HistoryKey>, authority_state: AuthorityState, frontier: Vec<ArtifactRef>, coverage: Vec<CheckResult>, unresolved_effects: Vec<OpaqueId>, active_runs: Vec<OpaqueId>, goal: Nullable<ArtifactRef> } optional { adoption_ref: ArtifactRef, external_history: ExternalHistoryView }
     ExternalHistoryView { format_revision: u32, schema_state: HistorySchemaState, sources: Vec<ExternalHistorySourceView> } optional {}
-    ExternalHistorySourceView { source_id: String, source_type: String, source_format_revision: u32, evidence_ref: ArtifactRef, provenance: crate::execution::ExternalHistoryProvenance, layout: HistoryLayout, state: HistorySourceState } optional { entry_count: UInt64Decimal, heads: Vec<Vec<String>>, table: crate::execution::LedgerLocation, checksum_matched: bool }
+    ExternalHistorySourceView { source_id: String, source_type: String, source_format_revision: u32, evidence_ref: ArtifactRef, provenance: crate::execution::ExternalHistoryProvenance, layout: HistoryLayout, state: HistorySourceState } optional { entry_count: UInt64Decimal, heads: Vec<Vec<String>>, table: crate::execution::LedgerLocation, checksum_matched: bool, wrangler: WranglerSourceView }
+    /// The Wrangler binding a source continues: its trust, the last row Migra
+    /// knows as applied (`null` before any), and in a fixed plan the file it runs.
+    WranglerSourceView { binding_ref: ArtifactRef, trust: WranglerApproval, last_applied: Nullable<WranglerLedgerEntry> } optional { next: WranglerNextFile }
+    WranglerLedgerEntry { id: UInt64Decimal, name: String } optional {}
+    WranglerNextFile { name: String, sha256: String, mode: LegacyFileMode } optional {}
     DiffData { left: StateRef, right: StateRef, observations: Vec<ArtifactRef>, changes: Vec<MeaningDiff>, has_changes: bool, coverage: GateResult } optional {}
     #[cfg_attr(feature = "schema", schemars(extend("allOf" = [
       {"if":{"properties":{"selection":{"properties":{"type":{"const":"targets"}},"required":["type"]}},"required":["selection"]},"then":{"properties":{"intent":{"properties":{"type":{"enum":["forward","down"]}}}}}},

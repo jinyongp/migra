@@ -734,11 +734,14 @@ pub(crate) fn pages<E: Fn(CodecFailure) -> CodecError>(
 }
 
 /// Whether `live`, a current catalog in the observation spelling, still equals
-/// the business schema an adoption fixed. Adopted ledgers stay outside it.
+/// the business schema an adoption fixed, or `fixed` when a later Wrangler
+/// file left another. Adopted ledgers stay outside it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     adoption: &w::ArtifactRef,
+    fixed: Option<&w::ArtifactRef>,
     live: &serde_json::Value,
     atomic: bool,
     call: &CallContext,
@@ -750,8 +753,14 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(invalid());
     };
-    let ArtifactDocument::Data(schema) =
-        objects::document(stores, registry, &adopted.schema, call, publications).await?
+    let ArtifactDocument::Data(schema) = objects::document(
+        stores,
+        registry,
+        fixed.unwrap_or(&adopted.schema),
+        call,
+        publications,
+    )
+    .await?
     else {
         return Err(invalid());
     };
@@ -773,7 +782,13 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
         let tables: Vec<_> = ledgers.into_iter().map(|(_, table)| table).collect();
         let live: migra_sqlite_schema::catalog::Catalog =
             serde_json::from_value(live.clone()).map_err(|_| invalid())?;
-        return Ok(json!(live.business(&tables)) == fixed);
+        let fixed: migra_sqlite_schema::catalog::Catalog =
+            serde_json::from_value(fixed).map_err(|_| invalid())?;
+        let live = live.business(&tables);
+        // A schema a Wrangler file left comes from the shadow, which records
+        // its own catalog revision.
+        return Ok(crate::history_wrangler::same_schema(&live, &fixed)
+            && live.unsupported == fixed.unsupported);
     }
     let ledgers: Vec<_> = ledgers
         .into_iter()
@@ -784,13 +799,16 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
 }
 
 /// The optional `external_history` summary of an adoption baseline; `None`
-/// when the adoption fixed no history source. `state` reports each source.
+/// when the adoption fixed no history source. `state` reports each source;
+/// `wrangler` summarizes the Wrangler source.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     adoption: &w::ArtifactRef,
     schema_state: w::cli::HistorySchemaState,
     state: impl Fn(&x::ExternalHistorySource) -> w::cli::HistorySourceState,
+    mut wrangler: Option<w::cli::WranglerSourceView>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<w::cli::ExternalHistoryView>, PortError> {
@@ -831,7 +849,13 @@ pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
             ),
             _ => return Err(invalid()),
         };
+        // The Wrangler ledger carries its binding summary.
+        let binding = (source.source_id.0 == crate::history_wrangler::SOURCE_ID
+            && source.source_type.0 == w::external_history::WRANGLER_D1)
+            .then(|| wrangler.take())
+            .flatten();
         sources.push(w::cli::ExternalHistorySourceView {
+            wrangler: binding,
             state: state(&source),
             source_id: source.source_id.0,
             source_type: source.source_type.0,

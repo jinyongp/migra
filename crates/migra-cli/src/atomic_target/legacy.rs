@@ -121,22 +121,36 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Fixed, PortError> {
-    let invalid = || corrupt(publications);
     let (adoption, receipt, unsettled) =
         crate::live_status::legacy_history(registry, stores, call, key, publications).await?;
     if unsettled {
         return Err(conflict(publications, "wrangler.run-unresolved"));
     }
     let adoption = adoption.ok_or_else(|| conflict(publications, "wrangler.not-adopted"))?;
+    fixed_from(registry, stores, &adoption, receipt, call, publications)
+        .await?
+        .ok_or_else(|| conflict(publications, "wrangler.binding-missing"))
+}
+
+/// The fixed history of an adoption's Wrangler binding after `receipt`, the
+/// latest committed file; `None` when the adoption read no binding.
+async fn fixed_from<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    adoption: &ArtifactRef,
+    receipt: Option<x::PlanRunReceipt>,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<Fixed>, PortError> {
+    let invalid = || corrupt(publications);
     let ArtifactDocument::AdoptionEvidence(evidence) =
-        objects::document(stores, registry, &adoption, call, publications).await?
+        objects::document(stores, registry, adoption, call, publications).await?
     else {
         return Err(invalid());
     };
-    let binding_ref = evidence
-        .wrangler_binding_ref
-        .clone()
-        .ok_or_else(|| conflict(publications, "wrangler.binding-missing"))?;
+    let Some(binding_ref) = evidence.wrangler_binding_ref.clone() else {
+        return Ok(None);
+    };
     let binding = data(registry, stores, &binding_ref, call, publications).await?;
     if binding["kind"] != "migra.wrangler_binding" || binding["format_revision"] != 1 {
         return Err(invalid());
@@ -172,7 +186,7 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
             .collect::<Option<Vec<_>>>()
             .ok_or_else(invalid)?;
         let schema = data(registry, stores, &legacy.schema, call, publications).await?;
-        return Ok(Fixed {
+        return Ok(Some(Fixed {
             binding_ref,
             binding,
             applied,
@@ -180,7 +194,7 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
             schema_ref: legacy.schema,
             // A committed file required an approved run.
             approved: true,
-        });
+        }));
     }
     let (frozen, _) =
         crate::history_input::frozen_ledgers(registry, stores, &evidence, call, publications)
@@ -218,14 +232,108 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
         .collect::<Option<Vec<_>>>()
         .ok_or_else(invalid)?;
     let schema = data(registry, stores, &evidence.schema, call, publications).await?;
-    Ok(Fixed {
+    Ok(Some(Fixed {
         approved: binding["approval"] == "matched",
         binding_ref,
         binding,
         applied,
         schema: schema_catalog(&schema).ok_or_else(invalid)?,
         schema_ref: evidence.schema,
+    }))
+}
+
+/// What `status --live` and `plan show` compare a Wrangler ledger with: the
+/// fixed rows, the business schema they left, and the source summary.
+pub(crate) struct Continued {
+    /// `(id, name)` of each applied row, in id order.
+    pub rows: Vec<(i64, String)>,
+    pub schema: ArtifactRef,
+    pub source: w::cli::WranglerSourceView,
+}
+
+/// The Wrangler history an adoption continues after `receipt`, the latest
+/// committed file; `None` when the adoption read no Wrangler binding.
+pub(crate) async fn continued<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    adoption: &ArtifactRef,
+    receipt: Option<x::PlanRunReceipt>,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<Continued>, PortError> {
+    let Some(fixed) = fixed_from(registry, stores, adoption, receipt, call, publications).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Continued {
+        rows: fixed
+            .applied
+            .iter()
+            .map(|row| (row.id, row.name.clone()))
+            .collect(),
+        schema: fixed.schema_ref,
+        source: w::cli::WranglerSourceView {
+            binding_ref: fixed.binding_ref,
+            trust: if fixed.approved {
+                WranglerApproval::Matched
+            } else {
+                WranglerApproval::ObservedOnly
+            },
+            last_applied: fixed.applied.last().map_or(w::Nullable::Null, |row| {
+                w::Nullable::Value(w::cli::WranglerLedgerEntry {
+                    id: w::UInt64Decimal(row.id.to_string()),
+                    name: row.name.clone(),
+                })
+            }),
+            next: None,
+        },
+    }))
+}
+
+/// The Wrangler source of a fixed plan: the history it continues and the
+/// file it runs.
+pub(crate) async fn planned_source<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    reference: &ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<w::cli::WranglerSourceView, PortError> {
+    let invalid = || corrupt(publications);
+    let value = data(registry, stores, reference, call, publications).await?;
+    let payload: s::MigrationFile = serde_json::from_value(value).map_err(|_| invalid())?;
+    let prefix = data(registry, stores, &payload.prefix, call, publications).await?;
+    let entries = prefix["entries"].as_array().ok_or_else(invalid)?;
+    // The last entry is the row the plan adds.
+    let [earlier @ .., _] = entries.as_slice() else {
+        return Err(invalid());
+    };
+    let last_applied = match earlier.last() {
+        Some(entry) => w::Nullable::Value(w::cli::WranglerLedgerEntry {
+            id: w::UInt64Decimal(entry["id"].as_str().ok_or_else(invalid)?.into()),
+            name: entry["name"].as_str().ok_or_else(invalid)?.into(),
+        }),
+        None => w::Nullable::Null,
+    };
+    Ok(w::cli::WranglerSourceView {
+        binding_ref: payload.binding,
+        // A plan needs an approved run.
+        trust: WranglerApproval::Matched,
+        last_applied,
+        next: Some(w::cli::WranglerNextFile {
+            name: payload.file.name,
+            sha256: payload.file.sha256,
+            mode: file_mode(payload.mode),
+        }),
     })
+}
+
+fn file_mode(mode: s::FileMode) -> LegacyFileMode {
+    match mode {
+        s::FileMode::Online => LegacyFileMode::Online,
+        s::FileMode::Maintenance => LegacyFileMode::Maintenance,
+        s::FileMode::Unspecified => LegacyFileMode::Unspecified,
+    }
 }
 
 fn refusal_rule(reason: shadow::Reason) -> &'static str {
@@ -868,11 +976,7 @@ pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
         source_type: payload.source_type,
         file_name: payload.file.name,
         sha256: payload.file.sha256,
-        mode: match payload.mode {
-            s::FileMode::Online => LegacyFileMode::Online,
-            s::FileMode::Maintenance => LegacyFileMode::Maintenance,
-            s::FileMode::Unspecified => LegacyFileMode::Unspecified,
-        },
+        mode: file_mode(payload.mode),
         // A plan needs an approved run; the first one records the approval.
         approval: WranglerApproval::Matched,
         approval_recorded: payload.approval.is_some(),

@@ -135,6 +135,13 @@ where
             .iter()
             .all(|(_, status)| *status == ConditionStatus::Satisfied);
     let head_frontier = history.head.as_ref().map(|head| head.frontier.is_some());
+    // A committed Wrangler file at the head left the schema in its receipt.
+    let legacy_head = matches!(
+        (history.head.as_ref(), history.legacy.as_ref()),
+        (Some(head), Some((revision, _)))
+            if head.frontier.is_none()
+                && u64::try_from(head.origin.revision).is_ok_and(|head| head == *revision)
+    );
     let frontier = match history.head.take() {
         Some(head)
             if atomic
@@ -242,6 +249,20 @@ where
     let external_history = match &history.adoption {
         Some(adoption) => {
             use w::cli::HistorySchemaState as Schema;
+            // The Wrangler rows and schema the latest committed file left.
+            let continued = crate::atomic_target::legacy::continued(
+                registry,
+                stores,
+                adoption,
+                history.legacy.as_ref().map(|(_, receipt)| receipt.clone()),
+                call,
+                publications,
+            )
+            .await?;
+            let legacy_schema = continued
+                .as_ref()
+                .filter(|_| legacy_head)
+                .map(|continued| continued.schema.clone());
             let schema_state = match (settled, head_frontier, frontier.is_some()) {
                 (true, Some(true), true) => Schema::Current,
                 (true, Some(true), false) => Schema::Drift,
@@ -251,6 +272,7 @@ where
                             registry,
                             stores,
                             adoption,
+                            legacy_schema.as_ref(),
                             &live,
                             atomic,
                             call,
@@ -274,6 +296,17 @@ where
                     &registered,
                     adoption,
                     atomic,
+                    // After a committed file, its prefix is the fixed run.
+                    history
+                        .legacy
+                        .as_ref()
+                        .and(continued.as_ref())
+                        .map(|continued| {
+                            (
+                                crate::history_wrangler::SOURCE_ID,
+                                continued.rows.as_slice(),
+                            )
+                        }),
                     publications,
                 )
                 .await?
@@ -294,6 +327,7 @@ where
                         .copied()
                         .unwrap_or(w::cli::HistorySourceState::Unknown),
                 },
+                continued.map(|continued| continued.source),
                 call,
                 publications,
             )

@@ -1143,31 +1143,84 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     if matches!(manifest.intent, PlanIntent::Prune { .. }) {
         crate::prune_plan::observe(stores, &mut summary, call, publications).await?;
     }
+    // Plan-time values: the baseline schema and ledgers as observed.
+    let planned = |source: &w::execution::ExternalHistorySource| match source.provenance {
+        w::execution::ExternalHistoryProvenance::OperatorManifest => {
+            w::cli::HistorySourceState::Archived
+        }
+        w::execution::ExternalHistoryProvenance::LiveLedger => w::cli::HistorySourceState::Current,
+    };
     let (adoption, external_history) = match &manifest.intent {
-        PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => (
-            Some(
-                crate::bootstrap_plan::adoption_view(registry, stores, state, call, publications)
-                    .await?,
-            ),
-            // Plan-time values: the baseline schema and ledgers as observed.
-            crate::history_input::view(
+        PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => {
+            let wrangler = crate::atomic_target::legacy::continued(
                 registry,
                 stores,
                 state,
-                w::cli::HistorySchemaState::Current,
-                |source| match source.provenance {
-                    w::execution::ExternalHistoryProvenance::OperatorManifest => {
-                        w::cli::HistorySourceState::Archived
-                    }
-                    w::execution::ExternalHistoryProvenance::LiveLedger => {
-                        w::cli::HistorySourceState::Current
-                    }
-                },
+                None,
                 call,
                 publications,
             )
-            .await?,
-        ),
+            .await?
+            .map(|continued| continued.source);
+            (
+                Some(
+                    crate::bootstrap_plan::adoption_view(
+                        registry,
+                        stores,
+                        state,
+                        call,
+                        publications,
+                    )
+                    .await?,
+                ),
+                crate::history_input::view(
+                    registry,
+                    stores,
+                    state,
+                    w::cli::HistorySchemaState::Current,
+                    planned,
+                    wrangler,
+                    call,
+                    publications,
+                )
+                .await?,
+            )
+        }
+        // A fixed Wrangler file names the file it runs on the adoption's source.
+        PlanIntent::LegacyApply { file, .. } => {
+            let [binding] = manifest.bindings.as_slice() else {
+                return Err(invalid());
+            };
+            let w::BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
+                return Err(invalid());
+            };
+            let adoption =
+                crate::live_status::adoption_ref(registry, stores, call, history, publications)
+                    .await?
+                    .ok_or_else(invalid)?;
+            let source = crate::atomic_target::legacy::planned_source(
+                registry,
+                stores,
+                file,
+                call,
+                publications,
+            )
+            .await?;
+            (
+                None,
+                crate::history_input::view(
+                    registry,
+                    stores,
+                    &adoption,
+                    w::cli::HistorySchemaState::Current,
+                    planned,
+                    Some(source),
+                    call,
+                    publications,
+                )
+                .await?,
+            )
+        }
         _ => (None, None),
     };
     let legacy_apply = match &manifest.intent {
