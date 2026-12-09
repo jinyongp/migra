@@ -36,11 +36,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="migra-atomic-image-") as image_directory:
         # Cargo may replace its output while another feature set is built.
         # Every CLI process must use the same image as the verified release.
-        image = Path(image_directory) / Path(executable).name
+        # Migra refuses symbolic links in its roots, such as macOS /var.
+        image = Path(image_directory).resolve() / Path(executable).name
         shutil.copyfile(executable, image)
         image.chmod(0o700)
         for mode in (("d1",) if options.d1 else ("delete", "wal")):
-            with tempfile.TemporaryDirectory(prefix=f"migra-atomic-{mode}-") as directory:
+            with tempfile.TemporaryDirectory(prefix=f"migra-atomic-{mode}-") as temporary:
+                directory = str(Path(temporary).resolve())
                 if mode == "wal":
                     connection = sqlite3.connect(Path(directory) / "template.sqlite")
                     try:
