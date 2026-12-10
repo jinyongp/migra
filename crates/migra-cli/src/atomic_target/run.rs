@@ -460,12 +460,8 @@ async fn adopted<E: Fn(CodecFailure) -> CodecError>(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(invalid)?;
-    let ArtifactDocument::Data(schema) =
-        objects::document(stores, registry, &premise.schema, call, publications).await?
-    else {
-        return Err(invalid());
-    };
-    let schema = serde_json::to_value(schema).map_err(|_| invalid())?;
+    let (schema, _) =
+        crate::data_pages::read(stores, registry, &premise.schema, call, publications).await?;
     let catalog: migra_sqlite_schema::catalog::Catalog =
         serde_json::from_value(schema["catalog"].clone()).map_err(|_| invalid())?;
     if schema != plan::adoption_schema(&catalog) {

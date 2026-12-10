@@ -652,10 +652,11 @@ pub(crate) fn live_source<E: Fn(CodecFailure) -> CodecError>(
 const PAGE_BYTES: usize = 768 * 1024;
 const PAGE_ITEMS: usize = 8_000;
 
-fn items(value: &serde_json::Value) -> usize {
+/// Items as the artifact codec counts them: every value and every key.
+pub(crate) fn items(value: &serde_json::Value) -> usize {
     1 + match value {
         serde_json::Value::Array(values) => values.iter().map(items).sum(),
-        serde_json::Value::Object(map) => map.values().map(items).sum(),
+        serde_json::Value::Object(map) => map.values().map(|value| 1 + items(value)).sum(),
         _ => 0,
     }
 }
@@ -753,18 +754,16 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(invalid());
     };
-    let ArtifactDocument::Data(schema) = objects::document(
+    // A SQLite schema keeps its catalog in pages.
+    let (schema, _) = crate::data_pages::read(
         stores,
         registry,
         fixed.unwrap_or(&adopted.schema),
         call,
         publications,
     )
-    .await?
-    else {
-        return Err(invalid());
-    };
-    let fixed = serde_json::to_value(schema).map_err(|_| invalid())?["catalog"].clone();
+    .await?;
+    let fixed = schema["catalog"].clone();
     let mut ledgers = vec![];
     if let Some(history) = &adopted.external_history_ref {
         let ArtifactDocument::ExternalHistoryEvidence(history) =

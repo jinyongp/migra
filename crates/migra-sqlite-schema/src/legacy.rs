@@ -11,10 +11,16 @@ use crate::{
 
 /// The operation key the payload of such a file is registered under.
 pub const OPERATION: &str = "sqlite.migration.file";
-pub const CASCADE_GUARD: &str = "_migra_cascade_guard";
+/// The table, and prefix of the triggers, that watch preserved children
+/// while the file runs.
+pub const CASCADE_WATCH: &str = "_migra_cascade_watch";
 
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// One statement of the file, byte for byte. `releases_deferral` marks
@@ -29,6 +35,10 @@ pub struct FileStatement<'a> {
 /// `ON DELETE CASCADE`, else the rows whose key columns are neither null
 /// (`SET NULL`) nor their default (`SET DEFAULT`). Their number must be the
 /// same after the file.
+///
+/// Triggers on the child keep the net change of that number while the file
+/// runs, so the check reads only the rows the file changes, never the whole
+/// child table.
 pub struct Preserved {
     pub child: String,
     /// `None` counts every row; otherwise `(column, default)` pairs whose
@@ -37,21 +47,57 @@ pub struct Preserved {
 }
 
 impl Preserved {
-    fn count(&self) -> String {
-        let filter = match &self.columns {
-            None => String::new(),
-            Some(columns) => {
-                let changed: Vec<_> = columns
-                    .iter()
-                    .map(|(column, default)| match default {
-                        None => format!("{} IS NOT NULL", quoted(column)),
-                        Some(default) => format!("{} IS NOT ({default})", quoted(column)),
-                    })
-                    .collect();
-                format!(" WHERE {}", changed.join(" OR "))
-            }
+    /// Whether the `row` (`old` or `new`) is counted, if not every row is.
+    fn counted(&self, row: &str) -> Option<String> {
+        let columns = self.columns.as_ref()?;
+        let changed: Vec<_> = columns
+            .iter()
+            .map(|(column, default)| match default {
+                None => format!("{row}.{} IS NOT NULL", quoted(column)),
+                Some(default) => format!("{row}.{} IS NOT ({default})", quoted(column)),
+            })
+            .collect();
+        Some(format!("({})", changed.join(" OR ")))
+    }
+
+    fn triggers(&self, index: usize) -> Vec<(String, String)> {
+        let child = quoted(&self.child);
+        let step = |delta: &str| {
+            format!(
+                "BEGIN UPDATE {CASCADE_WATCH} SET n = n {delta} WHERE child = {}; END",
+                literal(&self.child)
+            )
         };
-        format!("SELECT count(*) FROM main.{}{filter}", quoted(&self.child))
+        let when = |row| {
+            self.counted(row)
+                .map(|condition| format!(" WHEN {condition}"))
+                .unwrap_or_default()
+        };
+        let name = |kind| format!("{CASCADE_WATCH}_{index}_{kind}");
+        let mut triggers = vec![
+            (
+                name("d"),
+                format!("AFTER DELETE ON {child}{} {}", when("old"), step("- 1")),
+            ),
+            (
+                name("i"),
+                format!("AFTER INSERT ON {child}{} {}", when("new"), step("+ 1")),
+            ),
+        ];
+        if let (Some(columns), Some(old), Some(new)) =
+            (&self.columns, self.counted("old"), self.counted("new"))
+        {
+            let columns: Vec<_> = columns.iter().map(|(column, _)| quoted(column)).collect();
+            triggers.push((
+                name("u"),
+                format!(
+                    "AFTER UPDATE OF {} ON {child} WHEN {old} <> {new} {}",
+                    columns.join(", "),
+                    step(&format!("+ CASE WHEN {new} THEN 1 ELSE -1 END"))
+                ),
+            ));
+        }
+        triggers
     }
 }
 
@@ -91,7 +137,8 @@ pub fn before(recorded: &Recorded<'_>) -> Result<Vec<(String, Vec<String>)>, Fai
 }
 
 /// The guarded statements between the fence and the version update:
-/// preserved row counts, the file with foreign key checks, the ledger row,
+/// the watch of preserved children, the file with foreign key checks, their
+/// unchanged counts, the ledger row,
 /// and `after`, the post-file schema conditions.
 pub fn body(
     statements: &[FileStatement<'_>],
@@ -101,18 +148,24 @@ pub fn body(
 ) -> Result<Vec<Statement>, Failure> {
     const NO_VIOLATION: &str = "NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)";
     let mut batch = vec![];
+    // D1 refuses TEMP objects; the watch lives in `main` only inside the batch.
+    let triggers: Vec<_> = preserved
+        .iter()
+        .enumerate()
+        .flat_map(|(index, item)| item.triggers(index))
+        .collect();
     if !preserved.is_empty() {
         batch.push(Statement::sql(format!(
-            "CREATE TABLE {CASCADE_GUARD} (child TEXT PRIMARY KEY, n INTEGER NOT NULL) STRICT"
+            "CREATE TABLE {CASCADE_WATCH} (child TEXT PRIMARY KEY, n INTEGER NOT NULL) STRICT"
         )));
         for item in preserved {
             batch.push(Statement::new(
-                format!(
-                    "INSERT INTO {CASCADE_GUARD} (child, n) VALUES (?, ({}))",
-                    item.count()
-                ),
+                format!("INSERT INTO {CASCADE_WATCH} (child, n) VALUES (?, 0)"),
                 vec![item.child.clone()],
             ));
+        }
+        for (name, body) in &triggers {
+            batch.push(Statement::sql(format!("CREATE TRIGGER {name} {body}")));
         }
     }
     for statement in statements {
@@ -124,15 +177,15 @@ pub fn body(
     batch.extend(check(NO_VIOLATION, vec![]));
     for item in preserved {
         batch.extend(check(
-            &format!(
-                "EXISTS (SELECT 1 FROM {CASCADE_GUARD} WHERE child = ? AND n = ({}))",
-                item.count()
-            ),
+            &format!("EXISTS (SELECT 1 FROM {CASCADE_WATCH} WHERE child = ? AND n = 0)"),
             vec![item.child.clone()],
         ));
     }
+    for (name, _) in &triggers {
+        batch.push(Statement::sql(format!("DROP TRIGGER {name}")));
+    }
     if !preserved.is_empty() {
-        batch.push(Statement::sql(format!("DROP TABLE {CASCADE_GUARD}")));
+        batch.push(Statement::sql(format!("DROP TABLE {CASCADE_WATCH}")));
     }
     let table = quoted(&recorded.spec.table);
     let (key, name) = (quoted(recorded.key), quoted(recorded.name_column));

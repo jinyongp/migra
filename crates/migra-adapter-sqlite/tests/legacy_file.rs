@@ -225,6 +225,18 @@ fn apply(connection: &Connection, file: &str, allowed: &[&str]) -> bool {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
     batch.extend(legacy::body(&statements, &preserved, &recorded, after).unwrap());
+    // Only the file itself reads a preserved child; the watch triggers see
+    // the rows it changes.
+    for statement in &batch {
+        if statements.iter().any(|file| file.sql == statement.sql)
+            || statement.sql.contains(legacy::CASCADE_WATCH)
+        {
+            continue;
+        }
+        for item in &preserved {
+            assert!(!statement.sql.contains(&item.child), "{}", statement.sql);
+        }
+    }
     atomic(connection, &batch)
 }
 
@@ -263,7 +275,7 @@ PRAGMA defer_foreign_keys = OFF;";
     assert!(after.contains("2 0002_next.sql "), "{after}");
     assert!(after.contains("d1_migrations 2"), "{after}");
     assert!(after.contains("c2 2") && after.contains("n1 1"), "{after}");
-    assert!(!after.contains(legacy::CASCADE_GUARD), "{after}");
+    assert!(!after.contains(legacy::CASCADE_WATCH), "{after}");
     // The default timestamp of the ledger, not one the batch chose.
     let stamp: String = connection
         .query_row(
@@ -287,6 +299,60 @@ fn allowed_children_leave_the_preservation_check() {
     assert!(!after.contains("c1 "), "{after}");
     assert!(after.contains("n1 null"), "{after}");
     assert!(after.contains("2 0002_next.sql "), "{after}");
+}
+
+#[test]
+fn set_default_children_and_intended_row_changes_are_watched() {
+    let File(_, ref connection) = database("default");
+    connection
+        .execute_batch(
+            "INSERT INTO parent VALUES (0, 'none');
+            CREATE TABLE default_child (id INTEGER PRIMARY KEY, p INTEGER NOT NULL DEFAULT 0 REFERENCES parent(id) ON DELETE SET DEFAULT);
+            INSERT INTO default_child VALUES (1, 1), (2, 0);",
+        )
+        .unwrap();
+    let before = snapshot(connection);
+    let allowed = ["cascade_child", "null_child"];
+    // Only the row referring to a dropped parent loses its reference.
+    assert!(!apply(connection, REBUILD, &allowed));
+    assert_eq!(snapshot(connection), before);
+    let restored = |extra: &str| {
+        format!(
+            "CREATE TABLE default_backup AS SELECT * FROM default_child;
+{REBUILD}
+UPDATE default_child SET p = (SELECT p FROM default_backup WHERE default_backup.id = default_child.id);
+DROP TABLE default_backup;
+{extra}"
+        )
+    };
+    // Removing a counted row on purpose fails as a smaller count did.
+    assert!(!apply(
+        connection,
+        &restored("DELETE FROM default_child WHERE id = 1;"),
+        &allowed
+    ));
+    assert_eq!(snapshot(connection), before);
+    // Rows at the default are not counted; a counted row added and removed
+    // again, or moved between parents, leaves the count as it was.
+    let file = restored(
+        "INSERT OR IGNORE INTO parent VALUES (0, 'none'), (5, 'e');
+DELETE FROM default_child WHERE id = 2;
+INSERT INTO default_child VALUES (3, 5);
+UPDATE default_child SET p = 0 WHERE id = 3;
+UPDATE default_child SET p = 5 WHERE id = 3;
+DELETE FROM default_child WHERE id = 3;
+INSERT INTO default_child VALUES (4, 0);",
+    );
+    assert!(apply(connection, &file, &allowed));
+    let rows: String = connection
+        .query_row(
+            "SELECT group_concat(id || ':' || p, ' ') FROM (SELECT * FROM default_child ORDER BY id)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, "1:1 4:0");
+    assert!(!snapshot(connection).contains(legacy::CASCADE_WATCH));
 }
 
 #[test]

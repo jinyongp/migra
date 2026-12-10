@@ -94,12 +94,10 @@ async fn data<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Value, PortError> {
-    let ArtifactDocument::Data(value) =
-        objects::document(stores, registry, reference, call, publications).await?
-    else {
-        return Err(corrupt(publications));
-    };
-    serde_json::to_value(*value).map_err(|_| corrupt(publications))
+    // A schema document keeps its catalog in pages.
+    crate::data_pages::read(stores, registry, reference, call, publications)
+        .await
+        .map(|(value, _)| value)
 }
 
 fn history_key(owner: &Owner) -> w::HistoryKey {
@@ -833,7 +831,12 @@ where
         "migra.data",
         json!({"kind": SQL_FILE, "format_revision": 1, "name": name, "text": text}),
     )?;
-    let after = freeze("migra.data", plan::adoption_schema(&report.after))?;
+    let after = crate::data_pages::freeze(
+        registry,
+        plan::adoption_schema(&report.after),
+        &crate::data_pages::catalog("/catalog"),
+        publications,
+    )?;
     let mut prefix_entries: Vec<_> = applied
         .iter()
         .zip(&observed.canonical)
@@ -949,7 +952,9 @@ where
         output: None,
         required_capabilities: vec![],
     };
-    let mut material = vec![source, after, prefix];
+    let mut material = vec![source];
+    material.extend(after.into_material());
+    material.push(prefix);
     material.extend(approval);
     Ok(Planned {
         binding: fixed.binding_ref,
@@ -1190,7 +1195,7 @@ mod tests {
                 .iter()
                 .any(|sql| sql.contains("foreign_key_check"))
         );
-        assert!(!sql.iter().any(|sql| sql.contains(batch::CASCADE_GUARD)));
+        assert!(!sql.iter().any(|sql| sql.contains(batch::CASCADE_WATCH)));
         assert!(
             body.iter()
                 .any(|statement| statement.params.contains(&"0002_b.sql".to_owned()))
@@ -1205,22 +1210,33 @@ mod tests {
     }
 
     #[test]
-    fn a_counted_child_is_compared_and_dropped_inside_the_batch() {
+    fn a_counted_child_is_watched_and_dropped_inside_the_batch() {
         let (_, body) = loaded(vec![pair("child", s::CascadeAction::Cascade, false)])
             .batch()
             .unwrap();
-        let guard: Vec<_> = body
+        let watch: Vec<_> = body
             .iter()
-            .filter(|statement| statement.sql.contains(batch::CASCADE_GUARD))
+            .filter(|statement| statement.sql.contains(batch::CASCADE_WATCH))
             .map(|statement| statement.sql.as_str())
             .collect();
         assert!(
-            guard.first().unwrap().starts_with("CREATE TABLE"),
-            "{guard:#?}"
+            watch.first().unwrap().starts_with("CREATE TABLE"),
+            "{watch:#?}"
         );
         assert!(
-            guard.last().unwrap().starts_with("DROP TABLE"),
-            "{guard:#?}"
+            watch.iter().any(|sql| sql.starts_with("CREATE TRIGGER"))
+                && watch.iter().any(|sql| sql.starts_with("DROP TRIGGER")),
+            "{watch:#?}"
+        );
+        assert!(
+            watch.last().unwrap().starts_with("DROP TABLE"),
+            "{watch:#?}"
+        );
+        // The child table itself is never counted.
+        assert!(
+            !body
+                .iter()
+                .any(|statement| statement.sql.contains("count(*) FROM main.\"child\""))
         );
         let (_, body) = loaded(vec![pair("child", s::CascadeAction::Cascade, true)])
             .batch()
@@ -1228,7 +1244,7 @@ mod tests {
         assert!(
             !body
                 .iter()
-                .any(|statement| statement.sql.contains(batch::CASCADE_GUARD))
+                .any(|statement| statement.sql.contains(batch::CASCADE_WATCH))
         );
     }
 }

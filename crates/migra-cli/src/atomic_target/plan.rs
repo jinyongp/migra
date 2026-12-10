@@ -512,12 +512,10 @@ where
             initialize_authority: true,
         } if prepared.policy.initialize && management_scope == scope.artifact() => {
             let role = read::marker(&prepared, selected, scope.artifact());
-            let ArtifactDocument::Data(saved) =
-                objects::document(stores, registry, state, call, publications).await?
-            else {
-                return Err(corrupt(publications));
-            };
-            let saved = json!(*saved);
+            // The plan keeps the observation's pages with the observation.
+            let (saved, pages) =
+                crate::data_pages::read(stores, registry, state, call, publications).await?;
+            material.extend(pages);
             if saved.get("target") != Some(&role)
                 || saved["state"]["authority_presence"] != "absent"
                 || saved["state"]["objects"]
@@ -546,12 +544,8 @@ where
                 return Err(error(publications, ErrorCode::InvalidInput));
             };
             let role = read::marker(&prepared, selected, scope.artifact());
-            let ArtifactDocument::Data(saved) =
-                objects::document(stores, registry, state, call, publications).await?
-            else {
-                return Err(corrupt(publications));
-            };
-            let saved = json!(*saved);
+            let (saved, observation_pages) =
+                crate::data_pages::read(stores, registry, state, call, publications).await?;
             if saved.get("target") != Some(&role)
                 || saved["state"]["authority_presence"] != "absent"
             {
@@ -578,7 +572,12 @@ where
                 scope_id: selected.selected.scope.clone(),
                 graph_id: Some(selected.selected.graph.clone()),
             };
-            let schema = freeze("migra.data", adoption_schema(&catalog))?;
+            let schema = crate::data_pages::freeze(
+                registry,
+                adoption_schema(&catalog),
+                &crate::data_pages::catalog("/catalog"),
+                publications,
+            )?;
             let (sources, pages) = crate::history_input::split(sources);
             let ledgers = sources
                 .iter()
@@ -645,14 +644,13 @@ where
                         schema: schema.artifact().clone(),
                         ledgers,
                     },
-                    // Pages first: the history evidence names them.
+                    // Pages first: the history evidence, the observation and
+                    // the schema name them.
                     material: pages
                         .into_iter()
-                        .chain(
-                            [Some(schema), history, binding, Some(evidence)]
-                                .into_iter()
-                                .flatten(),
-                        )
+                        .chain(observation_pages)
+                        .chain(schema.into_material())
+                        .chain([history, binding, Some(evidence)].into_iter().flatten())
                         .collect(),
                 },
             ));

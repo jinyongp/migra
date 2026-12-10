@@ -224,12 +224,10 @@ where
     // its transaction; the early check below only avoids starting a run.
     let adoption_schema = match &adopted {
         Some(adopted) => {
-            let ArtifactDocument::Data(schema) =
-                objects::document(stores, registry, &adopted.schema, call, publications).await?
-            else {
-                return Err(invalid());
-            };
-            let schema = serde_json::to_value(schema).map_err(|_| invalid())?;
+            // A SQLite schema keeps its catalog in pages.
+            let (schema, _) =
+                crate::data_pages::read(stores, registry, &adopted.schema, call, publications)
+                    .await?;
             if !schema["catalog"].is_object() {
                 return Err(invalid());
             }
@@ -856,7 +854,14 @@ where
         else {
             return Err(invalid());
         };
-        let saved = serde_json::json!(*saved);
+        let (saved, _) = crate::data_pages::join(
+            command_project.stores,
+            command_project.registry,
+            serde_json::json!(*saved),
+            &command_project.context.call,
+            publications,
+        )
+        .await?;
         let snapshot = h::snapshot(&saved).ok_or_else(invalid)?;
         // The snapshot must be of this target, scope, ledger and run.
         if Some(snapshot.physical_target_id.as_str()) != physical
@@ -976,18 +981,15 @@ where
     let Nullable::Value(extent) = &view.resolved_extent else {
         return Err(invalid());
     };
-    let ArtifactDocument::Data(snapshot) = objects::document(
+    // A SQLite observation keeps its catalog in pages.
+    let (snapshot, _) = crate::data_pages::read(
         stores,
         registry,
         &inspected.observation_ref,
         call,
         publications,
     )
-    .await?
-    else {
-        return Err(invalid());
-    };
-    let snapshot = serde_json::to_value(snapshot).map_err(|_| invalid())?;
+    .await?;
     match snapshot["state"]["authority_presence"].as_str() {
         Some("absent") => {}
         // Existing Migra history continues through scope, restore or squash plans.

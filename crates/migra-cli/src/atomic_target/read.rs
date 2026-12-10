@@ -263,6 +263,17 @@ where
     ))
 }
 
+/// The arrays of a `sqlite_observation` stored in pages: the journal user
+/// objects and the schema catalog.
+pub(crate) fn observation_pages() -> Vec<String> {
+    let mut arrays = vec!["/state/objects".to_owned()];
+    arrays.extend(crate::data_pages::catalog(&format!(
+        "/state/{}",
+        state_query::CATALOG
+    )));
+    arrays
+}
+
 /// Read external history ledgers of an atomic selection.
 pub(crate) async fn observe_ledgers<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
@@ -450,9 +461,8 @@ where
     // A Wrangler binding keeps the business schema of its applied run, for a
     // deploy manifest to name as its schema_ref.
     let schema_snapshot = match &input.wrangler {
-        Some(wrangler) => Some(objects::freeze(
+        Some(wrangler) => Some(crate::data_pages::freeze(
             project.registry,
-            "migra.data",
             wrangler_snapshot(
                 project,
                 &registration,
@@ -462,24 +472,33 @@ where
                 publications,
             )
             .await?,
+            &crate::data_pages::catalog("/catalog"),
             publications,
         )?),
         None => None,
     };
-    let artifact = objects::freeze(
+    let artifact = crate::data_pages::freeze(
         project.registry,
-        "migra.data",
         observed.credential_observation,
+        &observation_pages(),
         publications,
     )?;
     let operation = StandardScalars
         .identity(format!("inspect:{}", call.correlation_id.as_str()))
         .map_err(|_| invalid())?;
     let mut progress = Progress::default();
-    for item in [Some(&scope), Some(&artifact), schema_snapshot.as_ref()]
-        .into_iter()
-        .flatten()
-    {
+    let snapshot_ref = schema_snapshot.as_ref().map(|item| item.artifact().clone());
+    let artifact_ref = artifact.artifact().clone();
+    // Pages go before the documents naming them.
+    let material = artifact
+        .into_material()
+        .chain(
+            schema_snapshot
+                .into_iter()
+                .flat_map(|item| item.into_material()),
+        )
+        .collect::<Vec<_>>();
+    for item in std::iter::once(&scope).chain(&material) {
         objects::publish(
             project.stores,
             project.registry,
@@ -514,7 +533,7 @@ where
             target_incarnation: target_incarnation
                 .as_ref()
                 .map(|id| OpaqueId(id.as_str().into())),
-            observation_ref: Some(artifact.artifact().clone()),
+            observation_ref: Some(artifact_ref.clone()),
         },
         publications,
     )?;
@@ -538,7 +557,7 @@ where
                 code: name,
                 status,
                 subject_ref: target.0.clone(),
-                evidence_refs: vec![artifact.artifact().clone()],
+                evidence_refs: vec![artifact_ref.clone()],
                 diagnostics: vec![],
             })
             .collect(),
@@ -546,10 +565,10 @@ where
     Ok((
         InspectData {
             selection,
-            observation_ref: artifact.artifact().clone(),
+            observation_ref: artifact_ref,
             observed_at: d::Timestamp(observed.inspection.stamp.observed_at.as_str().into()),
             gate: coverage,
-            adoption_schema_ref: schema_snapshot.map(|item| item.artifact().clone()),
+            adoption_schema_ref: snapshot_ref,
         },
         ProfileRef {
             id: profile.profile_id,

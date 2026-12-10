@@ -24,6 +24,8 @@ mod build_command;
 mod build_source;
 mod clap_backend;
 pub mod completion;
+#[cfg(migra_native_local)]
+mod data_pages;
 pub mod diagnostics;
 pub mod discovery;
 pub mod documents;
