@@ -333,7 +333,8 @@ pub(crate) fn walk(
     list: &mut dyn FnMut(&SourcePath) -> Result<Vec<Listed>, Refused>,
 ) -> Result<Vec<Found>, Refused> {
     let matcher = matcher(pattern).ok_or_else(|| refused(CONFIG, "pattern-unsupported"))?;
-    let depth = if pattern.split('/').any(|segment| segment == "**") {
+    let globstar = pattern.split('/').any(|segment| segment == "**");
+    let depth = if globstar {
         MAX_DEPTH
     } else {
         pattern.split('/').count()
@@ -366,6 +367,11 @@ pub(crate) fn walk(
                 }
                 ListedKind::Directory if level < depth => {
                     pending.push((child, format!("{relative}/"), level + 1));
+                }
+                // Wrangler's `**` has no depth limit, so a file below this one
+                // could be a migration Migra would miss.
+                ListedKind::Directory if globstar => {
+                    return Err(refused(FILES, "directory-depth"));
                 }
                 ListedKind::Directory => {}
                 ListedKind::Link { .. } if level < depth || matcher.is_match(&relative) => {
@@ -1649,6 +1655,30 @@ mod tests {
             walk(&dir, "**/*.sql", &mut unreachable()).unwrap_err(),
             refused(FILES, "file-link")
         );
+    }
+
+    #[test]
+    fn a_globstar_refuses_directories_past_the_depth_limit() {
+        let deep = || {
+            let mut entries = vec![];
+            let mut at = String::from("m");
+            for _ in 0..MAX_DEPTH {
+                entries.push((at.clone(), vec![directory("d")]));
+                at.push_str("/d");
+            }
+            entries.push((at, vec![file("1_deep.sql")]));
+            let mut entries: std::collections::BTreeMap<_, _> = entries.into_iter().collect();
+            move |path: &SourcePath| {
+                Ok(entries.remove(&path.segments.join("/")).unwrap_or_default())
+            }
+        };
+        let dir = path("m");
+        assert_eq!(
+            walk(&dir, "**/*.sql", &mut deep()).unwrap_err(),
+            refused(FILES, "directory-depth")
+        );
+        // Without `**` the pattern cannot reach that far, so the walk ends.
+        assert!(walk(&dir, "*.sql", &mut deep()).unwrap().is_empty());
     }
 
     #[test]
