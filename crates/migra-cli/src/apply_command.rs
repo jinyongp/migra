@@ -1312,7 +1312,7 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
         effect_id: run.effect_id.clone(),
         authority_revision: revision.map(|value| w::UInt64Decimal(value.to_string())),
         authority_bootstrap: None,
-        legacy_apply: None,
+        external_file: None,
     })
     .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.receipt"))?;
     objects::freeze(registry, "migra.plan_run_receipt", value, publications)

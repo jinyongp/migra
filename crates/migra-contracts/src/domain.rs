@@ -1440,7 +1440,7 @@ pub enum PlanIntent {
     /// Run one pending file of an adopted external tool under its own rules
     /// and record it in that tool's ledger. `binding` is the fixed reader
     /// binding; `file` is the `sqlite.migration.file` payload.
-    LegacyApply {
+    ExternalFile {
         binding: ArtifactRef,
         file: ArtifactRef,
     },

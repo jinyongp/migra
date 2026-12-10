@@ -18,7 +18,7 @@ pub(super) struct Fixed<'a> {
     pub absence: Option<&'a w::ArtifactRef>,
     pub known_authority: Option<i64>,
     /// A fixed migration file of an adopted external tool.
-    pub legacy: Option<&'a super::legacy::Loaded>,
+    pub external_file: Option<&'a super::external_file::Loaded>,
 }
 
 /// The fixed baseline a version 2 bootstrap compares inside its transaction.
@@ -148,7 +148,7 @@ pub(super) fn receipt(
         effect_id: run.effect_id.clone(),
         authority_revision: Some(w::UInt64Decimal(authority.to_string())),
         authority_bootstrap: bootstrap,
-        legacy_apply: None,
+        external_file: None,
     }
 }
 
@@ -585,14 +585,16 @@ impl Adapter<'_> {
                 .map_err(|_| self.invalid())?,
         };
         let mut committed = receipt(fixed.run, 0, None);
-        committed.legacy_apply = fixed.legacy.map(super::legacy::Loaded::receipt);
+        committed.external_file = fixed
+            .external_file
+            .map(super::external_file::Loaded::receipt);
         let terminal = serde_json::to_string(&Terminal::Committed {
             receipt: serde_json::to_string(&committed).map_err(|_| self.invalid())?,
         })
         .map_err(|_| self.invalid())?;
         // A fixed file runs with its checks in the same batch; it is never
         // split, so a batch over the limits is refused as no effect.
-        let sql = if let Some(file) = fixed.legacy {
+        let sql = if let Some(file) = fixed.external_file {
             let (before, body) = file.batch().ok_or_else(|| self.invalid())?;
             fence.apply_body(schema, before, body, terminal)
         } else {

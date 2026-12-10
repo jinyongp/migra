@@ -311,11 +311,11 @@ record!(PlanRunReceipt {
     runtime: ArtifactRef,
     run_id: OpaqueId,
     attempt_id: OpaqueId
-} optional { effect_id: OpaqueId, authority_revision: UInt64Decimal, authority_bootstrap: ArtifactRef, legacy_apply: LegacyApplyReceipt });
-// What a committed legacy file left for the next plan: the ledger prefix
+} optional { effect_id: OpaqueId, authority_revision: UInt64Decimal, authority_bootstrap: ArtifactRef, external_file: ExternalFileReceipt });
+// What a committed external file left for the next plan: the ledger prefix
 // including the new row, the business schema after the file, and the file.
 // `approval` is present on the receipt that first approved the applied run.
-record!(LegacyApplyReceipt {
+record!(ExternalFileReceipt {
     source_type: Name,
     file_name: String,
     sha256: String,

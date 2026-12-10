@@ -35,7 +35,7 @@ A profile declares adoption capabilities in its descriptor (`profiles[].capabili
 | --- | --- | --- |
 | `adoption.observe` | Reading the live ledgers that a registered reader names, for `plan create --adopt-existing` and `status`. | none |
 | `adoption.write` | Applying an adoption plan, recording compatible external-ledger rows, and recovering an interrupted adoption. | `adoption.observe` |
-| `adoption.legacy_apply` | Running pending migrations of one external format under their original rules. | `adoption.write`, and `constraints` naming the format: the schema `id` is the source type and `revision` is the format revision. Declare it once per format. |
+| `adoption.external_file` | Running pending migrations of one external format under their original rules. | `adoption.write`, and `constraints` naming the format: the schema `id` is the source type and `revision` is the format revision. Declare it once per format. |
 
 `migra adapter show` lists the declared adoption capabilities, the external history formats that built-in readers can read with that profile, and whether the current runtime can use them. `migra adapter check` adds an `adapter.adoption_capabilities` check for each profile that declares adoption; a declaration that breaks the rules above is `unsatisfied`.
 

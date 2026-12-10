@@ -79,17 +79,17 @@ fn declarations_follow_the_capability_order() {
         (
             vec![
                 declared(OBSERVE, None),
-                declared(LEGACY_APPLY, Some(("test.history", 1))),
+                declared(EXTERNAL_FILE, Some(("test.history", 1))),
             ],
-            CapabilityViolation::LegacyApplyWithoutWrite,
+            CapabilityViolation::ExternalFileWithoutWrite,
         ),
         (
             vec![
                 declared(OBSERVE, None),
                 declared(WRITE, None),
-                declared(LEGACY_APPLY, None),
+                declared(EXTERNAL_FILE, None),
             ],
-            CapabilityViolation::LegacyApplyWithoutSource,
+            CapabilityViolation::ExternalFileWithoutSource,
         ),
         (
             vec![declared(OBSERVE, None), declared(OBSERVE, None)],
@@ -110,13 +110,13 @@ fn declarations_follow_the_capability_order() {
         );
     }
     let full = AdoptionCapabilities::from_declarations(&[
-        declared(LEGACY_APPLY, Some(("test.history", 1))),
+        declared(EXTERNAL_FILE, Some(("test.history", 1))),
         declared(WRITE, None),
         declared(OBSERVE, None),
     ])
     .unwrap();
-    assert_eq!(full.names(), [LEGACY_APPLY, OBSERVE, WRITE]);
-    assert!(full.legacy_apply.contains(&format("test.history")));
+    assert_eq!(full.names(), [EXTERNAL_FILE, OBSERVE, WRITE]);
+    assert!(full.external_file.contains(&format("test.history")));
 }
 
 #[test]
@@ -124,13 +124,13 @@ fn one_reader_serves_profiles_of_different_providers() {
     let source = format("test.history");
     let observe_only = profile("test.postgres", "observe-only");
     let writer = profile("test.sqlite", "writer");
-    let legacy = profile("test.d1", "legacy");
+    let external = profile("test.d1", "external");
     let ineligible = profile("test.sqlite", "other");
     let mut registry = ReaderRegistry::default();
     registry
         .register(Arc::new(Reader {
             source: source.clone(),
-            profiles: vec![observe_only.clone(), writer.clone(), legacy.clone()],
+            profiles: vec![observe_only.clone(), writer.clone(), external.clone()],
         }))
         .unwrap();
     assert_eq!(
@@ -147,7 +147,7 @@ fn one_reader_serves_profiles_of_different_providers() {
     let apply = AdoptionCapabilities::from_declarations(&[
         declared(OBSERVE, None),
         declared(WRITE, None),
-        declared(LEGACY_APPLY, Some(("test.history", 1))),
+        declared(EXTERNAL_FILE, Some(("test.history", 1))),
     ])
     .unwrap();
     let steps = [
@@ -156,7 +156,7 @@ fn one_reader_serves_profiles_of_different_providers() {
         AdoptionUse::Apply,
         AdoptionUse::Recover,
         AdoptionUse::CompatibleWrite,
-        AdoptionUse::LegacyApply,
+        AdoptionUse::ExternalFile,
     ];
     let outcome = |key: &ProfileKey, capabilities: &AdoptionCapabilities| {
         steps.map(|step| {
@@ -175,7 +175,7 @@ fn one_reader_serves_profiles_of_different_providers() {
             observed,
             observed,
             observed,
-            Err("adoption.legacy-apply")
+            Err("adoption.external-file")
         ]
     );
     assert_eq!(
@@ -186,10 +186,10 @@ fn one_reader_serves_profiles_of_different_providers() {
             Ok(()),
             Ok(()),
             Ok(()),
-            Err("adoption.legacy-apply")
+            Err("adoption.external-file")
         ]
     );
-    assert_eq!(outcome(&legacy, &apply), [Ok(()); 6]);
+    assert_eq!(outcome(&external, &apply), [Ok(()); 6]);
     assert_eq!(
         outcome(&ineligible, &apply),
         [Err("adoption.reader-profile"); 6]
@@ -201,17 +201,17 @@ fn one_reader_serves_profiles_of_different_providers() {
             .map_err(AdoptionRefusal::code),
         Err("adoption.source-format")
     );
-    // Legacy apply is per format: another source is not covered.
+    // External file apply is per format: another source is not covered.
     let other = AdoptionCapabilities {
-        legacy_apply: [format("test.other")].into(),
+        external_file: [format("test.other")].into(),
         ..write.clone()
     };
     assert_eq!(
         registry
-            .admit(&source, &legacy, &other, AdoptionUse::LegacyApply)
+            .admit(&source, &external, &other, AdoptionUse::ExternalFile)
             .map(|_| ())
             .map_err(AdoptionRefusal::code),
-        Err("adoption.legacy-apply")
+        Err("adoption.external-file")
     );
     assert_eq!(registry.readable(&writer), std::slice::from_ref(&source));
     assert!(registry.readable(&ineligible).is_empty());

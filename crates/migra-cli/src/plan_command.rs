@@ -433,11 +433,11 @@ where
         // Only a profile that declares the Wrangler format runs its files.
         let declared = match route {
             crate::execution_profile::Route::Atomic(Some(entry))
-                if entry.legacy_apply == Some(migra_contracts::external_history::WRANGLER_D1) =>
+                if entry.external_file == Some(migra_contracts::external_history::WRANGLER_D1) =>
             {
                 crate::execution_profile::require(
                     &entry.adoption(),
-                    migra_app::adoption::AdoptionUse::LegacyApply,
+                    migra_app::adoption::AdoptionUse::ExternalFile,
                 )
                 .is_ok()
             }
@@ -1152,7 +1152,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     };
     let (adoption, external_history) = match &manifest.intent {
         PlanIntent::Baseline { state, .. } if state.kind == crate::bootstrap_plan::ADOPTION => {
-            let wrangler = crate::atomic_target::legacy::continued(
+            let wrangler = crate::atomic_target::external_file::continued(
                 registry,
                 stores,
                 state,
@@ -1187,7 +1187,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
             )
         }
         // A fixed Wrangler file names the file it runs on the adoption's source.
-        PlanIntent::LegacyApply { file, .. } => {
+        PlanIntent::ExternalFile { file, .. } => {
             let [binding] = manifest.bindings.as_slice() else {
                 return Err(invalid());
             };
@@ -1198,7 +1198,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 crate::live_status::adoption_ref(registry, stores, call, history, publications)
                     .await?
                     .ok_or_else(invalid)?;
-            let source = crate::atomic_target::legacy::planned_source(
+            let source = crate::atomic_target::external_file::planned_source(
                 registry,
                 stores,
                 file,
@@ -1223,9 +1223,10 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         }
         _ => (None, None),
     };
-    let legacy_apply = match &manifest.intent {
-        PlanIntent::LegacyApply { file, .. } => Some(
-            crate::atomic_target::legacy::view(registry, stores, file, call, publications).await?,
+    let external_file = match &manifest.intent {
+        PlanIntent::ExternalFile { file, .. } => Some(
+            crate::atomic_target::external_file::view(registry, stores, file, call, publications)
+                .await?,
         ),
         _ => None,
     };
@@ -1258,7 +1259,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         set: Nullable::Null,
         adoption,
         external_history,
-        legacy_apply,
+        external_file,
     })
 }
 
@@ -1278,7 +1279,7 @@ fn intent(value: &PlanIntent) -> &'static str {
         PlanIntent::Scope { .. } => "scope",
         PlanIntent::Restore { .. } => "restore",
         PlanIntent::Prune { .. } => "prune",
-        PlanIntent::LegacyApply { .. } => "wrangler_forward",
+        PlanIntent::ExternalFile { .. } => "wrangler_forward",
     }
 }
 

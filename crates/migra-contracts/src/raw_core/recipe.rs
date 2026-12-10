@@ -154,7 +154,7 @@ pub fn plan_intent(value: &d::PlanIntent, budget: &mut ValueBudget) -> Result<c:
                 retention_scope: artifact(retention_scope)?,
             }
         }
-        d::PlanIntent::LegacyApply { binding, file } => c::PlanIntent::LegacyApply {
+        d::PlanIntent::ExternalFile { binding, file } => c::PlanIntent::ExternalFile {
             binding: artifact(binding)?,
             file: artifact(file)?,
         },

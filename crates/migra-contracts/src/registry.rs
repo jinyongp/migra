@@ -410,16 +410,16 @@ mod tests {
             (
                 "migra.project_request",
                 // Plan intents gained the fixed file of an adopted tool.
-                "dc53f24c7ca0d235356bbc58b8944f3c3e963eee24251c152bb70ac5d0489c39",
+                "71efc3e93a30d03119565a22563a6a76be07fe25b9e515aa91a0e24ce36543af",
             ),
             (
                 "migra.ir",
-                // The domain schema bundle gained the legacy-file plan intent.
-                "58de9fe48346f6407daeaab1be1eafaa8720ba7f2c9418b5f25f32af4ac8db07",
+                // The domain schema bundle gained the external-file plan intent.
+                "38a9475759473893dc34cd26c890126f528f319a6780a4b1a03e7a7e3f4665fd",
             ),
             (
                 "migra.candidate",
-                "fe217d708db13fac55eb3f808d3423c9c5cfee9ecadfa6d75e551d12a3d096a1",
+                "cd9eae8ce84bd9b9c4717b7c82d3be785cd78acacbc4ca189126298a6319dea3",
             ),
         ] {
             let reference = registry

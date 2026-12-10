@@ -36,8 +36,8 @@ struct History {
     uncertain: bool,
     failed: Vec<CheckResult>,
     adoption: Option<ArtifactRef>,
-    /// The committed legacy-file receipt with the highest authority revision.
-    legacy: Option<(u64, migra_contracts::execution::PlanRunReceipt)>,
+    /// The committed external-file receipt with the highest authority revision.
+    external_file: Option<(u64, migra_contracts::execution::PlanRunReceipt)>,
 }
 
 pub(crate) async fn read<E, S, P>(
@@ -136,8 +136,8 @@ where
             .all(|(_, status)| *status == ConditionStatus::Satisfied);
     let head_frontier = history.head.as_ref().map(|head| head.frontier.is_some());
     // A committed Wrangler file at the head left the schema in its receipt.
-    let legacy_head = matches!(
-        (history.head.as_ref(), history.legacy.as_ref()),
+    let file_head = matches!(
+        (history.head.as_ref(), history.external_file.as_ref()),
         (Some(head), Some((revision, _)))
             if head.frontier.is_none()
                 && u64::try_from(head.origin.revision).is_ok_and(|head| head == *revision)
@@ -250,18 +250,21 @@ where
         Some(adoption) => {
             use w::cli::HistorySchemaState as Schema;
             // The Wrangler rows and schema the latest committed file left.
-            let continued = crate::atomic_target::legacy::continued(
+            let continued = crate::atomic_target::external_file::continued(
                 registry,
                 stores,
                 adoption,
-                history.legacy.as_ref().map(|(_, receipt)| receipt.clone()),
+                history
+                    .external_file
+                    .as_ref()
+                    .map(|(_, receipt)| receipt.clone()),
                 call,
                 publications,
             )
             .await?;
-            let legacy_schema = continued
+            let file_schema = continued
                 .as_ref()
-                .filter(|_| legacy_head)
+                .filter(|_| file_head)
                 .map(|continued| continued.schema.clone());
             let schema_state = match (settled, head_frontier, frontier.is_some()) {
                 (true, Some(true), true) => Schema::Current,
@@ -272,7 +275,7 @@ where
                             registry,
                             stores,
                             adoption,
-                            legacy_schema.as_ref(),
+                            file_schema.as_ref(),
                             &live,
                             atomic,
                             call,
@@ -298,7 +301,7 @@ where
                     atomic,
                     // After a committed file, its prefix is the fixed run.
                     history
-                        .legacy
+                        .external_file
                         .as_ref()
                         .and(continued.as_ref())
                         .map(|continued| {
@@ -414,9 +417,9 @@ pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
-/// The adoption evidence of `key` and the latest committed legacy-file
+/// The adoption evidence of `key` and the latest committed external-file
 /// receipt after it, if any; uncertain runs are reported as `true`.
-pub(crate) async fn legacy_history<E: Fn(CodecFailure) -> CodecError>(
+pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     call: &CallContext,
@@ -433,7 +436,7 @@ pub(crate) async fn legacy_history<E: Fn(CodecFailure) -> CodecError>(
     let history = read_history(registry, stores, call, key, None, publications).await?;
     Ok((
         history.adoption,
-        history.legacy.map(|(_, receipt)| receipt),
+        history.external_file.map(|(_, receipt)| receipt),
         history.uncertain || !history.active.is_empty(),
     ))
 }
@@ -507,10 +510,10 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
             {
                 result.adoption = Some(state.clone());
             }
-            // The latest committed legacy file carries the external ledger on.
+            // The latest committed external file carries the external ledger on.
             if let (
                 RetainedRunState::Committed { receipt },
-                w::domain::PlanIntent::LegacyApply { .. },
+                w::domain::PlanIntent::ExternalFile { .. },
             ) = (&run.state, &plan.intent)
             {
                 let ArtifactDocument::PlanRunReceipt(receipt) =
@@ -525,12 +528,12 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                 let (Some(revision), true, Some(_)) = (
                     revision,
                     run_store::matches_receipt(run, &receipt),
-                    &receipt.legacy_apply,
+                    &receipt.external_file,
                 ) else {
                     return Err(invalid());
                 };
                 if result
-                    .legacy
+                    .external_file
                     .as_ref()
                     .is_some_and(|(known, _)| *known == revision)
                 {
@@ -539,11 +542,11 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     );
                 }
                 if result
-                    .legacy
+                    .external_file
                     .as_ref()
                     .is_none_or(|(known, _)| *known < revision)
                 {
-                    result.legacy = Some((revision, *receipt));
+                    result.external_file = Some((revision, *receipt));
                 }
             }
             if run_store::uncertain(&run.state) {

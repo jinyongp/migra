@@ -17,7 +17,7 @@ pub const OBSERVE: &str = "adoption.observe";
 /// compatible external-ledger record, and look up the original request.
 pub const WRITE: &str = "adoption.write";
 /// Run pending migrations of one external format under their original rules.
-pub const LEGACY_APPLY: &str = "adoption.legacy_apply";
+pub const EXTERNAL_FILE: &str = "adoption.external_file";
 
 /// One external history format. `format_revision` changes whenever the meaning
 /// of the source files or ledger rows changes.
@@ -39,7 +39,7 @@ pub struct ProfileKey {
 pub struct AdoptionCapabilities {
     pub observe: bool,
     pub write: bool,
-    pub legacy_apply: BTreeSet<SourceFormat>,
+    pub external_file: BTreeSet<SourceFormat>,
 }
 
 /// A capability declaration set that violates the adoption rules.
@@ -48,8 +48,8 @@ pub enum CapabilityViolation {
     Duplicate,
     UnknownAdoptionCapability,
     WriteWithoutObserve,
-    LegacyApplyWithoutWrite,
-    LegacyApplyWithoutSource,
+    ExternalFileWithoutWrite,
+    ExternalFileWithoutSource,
     UnexpectedConstraints,
 }
 
@@ -59,8 +59,8 @@ impl CapabilityViolation {
             Self::Duplicate => "adoption.capability-duplicate",
             Self::UnknownAdoptionCapability => "adoption.capability-unknown",
             Self::WriteWithoutObserve => "adoption.write-without-observe",
-            Self::LegacyApplyWithoutWrite => "adoption.legacy-apply-without-write",
-            Self::LegacyApplyWithoutSource => "adoption.legacy-apply-source",
+            Self::ExternalFileWithoutWrite => "adoption.external-file-without-write",
+            Self::ExternalFileWithoutSource => "adoption.external-file-source",
             Self::UnexpectedConstraints => "adoption.capability-constraints",
         }
     }
@@ -69,7 +69,7 @@ impl CapabilityViolation {
 impl AdoptionCapabilities {
     /// Read the declared adoption capabilities of one profile. Capabilities
     /// outside the `adoption.` namespace belong to other features and are
-    /// ignored. `adoption.legacy_apply` names its external format through
+    /// ignored. `adoption.external_file` names its external format through
     /// `constraints`: the schema id is the source type and its revision is the
     /// format revision.
     pub fn from_declarations(
@@ -95,16 +95,16 @@ impl AdoptionCapabilities {
                         return Err(CapabilityViolation::Duplicate);
                     }
                 }
-                LEGACY_APPLY => {
+                EXTERNAL_FILE => {
                     let source = declaration
                         .constraints
                         .as_ref()
-                        .ok_or(CapabilityViolation::LegacyApplyWithoutSource)?;
+                        .ok_or(CapabilityViolation::ExternalFileWithoutSource)?;
                     let format = SourceFormat {
                         source_type: source.id.clone(),
                         format_revision: source.revision,
                     };
-                    if !result.legacy_apply.insert(format) {
+                    if !result.external_file.insert(format) {
                         return Err(CapabilityViolation::Duplicate);
                     }
                 }
@@ -114,21 +114,21 @@ impl AdoptionCapabilities {
         if result.write && !result.observe {
             return Err(CapabilityViolation::WriteWithoutObserve);
         }
-        if !result.legacy_apply.is_empty() && !result.write {
-            return Err(CapabilityViolation::LegacyApplyWithoutWrite);
+        if !result.external_file.is_empty() && !result.write {
+            return Err(CapabilityViolation::ExternalFileWithoutWrite);
         }
         Ok(result)
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.observe && !self.write && self.legacy_apply.is_empty()
+        !self.observe && !self.write && self.external_file.is_empty()
     }
 
     /// Declared capability names in a stable order.
     pub fn names(&self) -> Vec<&'static str> {
         let mut names = Vec::new();
-        if !self.legacy_apply.is_empty() {
-            names.push(LEGACY_APPLY);
+        if !self.external_file.is_empty() {
+            names.push(EXTERNAL_FILE);
         }
         if self.observe {
             names.push(OBSERVE);
@@ -154,7 +154,7 @@ pub enum AdoptionUse {
     /// Record a Migra migration in the external ledger in its own format.
     CompatibleWrite,
     /// Run pending external migrations under their original rules.
-    LegacyApply,
+    ExternalFile,
 }
 
 impl AdoptionUse {
@@ -162,7 +162,7 @@ impl AdoptionUse {
         match self {
             Self::Status | Self::Plan => OBSERVE,
             Self::Apply | Self::Recover | Self::CompatibleWrite => WRITE,
-            Self::LegacyApply => LEGACY_APPLY,
+            Self::ExternalFile => EXTERNAL_FILE,
         }
     }
 }
@@ -182,7 +182,7 @@ impl AdoptionRefusal {
             Self::ProfileNotEligible => "adoption.reader-profile",
             Self::MissingCapability(OBSERVE) => "adoption.observe",
             Self::MissingCapability(WRITE) => "adoption.write",
-            Self::MissingCapability(_) => "adoption.legacy-apply",
+            Self::MissingCapability(_) => "adoption.external-file",
         }
     }
 }
@@ -269,7 +269,7 @@ impl ReaderRegistry {
             AdoptionUse::Apply | AdoptionUse::Recover | AdoptionUse::CompatibleWrite => {
                 capabilities.write
             }
-            AdoptionUse::LegacyApply => capabilities.legacy_apply.contains(source),
+            AdoptionUse::ExternalFile => capabilities.external_file.contains(source),
         };
         if granted {
             Ok(reader)

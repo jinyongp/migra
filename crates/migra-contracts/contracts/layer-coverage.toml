@@ -188,7 +188,7 @@ variants = ["SourceCompilation", "MetadataBuild"]
 [[shape]]
 source = "crates/migra-core/src/domain.rs"
 item = "PlanIntent"
-variants = ["Forward", "Down", "Revert", "Recover", "Adopt", "Baseline", "Repair", "Scope", "Restore", "Prune", "LegacyApply"]
+variants = ["Forward", "Down", "Revert", "Recover", "Adopt", "Baseline", "Repair", "Scope", "Restore", "Prune", "ExternalFile"]
 
 [[shape]]
 source = "crates/migra-core/src/domain.rs"

@@ -3,9 +3,9 @@
 
 pub mod catalog;
 mod ddl;
+pub mod external_file;
 pub mod journal;
 pub mod ledger;
-pub mod legacy;
 
 pub use ddl::{Object, SchemaOperation};
 pub use migra_contracts::sqlite::{Column, Operation, Scalar, Witness};

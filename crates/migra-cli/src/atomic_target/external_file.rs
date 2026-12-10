@@ -13,7 +13,7 @@ use crate::{
 use migra_adapter_sqlite::shadow::{self, Shadow};
 use migra_contracts::{
     ArtifactRef,
-    cli::{CascadeView, LegacyApplyView, LegacyFileMode, WranglerApplyMode, WranglerApproval},
+    cli::{CascadeView, ExternalFileMode, ExternalFileView, WranglerApplyMode, WranglerApproval},
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     external_history::WRANGLER_D1,
@@ -25,7 +25,7 @@ use migra_contracts::{
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_sqlite_schema::{
     catalog::{Catalog, Entry},
-    legacy as batch,
+    external_file as batch,
 };
 use migra_store::management::LocalManagementStore;
 use serde_json::Value;
@@ -120,7 +120,8 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
     publications: &Publications,
 ) -> Result<Fixed, PortError> {
     let (adoption, receipt, unsettled) =
-        crate::live_status::legacy_history(registry, stores, call, key, publications).await?;
+        crate::live_status::external_file_history(registry, stores, call, key, publications)
+            .await?;
     if unsettled {
         return Err(conflict(publications, "wrangler.run-unresolved"));
     }
@@ -158,8 +159,15 @@ async fn fixed_from<E: Fn(CodecFailure) -> CodecError>(
         .ok_or_else(invalid)?
         .to_owned();
     if let Some(receipt) = receipt {
-        let legacy = receipt.legacy_apply.ok_or_else(invalid)?;
-        let prefix = data(registry, stores, &legacy.ledger_prefix, call, publications).await?;
+        let committed = receipt.external_file.ok_or_else(invalid)?;
+        let prefix = data(
+            registry,
+            stores,
+            &committed.ledger_prefix,
+            call,
+            publications,
+        )
+        .await?;
         if prefix["kind"] != PREFIX
             || prefix["binding"] != json!(binding_ref)
             || prefix["table"] != table.as_str()
@@ -183,13 +191,13 @@ async fn fixed_from<E: Fn(CodecFailure) -> CodecError>(
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(invalid)?;
-        let schema = data(registry, stores, &legacy.schema, call, publications).await?;
+        let schema = data(registry, stores, &committed.schema, call, publications).await?;
         return Ok(Some(Fixed {
             binding_ref,
             binding,
             applied,
             schema: schema_catalog(&schema).ok_or_else(invalid)?,
-            schema_ref: legacy.schema,
+            schema_ref: committed.schema,
             // A committed file required an approved run.
             approved: true,
         }));
@@ -326,11 +334,11 @@ pub(crate) async fn planned_source<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-fn file_mode(mode: s::FileMode) -> LegacyFileMode {
+fn file_mode(mode: s::FileMode) -> ExternalFileMode {
     match mode {
-        s::FileMode::Online => LegacyFileMode::Online,
-        s::FileMode::Maintenance => LegacyFileMode::Maintenance,
-        s::FileMode::Unspecified => LegacyFileMode::Unspecified,
+        s::FileMode::Online => ExternalFileMode::Online,
+        s::FileMode::Maintenance => ExternalFileMode::Maintenance,
+        s::FileMode::Unspecified => ExternalFileMode::Unspecified,
     }
 }
 
@@ -522,9 +530,9 @@ impl Loaded {
     }
 
     /// What the receipt keeps for the next plan.
-    pub(crate) fn receipt(&self) -> x::LegacyApplyReceipt {
+    pub(crate) fn receipt(&self) -> x::ExternalFileReceipt {
         let payload = &self.payload;
-        x::LegacyApplyReceipt {
+        x::ExternalFileReceipt {
             source_type: d::Name(payload.source_type.clone()),
             file_name: payload.file.name.clone(),
             sha256: payload.file.sha256.clone(),
@@ -980,11 +988,11 @@ pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
     reference: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
-) -> Result<LegacyApplyView, PortError> {
+) -> Result<ExternalFileView, PortError> {
     let value = data(registry, stores, reference, call, publications).await?;
     let payload: s::MigrationFile =
         serde_json::from_value(value).map_err(|_| corrupt(publications))?;
-    Ok(LegacyApplyView {
+    Ok(ExternalFileView {
         payload_ref: reference.clone(),
         source_type: payload.source_type,
         file_name: payload.file.name,

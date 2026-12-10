@@ -11414,6 +11414,58 @@
       ],
       "type": "string"
     },
+    "ExternalFileReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_cascade": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "ledger_prefix": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "mode": {
+          "$ref": "#/$defs/Name"
+        },
+        "schema": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source_type": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "source_type",
+        "file_name",
+        "sha256",
+        "mode",
+        "ledger_prefix",
+        "schema",
+        "allow_cascade"
+      ],
+      "type": "object"
+    },
     "ExternalHistoryEvidence": {
       "additionalProperties": false,
       "properties": {
@@ -12504,58 +12556,6 @@
       },
       "required": [
         "table"
-      ],
-      "type": "object"
-    },
-    "LegacyApplyReceipt": {
-      "additionalProperties": false,
-      "properties": {
-        "allow_cascade": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "approval": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ArtifactRef"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "not": {
-            "type": "null"
-          }
-        },
-        "file_name": {
-          "type": "string"
-        },
-        "ledger_prefix": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "mode": {
-          "$ref": "#/$defs/Name"
-        },
-        "schema": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "sha256": {
-          "type": "string"
-        },
-        "source_type": {
-          "$ref": "#/$defs/Name"
-        }
-      },
-      "required": [
-        "source_type",
-        "file_name",
-        "sha256",
-        "mode",
-        "ledger_prefix",
-        "schema",
-        "allow_cascade"
       ],
       "type": "object"
     },
@@ -15138,7 +15138,7 @@
               "$ref": "#/$defs/ArtifactRef"
             },
             "kind": {
-              "const": "legacy_apply",
+              "const": "external_file",
               "type": "string"
             }
           },
@@ -15339,7 +15339,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Run `name`, the first pending file of the adopted Wrangler binding,\nand record it in the Wrangler ledger in the same transaction. Stored\nas `LegacyApply`. `expected_sha256` and `mode` come together; without\nthem the observed hash and `unspecified` are fixed.",
+          "description": "Run `name`, the first pending file of the adopted Wrangler binding,\nand record it in the Wrangler ledger in the same transaction. Stored\nas `ExternalFile`. `expected_sha256` and `mode` come together; without\nthem the observed hash and `unspecified` are fixed.",
           "properties": {
             "allow_cascade": {
               "description": "Child tables whose rows the file may delete or change through a\ndropped parent's foreign key action.",
@@ -15733,19 +15733,10 @@
             "type": "null"
           }
         },
-        "format_revision": {
-          "format": "uint32",
-          "maximum": 1,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "kind": {
-          "$ref": "#/$defs/PlanRunReceiptKind"
-        },
-        "legacy_apply": {
+        "external_file": {
           "anyOf": [
             {
-              "$ref": "#/$defs/LegacyApplyReceipt"
+              "$ref": "#/$defs/ExternalFileReceipt"
             },
             {
               "type": "null"
@@ -15754,6 +15745,15 @@
           "not": {
             "type": "null"
           }
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/PlanRunReceiptKind"
         },
         "meaning_digest": {
           "$ref": "#/$defs/Digest"

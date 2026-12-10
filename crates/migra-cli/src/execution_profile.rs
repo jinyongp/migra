@@ -30,9 +30,9 @@ pub(crate) struct BuiltinProfile {
     /// an existing profile keeps its list and new behavior gets a new profile.
     pub capabilities: &'static [&'static str],
     /// The external format whose pending files the profile runs under
-    /// `adoption.legacy_apply`, through the `sqlite.migration.file`
+    /// `adoption.external_file`, through the `sqlite.migration.file`
     /// operation.
-    pub legacy_apply: Option<&'static str>,
+    pub external_file: Option<&'static str>,
 }
 
 /// The payload schema of `sqlite.migration.file` revision 1.
@@ -46,7 +46,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["sqlite", "migra.sqlite"],
         provider: Provider::Sqlite,
         capabilities: &[],
-        legacy_apply: None,
+        external_file: None,
     },
     BuiltinProfile {
         adapter_id: "migra.d1",
@@ -54,7 +54,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["d1", "migra.d1"],
         provider: Provider::D1,
         capabilities: &[],
-        legacy_apply: None,
+        external_file: None,
     },
     // v1 behavior plus schema observation and adoption of an existing file.
     BuiltinProfile {
@@ -63,7 +63,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["sqlite", "migra.sqlite"],
         provider: Provider::Sqlite,
         capabilities: &[adoption::OBSERVE, adoption::WRITE],
-        legacy_apply: None,
+        external_file: None,
     },
     // v1 behavior plus schema observation and adoption of an existing
     // database, and the pending files of an adopted Wrangler binding.
@@ -73,7 +73,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["d1", "migra.d1"],
         provider: Provider::D1,
         capabilities: &[adoption::OBSERVE, adoption::WRITE],
-        legacy_apply: Some(migra_contracts::external_history::WRANGLER_D1),
+        external_file: Some(migra_contracts::external_history::WRANGLER_D1),
     },
 ];
 
@@ -96,9 +96,9 @@ impl BuiltinProfile {
             .collect();
         // The format is the source type at revision 1; the digest names the
         // payload rules its files run under.
-        if let Some(source) = self.legacy_apply {
+        if let Some(source) = self.external_file {
             out.push(declared(
-                adoption::LEGACY_APPLY,
+                adoption::EXTERNAL_FILE,
                 Some(migra_contracts::SchemaRef {
                     id: source.into(),
                     revision: 1,
@@ -171,7 +171,7 @@ pub(crate) fn require(
         AdoptionUse::Apply | AdoptionUse::Recover | AdoptionUse::CompatibleWrite => {
             capabilities.write
         }
-        AdoptionUse::LegacyApply => !capabilities.legacy_apply.is_empty(),
+        AdoptionUse::ExternalFile => !capabilities.external_file.is_empty(),
     };
     if granted {
         Ok(())
@@ -246,7 +246,7 @@ mod tests {
         for entry in &BUILTIN {
             AdoptionCapabilities::from_declarations(&entry.declarations()).unwrap();
             // Built-in declarations carry no constraints yet.
-            assert!(!entry.capabilities.contains(&adoption::LEGACY_APPLY));
+            assert!(!entry.capabilities.contains(&adoption::EXTERNAL_FILE));
         }
         let v1 = BUILTIN[0].adoption();
         assert_eq!(

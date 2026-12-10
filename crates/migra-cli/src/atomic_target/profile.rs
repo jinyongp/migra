@@ -10,7 +10,7 @@ use migra_contracts::{
 use migra_store::management::LocalManagementStore;
 
 /// The payload schema id of `sqlite.migration.file` revision 1.
-pub(crate) const LEGACY_PAYLOAD: &str = "sqlite.migration.file.payload";
+pub(crate) const EXTERNAL_FILE_PAYLOAD: &str = "sqlite.migration.file.payload";
 
 pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
@@ -79,9 +79,9 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     let (operation_ref, operation_schema) = fixed_schema("migra.operation")?;
     let (receipt_ref, receipt_schema) = fixed_schema("migra.plan_run_receipt")?;
     // Only profiles that run an external format's files carry this one.
-    let legacy = if selected
+    let file_schema = if selected
         .iter()
-        .any(|(entry, _)| entry.legacy_apply.is_some())
+        .any(|(entry, _)| entry.external_file.is_some())
     {
         let artifact = freeze(
             "migra.schema",
@@ -89,7 +89,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
                 .map_err(|_| invalid())?,
         )?;
         let reference = w::SchemaRef {
-            id: LEGACY_PAYLOAD.into(),
+            id: EXTERNAL_FILE_PAYLOAD.into(),
             revision: 1,
             digest: artifact.artifact().digest.clone(),
         };
@@ -104,7 +104,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     ]
     .into_iter()
     .chain(
-        legacy
+        file_schema
             .as_ref()
             .map(|(reference, artifact)| (reference, artifact)),
     ) {
@@ -138,7 +138,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         }
     }
     let key = json!({"namespace":"sqlite.schema","name":"transactional","semantic_revision":1});
-    let legacy_key = json!({"namespace":"sqlite.migration","name":"file","semantic_revision":1});
+    let file_key = json!({"namespace":"sqlite.migration","name":"file","semantic_revision":1});
     let described = |key: &serde_json::Value, payload: &w::SchemaRef| {
         json!({"key":key,"payload_schema":payload,"roles":["execute"],"supports_atomic_group":false,
             "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_ref})
@@ -149,10 +149,10 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         let capabilities = serde_json::to_value(entry.declarations()).map_err(|_| invalid())?;
         let mut operations = vec![described(&key, &payload_ref)];
         let mut keys = vec![key.clone()];
-        if entry.legacy_apply.is_some() {
-            let (reference, _) = legacy.as_ref().ok_or_else(invalid)?;
-            operations.push(described(&legacy_key, reference));
-            keys.push(legacy_key.clone());
+        if entry.external_file.is_some() {
+            let (reference, _) = file_schema.as_ref().ok_or_else(invalid)?;
+            operations.push(described(&file_key, reference));
+            keys.push(file_key.clone());
         }
         let descriptor = freeze(
             "migra.adapter",
@@ -179,7 +179,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         } else {
             lock.profiles.push(profile.clone());
         }
-        profiles.push((profile, runtime, descriptor, entry.legacy_apply.is_some()));
+        profiles.push((profile, runtime, descriptor, entry.external_file.is_some()));
     }
     let mut registrations = vec![(
         migra_sqlite_schema::OPERATION,
@@ -189,13 +189,13 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             .map(|(profile, ..)| profile.profile_id.clone())
             .collect::<Vec<_>>(),
     )];
-    if let Some((reference, _)) = &legacy {
+    if let Some((reference, _)) = &file_schema {
         registrations.push((
-            migra_sqlite_schema::legacy::OPERATION,
+            migra_sqlite_schema::external_file::OPERATION,
             reference.clone(),
             profiles
                 .iter()
-                .filter(|(.., legacy)| *legacy)
+                .filter(|(.., runs_files)| *runs_files)
                 .map(|(profile, ..)| profile.profile_id.clone())
                 .collect(),
         ));
@@ -238,7 +238,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     }
     for item in [&payload, &operation_schema, &receipt_schema]
         .into_iter()
-        .chain(legacy.as_ref().map(|(_, artifact)| artifact))
+        .chain(file_schema.as_ref().map(|(_, artifact)| artifact))
     {
         objects::publish(
             stores,

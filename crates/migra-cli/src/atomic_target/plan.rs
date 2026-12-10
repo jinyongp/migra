@@ -373,7 +373,7 @@ where
                 .operations
                 .iter()
                 .find(|entry| {
-                    entry.r#type.0 == migra_sqlite_schema::legacy::OPERATION
+                    entry.r#type.0 == migra_sqlite_schema::external_file::OPERATION
                         && entry.version.0 == 1
                         && entry.profiles.contains(&profile.profile_id)
                 })
@@ -393,7 +393,7 @@ where
             }) {
                 return Err(unsupported());
             }
-            let planned = super::legacy::plan(
+            let planned = super::external_file::plan(
                 project,
                 &prepared,
                 selected,
@@ -402,7 +402,7 @@ where
                 registered.schema.clone(),
                 described.recovery_schema.clone().ok_or_else(unsupported)?,
                 registered.payload_schema.clone(),
-                super::legacy::Input {
+                super::external_file::Input {
                     name,
                     expected_sha256: expected_sha256.as_deref(),
                     mode: *mode,
@@ -413,7 +413,7 @@ where
             )
             .await?;
             let candidate = planned.payload.artifact().clone();
-            let intent = d::PlanIntent::LegacyApply {
+            let intent = d::PlanIntent::ExternalFile {
                 binding: planned.binding,
                 file: candidate.clone(),
             };
@@ -690,13 +690,13 @@ where
     }
     let initialize = matches!(intent, Some(d::PlanIntent::Baseline { .. }));
     // A fixed file has no witness; its batch compares the whole schema.
-    let legacy = matches!(intent, Some(d::PlanIntent::LegacyApply { .. }));
+    let external_file = matches!(intent, Some(d::PlanIntent::ExternalFile { .. }));
     let schema_revision = if initialize
         && snapshot.head.is_none()
         && (adopted.is_some() || prepared.user_objects(&snapshot.objects).next().is_none())
     {
         0
-    } else if !initialize && (snapshot.witness.is_some() || legacy) {
+    } else if !initialize && (snapshot.witness.is_some() || external_file) {
         snapshot
             .head
             .as_ref()

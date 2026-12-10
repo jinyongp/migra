@@ -233,16 +233,16 @@ pub(super) fn replay(cli: &FixtureCli<'_>, target: &str, database: &dyn Transpor
             .unwrap()
             .to_owned();
         let shown = cli.invoke(&["plan", "show", &plan]);
-        let legacy = shown["data"]["legacy_apply"].clone();
+        let file = shown["data"]["external_file"].clone();
         let wrangler_view = &shown["data"]["external_history"]["sources"][0]["wrangler"];
         assert_eq!(
             wrangler_view["next"],
             json!({"name":name,"sha256":step["sha256"],"mode":step["mode"]}),
             "{shown}"
         );
-        assert_eq!(legacy["ledger_id"], (index + 1).to_string(), "{shown}");
+        assert_eq!(file["ledger_id"], (index + 1).to_string(), "{shown}");
         // A reviewed deployment allows exactly the children Wrangler loses.
-        let lost: Vec<String> = legacy["cascades"]
+        let lost: Vec<String> = file["cascades"]
             .as_array()
             .unwrap()
             .iter()
@@ -268,7 +268,7 @@ pub(super) fn replay(cli: &FixtureCli<'_>, target: &str, database: &dyn Transpor
         let ok = applied.status.success();
         let applied = result(applied);
         let entry = json!({"name":name,"by":"migra","mode":step["mode"],
-            "statements":legacy["statement_count"],"cascades":legacy["cascades"],"allowed":lost,
+            "statements":file["statement_count"],"cascades":file["cascades"],"allowed":lost,
             "status":applied["data"]["run"]["status"],"effect":applied["effect_status"]});
         if !ok {
             replay.report.push(json!({"step":entry,"refused":applied}));

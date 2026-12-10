@@ -4,8 +4,8 @@
 use migra_adapter_sqlite::shadow::{Action, Kind, Shadow};
 use migra_sqlite_schema::{
     Row, Statement, catalog,
+    external_file::{self, FileStatement, Preserved, Recorded},
     ledger::{self, Scalar, Spec},
-    legacy::{self, FileStatement, Preserved, Recorded},
 };
 use rusqlite::{Connection, params_from_iter, types::ValueRef};
 use serde_json::Value;
@@ -23,7 +23,7 @@ const LEDGER: &str = "CREATE TABLE IF NOT EXISTS \"d1_migrations\"(\n\t\tid     
 
 fn database(name: &str) -> File {
     let path = std::env::temp_dir().join(format!(
-        "migra-legacy-file-{name}-{}.sqlite",
+        "migra-external-file-{name}-{}.sqlite",
         std::process::id()
     ));
     let _ = std::fs::remove_file(&path);
@@ -201,7 +201,7 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
         name_column: "name",
         before: &observed.canonical,
         sequence: sequence_text.as_deref(),
-        next_id: legacy::next_id(max, sequence).unwrap(),
+        next_id: external_file::next_id(max, sequence).unwrap(),
         name,
     };
     let ledger_objects: Vec<_> = live
@@ -211,7 +211,7 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
         .cloned()
         .collect();
     let mut before = vec![catalog::business_unchanged(&business.objects, &ledgers, false).unwrap()];
-    before.extend(legacy::before(&recorded).unwrap());
+    before.extend(external_file::before(&recorded).unwrap());
     let after = vec![
         catalog::business_unchanged(&report.after.objects, &ledgers, false).unwrap(),
         catalog::ledger_unchanged(&ledger_objects, "d1_migrations", false).unwrap(),
@@ -229,12 +229,14 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
     for (condition, params) in before {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
-    batch.extend(legacy::body(&statements, &report.checked, &preserved, &recorded, after).unwrap());
+    batch.extend(
+        external_file::body(&statements, &report.checked, &preserved, &recorded, after).unwrap(),
+    );
     // Only the file itself reads a preserved child; the watch triggers see
     // the rows it changes.
     for statement in &batch {
         if statements.iter().any(|file| file.sql == statement.sql)
-            || statement.sql.contains(legacy::CASCADE_WATCH)
+            || statement.sql.contains(external_file::CASCADE_WATCH)
         {
             continue;
         }
@@ -280,7 +282,7 @@ PRAGMA defer_foreign_keys = OFF;";
     assert!(after.contains("2 0002_next.sql "), "{after}");
     assert!(after.contains("d1_migrations 2"), "{after}");
     assert!(after.contains("c2 2") && after.contains("n1 1"), "{after}");
-    assert!(!after.contains(legacy::CASCADE_WATCH), "{after}");
+    assert!(!after.contains(external_file::CASCADE_WATCH), "{after}");
     // The default timestamp of the ledger, not one the batch chose.
     let stamp: String = connection
         .query_row(
@@ -357,7 +359,7 @@ INSERT INTO default_child VALUES (4, 0);",
         )
         .unwrap();
     assert_eq!(rows, "1:1 4:0");
-    assert!(!snapshot(connection).contains(legacy::CASCADE_WATCH));
+    assert!(!snapshot(connection).contains(external_file::CASCADE_WATCH));
 }
 
 #[test]
@@ -401,10 +403,10 @@ fn a_changed_ledger_or_sequence_fails_the_batch() {
         .execute("INSERT INTO d1_migrations (name) VALUES ('other.sql')", [])
         .unwrap();
     let mut batch = vec![];
-    for (condition, params) in legacy::before(&recorded).unwrap() {
+    for (condition, params) in external_file::before(&recorded).unwrap() {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
-    batch.extend(legacy::body(&[], &[], &[], &recorded, vec![]).unwrap());
+    batch.extend(external_file::body(&[], &[], &[], &recorded, vec![]).unwrap());
     let before = snapshot(connection);
     assert!(!atomic(connection, &batch));
     assert_eq!(snapshot(connection), before);
@@ -413,10 +415,10 @@ fn a_changed_ledger_or_sequence_fails_the_batch() {
 
 #[test]
 fn the_next_id_follows_the_sequence() {
-    assert_eq!(legacy::next_id(None, None), Some(1));
-    assert_eq!(legacy::next_id(Some(3), Some(7)), Some(8));
-    assert_eq!(legacy::next_id(Some(9), Some(2)), Some(10));
-    assert_eq!(legacy::next_id(Some(i64::MAX), None), None);
+    assert_eq!(external_file::next_id(None, None), Some(1));
+    assert_eq!(external_file::next_id(Some(3), Some(7)), Some(8));
+    assert_eq!(external_file::next_id(Some(9), Some(2)), Some(10));
+    assert_eq!(external_file::next_id(Some(i64::MAX), None), None);
 }
 
 /// Replay a Wrangler migration directory with the batches Migra sends and
@@ -508,7 +510,7 @@ fn a_wrangler_deployment_replays_like_wrangler() {
 /// A file with foreign keys on, the Migra guard and an empty Wrangler ledger.
 fn empty_database(name: &str) -> File {
     let path = std::env::temp_dir().join(format!(
-        "migra-legacy-file-{name}-{}.sqlite",
+        "migra-external-file-{name}-{}.sqlite",
         std::process::id()
     ));
     let _ = std::fs::remove_file(&path);

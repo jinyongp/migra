@@ -7884,7 +7884,7 @@
               "$ref": "#/$defs/ArtifactRef"
             },
             "kind": {
-              "const": "legacy_apply",
+              "const": "external_file",
               "type": "string"
             }
           },

@@ -957,7 +957,7 @@ pub enum PlanIntent {
         objects: Vec<ArtifactRef>,
         retention_scope: ArtifactRef,
     },
-    LegacyApply {
+    ExternalFile {
         binding: ArtifactRef,
         file: ArtifactRef,
     },

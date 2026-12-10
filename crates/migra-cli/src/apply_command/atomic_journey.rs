@@ -1338,7 +1338,7 @@ PRAGMA defer_foreign_keys = OFF;
         wrangler["last_applied"],
         json!({"id":"1","name":"0001_init.sql"})
     );
-    assert_eq!(shown["data"]["legacy_apply"]["ledger_id"], "2", "{shown}");
+    assert_eq!(shown["data"]["external_file"]["ledger_id"], "2", "{shown}");
     // The checkpoint keeps the request ID; a lost reply is reconciled and
     // the same request returns the same receipt.
     let gate = cli.source.join("deploy-reply-gate");
@@ -1393,7 +1393,7 @@ PRAGMA defer_foreign_keys = OFF;
     ));
     let shown = cli.invoke(&["plan", "show", &rebuild]);
     assert_eq!(
-        shown["data"]["legacy_apply"]["cascades"],
+        shown["data"]["external_file"]["cascades"],
         json!([{"parent":"customers","child":"orders","action":"cascade","allowed":false}]),
         "{shown}"
     );
@@ -1453,12 +1453,12 @@ PRAGMA defer_foreign_keys = OFF;
     ));
     let shown = cli.invoke(&["plan", "show", &reshaped]);
     assert_eq!(
-        shown["data"]["legacy_apply"]["cascades"],
+        shown["data"]["external_file"]["cascades"],
         json!([{"parent":"customers","child":"orders","action":"cascade","allowed":true}]),
         "{shown}"
     );
     assert_eq!(
-        shown["data"]["legacy_apply"]["allow_cascade"],
+        shown["data"]["external_file"]["allow_cascade"],
         json!(["orders"])
     );
     let applied = cli.invoke(&[

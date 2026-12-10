@@ -33,7 +33,7 @@ struct Bound {
     bootstrap: Option<w::ArtifactRef>,
     adoption: Option<Box<adapter::Adoption>>,
     operation: Option<Operation>,
-    legacy: Option<Box<super::legacy::Loaded>>,
+    external_file: Option<Box<super::external_file::Loaded>>,
     unit: Option<PlannedUnit>,
     lock: Option<w::storage::ProjectRecord>,
     known_authority: Option<i64>,
@@ -52,7 +52,7 @@ impl Bound {
                 bootstrap: self.bootstrap.as_ref(),
                 adoption: self.adoption.as_deref(),
                 known_authority: self.known_authority,
-                legacy: self.legacy.as_deref(),
+                external_file: self.external_file.as_deref(),
                 absence: match &input.core.intent {
                     d::PlanIntent::Baseline { state, .. } => Some(state),
                     _ => None,
@@ -154,7 +154,7 @@ where
         || !observation.initialize_authority
             && !matches!(
                 &core.intent,
-                d::PlanIntent::Forward { .. } | d::PlanIntent::LegacyApply { .. }
+                d::PlanIntent::Forward { .. } | d::PlanIntent::ExternalFile { .. }
             )
     {
         return Err(invalid());
@@ -304,17 +304,17 @@ where
     } else {
         None
     };
-    let legacy_file = match &core.intent {
-        d::PlanIntent::LegacyApply { file, .. } => Some(file),
+    let intent_file = match &core.intent {
+        d::PlanIntent::ExternalFile { file, .. } => Some(file),
         _ => None,
     };
-    let (operation, legacy, unit) = match manifest.units.as_slice() {
+    let (operation, external_file, unit) = match manifest.units.as_slice() {
         [] if observation.initialize_authority && observation.witness.is_none() => {
             (None, None, None)
         }
         [unit]
             if !observation.initialize_authority
-                && observation.witness.is_some() != legacy_file.is_some()
+                && observation.witness.is_some() != intent_file.is_some()
                 && unit.target == observation.target =>
         {
             let x::UnitTemplate::Fixed {
@@ -324,9 +324,9 @@ where
             else {
                 return Err(invalid());
             };
-            let (ddl, legacy, key) = match (legacy_file, &core.intent) {
-                (Some(file), d::PlanIntent::LegacyApply { binding, .. }) => {
-                    let loaded = super::legacy::loaded(
+            let (ddl, external_file, key) = match (intent_file, &core.intent) {
+                (Some(file), d::PlanIntent::ExternalFile { binding, .. }) => {
+                    let loaded = super::external_file::loaded(
                         registry,
                         stores,
                         &operation.operation,
@@ -382,7 +382,7 @@ where
                 template_digest: w::raw_core::digest(&unit.template_digest, UNIT)
                     .map_err(|_| invalid())?,
             };
-            (ddl, legacy, Some(planned))
+            (ddl, external_file, Some(planned))
         }
         _ => return Err(invalid()),
     };
@@ -395,7 +395,7 @@ where
         bootstrap,
         adoption,
         operation,
-        legacy,
+        external_file,
         unit,
         lock,
         known_authority: None,
@@ -1285,7 +1285,10 @@ where
                 .map_err(|_| invalid())?;
             // The same receipt the batch committed, with its authority.
             let mut receipt = adapter::receipt(&run, revision, None);
-            receipt.legacy_apply = bound.legacy.as_deref().map(super::legacy::Loaded::receipt);
+            receipt.external_file = bound
+                .external_file
+                .as_deref()
+                .map(super::external_file::Loaded::receipt);
             Some((receipt, committed.receipt))
         }
         Terminal::Bootstrap(record) => {
@@ -1437,7 +1440,7 @@ where
         .await?;
     // D1 answers a failed statement of a fixed file like a lost request.
     // A run without a result is fenced as no effect before it is read.
-    if bound.legacy.is_some() {
+    if bound.external_file.is_some() {
         let target = bound.target(publications)?;
         let mut dispatch = bound
             .prepared

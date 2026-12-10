@@ -9036,6 +9036,76 @@
       ],
       "type": "object"
     },
+    "ExternalFileMode": {
+      "enum": [
+        "online",
+        "maintenance",
+        "unspecified"
+      ],
+      "type": "string"
+    },
+    "ExternalFileView": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_cascade": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "approval": {
+          "$ref": "#/$defs/WranglerApproval"
+        },
+        "approval_recorded": {
+          "type": "boolean"
+        },
+        "cascades": {
+          "items": {
+            "$ref": "#/$defs/CascadeView"
+          },
+          "type": "array"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "ledger_id": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "mode": {
+          "$ref": "#/$defs/ExternalFileMode"
+        },
+        "payload_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string"
+        },
+        "statement_count": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "payload_ref",
+        "source_type",
+        "file_name",
+        "sha256",
+        "mode",
+        "approval",
+        "approval_recorded",
+        "ledger_id",
+        "statement_count",
+        "schema_ref",
+        "cascades",
+        "allow_cascade"
+      ],
+      "type": "object"
+    },
     "ExternalHistoryProvenance": {
       "enum": [
         "operator_manifest",
@@ -10154,76 +10224,6 @@
         "table"
       ],
       "type": "object"
-    },
-    "LegacyApplyView": {
-      "additionalProperties": false,
-      "properties": {
-        "allow_cascade": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "approval": {
-          "$ref": "#/$defs/WranglerApproval"
-        },
-        "approval_recorded": {
-          "type": "boolean"
-        },
-        "cascades": {
-          "items": {
-            "$ref": "#/$defs/CascadeView"
-          },
-          "type": "array"
-        },
-        "file_name": {
-          "type": "string"
-        },
-        "ledger_id": {
-          "$ref": "#/$defs/UInt64Decimal"
-        },
-        "mode": {
-          "$ref": "#/$defs/LegacyFileMode"
-        },
-        "payload_ref": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "schema_ref": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "sha256": {
-          "type": "string"
-        },
-        "source_type": {
-          "type": "string"
-        },
-        "statement_count": {
-          "$ref": "#/$defs/UInt64Decimal"
-        }
-      },
-      "required": [
-        "payload_ref",
-        "source_type",
-        "file_name",
-        "sha256",
-        "mode",
-        "approval",
-        "approval_recorded",
-        "ledger_id",
-        "statement_count",
-        "schema_ref",
-        "cascades",
-        "allow_cascade"
-      ],
-      "type": "object"
-    },
-    "LegacyFileMode": {
-      "enum": [
-        "online",
-        "maintenance",
-        "unspecified"
-      ],
-      "type": "string"
     },
     "ListCommandWord": {
       "enum": [
@@ -13414,7 +13414,7 @@
               "$ref": "#/$defs/ArtifactRef"
             },
             "kind": {
-              "const": "legacy_apply",
+              "const": "external_file",
               "type": "string"
             }
           },
@@ -13615,7 +13615,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Run `name`, the first pending file of the adopted Wrangler binding,\nand record it in the Wrangler ledger in the same transaction. Stored\nas `LegacyApply`. `expected_sha256` and `mode` come together; without\nthem the observed hash and `unspecified` are fixed.",
+          "description": "Run `name`, the first pending file of the adopted Wrangler binding,\nand record it in the Wrangler ledger in the same transaction. Stored\nas `ExternalFile`. `expected_sha256` and `mode` come together; without\nthem the observed hash and `unspecified` are fixed.",
           "properties": {
             "allow_cascade": {
               "description": "Child tables whose rows the file may delete or change through a\ndropped parent's foreign key action.",
@@ -13977,10 +13977,10 @@
         "execution_manifest": {
           "$ref": "#/$defs/Nullable12"
         },
-        "external_history": {
+        "external_file": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ExternalHistoryView"
+              "$ref": "#/$defs/ExternalFileView"
             },
             {
               "type": "null"
@@ -13990,10 +13990,10 @@
             "type": "null"
           }
         },
-        "legacy_apply": {
+        "external_history": {
           "anyOf": [
             {
-              "$ref": "#/$defs/LegacyApplyView"
+              "$ref": "#/$defs/ExternalHistoryView"
             },
             {
               "type": "null"
@@ -30055,7 +30055,7 @@
       "additionalProperties": false,
       "properties": {
         "mode": {
-          "$ref": "#/$defs/LegacyFileMode"
+          "$ref": "#/$defs/ExternalFileMode"
         },
         "name": {
           "type": "string"

@@ -215,7 +215,7 @@ values! {
     HistoryLayout { Entries, Checkpoint }
     WranglerApproval { ObservedOnly, Matched }
     WranglerApplyMode { Online, Maintenance }
-    LegacyFileMode { Online, Maintenance, Unspecified }
+    ExternalFileMode { Online, Maintenance, Unspecified }
     CascadeAction { Cascade, SetNull, SetDefault }
     WranglerSchemaBasis { Replayed, Snapshot }
     RunStatus { Accepted, Running, Paused, Succeeded, Failed, CancelRequested, Cancelled, Unknown }
@@ -506,7 +506,7 @@ records! {
     /// knows as applied (`null` before any), and in a fixed plan the file it runs.
     WranglerSourceView { binding_ref: ArtifactRef, trust: WranglerApproval, last_applied: Nullable<WranglerLedgerEntry> } optional { next: WranglerNextFile }
     WranglerLedgerEntry { id: UInt64Decimal, name: String } optional {}
-    WranglerNextFile { name: String, sha256: String, mode: LegacyFileMode } optional {}
+    WranglerNextFile { name: String, sha256: String, mode: ExternalFileMode } optional {}
     DiffData { left: StateRef, right: StateRef, observations: Vec<ArtifactRef>, changes: Vec<MeaningDiff>, has_changes: bool, coverage: GateResult } optional {}
     #[cfg_attr(feature = "schema", schemars(extend("allOf" = [
       {"if":{"properties":{"selection":{"properties":{"type":{"const":"targets"}},"required":["type"]}},"required":["selection"]},"then":{"properties":{"intent":{"properties":{"type":{"enum":["forward","down"]}}}}}},
@@ -520,8 +520,8 @@ records! {
     PlanShowInput { plan_id: OpaqueId } optional {}
     PlanListInput { page: PageInput } optional {}
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
-    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView, legacy_apply: LegacyApplyView }
-    LegacyApplyView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: LegacyFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
+    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView, external_file: ExternalFileView }
+    ExternalFileView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: ExternalFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
     CascadeView { parent: String, child: String, action: CascadeAction, allowed: bool } optional {}
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
     WranglerBindingView { binding_ref: ArtifactRef, approval: WranglerApproval, schema_basis: WranglerSchemaBasis, applied_count: UInt64Decimal, pending_count: UInt64Decimal } optional { schema_ref: ArtifactRef }
@@ -729,7 +729,7 @@ pub enum PlanIntentInput {
     },
     /// Run `name`, the first pending file of the adopted Wrangler binding,
     /// and record it in the Wrangler ledger in the same transaction. Stored
-    /// as `LegacyApply`. `expected_sha256` and `mode` come together; without
+    /// as `ExternalFile`. `expected_sha256` and `mode` come together; without
     /// them the observed hash and `unspecified` are fixed.
     WranglerForward {
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
