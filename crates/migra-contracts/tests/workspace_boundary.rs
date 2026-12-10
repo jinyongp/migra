@@ -196,6 +196,8 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "migra-test-support" => &["serde_json", "taplo"],
             // Engine tests link a bundled SQLite.
             "migra-adapter-sqlite" => &["rusqlite"],
+            // The worker journey holds the project catalog's write lock.
+            "migra-cli" => &["rusqlite"],
             _ => &[],
         };
     }

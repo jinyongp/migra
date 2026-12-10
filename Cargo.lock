@@ -1023,6 +1023,7 @@ dependencies = [
  "migra-release",
  "migra-sqlite-schema",
  "migra-store",
+ "rusqlite",
  "rustls",
  "semver",
  "serde",

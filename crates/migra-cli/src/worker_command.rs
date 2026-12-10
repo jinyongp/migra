@@ -649,6 +649,7 @@ where
         .map_err(|_| problem(publications, ErrorCode::Unavailable))?;
     let mut cursor = None;
     let mut deferred = std::collections::BTreeSet::new();
+    let mut retries = std::collections::BTreeMap::new();
     loop {
         if cursor.is_none() {
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -697,6 +698,9 @@ where
                 stored.run.state,
                 w::execution::RetainedRunState::Reserved {}
             ) || deferred.contains(&stored.run.run_id.0)
+                || retries
+                    .get(&stored.run.run_id.0)
+                    .is_some_and(|retry: &Retry| std::time::Instant::now() < retry.at)
             {
                 continue;
             }
@@ -790,10 +794,23 @@ where
                         Err(error) if error.code == ErrorCode::Conflict => {}
                         Err(error) => return Err(error),
                     }
+                } else if error.code == ErrorCode::Unavailable
+                    && current_progress.effect != Some(w::EffectStatus::Unknown)
+                {
+                    // A busy catalog or an unreachable dependency failed the
+                    // attempt. A later pass retries it with a growing delay, and
+                    // only while the run is still reserved, so a dispatched run
+                    // is never repeated.
+                    let attempts = retries
+                        .get(&stored.run.run_id.0)
+                        .map_or(0, |retry: &Retry| retry.attempts);
+                    retries.insert(stored.run.run_id.0, Retry::after(attempts));
                 } else {
                     // An uncertain original stays with its current run.
                     deferred.insert(stored.run.run_id.0);
                 }
+            } else {
+                retries.remove(&stored.run.run_id.0);
             }
             cursor = None;
             break;
@@ -810,6 +827,22 @@ where
         observed_at: Timestamp(observed.utc.as_str().into()),
     };
     Ok(worker.data(WorkerState::Stopped, Some(presence)))
+}
+
+/// The next attempt at a reserved run whose last attempt was unavailable.
+struct Retry {
+    attempts: u32,
+    at: std::time::Instant,
+}
+
+impl Retry {
+    /// Waits 250 ms after the first failure, doubling up to about a minute.
+    fn after(attempts: u32) -> Self {
+        Self {
+            attempts: attempts + 1,
+            at: std::time::Instant::now() + Duration::from_millis(250 << attempts.min(8)),
+        }
+    }
 }
 
 struct ControlService {

@@ -1141,6 +1141,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(accepted["data"]["run"]["status"], "accepted");
     assert_eq!(accepted["effect_status"], "none");
     let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
+    hold_project_catalog(&home, std::time::Duration::from_secs(4));
     let wait = cli.output(&["run", "wait", run_id, "--until", "completed"]);
     if !wait.status.success() {
         let worker_status = worker.0.try_wait().unwrap();
@@ -1849,6 +1850,29 @@ fn check_external_writer(cli: &FixtureCli<'_>, source: &Path) {
         cli.invoke(&arguments)["data"]["candidate"],
         built["data"]["candidate"]
     );
+}
+
+/// Holds the project catalog's write lock while a detached run executes. The
+/// worker meets a busy catalog and must retry the still reserved run instead of
+/// dropping it; slow runners hit the same contention by chance.
+fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
+    let catalogs: Vec<_> = fs::read_dir(home.join(".migra"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("project-") && name.ends_with(".sqlite")
+        })
+        .collect();
+    let [catalog] = catalogs.as_slice() else {
+        panic!("expected one project catalog: {catalogs:?}");
+    };
+    let mut connection = rusqlite::Connection::open(catalog).unwrap();
+    let lock = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    std::thread::sleep(duration);
+    lock.rollback().unwrap();
 }
 
 struct WorkerProcess(std::process::Child);

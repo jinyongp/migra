@@ -42,6 +42,9 @@ sha2 = { workspace = true, optional = true }
 jsonc-parser = { workspace = true, optional = true }
 globset = { workspace = true, optional = true }
 
+[dev-dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
+
 [[bin]]
 name = "migra"
 path = "src/main.rs"
