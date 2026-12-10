@@ -58,7 +58,9 @@ def main():
                         connection.close()
                 extra = d1_files(Path(directory)) if mode == "d1" and all(
                     os.environ.get(key) for key in ids) else {}
-                subprocess.run(test, check=True, timeout=600, env=env | extra | {
+                # One mode takes about 3 minutes on a fast host and up to 9
+                # on the slowest hosted runners.
+                subprocess.run(test, check=True, timeout=1200, env=env | extra | {
                     "MIGRA_ATOMIC_FIXTURE": directory,
                     "MIGRA_ATOMIC_BACKEND": mode,
                     "MIGRA_JOURNEY_CLI": str(image),

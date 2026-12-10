@@ -13,6 +13,10 @@ use std::process::{Child, Command, Stdio};
 #[path = "atomic_journey/deployer.rs"]
 mod deployer;
 
+/// Budget for one raw fixture batch. A write's commit and file recheck must
+/// finish inside it, which takes seconds with `fullfsync` on slow runners.
+const RAW: Duration = Duration::from_secs(60);
+
 #[test]
 #[ignore = "test:sqlite-target-cli provides the actual executable and isolated database"]
 fn pinned_atomic_targets() {
@@ -563,7 +567,7 @@ fn exercise(
             .query(
                 &[Statement::sql("CREATE TABLE _cf_KV (id INTEGER)")],
                 true,
-                Duration::from_secs(12),
+                RAW,
             )
             .unwrap();
         write_plan_input(cli, selection, inspect_baseline(), "nonempty-baseline");
@@ -572,11 +576,7 @@ fn exercise(
         let outcome = result(nonempty);
         assert!(!success && outcome["effect_status"] == "none", "{outcome}");
         database
-            .query(
-                &[Statement::sql("DROP TABLE _cf_KV")],
-                true,
-                Duration::from_secs(12),
-            )
+            .query(&[Statement::sql("DROP TABLE _cf_KV")], true, RAW)
             .unwrap();
     }
     let baseline = plan_input(cli, selection, inspect_baseline(), "baseline-plan");
@@ -662,7 +662,7 @@ fn exercise(
         .query(
             &[journal::lookup(journal::Lookup::Request("early-alias"))],
             false,
-            Duration::from_secs(12),
+            RAW,
         )
         .unwrap();
     assert_eq!(admitted[0][0]["id"], origin.0);
@@ -691,7 +691,7 @@ fn exercise(
         .query(
             &[journal::lookup(journal::Lookup::Request("race-a"))],
             false,
-            Duration::from_secs(12),
+            RAW,
         )
         .unwrap();
     let [losing_row]: [journal::Run; 1] = journal::decode(rejected.pop().unwrap())
@@ -844,7 +844,7 @@ fn exercise(
                 Statement::sql("UPDATE _migra_head SET authority = 1, schema_version = 0"),
             ],
             true,
-            Duration::from_secs(12),
+            RAW,
         )
         .unwrap();
     private_file(&gate.join("continue"), b"");
@@ -862,7 +862,7 @@ fn exercise(
                 Statement::sql("DROP TABLE _migra_head"),
             ],
             true,
-            Duration::from_secs(12),
+            RAW,
         )
         .unwrap();
     write_plan_input(
@@ -885,7 +885,7 @@ fn exercise(
 /// write nothing but Migra metadata.
 /// Drop everything the adoption checks created, leaving D1's own table.
 fn empty_d1(database: &dyn Transport) {
-    let timeout = Duration::from_secs(12);
+    let timeout = RAW;
     let names = database
         .query(
             &[Statement::sql(
@@ -1106,7 +1106,7 @@ fn adopt_wrangler(
 /// after the handback block the plans made before it.
 fn wrangler_files(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport) {
     use sha2::{Digest as _, Sha256};
-    let timeout = Duration::from_secs(12);
+    let timeout = RAW;
     let write = |sql: &[&str]| {
         let batch: Vec<_> = sql.iter().map(|sql| Statement::sql(*sql)).collect();
         database.query(&batch, true, timeout).unwrap();
@@ -1531,14 +1531,10 @@ PRAGMA defer_foreign_keys = OFF;
 fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, d1: bool) {
     let write = |sql: &[&str]| {
         let batch: Vec<_> = sql.iter().map(|sql| Statement::sql(*sql)).collect();
-        database
-            .query(&batch, true, Duration::from_secs(12))
-            .unwrap();
+        database.query(&batch, true, RAW).unwrap();
     };
     let count = |sql: &str| -> i64 {
-        database
-            .query(&[Statement::sql(sql)], false, Duration::from_secs(12))
-            .unwrap()[0][0]["n"]
+        database.query(&[Statement::sql(sql)], false, RAW).unwrap()[0][0]["n"]
             .as_i64()
             .unwrap()
     };
@@ -2144,7 +2140,7 @@ fn observe_ledger(database: &dyn Transport, d1: bool) {
         Failure,
         ledger::{self, Cell, Refusal, Scalar},
     };
-    let timeout = Duration::from_secs(12);
+    let timeout = RAW;
     let write = |sql: &str| {
         database
             .query(&[Statement::sql(sql)], true, timeout)
@@ -2282,7 +2278,7 @@ fn observe_ledger(database: &dyn Transport, d1: bool) {
 /// D1 refuses pragma table functions over catalog columns and TEMP objects,
 /// so observation binds names as JSON and keeps everything in `main`.
 fn d1_restrictions(database: &dyn Transport) {
-    let timeout = Duration::from_secs(12);
+    let timeout = RAW;
     assert!(
         database
             .query(
