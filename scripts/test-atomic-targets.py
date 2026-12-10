@@ -13,6 +13,9 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--d1", action="store_true", help="use a dedicated empty D1 test database")
+    parser.add_argument("--d1-bulk", action="store_true",
+                        help="on D1, also write the 10,000-row ledger and send the oversized guard "
+                             "(uses 10,000+ rows of the daily write quota)")
     options = parser.parse_args()
     files = ("MIGRA_ATOMIC_D1_CONFIG", "MIGRA_ATOMIC_D1_TOKEN_FILE")
     ids = ("MIGRA_ATOMIC_D1_ACCOUNT_ID", "MIGRA_ATOMIC_D1_DATABASE_ID")
@@ -22,6 +25,8 @@ def main():
                 parser.error(f"{key} must point to a fixture file, or set {' and '.join(ids)}")
     # Keep debug assertions for the fixture and fit the normal image hash budget.
     env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+    if options.d1_bulk:
+        env["MIGRA_ATOMIC_D1_BULK"] = "1"
     if not options.d1:
         # Shadow file processing and the shared SQLite/D1 catalog and ledger SQL.
         subprocess.run(["cargo", "test", "--locked", "-p", "migra-adapter-sqlite"], check=True,

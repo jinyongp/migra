@@ -10,6 +10,9 @@ use migra_sqlite_schema::{Statement, Transport, journal};
 use serde_json::{Value, json};
 use std::process::{Child, Command, Stdio};
 
+#[path = "atomic_journey/deployer.rs"]
+mod deployer;
+
 #[test]
 #[ignore = "test:sqlite-target-cli provides the actual executable and isolated database"]
 fn pinned_atomic_targets() {
@@ -365,6 +368,11 @@ credential = {credential}
     }
     drop(stores);
     drop(owner);
+    // An existing Wrangler deployment replayed on its own, with its own data.
+    if d1 && std::env::var_os("MIGRA_ATOMIC_D1_DEPLOYER").is_some() {
+        deployer::replay(&cli, &deployed_target, adopted.1.as_ref());
+        return;
+    }
     // The one dedicated D1 database is adopted first, then emptied again.
     if d1 {
         adopt_existing(&cli, &adopted_target, adopted.1.as_ref(), true);
@@ -2205,7 +2213,13 @@ fn observe_ledger(database: &dyn Transport, d1: bool) {
     assert_eq!(observe().unwrap_err(), Refusal::ColumnType);
 
     // The full 10,000-row history is read in one response, and its guard is
-    // split into several bound values that still compare every row.
+    // split into several bound values that still compare every row. On D1
+    // this writes 10,000 rows of the daily quota, so it and the oversized
+    // request check below run there only when asked; the local SQLite runs
+    // check the same bounds every time.
+    if d1 && std::env::var_os("MIGRA_ATOMIC_D1_BULK").is_none() {
+        return;
+    }
     write("CREATE TABLE bulk (id INTEGER PRIMARY KEY, name TEXT)");
     write(&format!(
         "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 10000) INSERT INTO bulk SELECT i, '{}' || i FROM k",
