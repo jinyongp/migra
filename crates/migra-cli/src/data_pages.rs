@@ -302,6 +302,13 @@ mod tests {
         serde_json::from_slice(frozen.bytes()).unwrap()
     }
 
+    /// Publication reads an artifact's references within the artifact limits.
+    fn publishable(frozen: &FrozenProtocolArtifact) {
+        migra_contracts::protocol::ProtocolCodec::new(&registry())
+            .artifact_references(frozen.artifact(), frozen.bytes(), objects::limits())
+            .unwrap();
+    }
+
     /// A catalog of `tables` tables with ten columns each, larger than one
     /// artifact by both bytes and items.
     fn observation(tables: usize) -> Value {
@@ -350,6 +357,7 @@ mod tests {
         for frozen in paged.pages.iter().chain([&paged.parent]) {
             assert!(frozen.bytes().len() <= 1024 * 1024);
             assert!(items(&data(frozen)) <= 10_000);
+            publishable(frozen);
         }
         let parent = data(&paged.parent);
         assert_eq!(parent["state"]["catalog"]["columns"], json!([]));
@@ -361,6 +369,28 @@ mod tests {
             pages.iter().map(|page| page.artifact()).collect::<Vec<_>>(),
             paging.refs.iter().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn external_history_rows_are_paged_within_publication_limits() {
+        let rows: Vec<Value> = (1..=10_000)
+            .map(|id| json!({"id":id,"name":format!("{id:04}_file.sql"),"applied_at":"2026-12-10 00:00:00"}))
+            .collect();
+        let header = serde_json::Map::from_iter([("table".to_owned(), json!("d1_migrations"))]);
+        let pages = crate::history_input::pages(
+            &registry(),
+            "wrangler_ledger",
+            "source",
+            header,
+            "rows",
+            rows,
+            &publications(),
+        )
+        .unwrap();
+        assert!(pages.len() > 1);
+        for page in &pages {
+            publishable(page);
+        }
     }
 
     #[test]

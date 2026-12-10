@@ -652,11 +652,16 @@ pub(crate) fn live_source<E: Fn(CodecFailure) -> CodecError>(
 const PAGE_BYTES: usize = 768 * 1024;
 const PAGE_ITEMS: usize = 8_000;
 
-/// Items as the artifact codec counts them: every value and every key.
+/// Items a `migra.data` value costs within the 10,000 item limit. The codec
+/// counts every value and every key; finding an artifact's references counts
+/// each schema a value passes, three for a `PublicValue` (its reference, the
+/// `anyOf` and the matching branch) and four for an integer (`SafeInt`). The
+/// second count is the larger one.
 pub(crate) fn items(value: &serde_json::Value) -> usize {
-    1 + match value {
+    3 + match value {
+        serde_json::Value::Number(_) => 1,
         serde_json::Value::Array(values) => values.iter().map(items).sum(),
-        serde_json::Value::Object(map) => map.values().map(|value| 1 + items(value)).sum(),
+        serde_json::Value::Object(map) => map.values().map(items).sum(),
         _ => 0,
     }
 }
