@@ -1867,7 +1867,27 @@ fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
     let [catalog] = catalogs.as_slice() else {
         panic!("expected one project catalog: {catalogs:?}");
     };
-    let mut connection = rusqlite::Connection::open(catalog).unwrap();
+    // Open it the way the catalog does: closing a connection that does not
+    // persist the WAL deletes the WAL and shared memory under the worker.
+    let mut connection = rusqlite::Connection::open_with_flags(
+        catalog,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_PRIVATE_CACHE
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .unwrap();
+    let mut persistent_wal = 1;
+    connection
+        .file_control(
+            rusqlite::DEFAULT_NAME,
+            rusqlite::FileControl::PersistWal(&mut persistent_wal),
+        )
+        .unwrap();
+    // Wait out a write the worker may have in progress.
+    connection
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
     let lock = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
