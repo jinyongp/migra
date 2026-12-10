@@ -15,8 +15,9 @@ import time
 from fixture_tests import run_ignored_test
 
 
-# Pinned journeys allow 360 seconds for storage plus setup and teardown.
-PINNED_JOURNEY_TIMEOUT = 450
+# The longest pinned journey takes about 5 minutes on a hosted Linux runner
+# and over 7 on slow ones; the job's own limit still bounds a hang.
+PINNED_JOURNEY_TIMEOUT = 900
 # Optimized builds can use most of the former eight-minute cap on hosted Intel Macs.
 FIXTURE_BUILD_TIMEOUT = 900
 
