@@ -176,6 +176,23 @@ DROP TABLE guard;",
 }
 
 #[test]
+fn a_runaway_statement_stops_at_the_budget() {
+    let mut shadow = shadow(&[table("t", "CREATE TABLE t (a INTEGER)")]);
+    let runaway = "INSERT INTO t SELECT x FROM (WITH RECURSIVE c(x) AS \
+                   (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c);";
+    assert_eq!(refused(&mut shadow, runaway, &[]).reason, Reason::Budget);
+    // The file rolled back, and the next one starts with a fresh budget.
+    let report = shadow
+        .apply(
+            b"INSERT INTO t SELECT x FROM (WITH RECURSIVE c(x) AS \
+              (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) SELECT x FROM c);",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(report.statements.len(), 1);
+}
+
+#[test]
 fn protected_names_are_refused_in_any_quoting() {
     let ledger = table(
         "d1_migrations",
@@ -192,6 +209,8 @@ fn protected_names_are_refused_in_any_quoting() {
         "CREATE TABLE `_CF_x` (a);",
         "CREATE VIEW v AS SELECT * FROM `D1_MIGRATIONS`;",
         "CREATE TRIGGER t AFTER INSERT ON orders BEGIN DELETE FROM \"d1_migrations\"; END;",
+        "CREATE TRIGGER t AFTER INSERT ON orders BEGIN DELETE FROM 'd1_migrations'; END;",
+        "CREATE TRIGGER t AFTER INSERT ON orders BEGIN INSERT INTO '_migra_head' VALUES (1); END;",
         "SELECT 1;\nDELETE FROM d1_migrations;",
     ] {
         // The authorizer usually refuses while preparing; the token check

@@ -108,6 +108,8 @@ pub enum Reason {
     /// DML that returns rows.
     Rows,
     ForeignKey,
+    /// The file's statements ran past the replay's instruction budget.
+    Budget,
     /// The engine refused the statement or the commit.
     Engine,
     Schema,
@@ -125,9 +127,18 @@ pub enum ShadowError {
     Schema,
 }
 
+/// Virtual machine instructions between progress checks.
+const CHECK_INTERVAL: i32 = 1_000;
+/// Checks one file's statements may take, about 20 million instructions.
+/// Real migrations stay far below it; a runaway recursive query stops here
+/// instead of holding planning or growing the in-memory database.
+const FILE_BUDGET: u64 = 20_000;
+
 #[derive(Default)]
 struct Mode {
     business: bool,
+    /// Progress checks left for the current file's statements.
+    budget: u64,
     protected: Vec<String>,
     /// Tables the file's statements write or change, in ASCII lower case.
     written: BTreeSet<String>,
@@ -296,7 +307,8 @@ enum Token {
     Word(String),
     /// A `"x"`, `` `x` `` or `[x]` identifier.
     Quoted(String),
-    Literal,
+    /// A `'x'` string, which SQLite also reads as a name where it expects one.
+    Literal(String),
     Punct(char),
 }
 
@@ -339,8 +351,8 @@ fn tokens(sql: &str) -> Option<Vec<(usize, Token)>> {
                 i = (i + 2).min(bytes.len());
             }
             b'\'' => {
-                let (end, _) = quoted(i, b'\'', true)?;
-                out.push((i, Token::Literal));
+                let (end, text) = quoted(i, b'\'', true)?;
+                out.push((i, Token::Literal(text)));
                 i = end;
             }
             b'"' | b'`' => {
@@ -486,6 +498,7 @@ fn engine_reason(error: &rusqlite::Error) -> Reason {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) => Reason::Denied,
         Some(rusqlite::ErrorCode::ConstraintViolation) => Reason::ForeignKey,
+        Some(rusqlite::ErrorCode::OperationInterrupted) => Reason::Budget,
         _ => Reason::Engine,
     }
 }
@@ -510,6 +523,25 @@ impl Shadow {
             .authorizer(Some(move |context: AuthContext<'_>| {
                 authorize(&hook, context)
             }))
+            .map_err(|_| ShadowError::Engine)?;
+        // Only the file's own statements spend the budget; returning true
+        // interrupts the running statement.
+        let progress = Arc::clone(&mode);
+        connection
+            .progress_handler(
+                CHECK_INTERVAL,
+                Some(move || {
+                    let mut mode = progress.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !mode.business {
+                        return false;
+                    }
+                    let Some(left) = mode.budget.checked_sub(1) else {
+                        return true;
+                    };
+                    mode.budget = left;
+                    false
+                }),
+            )
             .map_err(|_| ShadowError::Engine)?;
         Ok(Shadow { connection, mode })
     }
@@ -754,10 +786,11 @@ impl Shadow {
         if text.contains('\0') {
             return Err(refusal(Reason::Nul, None));
         }
-        self.mode
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .protected = protected.to_vec();
+        {
+            let mut mode = self.mode.lock().unwrap_or_else(PoisonError::into_inner);
+            mode.protected = protected.to_vec();
+            mode.budget = FILE_BUDGET;
+        }
         let engine = |_| refusal(Reason::Engine, None);
         self.business(false);
         self.connection.execute_batch("BEGIN").map_err(engine)?;
@@ -772,7 +805,11 @@ impl Shadow {
                 }
             },
             Err(error) => {
-                self.connection.execute_batch("ROLLBACK").map_err(engine)?;
+                // An interrupt or a full database already rolled back the
+                // transaction.
+                if !self.connection.is_autocommit() {
+                    self.connection.execute_batch("ROLLBACK").map_err(engine)?;
+                }
                 Err(error)
             }
         }
@@ -844,8 +881,14 @@ impl Shadow {
             let fail = |reason| refusal(reason, Some(at));
             let parsed: Vec<Token> = parsed.into_iter().map(|(_, token)| token).collect();
             let kind = classify(&parsed).ok_or_else(|| fail(Reason::Kind))?;
-            if parsed.iter().any(|token| {
-                matches!(token, Token::Word(name) | Token::Quoted(name) if protected_name(name, protected))
+            // A trigger or view body is authorized only when it runs, after
+            // the file, so a string there that SQLite could read as a name is
+            // checked too. Elsewhere the authorizer sees the real name.
+            let deferred = matches!(kind, Kind::CreateTrigger | Kind::CreateView);
+            if parsed.iter().any(|token| match token {
+                Token::Word(name) | Token::Quoted(name) => protected_name(name, protected),
+                Token::Literal(text) => deferred && protected_name(text, protected),
+                Token::Punct(_) => false,
             }) {
                 return Err(fail(Reason::Protected));
             }
