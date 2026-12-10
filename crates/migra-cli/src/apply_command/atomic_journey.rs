@@ -1173,11 +1173,20 @@ PRAGMA defer_foreign_keys = OFF;
     let audit = "CREATE TABLE audit (id INTEGER PRIMARY KEY, note TEXT);\n";
     let files = cli.source.join("deploy/migrations");
     fs::create_dir_all(&files).unwrap();
+    // A later rebuild that means to drop the orders: the deployer allows it.
+    let reshape = "PRAGMA defer_foreign_keys = ON;
+CREATE TABLE customers_next (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', phone TEXT);
+INSERT INTO customers_next (id, email, name) SELECT id, email, name FROM customers;
+DROP TABLE customers;
+ALTER TABLE customers_next RENAME TO customers;
+PRAGMA defer_foreign_keys = OFF;
+";
     for (name, text) in [
         ("0001_init.sql", init),
         ("0002_note.sql", online),
         ("0003_rebuild.sql", unprotected),
-        ("0004_audit.sql", audit),
+        ("0004_reshape.sql", reshape),
+        ("0005_audit.sql", audit),
     ] {
         fs::write(files.join(name), text).unwrap();
     }
@@ -1262,7 +1271,7 @@ PRAGMA defer_foreign_keys = OFF;
     );
     assert!(source["wrangler"].get("next").is_none(), "{live}");
     // The deployer passes the approved name, SHA-256 and mode.
-    let plan = |request: &str, name: &str, sha256: &str, mode: &str| {
+    let plan_allowing = |request: &str, name: &str, sha256: &str, mode: &str, allow: &[&str]| {
         let mut args = vec!["plan", "create"];
         args.extend(select);
         args.extend([
@@ -1275,7 +1284,13 @@ PRAGMA defer_foreign_keys = OFF;
             "--request-id",
             request,
         ]);
+        for child in allow {
+            args.extend(["--wrangler-allow-cascade", child]);
+        }
         cli.output(&args)
+    };
+    let plan = |request: &str, name: &str, sha256: &str, mode: &str| {
+        plan_allowing(request, name, sha256, mode, &[])
     };
     let planned = |output: std::process::Output| {
         assert!(output.status.success(), "{}", result(output));
@@ -1410,10 +1425,53 @@ PRAGMA defer_foreign_keys = OFF;
     let live = status();
     assert_eq!(live["schema_state"], "current", "{live}");
     assert_eq!(live["sources"][0]["state"], "current", "{live}");
+    // Only a child the file drops can be allowed.
+    refused(
+        plan_allowing(
+            "deploy-reshape-unknown",
+            "0004_reshape.sql",
+            &sha(reshape),
+            "maintenance",
+            &["invoices"],
+        ),
+        "cascade-unknown",
+    );
+    let reshaped = planned(plan_allowing(
+        "deploy-reshape",
+        "0004_reshape.sql",
+        &sha(reshape),
+        "maintenance",
+        &["orders"],
+    ));
+    let shown = cli.invoke(&["plan", "show", &reshaped]);
+    assert_eq!(
+        shown["data"]["legacy_apply"]["cascades"],
+        json!([{"parent":"customers","child":"orders","action":"cascade","allowed":true}]),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["data"]["legacy_apply"]["allow_cascade"],
+        json!(["orders"])
+    );
+    let applied = cli.invoke(&[
+        "apply",
+        "--plan",
+        &reshaped,
+        "--request-id",
+        "deploy-reshape-apply",
+    ]);
+    assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+    // The allowed orders went with their customers, as the file intends.
+    assert_eq!(max_id(), 4);
+    assert_eq!(rows(), 200);
+    assert_eq!(column("customers", "phone TEXT"), 1);
+    let live = status();
+    assert_eq!(live["schema_state"], "current", "{live}");
+    assert_eq!(live["sources"][0]["state"], "current", "{live}");
     // A plan made for the next file before the handback.
     let stale = planned(plan(
         "deploy-audit",
-        "0004_audit.sql",
+        "0005_audit.sql",
         &sha(audit),
         "online",
     ));
@@ -1421,9 +1479,9 @@ PRAGMA defer_foreign_keys = OFF;
     // the next file and records it after Migra's rows.
     write(&[
         audit.trim().trim_end_matches(';'),
-        "INSERT INTO d1_migrations (name) VALUES ('0004_audit.sql')",
+        "INSERT INTO d1_migrations (name) VALUES ('0005_audit.sql')",
     ]);
-    assert_eq!(max_id(), 4);
+    assert_eq!(max_id(), 5);
     let live = status();
     assert_eq!(live["sources"][0]["state"], "external_advance", "{live}");
     assert_eq!(live["schema_state"], "drift", "{live}");
@@ -1432,9 +1490,9 @@ PRAGMA defer_foreign_keys = OFF;
         .unwrap();
     assert!(!blocked.status.success(), "{}", result(blocked));
     assert_eq!(result(blocked)["effect_status"], "none");
-    assert_eq!(max_id(), 4);
-    assert_eq!(ledger_rows(), 4);
-    assert_eq!(rows(), 203);
+    assert_eq!(max_id(), 5);
+    assert_eq!(ledger_rows(), 5);
+    assert_eq!(rows(), 200);
     // The refused run is settled, so planning the same file again stops at
     // the changed ledger, which is compared before the schema.
     let mut args = vec!["status", "--live"];
@@ -1448,7 +1506,7 @@ PRAGMA defer_foreign_keys = OFF;
     assert_eq!(settled["data"]["items"][0]["active_runs"], json!([]));
     let replanned = plan(
         "deploy-after-handback",
-        "0004_audit.sql",
+        "0005_audit.sql",
         &sha(audit),
         "online",
     );
@@ -1459,7 +1517,7 @@ PRAGMA defer_foreign_keys = OFF;
         "{replanned}"
     );
     assert_eq!(replanned["effect_status"], "none", "{replanned}");
-    assert_eq!(ledger_rows(), 4);
+    assert_eq!(ledger_rows(), 5);
 }
 
 fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, d1: bool) {
