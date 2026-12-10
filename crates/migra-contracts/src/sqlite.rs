@@ -71,6 +71,9 @@ pub struct MigrationFile {
     pub mode: FileMode,
     /// The statements in file order, each the exact span SQLite prepared.
     pub statements: Vec<FileStatement>,
+    /// The tables a foreign key check after the file reads: those with a
+    /// foreign key whose rows, definition or parent the file may change.
+    pub checked: Vec<String>,
     /// The business schema before and after the file.
     pub before: crate::ArtifactRef,
     pub after: crate::ArtifactRef,
@@ -122,8 +125,11 @@ pub struct FileStatement {
     pub column: u64,
     pub sql: String,
     /// `PRAGMA defer_foreign_keys = OFF`: no foreign key violation may be
-    /// pending before it.
+    /// pending before it in the `checked` tables.
     pub releases_deferral: bool,
+    /// The tables a foreign key check before a releasing statement reads;
+    /// empty for other statements.
+    pub checked: Vec<String>,
 }
 
 /// The ledger the file is recorded in, as read when the plan was made.

@@ -25,10 +25,25 @@ fn literal(text: &str) -> String {
 
 /// One statement of the file, byte for byte. `releases_deferral` marks
 /// `PRAGMA defer_foreign_keys = OFF`, before which pending foreign key
-/// violations must already be gone.
+/// violations must already be gone from the `checked` tables.
 pub struct FileStatement<'a> {
     pub sql: &'a str,
     pub releases_deferral: bool,
+    pub checked: &'a [String],
+}
+
+/// That no foreign key of the `tables` is violated, reading those tables
+/// only. No table needs no check.
+fn no_violation(tables: &[String]) -> Result<Vec<Statement>, Failure> {
+    if tables.is_empty() {
+        return Ok(vec![]);
+    }
+    let names = serde_json::to_string(tables).map_err(|_| Failure::BeforeDispatch)?;
+    Ok(check(
+        "NOT EXISTS (SELECT 1 FROM json_each(?) AS t, pragma_foreign_key_check(t.value))",
+        vec![names],
+    )
+    .into())
 }
 
 /// Rows of `child` a dropped parent could delete or change: every row for
@@ -142,11 +157,11 @@ pub fn before(recorded: &Recorded<'_>) -> Result<Vec<(String, Vec<String>)>, Fai
 /// and `after`, the post-file schema conditions.
 pub fn body(
     statements: &[FileStatement<'_>],
+    checked: &[String],
     preserved: &[Preserved],
     recorded: &Recorded<'_>,
     after: Vec<(String, Vec<String>)>,
 ) -> Result<Vec<Statement>, Failure> {
-    const NO_VIOLATION: &str = "NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)";
     let mut batch = vec![];
     // D1 refuses TEMP objects; the watch lives in `main` only inside the batch.
     let triggers: Vec<_> = preserved
@@ -170,11 +185,11 @@ pub fn body(
     }
     for statement in statements {
         if statement.releases_deferral {
-            batch.extend(check(NO_VIOLATION, vec![]));
+            batch.extend(no_violation(statement.checked)?);
         }
         batch.push(Statement::sql(statement.sql));
     }
-    batch.extend(check(NO_VIOLATION, vec![]));
+    batch.extend(no_violation(checked)?);
     for item in preserved {
         batch.extend(check(
             &format!("EXISTS (SELECT 1 FROM {CASCADE_WATCH} WHERE child = ? AND n = 0)"),

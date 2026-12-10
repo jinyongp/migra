@@ -320,6 +320,62 @@ fn authorizer_refuses_ledger_writes_through_triggers() {
         .unwrap();
 }
 
+/// Foreign key checks read the tables whose rows, definition or parent the
+/// file may change, never the rest of the schema.
+#[test]
+fn foreign_key_checks_read_only_changed_tables_and_their_children() {
+    let schema = [
+        table("parent", "CREATE TABLE parent (id INTEGER PRIMARY KEY)"),
+        table(
+            "child",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parent(id) ON DELETE CASCADE)",
+        ),
+        table(
+            "grandchild",
+            "CREATE TABLE grandchild (id INTEGER PRIMARY KEY, child INTEGER REFERENCES child(id))",
+        ),
+        table("other", "CREATE TABLE other (id INTEGER PRIMARY KEY)"),
+        table(
+            "elsewhere",
+            "CREATE TABLE elsewhere (id INTEGER PRIMARY KEY, other INTEGER REFERENCES other(id))",
+        ),
+        table("free", "CREATE TABLE free (id INTEGER PRIMARY KEY)"),
+    ];
+    let report = shadow(&schema)
+        .apply(
+            b"PRAGMA defer_foreign_keys = ON;
+DELETE FROM parent WHERE id = 1;
+PRAGMA defer_foreign_keys = OFF;
+INSERT INTO other VALUES (1);
+INSERT INTO free VALUES (1);",
+            &[],
+        )
+        .unwrap();
+    // A cascade from `parent` changes `child`, whose own child must hold.
+    assert_eq!(report.statements[2].checked, ["child", "grandchild"]);
+    assert!(report.statements[1].checked.is_empty());
+    assert_eq!(report.checked, ["child", "elsewhere", "grandchild"]);
+    // A rebuild changes the definition of the parent its children name.
+    let report = shadow(&schema)
+        .apply(
+            b"PRAGMA defer_foreign_keys = ON;
+CREATE TABLE __new_other (id INTEGER PRIMARY KEY, note TEXT);
+INSERT INTO __new_other (id) SELECT id FROM other;
+DROP TABLE other;
+ALTER TABLE __new_other RENAME TO other;
+PRAGMA defer_foreign_keys = OFF;",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(report.checked, ["elsewhere"]);
+    assert_eq!(report.statements[5].checked, ["elsewhere"]);
+    // A file that changes no table with or under a foreign key checks none.
+    let report = shadow(&schema)
+        .apply(b"INSERT INTO free VALUES (2);", &[])
+        .unwrap();
+    assert!(report.checked.is_empty());
+}
+
 #[test]
 fn deferred_foreign_keys_are_checked_when_turned_off() {
     let mut shadow = shadow(&[

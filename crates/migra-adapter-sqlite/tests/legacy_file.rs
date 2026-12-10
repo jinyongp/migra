@@ -222,13 +222,14 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
         .map(|statement| FileStatement {
             sql: &statement.sql,
             releases_deferral: statement.kind == Kind::DeferForeignKeys(false),
+            checked: &statement.checked,
         })
         .collect();
     let mut batch = vec![];
     for (condition, params) in before {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
-    batch.extend(legacy::body(&statements, &preserved, &recorded, after).unwrap());
+    batch.extend(legacy::body(&statements, &report.checked, &preserved, &recorded, after).unwrap());
     // Only the file itself reads a preserved child; the watch triggers see
     // the rows it changes.
     for statement in &batch {
@@ -403,7 +404,7 @@ fn a_changed_ledger_or_sequence_fails_the_batch() {
     for (condition, params) in legacy::before(&recorded).unwrap() {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
-    batch.extend(legacy::body(&[], &[], &recorded, vec![]).unwrap());
+    batch.extend(legacy::body(&[], &[], &[], &recorded, vec![]).unwrap());
     let before = snapshot(connection);
     assert!(!atomic(connection, &batch));
     assert_eq!(snapshot(connection), before);

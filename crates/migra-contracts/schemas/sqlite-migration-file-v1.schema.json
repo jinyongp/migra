@@ -192,6 +192,13 @@
     "FileStatement": {
       "additionalProperties": false,
       "properties": {
+        "checked": {
+          "description": "The tables a foreign key check before a releasing statement reads;\nempty for other statements.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "column": {
           "format": "uint64",
           "minimum": 0,
@@ -203,7 +210,7 @@
           "type": "integer"
         },
         "releases_deferral": {
-          "description": "`PRAGMA defer_foreign_keys = OFF`: no foreign key violation may be\npending before it.",
+          "description": "`PRAGMA defer_foreign_keys = OFF`: no foreign key violation may be\npending before it in the `checked` tables.",
           "type": "boolean"
         },
         "sql": {
@@ -214,7 +221,8 @@
         "line",
         "column",
         "sql",
-        "releases_deferral"
+        "releases_deferral",
+        "checked"
       ],
       "type": "object"
     },
@@ -293,6 +301,13 @@
       },
       "type": "array"
     },
+    "checked": {
+      "description": "The tables a foreign key check after the file reads: those with a\nforeign key whose rows, definition or parent the file may change.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "file": {
       "$ref": "#/$defs/FileSource"
     },
@@ -342,6 +357,7 @@
     "file",
     "mode",
     "statements",
+    "checked",
     "before",
     "after",
     "ledger",

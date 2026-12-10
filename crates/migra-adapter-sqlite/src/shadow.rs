@@ -14,7 +14,10 @@ use rusqlite::{
     Batch, Connection, OpenFlags,
     hooks::{AuthAction, AuthContext, Authorization},
 };
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 /// 1-based line and byte column of a statement in the original file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +50,9 @@ pub struct FileStatement {
     pub kind: Kind,
     /// The span to send, byte for byte as it appears in the file.
     pub sql: String,
+    /// For `PRAGMA defer_foreign_keys = OFF`, the tables a foreign key check
+    /// before it reads (see [`FileReport::checked`]); empty otherwise.
+    pub checked: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +81,14 @@ pub struct FileReport {
     pub after: Catalog,
     pub statements: Vec<FileStatement>,
     pub cascades: Vec<CascadePair>,
+    /// The tables a foreign key check after the file reads: each table with a
+    /// foreign key whose rows or definition the file may have changed, or
+    /// whose parent it may have changed. A table changes when the file
+    /// writes it, creates, drops, renames or rebuilds it, or changes a parent
+    /// it refers to with a `CASCADE`, `SET NULL` or `SET DEFAULT` action.
+    /// Other tables keep their rows and parents, so the file leaves no
+    /// violation there.
+    pub checked: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,6 +129,8 @@ pub enum ShadowError {
 struct Mode {
     business: bool,
     protected: Vec<String>,
+    /// Tables the file's statements write or change, in ASCII lower case.
+    written: BTreeSet<String>,
 }
 
 pub struct Shadow {
@@ -151,7 +167,7 @@ fn automatic_index(index: &str, table: &str) -> bool {
 }
 
 fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
-    let mode = mode.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut mode = mode.lock().unwrap_or_else(PoisonError::into_inner);
     if !mode.business {
         return Authorization::Allow;
     }
@@ -175,6 +191,7 @@ fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
         return if database_name.eq_ignore_ascii_case("main")
             && !protected_name(table_name, &mode.protected)
         {
+            mode.written.insert(table_name.to_ascii_lowercase());
             Authorization::Allow
         } else {
             Authorization::Deny
@@ -255,6 +272,18 @@ fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
         AuthAction::Select | AuthAction::Recursive => true,
         _ => false,
     };
+    // Every table whose rows or definition a statement may change, including
+    // through triggers it fires; a foreign key check reads them.
+    if let AuthAction::CreateTable { table_name }
+    | AuthAction::DropTable { table_name }
+    | AuthAction::Insert { table_name }
+    | AuthAction::Delete { table_name }
+    | AuthAction::Update { table_name, .. } = context.action
+        && allowed
+        && !engine(table_name)
+    {
+        mode.written.insert(table_name.to_ascii_lowercase());
+    }
     if allowed {
         Authorization::Allow
     } else {
@@ -617,6 +646,98 @@ impl Shadow {
         Ok(pairs)
     }
 
+    /// Each table's definition, keyed by its ASCII lower-case name.
+    fn definitions(&self) -> Result<BTreeMap<String, (String, Option<String>)>, ShadowError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT name, sql FROM main.sqlite_schema WHERE type = 'table'")
+            .map_err(|_| ShadowError::Engine)?;
+        statement
+            .query_map([], |row| {
+                let name = row.get::<_, String>(0)?;
+                Ok((name.to_ascii_lowercase(), (name, row.get(1)?)))
+            })
+            .and_then(Iterator::collect)
+            .map_err(|_| ShadowError::Engine)
+    }
+
+    /// The tables a foreign key check reads after the statements so far, as
+    /// [`FileReport::checked`] describes, in name order. `start` holds the
+    /// definitions before the file.
+    fn checked(
+        &self,
+        start: &BTreeMap<String, (String, Option<String>)>,
+    ) -> Result<Vec<String>, ShadowError> {
+        let current = self.definitions()?;
+        let mut written = self
+            .mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .written
+            .clone();
+        for (key, (_, sql)) in &current {
+            if start.get(key).map(|(_, before)| before) != Some(sql) {
+                written.insert(key.clone());
+            }
+        }
+        written.extend(
+            start
+                .keys()
+                .filter(|key| !current.contains_key(*key))
+                .cloned(),
+        );
+        // (child, parent, whether an action of the key changes child rows)
+        let mut keys = vec![];
+        for (key, (name, _)) in &current {
+            if key.starts_with("sqlite_") {
+                continue;
+            }
+            let mut statement = self
+                .connection
+                .prepare(
+                    "SELECT DISTINCT \"table\", on_update, on_delete \
+                     FROM pragma_foreign_key_list(?1, 'main')",
+                )
+                .map_err(|_| ShadowError::Engine)?;
+            let rows = statement
+                .query_map([name], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                .map_err(|_| ShadowError::Engine)?;
+            for (parent, on_update, on_delete) in rows {
+                let acts = [on_update, on_delete].iter().any(|action| {
+                    ["CASCADE", "SET NULL", "SET DEFAULT"]
+                        .iter()
+                        .any(|name| action.eq_ignore_ascii_case(name))
+                });
+                keys.push((key.clone(), parent.to_ascii_lowercase(), acts));
+            }
+        }
+        while let Some(child) = keys
+            .iter()
+            .find(|(child, parent, acts)| {
+                *acts && written.contains(parent) && !written.contains(child)
+            })
+            .map(|(child, _, _)| child.clone())
+        {
+            written.insert(child);
+        }
+        Ok(current
+            .iter()
+            .filter(|(key, _)| {
+                keys.iter().any(|(child, parent, _)| {
+                    child == *key && (written.contains(child) || written.contains(parent))
+                })
+            })
+            .map(|(_, (name, _))| name.clone())
+            .collect())
+    }
+
     fn violations(&self) -> Result<bool, ShadowError> {
         self.connection
             .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
@@ -669,6 +790,12 @@ impl Shadow {
         };
         let before = self.snapshot(protected).map_err(schema)?;
         let existing = self.tables().map_err(schema)?;
+        let definitions = self.definitions().map_err(schema)?;
+        self.mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .written
+            .clear();
         let mut statements = vec![];
         let mut cascades = vec![];
         let mut cursor = 0;
@@ -741,21 +868,28 @@ impl Shadow {
                 Err(rusqlite::Error::ExecuteReturnedResults) => return Err(fail(Reason::Rows)),
                 Err(error) => return Err(fail(engine_reason(&error))),
             }
-            if kind == Kind::DeferForeignKeys(false) && self.violations().map_err(schema)? {
-                return Err(fail(Reason::ForeignKey));
+            let mut checked = vec![];
+            if kind == Kind::DeferForeignKeys(false) {
+                if self.violations().map_err(schema)? {
+                    return Err(fail(Reason::ForeignKey));
+                }
+                checked = self.checked(&definitions).map_err(schema)?;
             }
             statements.push(FileStatement {
                 position: at,
                 kind,
                 sql: text[start..end].to_owned(),
+                checked,
             });
         }
         let after = self.snapshot(protected).map_err(schema)?;
+        let checked = self.checked(&definitions).map_err(schema)?;
         Ok(FileReport {
             before,
             after,
             statements,
             cascades,
+            checked,
         })
     }
 }

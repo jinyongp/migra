@@ -507,10 +507,17 @@ impl Loaded {
             .map(|statement| batch::FileStatement {
                 sql: &statement.sql,
                 releases_deferral: statement.releases_deferral,
+                checked: &statement.checked,
             })
             .collect();
-        let body =
-            batch::body(&statements, &preserved(&payload.cascades), &recorded, after).ok()?;
+        let body = batch::body(
+            &statements,
+            &payload.checked,
+            &preserved(&payload.cascades),
+            &recorded,
+            after,
+        )
+        .ok()?;
         Some((before, body))
     }
 
@@ -887,8 +894,10 @@ where
                 column: statement.position.column as u64,
                 sql: statement.sql.clone(),
                 releases_deferral: statement.kind == shadow::Kind::DeferForeignKeys(false),
+                checked: statement.checked.clone(),
             })
             .collect(),
+        checked: report.checked.clone(),
         before: fixed.schema_ref.clone(),
         after: after.artifact().clone(),
         ledger: s::FileLedger {
@@ -1066,20 +1075,24 @@ mod tests {
                         column: 1,
                         sql: "PRAGMA defer_foreign_keys = ON".into(),
                         releases_deferral: false,
+                        checked: vec![],
                     },
                     s::FileStatement {
                         line: 2,
                         column: 1,
-                        sql: "CREATE TABLE b (id INTEGER)".into(),
+                        sql: "CREATE TABLE b (id INTEGER REFERENCES a)".into(),
                         releases_deferral: false,
+                        checked: vec![],
                     },
                     s::FileStatement {
                         line: 3,
                         column: 1,
                         sql: "PRAGMA defer_foreign_keys = OFF".into(),
                         releases_deferral: true,
+                        checked: vec!["b".into()],
                     },
                 ],
+                checked: vec!["b".into()],
                 before: reference("migra.data"),
                 after: reference("migra.data"),
                 ledger: s::FileLedger {
@@ -1189,11 +1202,24 @@ mod tests {
         let released = at("defer_foreign_keys = OFF");
         let recorded = at("INSERT INTO main.\"d1_migrations\"");
         assert!(created < released && released < recorded, "{sql:#?}");
-        // A foreign key check comes right before the deferral ends.
+        // A foreign key check of the planned tables comes right before the
+        // deferral ends and after the file.
+        let checks: Vec<_> = body
+            .iter()
+            .enumerate()
+            .filter(|(_, statement)| statement.sql.contains("pragma_foreign_key_check(t.value)"))
+            .map(|(index, statement)| (index, statement.params.clone()))
+            .collect();
+        assert_eq!(checks.len(), 2, "{sql:#?}");
+        assert!(checks[0].0 < released && released < checks[1].0);
         assert!(
-            sql[..released]
+            checks
                 .iter()
-                .any(|sql| sql.contains("foreign_key_check"))
+                .all(|(_, params)| params == &["[\"b\"]".to_owned()])
+        );
+        assert!(
+            !sql.iter()
+                .any(|sql| sql.contains("FROM pragma_foreign_key_check)"))
         );
         assert!(!sql.iter().any(|sql| sql.contains(batch::CASCADE_WATCH)));
         assert!(
