@@ -196,8 +196,11 @@ fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
         };
     }
     // SQLite checks its own catalog writes for ordinary DDL; user SQL that
-    // names the catalog is refused by the token check.
-    let guarded = |name: &str| !catalog(name) && protected_name(name, &mode.protected);
+    // names the catalog is refused by the token check. The same holds for
+    // `sqlite_sequence`, which SQLite creates with the first `AUTOINCREMENT`
+    // table and renames or clears with that table.
+    let engine = |name: &str| catalog(name) || name.eq_ignore_ascii_case("sqlite_sequence");
+    let guarded = |name: &str| !engine(name) && protected_name(name, &mode.protected);
     let allowed = match context.action {
         AuthAction::CreateTable { table_name }
         | AuthAction::DropTable { table_name }
@@ -233,10 +236,19 @@ fn authorize(mode: &Mutex<Mode>, context: AuthContext<'_>) -> Authorization {
         // `CREATE INDEX` builds the index through this check; a `REINDEX`
         // statement is refused by kind.
         AuthAction::Reindex { index_name } => !guarded(index_name),
-        AuthAction::Pragma { pragma_name, .. } => {
-            pragma_name.eq_ignore_ascii_case("foreign_keys")
-                || pragma_name.eq_ignore_ascii_case("defer_foreign_keys")
-        }
+        // A file's own PRAGMA statements are limited by kind. `quick_check`
+        // comes from `ALTER TABLE ... ADD COLUMN`, which checks the existing
+        // rows against a new `CHECK` or `NOT NULL` constraint, and
+        // `foreign_key_check` from the read-only `pragma_foreign_key_check`
+        // a file's own guard may query.
+        AuthAction::Pragma { pragma_name, .. } => [
+            "foreign_keys",
+            "defer_foreign_keys",
+            "quick_check",
+            "foreign_key_check",
+        ]
+        .iter()
+        .any(|name| pragma_name.eq_ignore_ascii_case(name)),
         AuthAction::Function { function_name } => {
             !function_name.eq_ignore_ascii_case("load_extension")
         }
@@ -710,7 +722,10 @@ impl Shadow {
             }) {
                 return Err(fail(Reason::Protected));
             }
-            if statement.column_count() > 0 {
+            // `ALTER TABLE ... ADD COLUMN ... NOT NULL` compiles a check of
+            // existing rows with a result column but returns no row; DML with
+            // `RETURNING` is refused even when it would return none.
+            if statement.column_count() > 0 && kind != Kind::AlterTable {
                 return Err(fail(Reason::Rows));
             }
             if kind == Kind::DropTable {

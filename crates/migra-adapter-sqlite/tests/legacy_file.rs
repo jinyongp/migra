@@ -136,6 +136,10 @@ fn snapshot(connection: &Connection) -> String {
 /// Analyze `file` on a shadow of the live schema, then run it as a batch
 /// with every cascade child preserved except `allowed`.
 fn apply(connection: &Connection, file: &str, allowed: &[&str]) -> bool {
+    apply_named(connection, "0002_next.sql", file, allowed)
+}
+
+fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]) -> bool {
     let ledgers = vec!["d1_migrations".to_owned()];
     let live = observe(connection);
     let business = live.business(&ledgers);
@@ -198,7 +202,7 @@ fn apply(connection: &Connection, file: &str, allowed: &[&str]) -> bool {
         before: &observed.canonical,
         sequence: sequence_text.as_deref(),
         next_id: legacy::next_id(max, sequence).unwrap(),
-        name: "0002_next.sql",
+        name,
     };
     let ledger_objects: Vec<_> = live
         .objects
@@ -412,4 +416,108 @@ fn the_next_id_follows_the_sequence() {
     assert_eq!(legacy::next_id(Some(3), Some(7)), Some(8));
     assert_eq!(legacy::next_id(Some(9), Some(2)), Some(10));
     assert_eq!(legacy::next_id(Some(i64::MAX), None), None);
+}
+
+/// Replay a Wrangler migration directory with the batches Migra sends and
+/// compare every step with a record of Wrangler applying the same files on
+/// local Workerd D1: schema, automatic indexes, ledger, sequences and
+/// business rows, after each file and after the sample rows added between
+/// files. `MIGRA_WRANGLER_BASELINE` names the record (`files_dir` and
+/// `steps[{name, after, seeds, seeded}]`, each probe `{label, sql, rows}`).
+/// A child is allowed to lose rows only where Wrangler lost them.
+#[test]
+#[ignore = "needs a Workerd record; set MIGRA_WRANGLER_BASELINE"]
+fn a_wrangler_deployment_replays_like_wrangler() {
+    let path = std::env::var("MIGRA_WRANGLER_BASELINE").expect("MIGRA_WRANGLER_BASELINE");
+    let record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let files = PathBuf::from(record["files_dir"].as_str().unwrap());
+    let File(_, ref connection) = empty_database("replay");
+    let version: String = connection
+        .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+        .unwrap();
+    println!(
+        "sqlite {version}, workerd sqlite {}",
+        record["workerd_sqlite"]
+    );
+    let probe = |probes: &Value| -> Vec<String> {
+        let mut differences = vec![];
+        for probe in probes.as_array().unwrap() {
+            let label = probe["label"].as_str().unwrap();
+            let mut statement = connection.prepare(probe["sql"].as_str().unwrap()).unwrap();
+            let rows: Vec<Value> = statement
+                .query_map([], |row| row.get::<_, Option<String>>(0))
+                .unwrap()
+                .map(|row| Value::from(row.unwrap()))
+                .collect();
+            if Value::Array(rows.clone()) != probe["rows"] {
+                differences.push(format!(
+                    "{label}: migra {rows:?} wrangler {}",
+                    probe["rows"]
+                ));
+            }
+        }
+        differences
+    };
+    let counts = |probes: &Value| -> std::collections::BTreeMap<String, usize> {
+        probes
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|probe| {
+                let table = probe["label"].as_str()?.strip_prefix("rows:")?;
+                Some((table.to_owned(), probe["rows"].as_array()?.len()))
+            })
+            .collect()
+    };
+    let mut before = std::collections::BTreeMap::new();
+    let mut failures = vec![];
+    for step in record["steps"].as_array().unwrap() {
+        let name = step["name"].as_str().unwrap();
+        let text = std::fs::read_to_string(files.join(name)).unwrap();
+        let lost: Vec<String> = counts(&step["after"])
+            .into_iter()
+            .filter(|(table, rows)| before.get(table).is_some_and(|had| rows < had))
+            .map(|(table, _)| table)
+            .collect();
+        let allowed: Vec<&str> = lost.iter().map(String::as_str).collect();
+        let applied = apply_named(connection, name, &text, &allowed);
+        println!("{name}: applied={applied} allowed={lost:?}");
+        if !applied {
+            failures.push(format!("{name}: refused"));
+            break;
+        }
+        failures.extend(
+            probe(&step["after"])
+                .into_iter()
+                .map(|d| format!("{name} after: {d}")),
+        );
+        for seed in step["seeds"].as_array().unwrap() {
+            connection.execute_batch(seed.as_str().unwrap()).unwrap();
+        }
+        failures.extend(
+            probe(&step["seeded"])
+                .into_iter()
+                .map(|d| format!("{name} seeded: {d}")),
+        );
+        before = counts(&step["seeded"]);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A file with foreign keys on, the Migra guard and an empty Wrangler ledger.
+fn empty_database(name: &str) -> File {
+    let path = std::env::temp_dir().join(format!(
+        "migra-legacy-file-{name}-{}.sqlite",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = ON;
+            CREATE TABLE _migra_guard (id INTEGER PRIMARY KEY CHECK(id = 1)) STRICT;
+            {LEDGER}"
+        ))
+        .unwrap();
+    File(path, connection)
 }

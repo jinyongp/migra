@@ -89,6 +89,8 @@ fn other_statements_are_refused_before_effects() {
         ("ATTACH ':memory:' AS other;", Reason::Denied),
         ("PRAGMA journal_mode = WAL;", Reason::Denied),
         ("PRAGMA foreign_keys;", Reason::Kind),
+        ("PRAGMA quick_check;", Reason::Kind),
+        ("PRAGMA foreign_key_check;", Reason::Kind),
         ("REPLACE INTO t VALUES (1);", Reason::Kind),
         ("INSERT INTO t VALUES (?);", Reason::Parameter),
         ("INSERT INTO t VALUES (:a);", Reason::Parameter),
@@ -129,6 +131,48 @@ fn other_statements_are_refused_before_effects() {
     // Nothing from a refused file stays.
     let after = shadow.snapshot(&[]).unwrap();
     assert_eq!(after.objects, [table("t", "CREATE TABLE t (a INTEGER)")]);
+}
+
+/// Statements of generated Wrangler migrations that make SQLite act on its
+/// own tables or check rows internally.
+#[test]
+fn engine_work_of_generated_migrations_is_allowed() {
+    let mut shadow = shadow(&[table(
+        "results",
+        "CREATE TABLE results (id TEXT PRIMARY KEY, value TEXT)",
+    )]);
+    let report = shadow
+        .apply(
+            b"CREATE TABLE events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT);
+CREATE TABLE __new_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT '');
+INSERT INTO __new_events SELECT sequence, coalesce(kind, '') FROM events;
+DROP TABLE events;
+ALTER TABLE __new_events RENAME TO events;
+ALTER TABLE results ADD reason text NOT NULL;
+ALTER TABLE results ADD note text CONSTRAINT note_json CHECK(note IS NULL OR json_valid(note));
+CREATE TABLE guard (ok INTEGER CHECK(ok = 1));
+INSERT INTO guard SELECT CASE WHEN EXISTS (SELECT 1 FROM pragma_foreign_key_check) THEN 0 ELSE 1 END;
+DROP TABLE guard;",
+            &["d1_migrations".to_owned()],
+        )
+        .unwrap();
+    assert!(
+        report
+            .after
+            .objects
+            .iter()
+            .any(|entry| entry.name == "events")
+    );
+    // RETURNING still returns rows wherever it appears.
+    assert_eq!(
+        refused(
+            &mut shadow,
+            "UPDATE results SET value = 'x' RETURNING id;",
+            &[]
+        )
+        .reason,
+        Reason::Rows
+    );
 }
 
 #[test]
