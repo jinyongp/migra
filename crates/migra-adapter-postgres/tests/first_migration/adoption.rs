@@ -110,10 +110,13 @@ async fn scenario(fixture: Fixture) {
     let password = std::fs::read_to_string(fixture.files.join("password")).unwrap();
     let mut admin = fixture.connect(deadline).await;
     for sql in [
+        // PostgreSQL renders the timestamptz default in the session's time
+        // zone, so the plan and the bootstrap must read it in the same one.
+        "ALTER ROLE migra_fixture SET timezone = 'Asia/Seoul'",
         "CREATE TYPE public.mood AS ENUM ('ok', 'bad')",
         "CREATE TABLE public.accounts (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
          email text NOT NULL UNIQUE, note varchar(20) DEFAULT 'x' CHECK (note <> ''), \
-         mood public.mood)",
+         mood public.mood, joined timestamptz DEFAULT '2026-01-01 00:00:00+00')",
         "CREATE INDEX accounts_note ON public.accounts (note)",
         "CREATE FUNCTION public.touch() RETURNS trigger LANGUAGE plpgsql \
          AS $$BEGIN RETURN NEW; END$$",

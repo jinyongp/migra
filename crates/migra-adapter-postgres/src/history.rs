@@ -349,6 +349,9 @@ pub(crate) async fn unchanged(
     expected: &AdoptionExpectation,
     deadline: Instant,
 ) -> Result<bool, DriverFailure> {
+    // Before `read`, whose time zone would render timestamptz constants
+    // differently from the plan's snapshot.
+    let snapshot = catalog::snapshot(transaction, schemas, deadline).await?;
     let specs: Vec<_> = expected
         .ledgers
         .iter()
@@ -366,7 +369,6 @@ pub(crate) async fn unchanged(
     {
         return Ok(false);
     }
-    let snapshot = catalog::snapshot(transaction, schemas, deadline).await?;
     let locations = expected.locations();
     Ok(
         catalog::comparable(&catalog::exclude(&snapshot, &locations))
