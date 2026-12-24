@@ -128,7 +128,7 @@ credential = {{ kind = "none" }}
 """, encoding="utf-8")
     write(project / "database.json", {})
     target = cli("target", "register", "Upgrade fixture", "--adapter", "migra.sqlite",
-                 "--connection-ref", "sqlite", "--scope-ref", SCOPE)["resource"]
+                 "--connection-ref", "sqlite", "--scope-ref", SCOPE, "--request-id", "legacy-target")["resource"]
     [catalog] = state.glob("project-*.sqlite")
     [(record,)] = sql(catalog, """
         SELECT record FROM catalog_rows
@@ -373,6 +373,7 @@ def journey(args, directory):
     lock_bytes = lock.read_bytes()
     interrupt_after_commit(args.gdb, binary.resolve(), old_plan, env, project)
     request = cli("request", "show", "legacy-apply")
+    registered = cli("request", "show", "legacy-target")
     original = cli("run", "show", request["run_id"])["run"]
     assert original["status"] == "unknown"
     assert runtime_image(state, original) == RELEASED_IMAGE
@@ -386,6 +387,7 @@ def journey(args, directory):
     assert cli("version")["executable_digest"] == candidate_image != RELEASED_IMAGE
     assert lock.read_bytes() == lock_bytes
     cli("lock", "check", "--cli")
+    assert cli("request", "show", "legacy-target") | dict(observed_at=registered["observed_at"]) == registered
     recovered = cli("run", "reconcile", request["run_id"])
     assert recovered["run"]["status"] == "succeeded", recovered
     assert recovered["run"]["id"] == original["id"]
@@ -424,7 +426,8 @@ def journey(args, directory):
         catalog.execute("PRAGMA user_version=99")
     cli("update", "--assets-dir", candidate, "--update-sha256", digest(candidate / "update.json"), expected=None)
     assert binary.readlink() == installed_link and lock.read_bytes() == lock_bytes
-    print("Published v0.2.1 -> packaged update: byte-identical lock, original commit recovery, and new plan/apply passed.")
+    print("Published v0.2.1 -> packaged update: byte-identical lock, original request and commit recovery, "
+          "and new plan/apply passed.")
     upgrade_stock_installation(args, directory, installer, old_assets)
     if args.next:
         interrupted_update(args, directory)

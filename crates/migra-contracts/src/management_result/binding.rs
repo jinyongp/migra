@@ -581,7 +581,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                 id: record.request_id.clone(),
             })
             || row.payload != request_ref
-            || row.schema != request_schema
+            || !same_schema_revision(&row.schema, &request_schema)
             || !same_reference_inventory(&references, &row.references)
         {
             return Err(fail());

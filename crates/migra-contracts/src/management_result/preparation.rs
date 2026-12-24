@@ -106,7 +106,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
             .codec
             .artifact_references(&artifact, &bytes, limits.clone())?;
         if artifact != reservation.payload
-            || schema != reservation.schema
+            || !same_schema_revision(&schema, &reservation.schema)
             || references != reservation.references
         {
             return Err(invalid());

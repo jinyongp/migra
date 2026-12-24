@@ -248,6 +248,31 @@ fn commit_generated_revision_is_resolved_from_the_original_batch_and_round_trips
 }
 
 #[test]
+fn a_completion_written_with_an_older_schema_digest_still_binds() {
+    let registry = registry();
+    let codec = ManagementResultCodec::new(&registry, name(MEANING)).unwrap();
+    let frozen = codec.freeze(&record(&registry), limits()).unwrap();
+    let completed = completed(&frozen);
+    let original = Original::new();
+    let mut observed = batch(&codec, &frozen, &completed);
+    let bind = |observed: &ProjectBatchResult| {
+        codec.bind(
+            &frozen,
+            original.expected(ManagementResultCommand::EnvCreate),
+            &completed,
+            observed,
+            true,
+        )
+    };
+    // The digest v0.1.0 through v0.3.0 stored with each request.
+    observed.records.last_mut().unwrap().schema.digest =
+        Digest("sha256:e5d4a93f49e12e7faab062917f0fcba900878432d0b519cdce7830e3031d6621".into());
+    assert!(bind(&observed).is_ok());
+    observed.records.last_mut().unwrap().schema.revision = 2;
+    assert!(bind(&observed).is_err());
+}
+
+#[test]
 fn completion_payload_is_frozen_from_original_identity_and_observed_time() {
     let registry = registry();
     let codec = ManagementResultCodec::new(&registry, name(MEANING)).unwrap();

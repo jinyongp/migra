@@ -230,6 +230,13 @@ pub struct ManagementResultRecord {
     pub resource: Nullable<ManagementResourceSnapshot>,
 }
 
+/// Whether a stored row holds the same document revision. A row keeps the
+/// schema digest of the build that wrote it, so only its payload digest proves
+/// the bytes.
+fn same_schema_revision(left: &SchemaRef, right: &SchemaRef) -> bool {
+    left.id == right.id && left.revision == right.revision
+}
+
 mod binding;
 mod codec;
 mod preparation;

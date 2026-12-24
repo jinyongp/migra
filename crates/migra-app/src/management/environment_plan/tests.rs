@@ -452,6 +452,21 @@ fn creation_freezes_exact_records_and_original_request_without_predicting_revisi
         recovered.prepared().completion().bytes(),
         prepared.completion().bytes()
     );
+    // A reservation keeps the schema digest of the release that wrote it.
+    let mut published = reserved.clone();
+    published.schema.digest =
+        w::Digest("sha256:e5d4a93f49e12e7faab062917f0fcba900878432d0b519cdce7830e3031d6621".into());
+    assert!(
+        codec
+            .recover_preparation(
+                prepared.value(),
+                &fixture.project,
+                &fixture.request,
+                &published,
+                bounds()
+            )
+            .is_ok()
+    );
     let mut foreign = reserved.clone();
     foreign.payload.digest = w::codec::sha256(b"foreign-original");
     assert!(
