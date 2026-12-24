@@ -6,6 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Cloudflare D1 REST batch transport for Migra"
 
+[features]
+default = []
+test-origin = []
+
 [dependencies]
 migra-app = { path = "../migra-app" }
 migra-sqlite-schema = { path = "../migra-sqlite-schema" }

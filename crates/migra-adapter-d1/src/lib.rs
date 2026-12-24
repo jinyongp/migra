@@ -87,12 +87,24 @@ impl D1 {
         }
         Some(Self {
             url: format!(
-                "https://api.cloudflare.com/client/v4/accounts/{}/d1/database/{}/query",
-                database.account_id, database.database_id
+                "{}/client/v4/accounts/{}/d1/database/{}/query",
+                origin(),
+                database.account_id,
+                database.database_id
             ),
             bearer: Zeroizing::new(format!("Bearer {token}")),
         })
     }
+}
+
+/// The service address. Only `test-origin` builds can point a journey at a
+/// local stand-in; released builds have no such setting.
+fn origin() -> String {
+    #[cfg(feature = "test-origin")]
+    if let Ok(origin) = std::env::var("MIGRA_ATOMIC_D1_ORIGIN") {
+        return origin;
+    }
+    "https://api.cloudflare.com".into()
 }
 
 struct BearerConsumer<'a, E> {
@@ -160,7 +172,7 @@ impl Transport for D1 {
             ))
             .build();
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
+            .https_only(!cfg!(feature = "test-origin"))
             .proxy(None)
             .tls_config(tls)
             .max_redirects(0)

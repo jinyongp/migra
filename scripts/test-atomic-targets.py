@@ -1,6 +1,7 @@
 """Run the pinned product CLI against disposable SQLite files or an empty D1 DB."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -9,16 +10,25 @@ import sqlite3
 import subprocess
 import tempfile
 
+import d1_stand_in
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--d1", action="store_true", help="use a dedicated empty D1 test database")
+    d1 = parser.add_mutually_exclusive_group()
+    d1.add_argument("--d1", action="store_true", help="use a dedicated empty D1 test database")
+    d1.add_argument("--d1-local", action="store_true",
+                    help="use a local stand-in for D1; it does not prove the limits or permissions "
+                         "of the real service")
     parser.add_argument("--d1-bulk", action="store_true",
                         help="on D1, also write the 10,000-row ledger and send the oversized guard "
                              "(uses 10,000+ rows of the daily write quota)")
     options = parser.parse_args()
     files = ("MIGRA_ATOMIC_D1_CONFIG", "MIGRA_ATOMIC_D1_TOKEN_FILE")
     ids = ("MIGRA_ATOMIC_D1_ACCOUNT_ID", "MIGRA_ATOMIC_D1_DATABASE_ID")
+    if options.d1_local:
+        os.environ |= {ids[0]: "a" * 32, ids[1]: "11111111-2222-3333-4444-555555555555",
+                       "MIGRA_ATOMIC_D1_TOKEN": "local"}
     if options.d1 and not all(os.environ.get(key) for key in ids):
         for key in files:
             if not os.environ.get(key) or not Path(os.environ[key]).is_file():
@@ -27,7 +37,7 @@ def main():
     env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
     if options.d1_bulk:
         env["MIGRA_ATOMIC_D1_BULK"] = "1"
-    if not options.d1:
+    if not (options.d1 or options.d1_local):
         # Shadow file processing and the shared SQLite/D1 catalog and ledger SQL.
         subprocess.run(["cargo", "test", "--locked", "-p", "migra-adapter-sqlite"], check=True,
                        timeout=600, env=env)
@@ -47,7 +57,7 @@ def main():
         image = Path(image_directory).resolve() / Path(executable).name
         shutil.copyfile(executable, image)
         image.chmod(0o700)
-        for mode in (("d1",) if options.d1 else ("delete", "wal")):
+        for mode in (("d1",) if options.d1 or options.d1_local else ("delete", "wal")):
             with tempfile.TemporaryDirectory(prefix=f"migra-atomic-{mode}-") as temporary:
                 directory = str(Path(temporary).resolve())
                 if mode == "wal":
@@ -58,13 +68,18 @@ def main():
                         connection.close()
                 extra = d1_files(Path(directory)) if mode == "d1" and all(
                     os.environ.get(key) for key in ids) else {}
-                # One mode takes about 3 minutes on a fast host and up to 9
-                # on the slowest hosted runners.
-                subprocess.run(test, check=True, timeout=1200, env=env | extra | {
-                    "MIGRA_ATOMIC_FIXTURE": directory,
-                    "MIGRA_ATOMIC_BACKEND": mode,
-                    "MIGRA_JOURNEY_CLI": str(image),
-                })
+                service = (d1_stand_in.serve(Path(image_directory) / "d1.sqlite", "a" * 32)
+                           if options.d1_local else nullcontext())
+                with service as origin:
+                    if origin:
+                        extra["MIGRA_ATOMIC_D1_ORIGIN"] = origin
+                    # One mode takes about 3 minutes on a fast host and up to 9
+                    # on the slowest hosted runners.
+                    subprocess.run(test, check=True, timeout=1200, env=env | extra | {
+                        "MIGRA_ATOMIC_FIXTURE": directory,
+                        "MIGRA_ATOMIC_BACKEND": mode,
+                        "MIGRA_JOURNEY_CLI": str(image),
+                    })
 
 
 def d1_files(directory):

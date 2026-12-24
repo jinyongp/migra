@@ -163,7 +163,10 @@ def main():
     identity = result["data"]
     assert identity["target"] == target, identity
     assert identity["source_commit"] == source, identity
-    assert identity["executable_digest"] == "sha256:" + hashlib.sha256(migra.read_bytes()).hexdigest(), identity
+    image = migra.read_bytes()
+    assert identity["executable_digest"] == "sha256:" + hashlib.sha256(image).hexdigest(), identity
+    # Only test builds can send D1 requests to another address.
+    assert b"https://api.cloudflare.com" in image and b"MIGRA_ATOMIC_D1_ORIGIN" not in image
     assert invoke(installer, "--version").startswith(b"migra-install ")
     check_rejection(migra, "migra", "migra.input.invalid_command")
     check_rejection(installer, "migra-install", "migra.input.invalid_argument")
