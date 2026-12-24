@@ -12,6 +12,7 @@ mod observation;
 pub mod payload;
 pub mod record_codec;
 pub mod restore;
+pub mod script;
 pub mod sql;
 
 use migra_app::execution::{AdapterDescriptor, StaticWriter, TargetAdapter};

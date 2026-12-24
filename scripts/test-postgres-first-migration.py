@@ -205,6 +205,7 @@ def main():
     cases.add_argument("--apply-cli", action="store_true")
     cases.add_argument("--adoption", action="store_true")
     cases.add_argument("--adopt-existing", action="store_true")
+    cases.add_argument("--script", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
     cases.add_argument("--scope-cli", action="store_true")
     cases.add_argument("--scope-removal", action="store_true")
@@ -224,6 +225,8 @@ def main():
         test = "inspection::bootstrap_requires_the_current_explicit_binding_and_permission"
     elif options.adopt_existing:
         test = "inspection::adoption::adoption_reads_schema_and_ledgers_and_refuses_drift"
+    elif options.script:
+        test = "script::split_statements_run_one_at_a_time"
     elif options.rewrite:
         test = "bootstrap_rewrite::folded_empty_table_has_the_same_order_types_nullability_and_owner"
     command = [
