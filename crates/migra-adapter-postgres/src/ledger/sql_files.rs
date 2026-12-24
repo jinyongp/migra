@@ -66,13 +66,17 @@ impl SqlFile<'_> {
     }
 }
 
-/// How the earlier tool records an applied file.
+/// How the earlier tool records an applied file, or that one was undone.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileRecord {
     /// The only row moves to `version`.
     Advance { column: String, version: String },
     /// A row is added.
     Insert {
+        columns: Vec<(String, RecordedValue)>,
+    },
+    /// The row that names the file with `columns` is deleted.
+    Remove {
         columns: Vec<(String, RecordedValue)>,
     },
 }
@@ -226,12 +230,18 @@ impl FileRecord {
                     values.join(", ")
                 )
             }
+            Self::Remove { columns } => {
+                let named: Vec<_> = (columns.iter())
+                    .map(|(name, value)| format!("{} = {}", quoted(name), value.sql()))
+                    .collect();
+                format!("DELETE FROM ONLY {table} WHERE {}", named.join(" AND "))
+            }
         }
     }
 
-    /// Whether `row` can be the one this record adds.
-    fn added(&self, spec: &LedgerObservationSpec, row: &[LedgerValue]) -> bool {
-        let Self::Insert { columns } = self else {
+    /// Whether `row` can be the one this record adds or deletes.
+    fn matches(&self, spec: &LedgerObservationSpec, row: &[LedgerValue]) -> bool {
+        let (Self::Insert { columns } | Self::Remove { columns }) = self else {
             return false;
         };
         columns.iter().all(|(name, value)| {
@@ -273,12 +283,21 @@ impl FileRecord {
                 _ => LedgerDrift,
             };
         }
-        let mut kept = before.iter().peekable();
+        let mut before: Vec<_> = before.iter().collect();
+        let (removed, records): (Vec<_>, Vec<_>) =
+            (records.iter()).partition(|record| matches!(record, Self::Remove { .. }));
+        for record in removed {
+            let Some(at) = before.iter().position(|row| record.matches(spec, row)) else {
+                return LedgerDrift;
+            };
+            before.remove(at);
+        }
+        let mut kept = before.into_iter().peekable();
         let added: Vec<_> = after
             .iter()
             .filter(|row| kept.next_if_eq(row).is_none())
             .collect();
-        let recorded = |record: &Self| added.iter().any(|row| record.added(spec, row));
+        let recorded = |record: &&Self| added.iter().any(|row| record.matches(spec, row));
         if kept.peek().is_some() || !records.iter().all(recorded) {
             LedgerDrift
         } else if added.len() > records.len() {
@@ -601,7 +620,7 @@ impl FileGuard {
         };
         let recorded = match left.rows.as_slice() {
             [] => false,
-            [row] if record.added(&spec, row) => true,
+            [row] if record.matches(&spec, row) => true,
             _ => return refuse(FileRefusal::History),
         };
         let Some(oid) = relation(transaction, &schema, &spec.table, deadline).await? else {
@@ -903,6 +922,16 @@ mod tests {
             insert.sql(&spec(&["name"])),
             r#"INSERT INTO "ops"."hi""story" ("name", "sum", "at") VALUES (E'it''s \\x', E'\\x00ab', pg_catalog.now())"#
         );
+        let remove = FileRecord::Remove {
+            columns: vec![
+                ("id".into(), RecordedValue::Text("003".into())),
+                ("na\"me".into(), RecordedValue::Text("it's.sql".into())),
+            ],
+        };
+        assert_eq!(
+            remove.sql(&spec(&["id"])),
+            r#"DELETE FROM ONLY "ops"."hi""story" WHERE "id" = E'003' AND "na""me" = E'it''s.sql'"#
+        );
     }
 
     #[test]
@@ -1030,5 +1059,26 @@ mod tests {
             let found = FileRecord::compare(&records, &at, &before, &after);
             assert_eq!(found, state, "{after:?}");
         }
+
+        // Both rows go again, the last one first.
+        let remove = |version: &str| FileRecord::Remove {
+            columns: vec![("version".into(), RecordedValue::Text(version.into()))],
+        };
+        let undone = [remove("10"), remove("2")];
+        let applied = of(&[&second, &first]);
+        for (after, state) in [
+            (before.to_vec(), Current),
+            (of(&[&row("11", "ef")]), ExternalAdvance),
+            // The earlier tool applied one of them again.
+            (of(&[&first]), ExternalAdvance),
+            (vec![row("1", "00")], LedgerDrift),
+            (vec![row("1", "01"), row("9", "00")], LedgerDrift),
+        ] {
+            let found = FileRecord::compare(&undone, &at, &applied, &after);
+            assert_eq!(found, state, "{after:?}");
+        }
+        // There was no such row.
+        let found = FileRecord::compare(&undone, &at, &before, &before);
+        assert_eq!(found, LedgerDrift);
     }
 }

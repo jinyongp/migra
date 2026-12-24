@@ -108,7 +108,24 @@ fn pinned_cli_starts_an_empty_schema_from_a_dump() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(journey(Journey::SqlBaseline));
+        .block_on(journey(Journey::SqlBaseline(Kept::OneRow)));
+}
+
+#[test]
+#[ignore = "devtools run test:postgres-sql-rows-cli provisions a pinned disposable database"]
+fn pinned_cli_keeps_a_row_for_each_file() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::SqlBaseline(Kept::RowPerFile)));
+}
+
+/// How the tool that dumped its database keeps the versions of tern files.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Kept {
+    OneRow,
+    RowPerFile,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -121,7 +138,7 @@ enum Journey {
     Squash,
     Scenario,
     SqlFiles,
-    SqlBaseline,
+    SqlBaseline(Kept),
     Complete,
 }
 
@@ -655,7 +672,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         // The complete journey adopts its second database with business data.
         let authority = match mode {
             Journey::SqlFiles => Authority::AdoptForFiles,
-            Journey::SqlBaseline if database == "migra_fixture" => Authority::AdoptTool,
+            Journey::SqlBaseline(kept) if database == "migra_fixture" => Authority::AdoptTool(kept),
             Journey::Complete if database == "migra_second_fixture" => Authority::Adopt,
             _ => Authority::Initialize,
         };
@@ -672,7 +689,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     if mode == Journey::SqlFiles {
         return;
     }
-    if mode == Journey::SqlBaseline {
+    if let Journey::SqlBaseline(kept) = mode {
         let fresh = SelectionInput {
             target: Some(OpaqueId(second_target.into())),
             ..selection.clone()
@@ -682,6 +699,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             (&files, &state),
             (address, major),
             [&selection, &fresh],
+            kept,
         )
         .await;
         return;
@@ -2869,7 +2887,7 @@ enum Authority {
     AdoptForFiles,
     /// Database the runner filled the way an earlier tool would, adopted with
     /// that tool's history.
-    AdoptTool,
+    AdoptTool(Kept),
 }
 
 fn fixture_endpoint(address: SocketAddrV4, database: &str) -> Endpoint {
@@ -3156,8 +3174,25 @@ async fn initialize_authority(
     fn strings(values: &[String]) -> Vec<&str> {
         values.iter().map(String::as_str).collect()
     }
-    if mode == Authority::AdoptTool {
-        fs::write(cli.source.join("tool-map.json"), TOOL_MAP).unwrap();
+    if let Authority::AdoptTool(kept) = mode {
+        let (layout, columns) = match kept {
+            Kept::OneRow => ("checkpoint", json!({"key":["version"]})),
+            Kept::RowPerFile => (
+                "entries",
+                json!({"key":["version"],"checksum":{"column":"file_sha256",
+                    "algorithm":"sha256","scope":"file_bytes","encoding":"text"}}),
+            ),
+        };
+        fs::write(
+            cli.source.join("tool-map.json"),
+            serde_json::to_vec(&json!({
+                "kind":"migra.external_history_table_map","format_revision":1,
+                "source_id":"tool","table":{"schema":"public","name":"schema_version"},
+                "layout":layout,"columns":columns
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let mut args = adopt("journey-adopt-tool-plan").to_vec();
         args.extend(["--history-table-map".into(), "tool-map.json".into()]);
         let plan = cli.invoke(&strings(&args));
@@ -4160,12 +4195,6 @@ fn allow_history(policy: &Path, schema: &str, table: &str) {
     );
 }
 
-const TOOL_MAP: &str = r#"{
-    "kind":"migra.external_history_table_map","format_revision":1,"source_id":"tool",
-    "table":{"schema":"public","name":"schema_version"},
-    "layout":"checkpoint","columns":{"key":["version"]}
-}"#;
-
 /// A database that starts from the dump of one an earlier tool migrated ends up
 /// like that one after the same next file.
 async fn check_sql_baseline(
@@ -4173,6 +4202,7 @@ async fn check_sql_baseline(
     (files, state): (&Path, &Path),
     (address, major): (SocketAddrV4, u16),
     [adopted, fresh]: [&SelectionInput; 2],
+    kept: Kept,
 ) {
     let ca = fs::read(files.join("ca.der")).unwrap();
     let password = fs::read(files.join("password")).unwrap();
@@ -4181,17 +4211,21 @@ async fn check_sql_baseline(
     let write = |name: &str, text: &str| fs::write(cli.source.join(name), text).unwrap();
     fs::create_dir(cli.source.join("tool")).unwrap();
     write("tool/100_orders.sql", "SELECT 'in the dump';\n");
-    write(
-        "tool/101_labels.sql",
-        "ALTER TABLE orders ADD COLUMN label mood NOT NULL DEFAULT 'calm';\n\
+    let labels = "ALTER TABLE orders ADD COLUMN label mood NOT NULL DEFAULT 'calm';\n\
          CREATE INDEX orders_label ON orders (label);\n\
          GRANT SELECT (label) ON orders TO report_reader;\n\
          ---- create above / drop below ----\n\
-         ALTER TABLE orders DROP COLUMN label;\n",
-    );
+         ALTER TABLE orders DROP COLUMN label;\n";
+    write("tool/101_labels.sql", labels);
+    let record = match kept {
+        Kept::OneRow => json!({"type":"advance"}),
+        Kept::RowPerFile => json!({"type":"insert","columns":{
+            "version":{"type":"version"},
+            "file_sha256":{"type":"checksum","of":"file","algorithm":"sha256","encoding":"hex"}}}),
+    };
     let source = json!({
         "kind":"migra.sql_source","format_revision":1,"source_id":"tool",
-        "directory":"tool","format":"tern","record":{"type":"advance"},
+        "directory":"tool","format":"tern","record":record,
         "baseline":{"file":"baseline.sql","version":"100",
             "history":{"type":"table_map","path":"tool-map.json"}}
     });
@@ -4275,7 +4309,12 @@ async fn check_sql_baseline(
             let source = &history["sources"][0];
             assert_eq!(source["state"], "current", "{history}");
             assert_eq!(source["source_id"], "tool", "{history}");
-            assert_eq!(source["heads"], json!([["100"]]), "{history}");
+            // Both started at version 100.
+            let start = match kept {
+                Kept::OneRow => ("heads", json!([["100"]])),
+                Kept::RowPerFile => ("entry_count", json!("1")),
+            };
+            assert_eq!(source[start.0], start.1, "{history}");
         }
         let compared = read(
             "diff",
@@ -4293,7 +4332,14 @@ async fn check_sql_baseline(
         compare(same);
     }
     let recorded = async |version| {
-        let count = "SELECT sum(version)::int8 FROM public.schema_version";
+        let count = match kept {
+            Kept::OneRow => "SELECT sum(version)::int8 FROM public.schema_version",
+            // One row for each version from 100 on.
+            Kept::RowPerFile => {
+                "SELECT max(version)::int8 FROM public.schema_version \
+                 HAVING min(version) = 100 AND count(*) = max(version) - 99"
+            }
+        };
         assert_eq!(fixture_count(&endpoint, credentials, count).await, version);
     };
     recorded(101).await;
@@ -4403,6 +4449,16 @@ async fn check_sql_baseline(
     apply(&plan(fresh, both, "last-plan", 0), "last");
     recorded(102).await;
     compare(true);
+    if kept == Kept::RowPerFile {
+        // What the tool compares with its files when it starts.
+        let same = format!(
+            "SELECT count(*)::int8 FROM public.schema_version JOIN (VALUES \
+             (101, $file${labels}$file$), (102, $file${labelled}$file$)) AS file (version, body) \
+             USING (version) WHERE file_sha256 = encode(sha256(convert_to(body, 'UTF8')), 'hex') \
+             AND applied_at > now() - interval '10 minutes'"
+        );
+        assert_eq!(fixture_count(&endpoint, credentials, &same).await, 2);
+    }
 }
 
 async fn initialize_baseline(

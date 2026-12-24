@@ -46,8 +46,18 @@ COMMENT ON TABLE orders IS 'one line; it''s
 and another';
 GRANT SELECT (id, placed) ON orders TO report_reader;
 REVOKE ALL ON FUNCTION place() FROM PUBLIC;
+"""
+# The history that tool kept: the one row of tern, or a row for each file with
+# the digest of the text the journey writes as version 100.
+ONE_ROW = """
 CREATE TABLE schema_version (version integer NOT NULL);
 INSERT INTO schema_version VALUES (100);
+"""
+ROW_PER_FILE = """
+CREATE TABLE schema_version (version integer PRIMARY KEY, file_sha256 text NOT NULL,
+  applied_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO schema_version (version, file_sha256)
+  VALUES (100, encode(sha256(convert_to(E'SELECT ''in the dump'';\\n', 'UTF8')), 'hex'));
 """
 
 
@@ -238,6 +248,7 @@ def main():
     cases.add_argument("--sql-files", action="store_true")
     cases.add_argument("--sql-files-cli", action="store_true")
     cases.add_argument("--sql-baseline-cli", action="store_true")
+    cases.add_argument("--sql-rows-cli", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
     cases.add_argument("--scope-cli", action="store_true")
     cases.add_argument("--scope-removal", action="store_true")
@@ -267,7 +278,8 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    pinned = options.cli_journey or options.sql_files_cli or options.sql_baseline_cli or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
+    dumped = options.sql_baseline_cli or options.sql_rows_cli
+    pinned = options.cli_journey or options.sql_files_cli or dumped or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
     if options.apply_cli or options.adoption or options.scope_removal or pinned:
         test = (
             "apply_command::tests::journey::pinned_cli_retains_first_plan_and_run"
@@ -276,6 +288,8 @@ def main():
             if options.sql_files_cli
             else "apply_command::tests::journey::pinned_cli_starts_an_empty_schema_from_a_dump"
             if options.sql_baseline_cli
+            else "apply_command::tests::journey::pinned_cli_keeps_a_row_for_each_file"
+            if options.sql_rows_cli
             else "apply_command::tests::journey::pinned_cli_registers_a_disjoint_scope"
             if options.scope_cli
             else "apply_command::tests::journey::pinned_cli_releases_an_unused_scope_member"
@@ -345,11 +359,12 @@ def main():
             if options.scope_removal_cli:
                 execute("psql", "-U", "migra_fixture", "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
                         "CREATE SCHEMA unused_fixture_scope")
-            if options.cli_journey or options.sql_baseline_cli or options.squash_cli or options.scenario_cli or options.atomic_cli:
+            if options.cli_journey or dumped or options.squash_cli or options.scenario_cli or options.atomic_cli:
                 execute("createdb", "-U", "migra_fixture", "migra_second_fixture")
-            if options.sql_baseline_cli:
+            if dumped:
+                left = DUMPED_SCHEMA + (ROW_PER_FILE if options.sql_rows_cli else ONE_ROW)
                 # A dump of one schema leaves its extensions to the operator.
-                for database, schema in (("migra_fixture", DUMPED_SCHEMA), ("migra_second_fixture", "")):
+                for database, schema in (("migra_fixture", left), ("migra_second_fixture", "")):
                     execute("psql", "-U", "migra_fixture", "-d", database, "-v", "ON_ERROR_STOP=1", "-c",
                             "CREATE EXTENSION pg_trgm;" + schema)
                 (directory / "dump.sql").write_text(

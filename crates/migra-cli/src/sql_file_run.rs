@@ -124,6 +124,19 @@ fn record(payload: &MigrationFiles, key: &[String], file: &MigrationSql) -> Opti
                 }
             }
         }
+        // Its version and its name are what a history tells files apart by.
+        Record::Insert { columns } if file.reverts.is_some() => FileRecord::Remove {
+            columns: (columns.iter())
+                .filter_map(|(name, value)| {
+                    let value = match value {
+                        RecordValue::Version {} => version,
+                        RecordValue::FileName {} => &file.name,
+                        _ => return None,
+                    };
+                    Some((name.clone(), RecordedValue::Text(value.into())))
+                })
+                .collect(),
+        },
         Record::Insert { columns } => FileRecord::Insert {
             columns: columns
                 .iter()
@@ -268,7 +281,9 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
     let (ledgers, baseline) = match ledger {
         Some(ledger) => (vec![(spec, ledger)], None),
         None => {
-            let tern = payload.source.format == FileFormat::Tern;
+            // Only tern itself keeps one row for all its files.
+            let tern = payload.source.format == FileFormat::Tern
+                && matches!(payload.source.record, Record::Advance {});
             (vec![], Some(NewHistory { spec, tern }))
         }
     };
@@ -668,7 +683,8 @@ mod tests {
 
             let run = run(baseline(record.clone())).unwrap();
             assert!(run.before.adopted.ledgers.is_empty());
-            assert!(run.before.baseline.is_some_and(|history| history.tern));
+            // Migra makes the table of tern itself, not one with a row per file.
+            assert_eq!(run.before.baseline.unwrap().tern, before.is_some());
             assert_eq!(
                 run.files[0].record,
                 FileRecord::Insert {
@@ -693,5 +709,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!((&down.files[0].record, down.down), (&to("3"), true));
+    }
+
+    #[test]
+    fn the_row_of_an_undone_file_goes_by_its_name() {
+        let down = run(|value| {
+            value["source"]["format"] = json!("tern");
+            value["direction"] = json!("down");
+            value["files"][0]["reverts"] = json!({"run_id":"run:1","version":"3"});
+        })
+        .unwrap();
+        let text = |value: &str| RecordedValue::Text(value.into());
+        let columns = vec![
+            ("id".into(), text("0004")),
+            ("name".into(), text("0004_b.sql")),
+        ];
+        assert_eq!(down.files[0].record, FileRecord::Remove { columns });
     }
 }

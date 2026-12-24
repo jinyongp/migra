@@ -136,7 +136,8 @@ jobs:
           fixture=scripts/test-postgres-first-migration.py
           python3 "$fixture" --major "$MAJOR"
           for journey in inspection bootstrap script sql-files apply-cli adoption adopt-existing cli-journey sql-files-cli \
-              sql-baseline-cli scope-cli scope-removal scope-removal-cli atomic-cli squash-cli rewrite scenario-cli; do
+              sql-baseline-cli sql-rows-cli scope-cli scope-removal scope-removal-cli atomic-cli squash-cli rewrite \
+              scenario-cli; do
             python3 "$fixture" --major "$MAJOR" "--$journey"
           done
 

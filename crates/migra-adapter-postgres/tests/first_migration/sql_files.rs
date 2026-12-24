@@ -972,6 +972,47 @@ async fn checks(harness: &mut Harness<'_>, admin: &mut PgSession) {
         )
         .await
     );
+
+    // Undone again, the last file first. Each takes its own row with it.
+    harness.checks = vec![];
+    let before = harness.before(&history, &[], None).await;
+    let gone = |version: &str| FileRecord::Remove {
+        columns: vec![("version".into(), RecordedValue::Text(version.into()))],
+    };
+    let (three, two, nine) = (gone("3"), gone("2"), gone("9"));
+    let last = &["DELETE FROM items WHERE key = 'c'"][..];
+    let clear = "UPDATE items SET label = NULL";
+    for (request, second, expected) in [
+        (
+            "undo-writes-history",
+            (&two, "DELETE FROM versions WHERE version = 1"),
+            FileRefusal::History("app.versions".into()),
+        ),
+        ("undo-no-row", (&nine, clear), FileRefusal::Record),
+    ] {
+        let files = [(&three, last), (second.0, &[second.1][..])];
+        let failed = harness
+            .attempt_files(request, 7, &before, &files, limit)
+            .await
+            .err()
+            .expect(request);
+        let failure = SqlFileFailure::Refused(expected);
+        assert_eq!(failed, FailedSqlFile { file: 1, failure }, "{request}");
+    }
+    let files = [(&three, last), (&two, &[clear][..])];
+    let attempt = harness
+        .attempt_files("undone", 7, &before, &files, limit)
+        .await;
+    assert!(matches!(attempt, Ok(Attempt::Committed(8))));
+    assert!(
+        truth(
+            admin,
+            "SELECT count(*) = 3 AND count(label) = 0 \
+             AND (SELECT array_agg(version) = '{1}' FROM app.versions) FROM app.items",
+            deadline
+        )
+        .await
+    );
 }
 
 /// The registered schemas with nothing in them.

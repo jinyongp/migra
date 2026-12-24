@@ -222,8 +222,8 @@ After an adoption with a [table map](#map-an-existing-history-table) or the [SQL
 - `directory` is relative to the project root. A file name starts with its version, as in `007_labels.sql`.
 - `format` is `plain` for files that are run whole, or `tern` for the part above tern's `---- create above / drop below ----` line.
 - `values` fills `{{.name}}`. An `identifier` is a name that needs no quotes, and `text` cannot hold quotes, backslashes, `$` or control characters.
-- `record` is `{"type": "advance"}` for a table with one row that holds the version. For a table with a row per file it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, at most one checksum, and every column that is `NOT NULL` without a default (`record-column-missing`).
-- `lock` is the session advisory lock the earlier tool takes, as a decimal number in quotes. `tern` files use tern's own. SQLx 0.8.6 takes 1026731422 times the CRC-32 of the database name.
+- `record` says how the history table is kept, for either `format`. It is `{"type": "advance"}` for a table with one row that holds the version, as tern itself keeps it. For a table with a row per file, also one that another program fills from `tern` files, it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, at most one checksum, and every column that is `NOT NULL` without a default (`record-column-missing`).
+- `lock` is the session advisory lock the earlier tool takes, as a decimal number in quotes. `tern` files use tern's own unless you name another. SQLx 0.8.6 takes 1026731422 times the CRC-32 of the database name.
 - `search_path` is where names without a schema are looked up. It starts with a registered schema and defaults to the registered schemas.
 
 The operator allows the history table in `sql-file-policy.json`, beside the connection's `policy.json`. The first four fields are those of [`external-history-policy.json`](postgresql.md#read-history-tables-outside-the-scope):
@@ -356,7 +356,7 @@ migra apply --plan "$plan_id" --request-id down-to-7 --allow-data-loss
 
 Read all of the SQL in `plan show`. Migra does not judge what it deletes, so every such plan needs `--allow-data-loss`. Without the option nothing starts (`apply.allow-data-loss`) and the plan can still be used. `plan show` also names the run that applied each file.
 
-The SQL runs under the same rules as going forward, in one transaction, and the version in the history table goes back in the same commit. Files with a `.checks.toml` are undone without asking their checks. Planning refuses everything when one of the files cannot be undone:
+The SQL runs under the same rules as going forward, in one transaction, and the history table goes back in the same commit: its one version is set to the earlier one, or the rows of the undone files are deleted. Files with a `.checks.toml` are undone without asking their checks. Planning refuses everything when one of the files cannot be undone:
 
 - `down-beyond-origin`: Migra did not apply all of these files. It goes back no further than the version it adopted, or that of the baseline.
 - `down-target`: the version is not one the history had below its current one.
@@ -404,7 +404,7 @@ migra plan show "$plan_id"
 migra apply --plan "$plan_id" --request-id baseline-100
 ```
 
-The file runs under the same rules as any other, and it, the baseline's version in the history table and Migra's receipt are committed together or not at all. The file normally creates the history table, because the dump holds it without its rows. For `tern` Migra creates the table when the file did not. A table with a `NOT NULL` column that `record` does not fill, such as `dirty`, needs the baseline's row from the file itself: append `INSERT INTO app.schema_migrations VALUES (100, false);`. Any other row is refused (`history-written-by-file`), and so is a table that is missing or lacks a mapped column (`history-table-missing`).
+The file runs under the same rules as any other, and it, the baseline's version in the history table and Migra's receipt are committed together or not at all. The file normally creates the history table, because the dump holds it without its rows. For `tern` with `advance` Migra creates the table when the file did not. A `checksum` column gets the checksum of the baseline file. A table with a `NOT NULL` column that `record` does not fill, such as `dirty`, needs the baseline's row from the file itself: append `INSERT INTO app.schema_migrations VALUES (100, false);`. Any other row is refused (`history-written-by-file`), and so is a table that is missing or lacks a mapped column (`history-table-missing`).
 
 - `already-started`: this graph already has an adoption or an SQL file here.
 - `schema-not-empty`: names an object in a registered schema. A dump does not go into a schema that is in use; [adopt the database](postgresql.md#adopt-an-existing-database) instead.

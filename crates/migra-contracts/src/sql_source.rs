@@ -266,31 +266,26 @@ impl SqlSource {
                 return Err(violation("sql-source.value", format!("/values/{name}")));
             }
         }
-        match (&self.record, self.format) {
-            (Record::Advance {}, _) => {}
-            // tern keeps one row; a second one breaks it.
-            (Record::Insert { .. }, FileFormat::Tern) => {
-                return Err(violation("sql-source.record-format", "/record/type"));
-            }
-            (Record::Insert { columns }, FileFormat::Plain) => {
-                let valid = !columns.is_empty()
-                    && columns.len() <= MAX_COLUMNS
-                    && columns.iter().all(|(column, value)| {
-                        identifier(column)
-                            && !matches!(value, RecordValue::Constant { value } if value.contains('\0') || value.len() > 1024)
-                    });
-                // Without either, the earlier tool could not tell files apart.
-                let named = columns.values().any(|value| {
-                    matches!(value, RecordValue::Version {} | RecordValue::FileName {})
+        // tern itself keeps one row. Other tools run files with its separator
+        // and keep a row for each.
+        if let Record::Insert { columns } = &self.record {
+            let valid = !columns.is_empty()
+                && columns.len() <= MAX_COLUMNS
+                && columns.iter().all(|(column, value)| {
+                    identifier(column)
+                        && !matches!(value, RecordValue::Constant { value } if value.contains('\0') || value.len() > 1024)
                 });
-                // A plan fixes one checksum for each file.
-                let checksums = columns
-                    .values()
-                    .filter(|value| matches!(value, RecordValue::Checksum { .. }))
-                    .count();
-                if !valid || !named || checksums > 1 {
-                    return Err(violation("sql-source.record-columns", "/record/columns"));
-                }
+            // Without either, the earlier tool could not tell files apart.
+            let named = columns
+                .values()
+                .any(|value| matches!(value, RecordValue::Version {} | RecordValue::FileName {}));
+            // A plan fixes one checksum for each file.
+            let checksums = columns
+                .values()
+                .filter(|value| matches!(value, RecordValue::Checksum { .. }))
+                .count();
+            if !valid || !named || checksums > 1 {
+                return Err(violation("sql-source.record-columns", "/record/columns"));
             }
         }
         if self.lock.as_deref().is_some_and(|lock| !ordinal(lock)) {
@@ -404,6 +399,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(tern.advisory_lock(), Some(TERN_LOCK));
+        source(|v| v["format"] = json!("tern")).unwrap();
         source(|v| v["baseline"] = baseline()).unwrap();
         source(|v| {
             v["source_id"] = json!("sqlx");
@@ -412,7 +408,7 @@ mod tests {
         })
         .unwrap();
         type Change = fn(&mut serde_json::Value);
-        let broken: [(&str, Change); 23] = [
+        let broken: [(&str, Change); 22] = [
             ("sql-source.baseline-file", |v| {
                 v["baseline"] = baseline();
                 v["baseline"]["file"] = json!("");
@@ -449,8 +445,8 @@ mod tests {
             ("sql-source.value", |v| {
                 v["values"] = json!({"a":{"type":"text","value":"it's"}})
             }),
-            ("sql-source.record-format", |v| v["format"] = json!("tern")),
             ("sql-source.record-columns", |v| {
+                v["format"] = json!("tern");
                 v["record"]["columns"] = json!({"at":{"type":"applied_at"}})
             }),
             (

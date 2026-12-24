@@ -116,6 +116,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--sql-files-cli"
 [commands."test:postgres-sql-baseline-cli"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--sql-baseline-cli"]
 
+[commands."test:postgres-sql-rows-cli"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--sql-rows-cli"]
+
 [commands."test:postgres-cli-journey"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--cli-journey"]
 
