@@ -2,7 +2,7 @@
 
 use migra_contracts::{
     UInt64Decimal,
-    codec::CodecFailure,
+    codec::{CodecFailure, canonical_json},
     commands::{
         ArtifactDocument, CodecError, CodecLimits, ContractCodec, ContractId, DecodeRequest,
         LockDocument,
@@ -204,11 +204,12 @@ fn typed_config_or_compiler_pin_serialization_preserves_cli_and_other_closures()
 }
 
 #[test]
-fn authored_document_schemas_stay_the_ones_published_locks_pin() {
-    // Every project lock pins these digests, and a build refuses a lock that
-    // pins any other. A changed schema therefore blocks existing projects
-    // after an update, so it needs a new document revision that keeps reading
-    // this one, not a new fixture value.
+fn locked_schemas_stay_the_ones_published_locks_pin() {
+    // Every project lock pins the authored documents, and `lock update` pins
+    // the operation and receipt with the SQLite and D1 profiles. A build
+    // refuses a lock that pins any other digest. A changed schema therefore
+    // blocks existing projects after an update, so it needs a new document
+    // revision that keeps reading this one, not a new fixture value.
     let registry = BuiltinRegistry::load(|cause: CodecFailure| CodecError {
         code: cause.code,
         diagnostics: vec![],
@@ -240,6 +241,14 @@ fn authored_document_schemas_stay_the_ones_published_locks_pin() {
             "migra.test_suite",
             "b6b74ad43e69a63e6eb7f34c70f1ccd25c6006327fca202ea04a98571d4ad939",
         ),
+        (
+            "migra.operation",
+            "d578b9ab5438bd346b1f5a2e54a4178d60bd86445e955397a40f2786f600cf1d",
+        ),
+        (
+            "migra.plan_run_receipt",
+            "40d40c07b61792d1f86d32c67c47082b82d2959fd351e66cb762ed1fcb115241",
+        ),
     ] {
         let reference = registry
             .contract(&ContractId {
@@ -249,6 +258,19 @@ fn authored_document_schemas_stay_the_ones_published_locks_pin() {
             .unwrap();
         assert_eq!(reference.digest.0, format!("sha256:{digest}"), "{kind}");
     }
+    // The payload schema of `sqlite.schema.transactional`, pinned since v0.2.0.
+    let payload = canonical_json(
+        "migra/schema/1/jcs-rfc8785-v1",
+        &serde_json::from_str(include_str!(
+            "../schemas/sqlite-transactional-v1.schema.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        payload.digest.0,
+        "sha256:95c8dd9aec36e777279c708adcfaeaae6ee2d95bffe18b18f68131941e5d0af0"
+    );
 }
 
 #[test]

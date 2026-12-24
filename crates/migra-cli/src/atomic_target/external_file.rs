@@ -119,25 +119,33 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Fixed, PortError> {
-    let (adoption, receipt, unsettled) =
+    let (adoption, committed, unsettled) =
         crate::live_status::external_file_history(registry, stores, call, key, publications)
             .await?;
     if unsettled {
         return Err(conflict(publications, "wrangler.run-unresolved"));
     }
     let adoption = adoption.ok_or_else(|| conflict(publications, "wrangler.not-adopted"))?;
-    fixed_from(registry, stores, &adoption, receipt, call, publications)
-        .await?
-        .ok_or_else(|| conflict(publications, "wrangler.binding-missing"))
+    fixed_from(
+        registry,
+        stores,
+        &adoption,
+        committed.as_ref(),
+        call,
+        publications,
+    )
+    .await?
+    .ok_or_else(|| conflict(publications, "wrangler.binding-missing"))
 }
 
-/// The fixed history of an adoption's Wrangler binding after `receipt`, the
-/// latest committed file; `None` when the adoption read no binding.
+/// The fixed history of an adoption's Wrangler binding after `committed`, the
+/// payload of the latest committed file; `None` when the adoption read no
+/// binding.
 async fn fixed_from<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     adoption: &ArtifactRef,
-    receipt: Option<x::PlanRunReceipt>,
+    committed: Option<&ArtifactRef>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<Fixed>, PortError> {
@@ -158,16 +166,12 @@ async fn fixed_from<E: Fn(CodecFailure) -> CodecError>(
         .as_str()
         .ok_or_else(invalid)?
         .to_owned();
-    if let Some(receipt) = receipt {
-        let committed = receipt.external_file.ok_or_else(invalid)?;
-        let prefix = data(
-            registry,
-            stores,
-            &committed.ledger_prefix,
-            call,
-            publications,
-        )
-        .await?;
+    if let Some(committed) = committed {
+        // The committed batch compared the ledger and schema with the ones
+        // its plan fixed, so the payload names what the file left.
+        let value = data(registry, stores, committed, call, publications).await?;
+        let payload: s::MigrationFile = serde_json::from_value(value).map_err(|_| invalid())?;
+        let prefix = data(registry, stores, &payload.prefix, call, publications).await?;
         if prefix["kind"] != PREFIX
             || prefix["binding"] != json!(binding_ref)
             || prefix["table"] != table.as_str()
@@ -191,13 +195,13 @@ async fn fixed_from<E: Fn(CodecFailure) -> CodecError>(
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(invalid)?;
-        let schema = data(registry, stores, &committed.schema, call, publications).await?;
+        let schema = data(registry, stores, &payload.after, call, publications).await?;
         return Ok(Some(Fixed {
             binding_ref,
             binding,
             applied,
             schema: schema_catalog(&schema).ok_or_else(invalid)?,
-            schema_ref: committed.schema,
+            schema_ref: payload.after,
             // A committed file required an approved run.
             approved: true,
         }));
@@ -257,17 +261,18 @@ pub(crate) struct Continued {
     pub source: w::cli::WranglerSourceView,
 }
 
-/// The Wrangler history an adoption continues after `receipt`, the latest
-/// committed file; `None` when the adoption read no Wrangler binding.
+/// The Wrangler history an adoption continues after `committed`, the payload
+/// of the latest committed file; `None` when the adoption read no Wrangler
+/// binding.
 pub(crate) async fn continued<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     adoption: &ArtifactRef,
-    receipt: Option<x::PlanRunReceipt>,
+    committed: Option<&ArtifactRef>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<Continued>, PortError> {
-    let Some(fixed) = fixed_from(registry, stores, adoption, receipt, call, publications).await?
+    let Some(fixed) = fixed_from(registry, stores, adoption, committed, call, publications).await?
     else {
         return Ok(None);
     };
@@ -528,29 +533,6 @@ impl Loaded {
         )
         .ok()?;
         Some((before, body))
-    }
-
-    /// What the receipt keeps for the next plan.
-    pub(crate) fn receipt(&self) -> x::ExternalFileReceipt {
-        let payload = &self.payload;
-        x::ExternalFileReceipt {
-            source_type: d::Name(payload.source_type.clone()),
-            file_name: payload.file.name.clone(),
-            sha256: payload.file.sha256.clone(),
-            mode: d::Name(mode_name(payload.mode).into()),
-            ledger_prefix: payload.prefix.clone(),
-            schema: payload.after.clone(),
-            allow_cascade: payload.allow_cascade.clone(),
-            approval: payload.approval.clone(),
-        }
-    }
-}
-
-fn mode_name(mode: s::FileMode) -> &'static str {
-    match mode {
-        s::FileMode::Online => "online",
-        s::FileMode::Maintenance => "maintenance",
-        s::FileMode::Unspecified => "unspecified",
     }
 }
 
@@ -1235,13 +1217,6 @@ mod tests {
             body.iter()
                 .any(|statement| statement.params.contains(&"0002_b.sql".to_owned()))
         );
-        // The receipt keeps what the next plan continues from.
-        let receipt = file.receipt();
-        assert_eq!(receipt.file_name, "0002_b.sql");
-        assert_eq!(receipt.mode.0, "maintenance");
-        assert_eq!(receipt.schema, file.payload.after);
-        assert_eq!(receipt.ledger_prefix, file.payload.prefix);
-        assert!(receipt.approval.is_some());
     }
 
     #[test]

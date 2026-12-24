@@ -3536,7 +3536,7 @@
       "definition": "PlanRunReceipt",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e2ffcff9d1831d80f9fdf968b40838239307679585193c6f721b2ab29c66303c",
+        "digest": "sha256:40d40c07b61792d1f86d32c67c47082b82d2959fd351e66cb762ed1fcb115241",
         "id": "migra.plan_run_receipt",
         "revision": 1
       },

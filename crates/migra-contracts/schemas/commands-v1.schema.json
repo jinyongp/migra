@@ -11414,58 +11414,6 @@
       ],
       "type": "string"
     },
-    "ExternalFileReceipt": {
-      "additionalProperties": false,
-      "properties": {
-        "allow_cascade": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "approval": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ArtifactRef"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "not": {
-            "type": "null"
-          }
-        },
-        "file_name": {
-          "type": "string"
-        },
-        "ledger_prefix": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "mode": {
-          "$ref": "#/$defs/Name"
-        },
-        "schema": {
-          "$ref": "#/$defs/ArtifactRef"
-        },
-        "sha256": {
-          "type": "string"
-        },
-        "source_type": {
-          "$ref": "#/$defs/Name"
-        }
-      },
-      "required": [
-        "source_type",
-        "file_name",
-        "sha256",
-        "mode",
-        "ledger_prefix",
-        "schema",
-        "allow_cascade"
-      ],
-      "type": "object"
-    },
     "ExternalHistoryEvidence": {
       "additionalProperties": false,
       "properties": {
@@ -15724,19 +15672,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/OpaqueId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "not": {
-            "type": "null"
-          }
-        },
-        "external_file": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ExternalFileReceipt"
             },
             {
               "type": "null"

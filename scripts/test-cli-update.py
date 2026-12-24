@@ -421,13 +421,28 @@ def journey(args, directory):
         assert not stable["changed"] and stable["executable_digest"] != candidate_image
         assert cli("version")["executable_digest"] == stable["executable_digest"]
         assert lock.read_bytes() == lock_bytes
+    # Moving the lock keeps every pin of the published release, adds the new
+    # profiles and leaves the project usable.
+    legacy = json.loads(lock_bytes)
+    version = json.loads(((args.next or candidate) / "update.json").read_bytes())["version"]
+    cli("lock", "update", "--cli", version, "--if-revision", cli("lock", "check", "--cli")["lock_revision"])
+    lock_bytes = lock.read_bytes()
+    moved = json.loads(lock_bytes)
+    assert all(profile in moved["profiles"] for profile in legacy["profiles"])
+    assert all(document in moved["schemas"]["documents"] for document in legacy["schemas"]["documents"])
+    assert {profile["profile_id"] for profile in moved["profiles"]} >= {"sqlite-local-v2", "d1-rest-v2"}
+    (project / "payload.json").write_text(json.dumps(dict(
+        kind="add_nullable_column", table="legacy_table", column=dict(name="after_lock", type="text"),
+    )), encoding="utf-8")
+    moved_plan = forward(cli, project, selection, draft, "moved-plan")
+    assert cli("apply", "--plan", moved_plan, "--request-id", "moved-apply")["run"]["status"] == "succeeded"
     installed_link = binary.readlink()
     with closing(sqlite3.connect(state / "runtime.sqlite")) as catalog:
         catalog.execute("PRAGMA user_version=99")
     cli("update", "--assets-dir", candidate, "--update-sha256", digest(candidate / "update.json"), expected=None)
     assert binary.readlink() == installed_link and lock.read_bytes() == lock_bytes
     print("Published v0.2.1 -> packaged update: byte-identical lock, original request and commit recovery, "
-          "and new plan/apply passed.")
+          "new plan/apply, and the lock move passed.")
     upgrade_stock_installation(args, directory, installer, old_assets)
     if args.next:
         interrupted_update(args, directory)

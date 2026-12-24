@@ -36,8 +36,9 @@ struct History {
     uncertain: bool,
     failed: Vec<CheckResult>,
     adoption: Option<ArtifactRef>,
-    /// The committed external-file receipt with the highest authority revision.
-    external_file: Option<(u64, migra_contracts::execution::PlanRunReceipt)>,
+    /// The highest authority revision of a committed external file, and the
+    /// payload its plan fixed.
+    external_file: Option<(u64, ArtifactRef)>,
 }
 
 pub(crate) async fn read<E, S, P>(
@@ -135,7 +136,7 @@ where
             .iter()
             .all(|(_, status)| *status == ConditionStatus::Satisfied);
     let head_frontier = history.head.as_ref().map(|head| head.frontier.is_some());
-    // A committed Wrangler file at the head left the schema in its receipt.
+    // A committed Wrangler file at the head left the schema its plan fixed.
     let file_head = matches!(
         (history.head.as_ref(), history.external_file.as_ref()),
         (Some(head), Some((revision, _)))
@@ -254,10 +255,7 @@ where
                 registry,
                 stores,
                 adoption,
-                history
-                    .external_file
-                    .as_ref()
-                    .map(|(_, receipt)| receipt.clone()),
+                history.external_file.as_ref().map(|(_, file)| file),
                 call,
                 publications,
             )
@@ -417,26 +415,19 @@ pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
-/// The adoption evidence of `key` and the latest committed external-file
-/// receipt after it, if any; uncertain runs are reported as `true`.
+/// The adoption evidence of `key` and the payload of the latest external file
+/// committed after it, if any; uncertain runs are reported as `true`.
 pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     call: &CallContext,
     key: &HistoryKey,
     publications: &Publications,
-) -> Result<
-    (
-        Option<w::ArtifactRef>,
-        Option<migra_contracts::execution::PlanRunReceipt>,
-        bool,
-    ),
-    PortError,
-> {
+) -> Result<(Option<w::ArtifactRef>, Option<w::ArtifactRef>, bool), PortError> {
     let history = read_history(registry, stores, call, key, None, publications).await?;
     Ok((
         history.adoption,
-        history.external_file.map(|(_, receipt)| receipt),
+        history.external_file.map(|(_, file)| file),
         history.uncertain || !history.active.is_empty(),
     ))
 }
@@ -513,7 +504,7 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
             // The latest committed external file carries the external ledger on.
             if let (
                 RetainedRunState::Committed { receipt },
-                w::domain::PlanIntent::ExternalFile { .. },
+                w::domain::PlanIntent::ExternalFile { file, .. },
             ) = (&run.state, &plan.intent)
             {
                 let ArtifactDocument::PlanRunReceipt(receipt) =
@@ -525,11 +516,8 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     .authority_revision
                     .as_ref()
                     .and_then(|value| value.0.parse::<u64>().ok());
-                let (Some(revision), true, Some(_)) = (
-                    revision,
-                    run_store::matches_receipt(run, &receipt),
-                    &receipt.external_file,
-                ) else {
+                let (Some(revision), true) = (revision, run_store::matches_receipt(run, &receipt))
+                else {
                     return Err(invalid());
                 };
                 if result
@@ -546,7 +534,7 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     .as_ref()
                     .is_none_or(|(known, _)| *known < revision)
                 {
-                    result.external_file = Some((revision, *receipt));
+                    result.external_file = Some((revision, file.clone()));
                 }
             }
             if run_store::uncertain(&run.state) {

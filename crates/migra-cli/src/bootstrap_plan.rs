@@ -425,7 +425,6 @@ where
             effect_id: run.effect_id.clone(),
             authority_revision: Some(w::UInt64Decimal("1".into())),
             authority_bootstrap: Some(plan.policy.clone()),
-            external_file: None,
         }),
         publications,
     )?;

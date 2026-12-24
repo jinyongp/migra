@@ -148,7 +148,6 @@ pub(super) fn receipt(
         effect_id: run.effect_id.clone(),
         authority_revision: Some(w::UInt64Decimal(authority.to_string())),
         authority_bootstrap: bootstrap,
-        external_file: None,
     }
 }
 
@@ -584,12 +583,9 @@ impl Adapter<'_> {
                 .parse()
                 .map_err(|_| self.invalid())?,
         };
-        let mut committed = receipt(fixed.run, 0, None);
-        committed.external_file = fixed
-            .external_file
-            .map(super::external_file::Loaded::receipt);
         let terminal = serde_json::to_string(&Terminal::Committed {
-            receipt: serde_json::to_string(&committed).map_err(|_| self.invalid())?,
+            receipt: serde_json::to_string(&receipt(fixed.run, 0, None))
+                .map_err(|_| self.invalid())?,
         })
         .map_err(|_| self.invalid())?;
         // A fixed file runs with its checks in the same batch; it is never

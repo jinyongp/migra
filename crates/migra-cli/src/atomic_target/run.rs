@@ -1284,12 +1284,7 @@ where
                 .parse()
                 .map_err(|_| invalid())?;
             // The same receipt the batch committed, with its authority.
-            let mut receipt = adapter::receipt(&run, revision, None);
-            receipt.external_file = bound
-                .external_file
-                .as_deref()
-                .map(super::external_file::Loaded::receipt);
-            Some((receipt, committed.receipt))
+            Some((adapter::receipt(&run, revision, None), committed.receipt))
         }
         Terminal::Bootstrap(record) => {
             if record.run_id.as_str() != run.run_id.0 {
