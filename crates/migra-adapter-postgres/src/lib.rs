@@ -14,6 +14,7 @@ pub mod record_codec;
 pub mod restore;
 pub mod script;
 pub mod sql;
+pub mod sql_file;
 
 use migra_app::execution::{AdapterDescriptor, StaticWriter, TargetAdapter};
 

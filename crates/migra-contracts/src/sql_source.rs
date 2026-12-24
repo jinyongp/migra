@@ -1,0 +1,294 @@
+//! Operator document that names the SQL files continuing an adopted history.
+//!
+//! It is parsed with [`crate::codec::parse_json`], which rejects duplicate
+//! keys, and decoded into these types, which reject unknown fields.
+//! [`SqlSource::validate`] checks the rules that types alone cannot express.
+use crate::external_history::{Violation, identifier, name, ordinal, text, violation};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const KIND: &str = "migra.sql_source";
+/// The session advisory lock tern takes while it migrates.
+pub const TERN_LOCK: &str = "9628173550095224";
+const MAX_VALUES: usize = 64;
+const MAX_SCHEMAS: usize = 16;
+const MAX_COLUMNS: usize = 32;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SqlSource {
+    pub kind: String,
+    pub format_revision: u32,
+    /// The adopted history source these files continue.
+    pub source_id: String,
+    /// Directory of the files, relative to the project root.
+    pub directory: String,
+    pub format: FileFormat,
+    /// Values for `{{.name}}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Value>,
+    pub record: Record,
+    /// Session advisory lock the earlier tool takes, a signed 64-bit decimal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<String>,
+    /// Omission means the registered schemas in their registered order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_path: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileFormat {
+    /// The whole file is applied.
+    Plain,
+    /// The part above tern's separator line is applied.
+    Tern,
+}
+
+/// A value put into the file as it is. The type decides what it may contain.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Value {
+    /// An SQL name that needs no quotes.
+    Identifier { value: String },
+    /// Text that cannot end the quotes the file puts around it.
+    Text { value: String },
+}
+
+impl Value {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Identifier { value } | Self::Text { value } => value,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        match self {
+            Self::Identifier { value } => {
+                value.len() <= 63
+                    && value
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }
+            Self::Text { value } => {
+                text(value)
+                    && !value
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\' | '$'))
+            }
+        }
+    }
+}
+
+/// How an applied file is written to the earlier tool's history table.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Record {
+    /// One row holds the version; it moves to the file's version.
+    Advance {},
+    /// Every file adds a row.
+    Insert {
+        columns: BTreeMap<String, RecordValue>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RecordValue {
+    /// The number the file name starts with.
+    Version {},
+    FileName {},
+    Checksum {
+        of: ChecksumOf,
+        algorithm: ChecksumAlgorithm,
+        encoding: ChecksumEncoding,
+    },
+    AppliedAt {},
+    /// The text form of a value of the column's type.
+    Constant {
+        value: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksumOf {
+    /// The bytes of the original file.
+    File,
+    /// The applied part after values are filled in.
+    Rendered,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksumAlgorithm {
+    Sha256,
+    Sha384,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksumEncoding {
+    /// Lowercase hexadecimal text.
+    Hex,
+    Bytes,
+}
+
+/// A name `{{.name}}` can use.
+pub fn value_name(value: &str) -> bool {
+    value.len() <= 128
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+impl SqlSource {
+    pub fn validate(&self) -> Result<(), Violation> {
+        if self.kind != KIND {
+            return Err(violation("sql-source.kind", "/kind"));
+        }
+        if self.format_revision != 1 {
+            return Err(violation("sql-source.format-revision", "/format_revision"));
+        }
+        if !name(&self.source_id) {
+            return Err(violation("sql-source.source-id", "/source_id"));
+        }
+        if !text(&self.directory) {
+            return Err(violation("sql-source.directory", "/directory"));
+        }
+        if self.values.len() > MAX_VALUES {
+            return Err(violation("sql-source.values", "/values"));
+        }
+        for (name, value) in &self.values {
+            if !value_name(name) {
+                return Err(violation("sql-source.value-name", "/values"));
+            }
+            if !value.valid() {
+                return Err(violation("sql-source.value", format!("/values/{name}")));
+            }
+        }
+        match (&self.record, self.format) {
+            (Record::Advance {}, _) => {}
+            // tern keeps one row; a second one breaks it.
+            (Record::Insert { .. }, FileFormat::Tern) => {
+                return Err(violation("sql-source.record-format", "/record/type"));
+            }
+            (Record::Insert { columns }, FileFormat::Plain) => {
+                let valid = !columns.is_empty()
+                    && columns.len() <= MAX_COLUMNS
+                    && columns.iter().all(|(column, value)| {
+                        identifier(column)
+                            && !matches!(value, RecordValue::Constant { value } if value.contains('\0') || value.len() > 1024)
+                    });
+                // Without either, the earlier tool could not tell files apart.
+                let named = columns.values().any(|value| {
+                    matches!(value, RecordValue::Version {} | RecordValue::FileName {})
+                });
+                if !valid || !named {
+                    return Err(violation("sql-source.record-columns", "/record/columns"));
+                }
+            }
+        }
+        if self.lock.as_deref().is_some_and(|lock| !ordinal(lock)) {
+            return Err(violation("sql-source.lock", "/lock"));
+        }
+        if let Some(schemas) = &self.search_path {
+            let distinct: BTreeSet<_> = schemas.iter().collect();
+            // PostgreSQL reads `$user` as the role's name even when quoted.
+            if schemas.is_empty()
+                || schemas.len() > MAX_SCHEMAS
+                || distinct.len() != schemas.len()
+                || !schemas
+                    .iter()
+                    .all(|schema| identifier(schema) && schema != "$user" && schema != "_migra")
+            {
+                return Err(violation("sql-source.search-path", "/search_path"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The advisory lock to take with the earlier tool, if one is known.
+    pub fn advisory_lock(&self) -> Option<&str> {
+        self.lock.as_deref().or(match self.format {
+            FileFormat::Tern => Some(TERN_LOCK),
+            FileFormat::Plain => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn source(change: impl FnOnce(&mut serde_json::Value)) -> Result<SqlSource, &'static str> {
+        let mut value = json!({"kind":KIND,"format_revision":1,"source_id":"app","directory":"db/sql",
+            "format":"plain","record":{"type":"insert","columns":{
+                "version":{"type":"version"},"success":{"type":"constant","value":"true"},
+                "checksum":{"type":"checksum","of":"file","algorithm":"sha384","encoding":"bytes"}}}});
+        change(&mut value);
+        let source: SqlSource = serde_json::from_value(value).map_err(|_| "shape")?;
+        source.validate().map_err(|violation| violation.code)?;
+        Ok(source)
+    }
+
+    #[test]
+    fn documents_and_their_broken_rules() {
+        assert_eq!(source(|_| {}).unwrap().advisory_lock(), None);
+        let tern = source(|v| {
+            v["format"] = json!("tern");
+            v["record"] = json!({"type":"advance"});
+            v["values"] = json!({"schema":{"type":"identifier","value":"App_1"}});
+            v["search_path"] = json!(["app", "public"]);
+        })
+        .unwrap();
+        assert_eq!(tern.advisory_lock(), Some(TERN_LOCK));
+        type Change = fn(&mut serde_json::Value);
+        let broken: [(&str, Change); 16] = [
+            ("sql-source.kind", |v| v["kind"] = json!("other")),
+            ("sql-source.format-revision", |v| {
+                v["format_revision"] = json!(2)
+            }),
+            ("sql-source.source-id", |v| v["source_id"] = json!("App")),
+            ("sql-source.directory", |v| v["directory"] = json!("")),
+            ("sql-source.value-name", |v| {
+                v["values"] = json!({"a.b":{"type":"text","value":"x"}})
+            }),
+            ("sql-source.value", |v| {
+                v["values"] = json!({"a":{"type":"identifier","value":"my schema"}})
+            }),
+            ("sql-source.value", |v| {
+                v["values"] = json!({"a":{"type":"text","value":"it's"}})
+            }),
+            ("sql-source.record-format", |v| v["format"] = json!("tern")),
+            ("sql-source.record-columns", |v| {
+                v["record"]["columns"] = json!({"at":{"type":"applied_at"}})
+            }),
+            ("sql-source.lock", |v| v["lock"] = json!("0x1")),
+            ("sql-source.search-path", |v| v["search_path"] = json!([])),
+            ("sql-source.search-path", |v| {
+                v["search_path"] = json!(["app", "app"])
+            }),
+            ("sql-source.search-path", |v| {
+                v["search_path"] = json!(["$user"])
+            }),
+            ("shape", |v| v["lock"] = json!(9628173550095224_i64)),
+            ("shape", |v| {
+                v["record"] = json!({"type":"advance","column":"v"})
+            }),
+            ("shape", |v| v["unknown"] = json!(1)),
+        ];
+        for (code, change) in broken {
+            assert_eq!(source(change).unwrap_err(), code);
+        }
+    }
+}

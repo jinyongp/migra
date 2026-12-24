@@ -75,6 +75,40 @@ pub struct ExternalHistoryAllowance {
     pub tables: Vec<AllowedLedgerTable>,
 }
 
+/// Operator file beside `policy.json` that allows running reviewed SQL files
+/// and recording them in one history table, inside or outside the registered
+/// schemas.
+pub const SQL_FILE_POLICY: &str = "sql-file-policy.json";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SqlFilePolicy {
+    format_revision: u32,
+    target_binding: w::ArtifactRef,
+    target_revision: w::Revision,
+    graph_id: w::OpaqueId,
+    valid_until: w::domain::Timestamp,
+    ledger: SqlFileLedger,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SqlFileLedger {
+    pub schema: String,
+    pub table: String,
+}
+
+/// A current SQL file allowance and the digest of its canonical file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SqlFileAllowance {
+    pub digest: w::Digest,
+    pub ledger: SqlFileLedger,
+}
+
+fn table_name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 63 && !value.contains('\0')
+}
+
 pub struct RegisteredConnectionPolicy {
     state: Arc<ManagedDirectory>,
     key: String,
@@ -186,13 +220,82 @@ impl RegisteredConnectionPolicy {
         graph: &w::OpaqueId,
         call: &CallContext,
     ) -> Result<Option<ExternalHistoryAllowance>, ErrorCode> {
-        let original = match read_policy_asset(
-            &self.state,
-            &self.key,
-            EXTERNAL_HISTORY_POLICY,
-            call,
-            65_536,
-        ) {
+        let Some((digest, document)) =
+            self.operator_file::<ExternalHistoryPolicy>(EXTERNAL_HISTORY_POLICY, call)?
+        else {
+            return Ok(None);
+        };
+        let mut tables: Vec<_> = document
+            .tables
+            .iter()
+            .map(|table| (&table.schema, &table.table))
+            .collect();
+        tables.sort();
+        tables.dedup();
+        if document.format_revision != 1
+            || document.tables.is_empty()
+            || document.tables.len() > 16
+            || tables.len() != document.tables.len()
+            || document.tables.iter().any(|table| {
+                table.schema == "_migra"
+                    || !table_name(&table.schema)
+                    || !table_name(&table.table)
+                    || table.columns.is_empty()
+                    || table.columns.len() > 32
+                    || table.columns.iter().any(|column| !table_name(column))
+            })
+        {
+            return Err(ErrorCode::IntegrityFailed);
+        }
+        self.grants(
+            &document.target_binding,
+            &document.target_revision,
+            (&document.graph_id, graph),
+            &document.valid_until,
+        )?;
+        Ok(Some(ExternalHistoryAllowance {
+            digest,
+            tables: document.tables,
+        }))
+    }
+
+    /// The operator's allowance for running reviewed SQL files. A missing file
+    /// allows none; the other rules are those of `external_history`.
+    pub fn sql_files(
+        &self,
+        graph: &w::OpaqueId,
+        call: &CallContext,
+    ) -> Result<Option<SqlFileAllowance>, ErrorCode> {
+        let Some((digest, document)) =
+            self.operator_file::<SqlFilePolicy>(SQL_FILE_POLICY, call)?
+        else {
+            return Ok(None);
+        };
+        if document.format_revision != 1
+            || document.ledger.schema == "_migra"
+            || !table_name(&document.ledger.schema)
+            || !table_name(&document.ledger.table)
+        {
+            return Err(ErrorCode::IntegrityFailed);
+        }
+        self.grants(
+            &document.target_binding,
+            &document.target_revision,
+            (&document.graph_id, graph),
+            &document.valid_until,
+        )?;
+        Ok(Some(SqlFileAllowance {
+            digest,
+            ledger: document.ledger,
+        }))
+    }
+
+    fn operator_file<T: serde::de::DeserializeOwned>(
+        &self,
+        file: &str,
+        call: &CallContext,
+    ) -> Result<Option<(w::Digest, T)>, ErrorCode> {
+        let original = match read_policy_asset(&self.state, &self.key, file, call, 65_536) {
             Ok(bytes) => bytes,
             Err(ErrorCode::NotFound) => return Ok(None),
             Err(error) => return Err(error),
@@ -208,45 +311,30 @@ impl RegisteredConnectionPolicy {
         .map_err(|_| ErrorCode::IntegrityFailed)?;
         let canonical = w::codec::canonical_json("migra/data/1/jcs-rfc8785-v1", &value)
             .map_err(|_| ErrorCode::IntegrityFailed)?;
-        let document: ExternalHistoryPolicy =
-            serde_json::from_value(value).map_err(|_| ErrorCode::IntegrityFailed)?;
-        let valid = |name: &str| !name.is_empty() && name.len() <= 63 && !name.contains('\0');
-        let mut tables: Vec<_> = document
-            .tables
-            .iter()
-            .map(|table| (&table.schema, &table.table))
-            .collect();
-        tables.sort();
-        tables.dedup();
-        if document.format_revision != 1
-            || document.tables.is_empty()
-            || document.tables.len() > 16
-            || tables.len() != document.tables.len()
-            || document.tables.iter().any(|table| {
-                table.schema == "_migra"
-                    || !valid(&table.schema)
-                    || !valid(&table.table)
-                    || table.columns.is_empty()
-                    || table.columns.len() > 32
-                    || table.columns.iter().any(|column| !valid(column))
-            })
-        {
-            return Err(ErrorCode::IntegrityFailed);
-        }
+        let document = serde_json::from_value(value).map_err(|_| ErrorCode::IntegrityFailed)?;
+        Ok(Some((canonical.digest, document)))
+    }
+
+    /// Whether an operator file is unexpired and names this policy's target
+    /// binding and the selected graph.
+    fn grants(
+        &self,
+        binding: &w::ArtifactRef,
+        revision: &w::Revision,
+        (allowed, selected): (&w::OpaqueId, &w::OpaqueId),
+        valid_until: &w::domain::Timestamp,
+    ) -> Result<(), ErrorCode> {
         let expiry = StandardScalars
-            .timestamp(document.valid_until.0.clone())
+            .timestamp(valid_until.0.clone())
             .map_err(|_| ErrorCode::IntegrityFailed)?;
-        if document.target_binding != self.document.target.binding
-            || document.target_revision != self.document.target.binding_revision
-            || &document.graph_id != graph
+        if binding != &self.document.target.binding
+            || revision != &self.document.target.binding_revision
+            || allowed != selected
             || expiry <= clock::observe().map_err(|_| ErrorCode::Unavailable)?.utc
         {
             return Err(ErrorCode::Denied);
         }
-        Ok(Some(ExternalHistoryAllowance {
-            digest: canonical.digest,
-            tables: document.tables,
-        }))
+        Ok(())
     }
 
     fn current(&self, call: &CallContext) -> Result<(), ErrorCode> {
@@ -867,6 +955,55 @@ mod tests {
             Err(ErrorCode::Denied)
         );
         fs::remove_file(directory.join(EXTERNAL_HISTORY_POLICY)).unwrap();
+        assert_eq!(registered.sql_files(&graph, &call), Ok(None));
+        let allow_files = |until: &str, schema: &str| {
+            let files = directory.join(SQL_FILE_POLICY);
+            let _ = fs::remove_file(&files);
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&files)
+                .unwrap()
+                .write_all(
+                    &serde_json::to_vec(&serde_json::json!({
+                        "format_revision": 1,
+                        "target_binding": original["target"]["binding"],
+                        "target_revision": "binding-1",
+                        "graph_id": "dispatch-allowed",
+                        "valid_until": until,
+                        "ledger": {"schema":schema,"table":"schema_version"},
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+        };
+        allow_files("2099-01-01T00:00:00Z", "ops");
+        let allowed = registered
+            .sql_files(&graph, &call)
+            .unwrap_or_else(|_| panic!("current allowance"))
+            .unwrap();
+        assert_eq!(
+            allowed.ledger,
+            SqlFileLedger {
+                schema: "ops".into(),
+                table: "schema_version".into()
+            }
+        );
+        // Reading another tool's ledger is a separate allowance.
+        assert_eq!(registered.external_history(&graph, &call), Ok(None));
+        assert_eq!(
+            registered.sql_files(&w::OpaqueId("other".into()), &call),
+            Err(ErrorCode::Denied)
+        );
+        allow_files("2000-01-01T00:00:00Z", "ops");
+        assert_eq!(registered.sql_files(&graph, &call), Err(ErrorCode::Denied));
+        allow_files("2099-01-01T00:00:00Z", "_migra");
+        assert_eq!(
+            registered.sql_files(&graph, &call),
+            Err(ErrorCode::IntegrityFailed)
+        );
+        fs::remove_file(directory.join(SQL_FILE_POLICY)).unwrap();
         let base = LocalAuthorizationSource::new(
             LocalAuthorizationRegistration {
                 scope: AuthorizationScope::Project {

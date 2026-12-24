@@ -141,14 +141,14 @@ pub struct Violation {
     pub pointer: String,
 }
 
-fn violation(code: &'static str, pointer: impl Into<String>) -> Violation {
+pub(crate) fn violation(code: &'static str, pointer: impl Into<String>) -> Violation {
     Violation {
         code,
         pointer: pointer.into(),
     }
 }
 
-fn text(value: &str) -> bool {
+pub(crate) fn text(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_TEXT && !value.contains('\0')
 }
 
@@ -515,7 +515,7 @@ pub enum ChecksumEncoding {
     Blob,
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 63 && !value.contains('\0')
 }
 
