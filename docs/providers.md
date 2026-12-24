@@ -25,7 +25,7 @@ A built-in profile needs three registrations:
 2. The profile in the release reader profile list (`scripts/release-assets.py`), so that the release names its runtime artifact.
 3. `migra lock update --cli <version> --if-revision <revision>`, which enrolls every built-in profile that the selected release also lists.
 
-A connection selects its profile through `endpoint.profile_ref`. It is required for `local_database` and `registered` endpoints. On `tcp_database` it is optional; when present, it must equal the profile ID in the registered connection policy, or Migra denies the connection.
+A connection selects its profile through `endpoint.profile_ref`, which `local_database` and `registered` endpoints require. For `tcp_database`, the registered connection policy names the profile.
 
 ## Adoption capabilities
 

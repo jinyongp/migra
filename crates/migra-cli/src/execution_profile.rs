@@ -147,9 +147,7 @@ pub(crate) fn route(connection: &ConnectionDeclaration) -> Route {
     let profile_ref = match &connection.endpoint {
         ConnectionEndpoint::LocalDatabase { profile_ref, .. }
         | ConnectionEndpoint::Registered { profile_ref, .. } => Some(profile_ref.0.as_str()),
-        ConnectionEndpoint::TcpDatabase { profile_ref, .. } => {
-            profile_ref.as_ref().map(|name| name.0.as_str())
-        }
+        ConnectionEndpoint::TcpDatabase { .. } => None,
     };
     Route::Atomic(candidates.find(|entry| Some(entry.profile_id) == profile_ref))
 }
@@ -225,16 +223,7 @@ mod tests {
         );
         let tcp = json!({"kind":"tcp_database","host":"localhost","port":5432,"database":"app",
             "user":"app","tls":{"kind":"verify_full","trust_ref":"ca"}});
-        assert_eq!(
-            route(&connection("postgresql", tcp.clone())),
-            Route::Postgres
-        );
-        // An omitted profile keeps the v1 document shape.
-        let parsed = connection("postgresql", tcp);
-        assert_eq!(
-            serde_json::to_value(&parsed).unwrap()["endpoint"].get("profile_ref"),
-            None
-        );
+        assert_eq!(route(&connection("postgresql", tcp)), Route::Postgres);
         assert_eq!(
             route(&connection("vendor.db", local("stdio-fixture"))),
             Route::Stdio

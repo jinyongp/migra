@@ -204,6 +204,54 @@ fn typed_config_or_compiler_pin_serialization_preserves_cli_and_other_closures()
 }
 
 #[test]
+fn authored_document_schemas_stay_the_ones_published_locks_pin() {
+    // Every project lock pins these digests, and a build refuses a lock that
+    // pins any other. A changed schema therefore blocks existing projects
+    // after an update, so it needs a new document revision that keeps reading
+    // this one, not a new fixture value.
+    let registry = BuiltinRegistry::load(|cause: CodecFailure| CodecError {
+        code: cause.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    // v0.1.0 through v0.3.0.
+    for (kind, digest) in [
+        (
+            "migra.project",
+            "d45ecff8c783eddb042ae3c07e7a85441826e27b36fd3d6775a3438b680db70f",
+        ),
+        (
+            "migra.change",
+            "85a123d80213a918fb8bf645477870f44d62f23250f6381c95890b635a8f5f9c",
+        ),
+        (
+            "migra.fragment",
+            "6b70768877a6f4e5bf0227a2905a0a82e0a0830b07d80b0eb2cdc3d9212d0736",
+        ),
+        (
+            "migra.values",
+            "7adea476e94286044c30c1008c2c8851017c7d690c48e85ba77919819b835322",
+        ),
+        (
+            "migra.targets",
+            "24ac80c07f169d0175e6543d8f02b009aaff9ed507a371f9e5b2b2cd5d04289d",
+        ),
+        (
+            "migra.test_suite",
+            "b6b74ad43e69a63e6eb7f34c70f1ccd25c6006327fca202ea04a98571d4ad939",
+        ),
+    ] {
+        let reference = registry
+            .contract(&ContractId {
+                kind: kind.into(),
+                revision: 1,
+            })
+            .unwrap();
+        assert_eq!(reference.digest.0, format!("sha256:{digest}"), "{kind}");
+    }
+}
+
+#[test]
 fn lock_pin_shapes_keep_exact_versions_assets_and_versionless_project_interpretation() {
     let original = fixture();
     let validator = validator();

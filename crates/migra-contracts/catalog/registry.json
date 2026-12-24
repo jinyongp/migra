@@ -3766,7 +3766,7 @@
       "definition": "ProjectDocument",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ceb36a60653f2156e5d08327d01876a75291f0c2531d42c9a6d72736f62bf43a",
+        "digest": "sha256:d45ecff8c783eddb042ae3c07e7a85441826e27b36fd3d6775a3438b680db70f",
         "id": "migra.project",
         "revision": 1
       },
