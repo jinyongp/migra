@@ -1,17 +1,8 @@
-//! Adoption capabilities declared by execution profiles and the external
-//! history readers that rely on them.
-//!
-//! A profile declares what it can do with an existing database; a reader
-//! declares which external history format it understands and which profiles
-//! may observe that history. Neither implies the other, so the same reader can
-//! be attached to profiles of different database providers.
-use crate::execution::{LedgerObservationSpec, ObservedLedger};
-use crate::{CallContext, PortError, PortFuture};
+//! Adoption capabilities declared by execution profiles.
 use migra_contracts::execution::CapabilityDeclaration;
-use migra_core::{ArtifactRef, Name};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
-/// Read the live ledgers named by a registered reader.
+/// Read the live ledgers an adoption request names.
 pub const OBSERVE: &str = "adoption.observe";
 /// Write a baseline and its Migra receipt in the same transaction as the
 /// compatible external-ledger record, and look up the original request.
@@ -25,13 +16,6 @@ pub const EXTERNAL_FILE: &str = "adoption.external_file";
 pub struct SourceFormat {
     pub source_type: String,
     pub format_revision: u32,
-}
-
-/// Execution profile identity as pinned in the lock.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ProfileKey {
-    pub adapter_id: String,
-    pub profile_id: String,
 }
 
 /// Normalized adoption capabilities of one execution profile.
@@ -145,7 +129,7 @@ impl AdoptionCapabilities {
 pub enum AdoptionUse {
     /// Read live external ledgers for `status`.
     Status,
-    /// Freeze reader evidence into an adoption plan.
+    /// Freeze ledger evidence into an adoption plan.
     Plan,
     /// Write the baseline, receipt and compatible external record.
     Apply,
@@ -167,114 +151,18 @@ impl AdoptionUse {
     }
 }
 
-/// Why a registered reader cannot be used with a profile.
+/// Why a profile cannot perform an adoption step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdoptionRefusal {
-    UnknownSource,
-    ProfileNotEligible,
     MissingCapability(&'static str),
 }
 
 impl AdoptionRefusal {
     pub fn code(self) -> &'static str {
         match self {
-            Self::UnknownSource => "adoption.source-format",
-            Self::ProfileNotEligible => "adoption.reader-profile",
             Self::MissingCapability(OBSERVE) => "adoption.observe",
             Self::MissingCapability(WRITE) => "adoption.write",
             Self::MissingCapability(_) => "adoption.external-file",
-        }
-    }
-}
-
-/// Raw ledgers handed to a reader for normalization.
-pub struct NormalizeRequest<'a> {
-    pub ctx: &'a CallContext,
-    pub source_id: &'a Name,
-    pub source_files: Option<&'a ArtifactRef>,
-    pub ledgers: &'a [ObservedLedger],
-}
-
-/// Interprets one external history format. Readers never talk to a database:
-/// they name the ledger locations a provider must observe and convert the
-/// observed rows into normalized evidence.
-pub trait HistoryReader: Send + Sync {
-    fn source(&self) -> SourceFormat;
-    /// Revision of the normalized evidence this reader produces. Plans pin it.
-    fn normalization_revision(&self) -> u32;
-    /// Profiles that may observe this format. Readers stay provider-neutral;
-    /// eligibility is the only coupling to execution profiles.
-    fn eligible(&self, profile: &ProfileKey) -> bool;
-    /// Ledger locations the provider must read for `source_id`.
-    fn ledgers(&self, source_id: &Name) -> Vec<LedgerObservationSpec>;
-    fn normalize<'a>(
-        &'a self,
-        req: NormalizeRequest<'a>,
-    ) -> PortFuture<'a, Result<ArtifactRef, PortError>>;
-}
-
-/// Readers keyed by source type and format revision.
-#[derive(Clone, Default)]
-pub struct ReaderRegistry {
-    readers: Vec<Arc<dyn HistoryReader>>,
-}
-
-/// A second reader for an already registered format.
-#[derive(Debug, Eq, PartialEq)]
-pub struct DuplicateReader(pub SourceFormat);
-
-impl ReaderRegistry {
-    pub fn register(&mut self, reader: Arc<dyn HistoryReader>) -> Result<(), DuplicateReader> {
-        let source = reader.source();
-        if self.readers.iter().any(|known| known.source() == source) {
-            return Err(DuplicateReader(source));
-        }
-        self.readers.push(reader);
-        Ok(())
-    }
-
-    pub fn get(&self, source: &SourceFormat) -> Option<&Arc<dyn HistoryReader>> {
-        self.readers
-            .iter()
-            .find(|reader| &reader.source() == source)
-    }
-
-    /// External formats a profile can observe, in a stable order.
-    pub fn readable(&self, profile: &ProfileKey) -> Vec<SourceFormat> {
-        let mut sources: Vec<_> = self
-            .readers
-            .iter()
-            .filter(|reader| reader.eligible(profile))
-            .map(|reader| reader.source())
-            .collect();
-        sources.sort();
-        sources
-    }
-
-    /// Choose the reader for `source` and check that `profile` can perform
-    /// `step` with it. Callers run this before any provider request.
-    pub fn admit(
-        &self,
-        source: &SourceFormat,
-        profile: &ProfileKey,
-        capabilities: &AdoptionCapabilities,
-        step: AdoptionUse,
-    ) -> Result<&Arc<dyn HistoryReader>, AdoptionRefusal> {
-        let reader = self.get(source).ok_or(AdoptionRefusal::UnknownSource)?;
-        if !reader.eligible(profile) {
-            return Err(AdoptionRefusal::ProfileNotEligible);
-        }
-        let granted = match step {
-            AdoptionUse::Status | AdoptionUse::Plan => capabilities.observe,
-            AdoptionUse::Apply | AdoptionUse::Recover | AdoptionUse::CompatibleWrite => {
-                capabilities.write
-            }
-            AdoptionUse::ExternalFile => capabilities.external_file.contains(source),
-        };
-        if granted {
-            Ok(reader)
-        } else {
-            Err(AdoptionRefusal::MissingCapability(step.capability()))
         }
     }
 }

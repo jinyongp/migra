@@ -10,6 +10,7 @@ use migra_app::adoption::{self, AdoptionCapabilities, AdoptionRefusal, AdoptionU
 use migra_contracts::{
     documents::{ConnectionDeclaration, ConnectionEndpoint},
     domain as d, execution as x,
+    external_history::{MAPPED_TABLE, SQLX, WRANGLER_D1},
 };
 
 /// Native database provider behind a built-in profile.
@@ -73,7 +74,7 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
         connection_adapters: &["d1", "migra.d1"],
         provider: Provider::D1,
         capabilities: &[adoption::OBSERVE, adoption::WRITE],
-        external_file: Some(migra_contracts::external_history::WRANGLER_D1),
+        external_file: Some(WRANGLER_D1),
     },
 ];
 
@@ -111,6 +112,18 @@ impl BuiltinProfile {
 
     pub(crate) fn adoption(&self) -> AdoptionCapabilities {
         AdoptionCapabilities::from_declarations(&self.declarations()).unwrap_or_default()
+    }
+
+    /// Source types of the live ledgers this CLI reads through the profile,
+    /// each at format revision 1.
+    pub(crate) fn history_sources(&self) -> &'static [&'static str] {
+        if !self.capabilities.contains(&adoption::OBSERVE) {
+            return &[];
+        }
+        match self.provider {
+            Provider::Sqlite => &[MAPPED_TABLE, SQLX],
+            Provider::D1 => &[MAPPED_TABLE, WRANGLER_D1],
+        }
     }
 }
 
@@ -178,12 +191,6 @@ pub(crate) fn require(
     }
 }
 
-/// History readers built into this CLI, keyed by source type and format
-/// revision. Provider adapters never register readers.
-pub(crate) fn readers() -> adoption::ReaderRegistry {
-    adoption::ReaderRegistry::default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +252,23 @@ mod tests {
         assert_eq!(
             require(&v1, AdoptionUse::Apply).map_err(AdoptionRefusal::code),
             Err("adoption.write")
+        );
+    }
+
+    #[test]
+    fn builtin_profiles_name_the_ledgers_they_read() {
+        let sources = BUILTIN
+            .iter()
+            .map(|entry| (entry.profile_id, entry.history_sources()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sources,
+            [
+                ("sqlite-local-v1", &[] as &[&str]),
+                ("d1-rest-v1", &[]),
+                ("sqlite-local-v2", &["mapped.table", "sqlx"]),
+                ("d1-rest-v2", &["mapped.table", "wrangler.d1"]),
+            ]
         );
     }
 }

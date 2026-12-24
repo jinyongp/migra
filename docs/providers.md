@@ -13,9 +13,9 @@ Because the descriptor is frozen, never change the capabilities or operations of
 | `sqlite-local-v1` | `migra.sqlite` | `sqlite`, `migra.sqlite` | none |
 | `d1-rest-v1` | `migra.d1` | `d1`, `migra.d1` | none |
 | `sqlite-local-v2` | `migra.sqlite` | `sqlite`, `migra.sqlite` | `adoption.observe`, `adoption.write` |
-| `d1-rest-v2` | `migra.d1` | `d1`, `migra.d1` | `adoption.observe`, `adoption.write` |
+| `d1-rest-v2` | `migra.d1` | `d1`, `migra.d1` | `adoption.observe`, `adoption.write`, `adoption.external_file` for `wrangler.d1` |
 
-PostgreSQL connections (`postgresql`, `migra.postgres`) take their profile from the registered connection policy.
+PostgreSQL connections (`postgresql`, `migra.postgres`) take their profile from the registered connection policy. PostgreSQL profiles declare no adoption capabilities: the native PostgreSQL provider supports `plan create --adopt-existing` for every registered profile.
 
 ## Registering a built-in profile
 
@@ -33,25 +33,31 @@ A profile declares adoption capabilities in its descriptor (`profiles[].capabili
 
 | Capability | Allows | Requires |
 | --- | --- | --- |
-| `adoption.observe` | Reading the live ledgers that a registered reader names, for `plan create --adopt-existing` and `status`. | none |
+| `adoption.observe` | Reading the live ledgers that an adoption request names, for `plan create --adopt-existing` and `status`. | none |
 | `adoption.write` | Applying an adoption plan, recording compatible external-ledger rows, and recovering an interrupted adoption. | `adoption.observe` |
 | `adoption.external_file` | Running pending migrations of one external format under their original rules. | `adoption.write`, and `constraints` naming the format: the schema `id` is the source type and `revision` is the format revision. Declare it once per format. |
 
-`migra adapter show` lists the declared adoption capabilities, the external history formats that built-in readers can read with that profile, and whether the current runtime can use them. `migra adapter check` adds an `adapter.adoption_capabilities` check for each profile that declares adoption; a declaration that breaks the rules above is `unsatisfied`.
+`migra adapter show` lists the declared adoption capabilities, the external history formats that Migra can read with that profile, and whether the current runtime can use them. `migra adapter check` adds an `adapter.adoption_capabilities` check for each profile that declares adoption; a declaration that breaks the rules above is `unsatisfied`.
 
 When the profile lacks a capability, Migra returns `unsupported` before it builds any provider request.
 
 ## History readers
 
-A history reader interprets one external format, identified by its source type and format revision. Readers implement `migra_app::adoption::HistoryReader` and are registered in `readers()` in `crates/migra-cli/src/execution_profile.rs`; provider adapters never register readers. A reader declares:
+A history reader interprets one external format, identified by its source type and format revision. Readers are part of the CLI; provider adapters never supply them. Migra has three, all at format revision 1:
 
-- the profiles that may observe its format;
-- the ledger tables, columns and scalar types that a provider must read (`LedgerObservationSpec`);
-- the conversion of the observed rows into normalized evidence, and the revision of that normalization.
+| Source type | Reads | Database | Code in `crates/migra-cli/src` |
+| --- | --- | --- | --- |
+| `mapped.table` | Any ledger described by a table map | PostgreSQL, SQLite, D1 | `history_table.rs` |
+| `sqlx` | SQLx 0.8.6 `_sqlx_migrations` | PostgreSQL, SQLite | `history_sqlx.rs` |
+| `wrangler.d1` | Wrangler's D1 ledger | D1 | `history_wrangler.rs` |
 
-One reader can serve profiles of different database providers. An adoption plan pins the execution profile, the evidence schema, each source's format revision and normalization revision, and the runtime artifact.
+To add a reader:
 
-This release registers no built-in readers, so adoption supports only schema baselines without external history.
+1. Name the ledger tables, columns and scalar types that a provider must read (`LedgerObservationSpec`).
+2. Convert the observed rows into normalized evidence.
+3. Add its source type to `BuiltinProfile::history_sources` in `execution_profile.rs` for each SQLite or D1 provider that can read it. Planning and `migra adapter show` both follow that list.
+
+An adoption plan pins the execution profile, the evidence schema, each source's format revision and normalization revision, and the runtime artifact. [Adopt existing databases and their history](adoption.md) describes the inputs.
 
 ## Adoption write contract
 

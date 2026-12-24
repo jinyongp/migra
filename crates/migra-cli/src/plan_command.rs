@@ -321,20 +321,23 @@ where
                 migra_app::adoption::AdoptionUse::Plan,
             )
             .map_err(|_| publications.error(ErrorCode::Unsupported, "adoption.profile"))?;
-            // The SQLx reader is registered for local SQLite files only.
             if sqlx.is_some()
-                && entry.map(|entry| entry.provider)
-                    != Some(crate::execution_profile::Provider::Sqlite)
+                && !entry.is_some_and(|entry| {
+                    entry
+                        .history_sources()
+                        .contains(&migra_contracts::external_history::SQLX)
+                })
             {
                 return Err(publications.error(ErrorCode::Unsupported, "adoption.sqlx-profile"));
             }
         }
-        // The Wrangler reader is registered for d1-rest-v2 only.
         let wrangler = match wrangler {
             Some(input) => {
                 let d1 = match route {
                     crate::execution_profile::Route::Atomic(Some(entry))
-                        if entry.provider == crate::execution_profile::Provider::D1 =>
+                        if entry
+                            .history_sources()
+                            .contains(&migra_contracts::external_history::WRANGLER_D1) =>
                     {
                         crate::atomic_target::read::d1_database(
                             command_project,

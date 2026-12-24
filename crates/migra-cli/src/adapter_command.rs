@@ -616,13 +616,13 @@ pub(crate) async fn inspect<E: Fn(CodecFailure) -> CodecError>(
     Ok(inventory)
 }
 
-/// Adoption capabilities a locked profile declares, with the built-in history
-/// readers that may use it. `None` when the profile declares no adoption.
+/// Adoption capabilities a locked profile declares, with the ledger formats
+/// this CLI reads through it. `None` when the profile declares no adoption.
 fn adoption_view(
     descriptor: &w::execution::AdapterDescriptor,
     profile: &w::domain::FixedRuntimeProfileRef,
 ) -> Option<AdoptionDeclaration> {
-    use migra_app::adoption::{AdoptionCapabilities, ProfileKey};
+    use migra_app::adoption::AdoptionCapabilities;
     let declared = descriptor
         .profiles
         .iter()
@@ -639,16 +639,12 @@ fn adoption_view(
     capabilities.sort();
     capabilities.dedup();
     let valid = AdoptionCapabilities::from_declarations(&declared.capabilities).is_ok();
-    let key = ProfileKey {
-        adapter_id: profile.adapter_id.0.clone(),
-        profile_id: profile.profile_id.0.clone(),
-    };
-    let history_sources = crate::execution_profile::readers()
-        .readable(&key)
-        .into_iter()
+    let history_sources = crate::execution_profile::builtin(profile)
+        .map_or(&[] as &[&str], |entry| entry.history_sources())
+        .iter()
         .map(|source| HistorySourceView {
-            source_type: source.source_type,
-            format_revision: source.format_revision,
+            source_type: (*source).into(),
+            format_revision: 1,
         })
         .collect();
     Some(AdoptionDeclaration {
