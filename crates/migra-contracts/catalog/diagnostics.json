@@ -1169,8 +1169,8 @@
     },
     "migra.execution.sql_file_refused": {
       "group": "conflict",
-      "summary": "A SQL file did something a plan must not do, and the file was rolled back",
-      "template": "The SQL file broke the rule {rule} (object: {object}). Everything the file did was rolled back.",
+      "summary": "A SQL file cannot be planned or applied in the current state, or broke a rule of its plan and was rolled back",
+      "template": "The SQL file was not applied: {rule} (object: {object}). Nothing was changed.",
       "parameters": {
         "object": "label",
         "rule": "label"

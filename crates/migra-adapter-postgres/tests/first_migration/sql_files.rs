@@ -42,6 +42,7 @@ const SETUP: &[&str] = &[
 
 enum Attempt {
     Conflict,
+    Busy,
     Replayed(i64),
     Failed(SqlFileFailure),
     Committed(i64),
@@ -131,6 +132,7 @@ impl Harness<'_> {
             .unwrap_or_else(|error| panic!("{request}: {error:?}"));
         let mut pending = match prepared {
             LedgerPreparation::Conflict => return Attempt::Conflict,
+            LedgerPreparation::Busy => return Attempt::Busy,
             LedgerPreparation::Original(receipt) => {
                 return Attempt::Replayed(receipt.authority_revision);
             }
@@ -158,8 +160,13 @@ impl Harness<'_> {
         }
     }
 
-    /// The schema and one history as they are now.
-    async fn observe(&self, spec: &LedgerObservationSpec) -> (serde_json::Value, ObservedLedger) {
+    /// The schema and one history as they are now, and the state a file left
+    /// under `revision`.
+    async fn observe(
+        &self,
+        spec: &LedgerObservationSpec,
+        revision: i64,
+    ) -> (serde_json::Value, ObservedLedger, Option<FileState>) {
         let authority = TestAuthority::new(None);
         let auth = authority.issuer.issue_authorization(true);
         let secrets = Arc::new(HandleIssuer::create());
@@ -225,11 +232,18 @@ impl Harness<'_> {
                 target: target.clone(),
                 ledgers: vec![spec.clone()],
                 record_check: false,
+                file_state: Some(revision),
                 credential: lease(),
             })
             .await
             .unwrap();
-        (snapshot, report.ledgers.into_iter().next().unwrap())
+        (
+            snapshot,
+            report.ledgers.into_iter().next().unwrap(),
+            report
+                .file_state
+                .map(|bytes| serde_json::from_slice(&bytes).unwrap()),
+        )
     }
 
     async fn before(
@@ -238,7 +252,10 @@ impl Harness<'_> {
         others: &[(&str, &str)],
         lock: Option<i64>,
     ) -> SqlFileBefore {
-        let (snapshot, observed) = self.observe(spec).await;
+        // No file was committed under the first revision.
+        let (snapshot, observed, None) = self.observe(spec, 1).await else {
+            panic!("a file left a state before it ran");
+        };
         SqlFileBefore {
             adopted: AdoptionExpectation {
                 catalog: snapshot,
@@ -562,7 +579,14 @@ async fn scenario(fixture: Fixture) {
         let attempt = harness
             .attempt(request, 1, &before, &advance, &["SELECT 1"], limit)
             .await;
-        assert!(matches!(attempt, Attempt::Conflict), "{request}");
+        let busy = matches!(request, "tool-lock" | "open-row");
+        assert!(
+            matches!(
+                (attempt, busy),
+                (Attempt::Busy, true) | (Attempt::Conflict, false)
+            ),
+            "{request}"
+        );
         run(&mut other, undo, deadline).await;
     }
     assert!(
@@ -664,8 +688,8 @@ async fn scenario(fixture: Fixture) {
         ("ops".to_owned(), "schema_version".to_owned()),
         ("public".to_owned(), "applied".to_owned()),
     ];
-    let (snapshot, _) = harness.observe(&history).await;
-    let kept = state(&mut admin, "2", deadline).await;
+    let (snapshot, _, kept) = harness.observe(&history, 2).await;
+    let kept = kept.expect("a kept state");
     assert_eq!(kept.catalog_format, catalog::CATALOG_FORMAT);
     assert_eq!(
         kept.catalog,
@@ -730,34 +754,6 @@ async fn scenario(fixture: Fixture) {
         )
         .await
     );
-    assert_ne!(state(&mut admin, "3", deadline).await.catalog, first);
-}
-
-async fn state(session: &mut PgSession, revision: &str, deadline: Instant) -> FileState {
-    let statement = session
-        .prepare(
-            &format!(
-                "SELECT record FROM _migra.records WHERE namespace = 'admission' \
-                 AND id_left = '{revision}' AND id_right = 'migra.file-state/1'"
-            ),
-            &[],
-            deadline,
-        )
-        .await
-        .unwrap();
-    let limits = QueryLimits {
-        rows: 1,
-        cell_bytes: 4096,
-        total_bytes: 8192,
-    };
-    let reply = session
-        .query(&statement, &[], limits, deadline)
-        .await
-        .unwrap();
-    match reply.rows() {
-        [row] if let [QueryValue::Bytes(bytes)] = row.as_slice() => {
-            serde_json::from_slice(bytes).unwrap()
-        }
-        _ => panic!("one kept state for revision {revision}"),
-    }
+    let (_, _, second) = harness.observe(&history, 3).await;
+    assert_ne!(second.expect("a kept state").catalog, first);
 }

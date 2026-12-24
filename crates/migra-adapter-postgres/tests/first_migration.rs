@@ -333,7 +333,9 @@ async fn scenario(fixture: Fixture) {
     {
         LedgerPreparation::Original(replay) => replay,
         LedgerPreparation::Ready(_) => panic!("replay must not expose another dispatch"),
-        LedgerPreparation::Conflict => panic!("identical request must restore original result"),
+        LedgerPreparation::Conflict | LedgerPreparation::Busy => {
+            panic!("identical request must restore original result")
+        }
     };
     assert_eq!(replay.record, receipt.record);
     assert_eq!(replay.record_revision, receipt.record_revision);

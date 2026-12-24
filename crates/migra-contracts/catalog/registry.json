@@ -824,7 +824,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:43e48e9bc95b1bc42358277ce0aed4b62f5b57f7867690f93a50b39e8ee3fbb3",
+        "digest": "sha256:6f884427e7088ad198986a2b3ef409db94a92ff9408cd55f8ca0afb7368c527b",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -2446,7 +2446,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:43e48e9bc95b1bc42358277ce0aed4b62f5b57f7867690f93a50b39e8ee3fbb3",
+        "digest": "sha256:6f884427e7088ad198986a2b3ef409db94a92ff9408cd55f8ca0afb7368c527b",
         "id": "migra.result.plan_show",
         "revision": 1
       },

@@ -101,8 +101,10 @@ pub enum SchemaBasis {
     /// Equal to the adopted schema, which recorded no owners or privileges.
     /// This plan fixes the present ones.
     AdoptedWithoutPrivileges,
-    /// Another change ran after the adoption, so nothing records the expected
-    /// schema. This plan fixes the present one.
+    /// Equal to the schema the last file left.
+    LastFile,
+    /// Another change ran last, so nothing records the expected schema. This
+    /// plan fixes the present one.
     Observed,
 }
 

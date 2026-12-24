@@ -201,16 +201,21 @@ pub struct LedgerObservationRequest<'a> {
     pub ledgers: Vec<LedgerObservationSpec>,
     /// Also report what running SQL files that record in `ledgers` needs.
     pub record_check: bool,
+    /// Also report what the SQL file committed under this authority revision
+    /// left behind.
+    pub file_state: Option<i64>,
     pub credential: Option<CredentialLease<'a>>,
 }
 /// Whether this connection could run an operator's SQL files and record them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LedgerRecordCheck {
     /// Strings end where the statement splitter ends them: a backslash in an
     /// ordinary string is a backslash.
     pub conforming_strings: bool,
     /// The role may lock every requested ledger against other writers.
     pub lockable: bool,
+    /// Columns of the requested ledgers that a new row must give a value.
+    pub required: Vec<String>,
 }
 /// One observed cell in its provider-neutral spelling. Integers are decimal
 /// text, blobs lowercase hex and timestamps UTC RFC 3339 with microseconds.
@@ -252,6 +257,8 @@ pub struct LedgerObservationReport {
     pub ledgers: Vec<ObservedLedger>,
     /// Present exactly when the request asked for it.
     pub record_check: Option<LedgerRecordCheck>,
+    /// The state the requested file left, as its adapter wrote it.
+    pub file_state: Option<Vec<u8>>,
     pub stamp: ObservationStamp,
 }
 pub enum BootstrapReport {

@@ -91,6 +91,16 @@ fn pinned_cli_runs_an_owned_forward_scenario() {
         .block_on(journey(Journey::Scenario));
 }
 
+#[test]
+#[ignore = "devtools run test:postgres-sql-files-cli provisions a pinned disposable database"]
+fn pinned_cli_continues_the_files_of_an_earlier_tool() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::SqlFiles));
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Journey {
     LocalStore,
@@ -100,6 +110,7 @@ enum Journey {
     AtomicPair,
     Squash,
     Scenario,
+    SqlFiles,
     Complete,
 }
 
@@ -189,7 +200,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let mut call = initialization_command::call(&invocation).unwrap();
     // The fixture keeps one storage context while independent CLI processes
     // run their own bounded invocations. Match the outer journey budget.
-    call.deadline = Some(Instant::now() + Duration::from_secs(360));
+    call.deadline = Some(Instant::now() + Duration::from_secs(900));
     let catalog = Arc::new(DiagnosticCatalog::builtin().unwrap());
     let mut facts = catalog.input_facts(
         invocation,
@@ -608,10 +619,9 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         (second_target, "migra_second_fixture"),
     ]
     .into_iter()
-    .take(if matches!(mode, Journey::Scope | Journey::ScopeRemoval) {
-        1
-    } else {
-        2
+    .take(match mode {
+        Journey::Scope | Journey::ScopeRemoval | Journey::SqlFiles => 1,
+        _ => 2,
     }) {
         let row = must(
             stores
@@ -632,10 +642,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             ..selection.clone()
         };
         // The complete journey adopts its second database with business data.
-        let authority = if mode == Journey::Complete && database == "migra_second_fixture" {
-            Authority::Adopt
-        } else {
-            Authority::Initialize
+        let authority = match mode {
+            Journey::SqlFiles => Authority::AdoptForFiles,
+            Journey::Complete if database == "migra_second_fixture" => Authority::Adopt,
+            _ => Authority::Initialize,
         };
         initialize_authority(
             (&files, &state),
@@ -646,6 +656,9 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             primary_schemas,
         )
         .await;
+    }
+    if mode == Journey::SqlFiles {
+        return;
     }
     if mode == Journey::AtomicPair {
         let executable = cli.executable.to_owned();
@@ -2826,6 +2839,8 @@ enum Authority {
     Initialize,
     /// Database with business objects adopted through `--adopt-existing`.
     Adopt,
+    /// The same, and the SQL files of its earlier tools continued.
+    AdoptForFiles,
 }
 
 async fn fixture_count(
@@ -2889,6 +2904,7 @@ async fn initialize_authority(
     schemas: &[&str],
 ) {
     let initialize = mode != Authority::Existing;
+    let adopts = matches!(mode, Authority::Adopt | Authority::AdoptForFiles);
     let ProjectRecordKey::Target { id: target_id } = &row.key else {
         panic!("fixture target record")
     };
@@ -2959,7 +2975,7 @@ async fn initialize_authority(
             .unwrap();
         session.execute(&command, &[], deadline).await.unwrap();
     }
-    if mode == Authority::Adopt {
+    if adopts {
         for sql in [
             "CREATE TABLE public.adopted_orders (id bigint PRIMARY KEY, note text NOT NULL)",
             "INSERT INTO public.adopted_orders VALUES (1, 'before adoption')",
@@ -3072,7 +3088,7 @@ async fn initialize_authority(
     fn strings(values: &[String]) -> Vec<&str> {
         values.iter().map(String::as_str).collect()
     }
-    if mode == Authority::Adopt {
+    if adopts {
         let credentials = (password.as_slice(), ca.as_slice(), major);
         let business =
             "SELECT count(*)::int8 FROM public.adopted_orders WHERE note = 'before adoption'";
@@ -3215,6 +3231,7 @@ async fn initialize_authority(
                 .unwrap();
                 let command = session.prepare(sql, &[], deadline).await.unwrap();
                 session.execute(&command, &[], deadline).await.unwrap();
+                session
             }
         };
         alter(drift[0]).await;
@@ -3303,287 +3320,382 @@ async fn initialize_authority(
             status["external_history"]["schema_state"], "current",
             "{status}"
         );
-        // Privileges are part of the adopted schema, and `diff` compares the
-        // paged catalog that records them.
-        let read = |command: &str, body: Value| {
-            let input = cli.source.join(format!("adopted-{command}.json"));
-            let document = json!({"api_version":1,"command":[command],"body":body});
-            fs::write(&input, serde_json::to_vec(&document).unwrap()).unwrap();
-            cli.invoke(&[command, "--input", input.to_str().unwrap()])["data"].clone()
-        };
-        let observe = || {
-            let body = json!({"selection":selection,"coverage":["relations_and_columns"]});
-            json!({"type":"observation","ref":read("inspect", body)["observation_ref"]})
-        };
-        let schema_state =
-            || inspect_live_status(cli, selection)["external_history"]["schema_state"].clone();
-        let adopted = observe();
-        alter("GRANT SELECT ON public.adopted_orders TO PUBLIC").await;
-        assert_eq!(schema_state(), "drift");
-        let changed = read("diff", json!({"left":adopted,"right":observe()}));
-        assert_eq!(changed["changes"].as_array().unwrap().len(), 1, "{changed}");
-        assert_eq!(changed["changes"][0]["path"], "/catalog/objects");
-        alter("REVOKE SELECT ON public.adopted_orders FROM PUBLIC").await;
-        assert_eq!(schema_state(), "current");
-        let restored = read("diff", json!({"left":adopted,"right":observe()}));
-        assert_eq!(restored["has_changes"], false, "{restored}");
-        // The live ledger is read again: rows only added by the earlier tool
-        // are an external advance; a changed fixed row is drift.
         let ledger_state = || {
             inspect_live_status(cli, selection)["external_history"]["sources"][1]["state"].clone()
         };
-        assert_eq!(ledger_state(), "current");
-        // A version SQLx adds after adoption is an external advance.
-        let sqlx_state = || {
-            inspect_live_status(cli, selection)["external_history"]["sources"][0]["state"].clone()
-        };
-        assert_eq!(sqlx_state(), "current");
-        alter(
-            "INSERT INTO public._sqlx_migrations VALUES (20240102000000, 'next', now(), \
+        if mode == Authority::Adopt {
+            // Privileges are part of the adopted schema, and `diff` compares the
+            // paged catalog that records them.
+            let read = |command: &str, body: Value| {
+                let input = cli.source.join(format!("adopted-{command}.json"));
+                let document = json!({"api_version":1,"command":[command],"body":body});
+                fs::write(&input, serde_json::to_vec(&document).unwrap()).unwrap();
+                cli.invoke(&[command, "--input", input.to_str().unwrap()])["data"].clone()
+            };
+            let observe = || {
+                let body = json!({"selection":selection,"coverage":["relations_and_columns"]});
+                json!({"type":"observation","ref":read("inspect", body)["observation_ref"]})
+            };
+            let schema_state =
+                || inspect_live_status(cli, selection)["external_history"]["schema_state"].clone();
+            let adopted = observe();
+            alter("GRANT SELECT ON public.adopted_orders TO PUBLIC").await;
+            assert_eq!(schema_state(), "drift");
+            let changed = read("diff", json!({"left":adopted,"right":observe()}));
+            assert_eq!(changed["changes"].as_array().unwrap().len(), 1, "{changed}");
+            assert_eq!(changed["changes"][0]["path"], "/catalog/objects");
+            alter("REVOKE SELECT ON public.adopted_orders FROM PUBLIC").await;
+            assert_eq!(schema_state(), "current");
+            let restored = read("diff", json!({"left":adopted,"right":observe()}));
+            assert_eq!(restored["has_changes"], false, "{restored}");
+            // The live ledger is read again: rows only added by the earlier tool
+            // are an external advance; a changed fixed row is drift.
+            assert_eq!(ledger_state(), "current");
+            // A version SQLx adds after adoption is an external advance.
+            let sqlx_state = || {
+                inspect_live_status(cli, selection)["external_history"]["sources"][0]["state"]
+                    .clone()
+            };
+            assert_eq!(sqlx_state(), "current");
+            alter(
+                "INSERT INTO public._sqlx_migrations VALUES (20240102000000, 'next', now(), \
              true, decode(repeat('00', 48), 'hex'), -1)",
-        )
-        .await;
-        assert_eq!(sqlx_state(), "external_advance");
-        alter("DELETE FROM public._sqlx_migrations WHERE version = 20240102000000").await;
-        assert_eq!(sqlx_state(), "current");
-        alter("INSERT INTO legacy.schema_migrations VALUES (5, false)").await;
-        assert_eq!(ledger_state(), "external_advance");
-        alter("DELETE FROM legacy.schema_migrations WHERE version = 3").await;
-        assert_eq!(ledger_state(), "ledger_drift");
-        alter("INSERT INTO legacy.schema_migrations VALUES (3, false)").await;
-        alter("DELETE FROM legacy.schema_migrations WHERE version = 5").await;
-        assert_eq!(ledger_state(), "current");
-        // The earlier tool's next file is planned from the adopted rows.
-        fs::create_dir_all(cli.source.join("legacy-files")).unwrap();
-        for (name, text) in [
-            ("003_applied.sql", "SELECT 3;\n"),
-            (
-                "007_labels.sql",
-                "CREATE TABLE {{.name}} (id bigint);\n\nINSERT INTO labels VALUES (1);\n\
+            )
+            .await;
+            assert_eq!(sqlx_state(), "external_advance");
+            alter("DELETE FROM public._sqlx_migrations WHERE version = 20240102000000").await;
+            assert_eq!(sqlx_state(), "current");
+            alter("INSERT INTO legacy.schema_migrations VALUES (5, false)").await;
+            assert_eq!(ledger_state(), "external_advance");
+            alter("DELETE FROM legacy.schema_migrations WHERE version = 3").await;
+            assert_eq!(ledger_state(), "ledger_drift");
+            alter("INSERT INTO legacy.schema_migrations VALUES (3, false)").await;
+            alter("DELETE FROM legacy.schema_migrations WHERE version = 5").await;
+            assert_eq!(ledger_state(), "current");
+        } else {
+            // The earlier tool's next file is planned from the adopted rows.
+            fs::create_dir_all(cli.source.join("legacy-files")).unwrap();
+            for (name, text) in [
+                ("003_applied.sql", "SELECT 3;\n"),
+                (
+                    "007_labels.sql",
+                    "CREATE TABLE {{.name}} (id bigint);\n\nINSERT INTO labels VALUES (1);\n\
                  ---- create above / drop below ----\nDROP TABLE labels;\n",
-            ),
-            ("009_later.sql", "SELECT 9;\n"),
-        ] {
-            fs::write(cli.source.join("legacy-files").join(name), text).unwrap();
-        }
-        fs::write(
-            cli.source.join("legacy-files.json"),
-            serde_json::to_vec(&json!({
-                "kind":"migra.sql_source","format_revision":1,"source_id":"legacy",
-                "directory":"legacy-files","format":"tern","record":{"type":"advance"},
-                "values":{"name":{"type":"identifier","value":"labels"}}
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let sql_plan = |file: &str, request: &str| {
-            let mut args = adopt(request).to_vec();
-            args.splice(
-                2..3,
-                ["--sql-source", "legacy-files.json", "--sql-next", file].map(String::from),
-            );
-            args
-        };
-        let refuse = |file: &str, request: &str, exit: i32, reason: &str| {
-            let output = cli.invoke_status(&strings(&sql_plan(file, request)), exit);
-            assert!(output.to_string().contains(reason), "{reason}: {output}");
-        };
-        let next = "007_labels.sql";
-        refuse(next, "journey-sql-unallowed", 3, "plan.sql-file-policy");
-        let allow = |schema: &str, table: &str| {
-            let file = policy.join("sql-file-policy.json");
-            let _ = fs::remove_file(&file);
-            private_file(
-                &file,
-                &serde_json::to_vec(&json!({
-                    "format_revision":1,"target_binding":payload["target"]["binding"],
-                    "target_revision":payload["target"]["binding_revision"],
-                    "graph_id":"fixture-graph","valid_until":"2099-01-01T00:00:00Z",
-                    "ledger":{"schema":schema,"table":table}
+                ),
+                ("009_later.sql", "SELECT 9;\n"),
+            ] {
+                fs::write(cli.source.join("legacy-files").join(name), text).unwrap();
+            }
+            fs::write(
+                cli.source.join("legacy-files.json"),
+                serde_json::to_vec(&json!({
+                    "kind":"migra.sql_source","format_revision":1,"source_id":"legacy",
+                    "directory":"legacy-files","format":"tern","record":{"type":"advance"},
+                    "values":{"name":{"type":"identifier","value":"labels"}}
                 }))
                 .unwrap(),
+            )
+            .unwrap();
+            let sql_plan = |file: &str, request: &str| {
+                let mut args = adopt(request).to_vec();
+                args.splice(
+                    2..3,
+                    ["--sql-source", "legacy-files.json", "--sql-next", file].map(String::from),
+                );
+                args
+            };
+            let refuse = |file: &str, request: &str, exit: i32, reason: &str| {
+                let output = cli.invoke_status(&strings(&sql_plan(file, request)), exit);
+                assert!(output.to_string().contains(reason), "{reason}: {output}");
+            };
+            let next = "007_labels.sql";
+            refuse(next, "journey-sql-unallowed", 3, "plan.sql-file-policy");
+            let allow = |schema: &str, table: &str| {
+                let file = policy.join("sql-file-policy.json");
+                let _ = fs::remove_file(&file);
+                private_file(
+                    &file,
+                    &serde_json::to_vec(&json!({
+                        "format_revision":1,"target_binding":payload["target"]["binding"],
+                        "target_revision":payload["target"]["binding_revision"],
+                        "graph_id":"fixture-graph","valid_until":"2099-01-01T00:00:00Z",
+                        "ledger":{"schema":schema,"table":table}
+                    }))
+                    .unwrap(),
+                );
+            };
+            allow("legacy", "schema_migrations");
+            refuse("003_applied.sql", "journey-sql-old", 2, "file-applied");
+            refuse("009_later.sql", "journey-sql-later", 2, "file-not-next");
+            // Rows or a schema that changed after the adoption stop the plan.
+            alter("UPDATE legacy.schema_migrations SET version = 4").await;
+            refuse(next, "journey-sql-rows", 4, "history-drift");
+            alter("UPDATE legacy.schema_migrations SET version = 3").await;
+            alter(drift[0]).await;
+            refuse(next, "journey-sql-schema", 4, "schema-drift");
+            alter(drift[1]).await;
+            let sql_request = format!("journey-sql-plan:{database}");
+            let planned = cli.invoke(&strings(&sql_plan(next, &sql_request)));
+            assert_eq!(planned["data"]["plan"]["intent"], "sql_forward");
+            let sql_id = planned["data"]["plan"]["id"].as_str().unwrap();
+            let shown = cli.invoke(&["plan", "show", sql_id]);
+            assert_eq!(
+                shown["data"]["external_history"]["schema_state"], "current",
+                "{shown}"
             );
-        };
-        allow("legacy", "schema_migrations");
-        refuse("003_applied.sql", "journey-sql-old", 2, "file-applied");
-        refuse("009_later.sql", "journey-sql-later", 2, "file-not-next");
-        // Rows or a schema that changed after the adoption stop the plan.
-        let conflict = "migra.storage.transition_conflict";
-        alter("UPDATE legacy.schema_migrations SET version = 4").await;
-        refuse(next, "journey-sql-rows", 4, conflict);
-        alter("UPDATE legacy.schema_migrations SET version = 3").await;
-        alter(drift[0]).await;
-        refuse(next, "journey-sql-schema", 4, conflict);
-        alter(drift[1]).await;
-        let sql_request = format!("journey-sql-plan:{database}");
-        let planned = cli.invoke(&strings(&sql_plan(next, &sql_request)));
-        assert_eq!(planned["data"]["plan"]["intent"], "sql_forward");
-        let sql_id = planned["data"]["plan"]["id"].as_str().unwrap();
-        let shown = cli.invoke(&["plan", "show", sql_id]);
-        assert_eq!(
-            shown["data"]["external_history"]["schema_state"], "current",
-            "{shown}"
-        );
-        assert!(shown["data"].get("external_file").is_none(), "{shown}");
-        let files = &shown["data"]["sql_files"];
-        assert_eq!(files["origin_ref"], evidence);
-        assert_eq!(files["schema_basis"], "adopted");
-        assert_eq!(
-            files["table"],
-            json!({"schema":"legacy","table":"schema_migrations"})
-        );
-        assert_eq!(files["search_path"], json!(["public"]));
-        assert_eq!(files["lock"], "9628173550095224");
-        assert_eq!(
-            files["files"],
-            json!([{
-                "name":next,"version":"7","line":"1","statement_count":"2",
-                "sha256":"7f5202a7036da08dfea5ceabe0f5bb1e16f9bbf00f46d151ed3a0e919c1d39d7",
-                "sql":"CREATE TABLE labels (id bigint);\n\nINSERT INTO labels VALUES (1);"
-            }])
-        );
-        // Planning leaves the database as it was.
-        let labels = "SELECT count(*)::int8 FROM pg_catalog.pg_class WHERE relname = 'labels'";
-        assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
-        assert_eq!(ledger_state(), "current");
-        let run = |plan: &str, request: &str, exit: i32| {
-            cli.invoke_status(&["apply", "--plan", plan, "--request-id", request], exit)
-        };
-        // SQLx adds a row for every file and keeps the checksums of old ones.
-        let tern = fs::read(cli.source.join("legacy-files.json")).unwrap();
-        fs::write(
-            cli.source.join("legacy-files.json"),
-            serde_json::to_vec(&json!({
+            assert!(shown["data"].get("external_file").is_none(), "{shown}");
+            let files = &shown["data"]["sql_files"];
+            assert_eq!(files["origin_ref"], evidence);
+            assert_eq!(files["schema_basis"], "adopted");
+            assert_eq!(
+                files["table"],
+                json!({"schema":"legacy","table":"schema_migrations"})
+            );
+            assert_eq!(files["search_path"], json!(["public"]));
+            assert_eq!(files["lock"], "9628173550095224");
+            assert_eq!(
+                files["files"],
+                json!([{
+                    "name":next,"version":"7","line":"1","statement_count":"2",
+                    "sha256":"7f5202a7036da08dfea5ceabe0f5bb1e16f9bbf00f46d151ed3a0e919c1d39d7",
+                    "sql":"CREATE TABLE labels (id bigint);\n\nINSERT INTO labels VALUES (1);"
+                }])
+            );
+            // Planning leaves the database as it was.
+            let labels = "SELECT count(*)::int8 FROM pg_catalog.pg_class WHERE relname = 'labels'";
+            assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
+            assert_eq!(ledger_state(), "current");
+            let run = |plan: &str, request: &str, exit: i32| {
+                cli.invoke_status(&["apply", "--plan", plan, "--request-id", request], exit)
+            };
+            // SQLx adds a row for every file and keeps the checksums of old ones.
+            let source = cli.source.join("legacy-files.json");
+            let tern = fs::read(&source).unwrap();
+            let mut sqlx = json!({
                 "kind":"migra.sql_source","format_revision":1,"source_id":"sqlx",
                 "directory":"sqlx","format":"plain","record":{"type":"insert","columns":{
                     "version":{"type":"version"},
-                    "description":{"type":"constant","value":"next"},
+                    "description":{"type":"constant","value":"by migra"},
                     "success":{"type":"constant","value":"true"},
                     "checksum":{"type":"checksum","of":"file","algorithm":"sha384",
-                        "encoding":"bytes"},
-                    "execution_time":{"type":"constant","value":"-1"}}}
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let next = "20240102000000_next.sql";
-        refuse(next, "journey-sqlx-unallowed", 3, "plan.sql-file-ledger");
-        allow("public", "_sqlx_migrations");
-        let first = cli.source.join("sqlx/20240101000000_init.sql");
-        let original = fs::read(&first).unwrap();
-        fs::write(&first, "SELECT 1;\n").unwrap();
-        refuse(next, "journey-sqlx-changed", 2, "file-changed");
-        fs::write(&first, original).unwrap();
-        let planned = cli.invoke(&strings(&sql_plan(next, "journey-sqlx-plan")));
-        let sqlx_id = planned["data"]["plan"]["id"].as_str().unwrap();
-        let shown = cli.invoke(&["plan", "show", sqlx_id]);
-        let files = &shown["data"]["sql_files"];
-        assert_eq!(files["files"][0]["version"], "20240102000000", "{shown}");
-        assert!(files.get("lock").is_none(), "{shown}");
-        // Only Migra metadata was written; business rows are unchanged.
-        assert_eq!(fixture_count(&endpoint, credentials, authority).await, 1);
-        assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);
-        // A file that fails half way leaves nothing, and its plan is used up.
-        fs::write(cli.source.join("legacy-files.json"), tern).unwrap();
-        allow("legacy", "schema_migrations");
-        let next = "007_labels.sql";
-        let file = cli.source.join("legacy-files").join(next);
-        let original = fs::read(&file).unwrap();
-        for (broken, code, parameters) in [
-            (
-                "SELECT 1 / 0;",
-                "sql_statement_failed",
-                &[("statement", "2"), ("line", "5"), ("sqlstate", "22012")][..],
-            ),
-            (
-                "UPDATE legacy.schema_migrations SET version = 7;",
-                "sql_file_refused",
-                &[
-                    ("rule", "history-written-by-file"),
-                    ("object", "legacy.schema_migrations"),
-                ],
-            ),
-        ] {
-            let text = format!("\nCREATE TABLE {{{{.name}}}} (id bigint);\n\n\n{broken}\n");
-            fs::write(&file, text).unwrap();
-            let request = format!("journey-{code}");
-            let planned = cli.invoke(&strings(&sql_plan(next, &format!("{request}-plan"))));
-            let failed = run(planned["data"]["plan"]["id"].as_str().unwrap(), &request, 4);
-            assert_eq!(failed["effect_status"], "none", "{failed}");
-            let diagnostic = &failed["diagnostics"][0];
-            assert_eq!(
-                diagnostic["code"],
-                format!("migra.execution.{code}"),
-                "{failed}"
-            );
-            for (parameter, expected) in parameters {
+                        "encoding":"bytes"}}}
+            });
+            fs::write(&source, sqlx.to_string()).unwrap();
+            let next = "20240102000000_next.sql";
+            refuse(next, "journey-sqlx-unallowed", 3, "plan.sql-file-ledger");
+            allow("public", "_sqlx_migrations");
+            // `installed_on` fills itself; `execution_time` has to be named.
+            refuse(next, "journey-sqlx-column", 2, "columns/execution_time");
+            sqlx["record"]["columns"]["execution_time"] = json!({"type":"constant","value":"-1"});
+            let sqlx = sqlx.to_string();
+            fs::write(&source, &sqlx).unwrap();
+            let first = cli.source.join("sqlx/20240101000000_init.sql");
+            let original = fs::read(&first).unwrap();
+            fs::write(&first, "SELECT 1;\n").unwrap();
+            refuse(next, "journey-sqlx-changed", 2, "file-changed");
+            fs::write(&first, original).unwrap();
+            let planned = cli.invoke(&strings(&sql_plan(next, "journey-sqlx-plan")));
+            let sqlx_id = planned["data"]["plan"]["id"].as_str().unwrap();
+            let shown = cli.invoke(&["plan", "show", sqlx_id]);
+            let files = &shown["data"]["sql_files"];
+            assert_eq!(files["files"][0]["version"], "20240102000000", "{shown}");
+            assert!(files.get("lock").is_none(), "{shown}");
+            // Only Migra metadata was written; business rows are unchanged.
+            assert_eq!(fixture_count(&endpoint, credentials, authority).await, 1);
+            assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);
+            // A file that fails half way leaves nothing, and its plan is used up.
+            fs::write(&source, &tern).unwrap();
+            allow("legacy", "schema_migrations");
+            let next = "007_labels.sql";
+            let file = cli.source.join("legacy-files").join(next);
+            let original = fs::read(&file).unwrap();
+            for (broken, code, parameters) in [
+                (
+                    "SELECT 1 / 0;",
+                    "sql_statement_failed",
+                    &[("statement", "2"), ("line", "5"), ("sqlstate", "22012")][..],
+                ),
+                (
+                    "UPDATE legacy.schema_migrations SET version = 7;",
+                    "sql_file_refused",
+                    &[
+                        ("rule", "history-written-by-file"),
+                        ("object", "legacy.schema_migrations"),
+                    ],
+                ),
+            ] {
+                let text = format!("\nCREATE TABLE {{{{.name}}}} (id bigint);\n\n\n{broken}\n");
+                fs::write(&file, text).unwrap();
+                let request = format!("journey-{code}");
+                let planned = cli.invoke(&strings(&sql_plan(next, &format!("{request}-plan"))));
+                let failed = run(planned["data"]["plan"]["id"].as_str().unwrap(), &request, 4);
+                assert_eq!(failed["effect_status"], "none", "{failed}");
+                let diagnostic = &failed["diagnostics"][0];
                 assert_eq!(
-                    diagnostic["parameters"][parameter]["value"], *expected,
+                    diagnostic["code"],
+                    format!("migra.execution.{code}"),
                     "{failed}"
                 );
+                for (parameter, expected) in parameters {
+                    assert_eq!(
+                        diagnostic["parameters"][parameter]["value"], *expected,
+                        "{failed}"
+                    );
+                }
+                assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
             }
-            assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
-        }
-        // A file that outlives its time is stopped on the server as well.
-        fs::write(
-            &file,
-            "CREATE TABLE {{.name}} (id bigint);\nSELECT pg_sleep(600);\n",
-        )
-        .unwrap();
-        let mut args = sql_plan(next, "journey-sql-slow-plan");
-        args.extend(["--sql-timeout-seconds".into(), "1".into()]);
-        let planned = cli.invoke(&strings(&args));
-        let slow = planned["data"]["plan"]["id"].as_str().unwrap();
-        let stopped = run(slow, "journey-sql-slow", 8);
-        assert_eq!(stopped["effect_status"], "none", "{stopped}");
-        assert!(
-            stopped.to_string().contains("apply.sql-timeout"),
-            "{stopped}"
-        );
-        let sleeping = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
+            // A file that outlives its time is stopped on the server as well.
+            fs::write(
+                &file,
+                "CREATE TABLE {{.name}} (id bigint);\nSELECT pg_sleep(600);\n",
+            )
+            .unwrap();
+            let mut args = sql_plan(next, "journey-sql-slow-plan");
+            args.extend(["--sql-timeout-seconds".into(), "1".into()]);
+            let planned = cli.invoke(&strings(&args));
+            let slow = planned["data"]["plan"]["id"].as_str().unwrap();
+            let stopped = run(slow, "journey-sql-slow", 8);
+            assert_eq!(stopped["effect_status"], "none", "{stopped}");
+            assert!(
+                stopped.to_string().contains("apply.sql-timeout"),
+                "{stopped}"
+            );
+            let sleeping = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
              WHERE state = 'active' AND query LIKE '%pg_sleep(600)%' \
              AND pid <> pg_catalog.pg_backend_pid()";
-        assert_eq!(fixture_count(&endpoint, credentials, sleeping).await, 0);
-        assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
-        assert_eq!(ledger_state(), "current");
-        fs::write(&file, original).unwrap();
-        // The operator's permission is read again when the plan runs.
-        allow("public", "_sqlx_migrations");
-        let denied = run(sql_id, "journey-sql-run", 3);
-        assert!(
-            denied.to_string().contains("apply.sql-file-policy"),
-            "{denied}"
-        );
-        allow("legacy", "schema_migrations");
-        let applied = run(sql_id, "journey-sql-run", 0);
-        assert_eq!(applied["effect_status"], "complete", "{applied}");
-        assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
-        assert_eq!(
-            run(sql_id, "journey-sql-run", 0)["data"]["receipt_ref"],
-            applied["data"]["receipt_ref"]
-        );
-        for (count, expected) in [
-            ("SELECT count(*)::int8 FROM public.labels", 1),
-            (
-                "SELECT count(*)::int8 FROM legacy.schema_migrations WHERE version = 7 AND NOT dirty",
-                1,
-            ),
-            ("SELECT count(*)::int8 FROM legacy.schema_migrations", 1),
-            (
-                "SELECT count(*)::int8 FROM _migra.records WHERE id_right = 'migra.file-state/1'",
-                1,
-            ),
-            (business, 1),
-        ] {
-            assert_eq!(
-                fixture_count(&endpoint, credentials, count).await,
-                expected,
-                "{count}"
+            assert_eq!(fixture_count(&endpoint, credentials, sleeping).await, 0);
+            assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
+            assert_eq!(ledger_state(), "current");
+            fs::write(&file, original).unwrap();
+            // The operator's permission is read again when the plan runs.
+            let denied = run(sqlx_id, "journey-sqlx-run", 3);
+            assert!(
+                denied.to_string().contains("apply.sql-file-policy"),
+                "{denied}"
             );
+            allow("public", "_sqlx_migrations");
+            // The tool is writing its history: this plan is used up, not the other.
+            fs::write(&source, &sqlx).unwrap();
+            let next = "20240102000000_next.sql";
+            let planned = cli.invoke(&strings(&sql_plan(next, "journey-sqlx-busy-plan")));
+            let busy_id = planned["data"]["plan"]["id"].as_str().unwrap();
+            assert_ne!(busy_id, sqlx_id);
+            let mut tool = alter("BEGIN").await;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let lock = "LOCK TABLE public._sqlx_migrations IN ROW EXCLUSIVE MODE";
+            let lock = tool.prepare(lock, &[], deadline).await.unwrap();
+            tool.execute(&lock, &[], deadline).await.unwrap();
+            let busy = run(busy_id, "journey-sqlx-busy", 4);
+            assert_eq!(busy["effect_status"], "none", "{busy}");
+            let parameters = &busy["diagnostics"][0]["parameters"];
+            assert_eq!(parameters["rule"]["value"], "history-in-use", "{busy}");
+            assert_eq!(
+                parameters["object"]["value"], "public._sqlx_migrations",
+                "{busy}"
+            );
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let release = tool.prepare("ROLLBACK", &[], deadline).await.unwrap();
+            tool.execute(&release, &[], deadline).await.unwrap();
+            assert_eq!(
+                run(busy_id, "journey-sqlx-busy-again", 4)["effect_status"],
+                "none"
+            );
+            let applied = run(sqlx_id, "journey-sqlx-run", 0);
+            assert_eq!(applied["effect_status"], "complete", "{applied}");
+            assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+            assert_eq!(
+                run(sqlx_id, "journey-sqlx-run", 0)["data"]["receipt_ref"],
+                applied["data"]["receipt_ref"]
+            );
+            // The other plan was made for the schema before this file.
+            allow("legacy", "schema_migrations");
+            assert_eq!(run(sql_id, "journey-sql-run", 4)["effect_status"], "none");
+
+            // The next file continues from the schema and the row that one left.
+            fs::write(&source, &tern).unwrap();
+            let last = "20240103000000_last.sql";
+            fs::write(
+                cli.source.join("sqlx").join(last),
+                "CREATE INDEX sqlx_note_id ON sqlx_note (id);\n",
+            )
+            .unwrap();
+            refuse(
+                "007_labels.sql",
+                "journey-sql-switched",
+                2,
+                "source-changed",
+            );
+            fs::write(&source, &sqlx).unwrap();
+            allow("public", "_sqlx_migrations");
+            refuse(
+                "20240102000000_next.sql",
+                "journey-sqlx-again",
+                2,
+                "file-applied",
+            );
+            alter(
+                "INSERT INTO public._sqlx_migrations VALUES (20240103000000, 'last', now(), \
+             true, decode(repeat('00', 48), 'hex'), -1)",
+            )
+            .await;
+            refuse(last, "journey-sqlx-rows", 4, "history-drift");
+            alter("DELETE FROM public._sqlx_migrations WHERE version = 20240103000000").await;
+            for (change, undo) in [
+                (drift[0], drift[1]),
+                (
+                    "GRANT SELECT ON public.sqlx_note TO PUBLIC",
+                    "REVOKE SELECT ON public.sqlx_note FROM PUBLIC",
+                ),
+            ] {
+                let request = format!("journey-sqlx-{}", change.len());
+                let planned = cli.invoke(&strings(&sql_plan(last, &format!("{request}-before"))));
+                alter(change).await;
+                refuse(last, &request, 4, "schema-drift");
+                let changed = run(planned["data"]["plan"]["id"].as_str().unwrap(), &request, 4);
+                assert!(
+                    changed.to_string().contains("changed-after-plan"),
+                    "{changed}"
+                );
+                alter(undo).await;
+            }
+            let planned = cli.invoke(&strings(&sql_plan(last, "journey-sqlx-last-plan")));
+            let last_id = planned["data"]["plan"]["id"].as_str().unwrap();
+            let shown = cli.invoke(&["plan", "show", last_id]);
+            assert_eq!(
+                shown["data"]["sql_files"]["schema_basis"], "last_file",
+                "{shown}"
+            );
+            let applied = run(last_id, "journey-sqlx-last", 0);
+            assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+            for (count, expected) in [
+                (
+                    "SELECT count(*)::int8 FROM pg_catalog.pg_class WHERE relname = 'sqlx_note_id'",
+                    1,
+                ),
+                // The checksums are the ones SQLx compares with its files.
+                (
+                    "SELECT count(*)::int8 FROM public._sqlx_migrations JOIN (VALUES \
+                 (20240102000000, E'CREATE TABLE sqlx_note (id bigint);\\n'), \
+                 (20240103000000, E'CREATE INDEX sqlx_note_id ON sqlx_note (id);\\n')) \
+                 AS file (version, body) USING (version) WHERE success \
+                 AND checksum = sha384(convert_to(body, 'UTF8')) AND description = 'by migra' \
+                 AND execution_time = -1 AND installed_on > now() - interval '10 minutes'",
+                    2,
+                ),
+                ("SELECT count(*)::int8 FROM public._sqlx_migrations", 3),
+                (
+                    "SELECT count(*)::int8 FROM _migra.records WHERE id_right = 'migra.file-state/1'",
+                    2,
+                ),
+                (business, 1),
+            ] {
+                assert_eq!(
+                    fixture_count(&endpoint, credentials, count).await,
+                    expected,
+                    "{count}"
+                );
+            }
         }
-        // The other plan was made for the history before this file.
-        allow("public", "_sqlx_migrations");
-        assert_eq!(run(sqlx_id, "journey-sqlx-run", 4)["effect_status"], "none");
         assert_eq!(
             cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4)["effect_status"],
             "none"

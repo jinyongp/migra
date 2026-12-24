@@ -1350,8 +1350,9 @@ fn sql_file_lines(view: &w::cli::SqlFilesView, lines: &mut Vec<crate::text::Deta
                 "The schema matches the adopted one. The adoption recorded no owners or \
                  privileges, so this plan fixes the current ones."
             }
+            SchemaBasis::LastFile => "The schema is the one the last SQL file left.",
             SchemaBasis::Observed => {
-                "Migra changed this database after the adoption, so this plan fixes the \
+                "Migra last changed this database in another way, so this plan fixes the \
                  current schema."
             }
         }

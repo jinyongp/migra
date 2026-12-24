@@ -492,6 +492,7 @@ pub(crate) async fn observe_ledgers<S: AuthorizationSource + 'static>(
         ledgers,
         allowed,
         false,
+        None,
         call,
         publications,
     )
@@ -499,8 +500,9 @@ pub(crate) async fn observe_ledgers<S: AuthorizationSource + 'static>(
     .map(|report| report.ledgers)
 }
 
-/// [`observe_ledgers`], and with `record_check` also what recording in them
-/// needs from the connection.
+/// [`observe_ledgers`], with `record_check` also what recording in them needs
+/// from the connection, and with `file_state` what the SQL file committed
+/// under that authority revision left.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ledger_report<S: AuthorizationSource + 'static>(
     policy: Arc<RegisteredConnectionPolicy>,
@@ -509,6 +511,7 @@ pub(crate) async fn ledger_report<S: AuthorizationSource + 'static>(
     ledgers: Vec<LedgerObservationSpec>,
     allowed: Vec<migra_adapter_postgres::history::AllowedLedger>,
     record_check: bool,
+    file_state: Option<i64>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<LedgerObservationReport, PortError> {
@@ -556,6 +559,7 @@ pub(crate) async fn ledger_report<S: AuthorizationSource + 'static>(
             target,
             ledgers,
             record_check,
+            file_state,
             credential: Some(CredentialLease {
                 auth: &secret_auth,
                 lease,

@@ -15,10 +15,12 @@ use crate::{
     local_project_session::ProjectCommand,
     lock_command, plan_observation, plan_publication,
     plan_selection::RegisteredSelection,
+    sql_file_run,
 };
 use migra_adapter_postgres::{
     catalog,
     history::AllowedLedger,
+    ledger::FileState,
     script::{self, RefusalReason},
     sql_file::{self, BrokenReason},
 };
@@ -33,7 +35,7 @@ use migra_contracts::{
     commands::{ArtifactDocument, CodecError},
     documents::SourceSelector,
     domain as d, execution as x,
-    external_history::{EntryState, SQLX},
+    external_history::{EntryState, SQLX, Violation},
     postgres::{
         self as p, Direction, HistoryBefore, MIGRATION_FILES, MigrationFiles, MigrationFilesKind,
         MigrationSql, SchemaBasis, SchemaBefore,
@@ -51,7 +53,7 @@ use migra_host::{
 };
 use migra_platform::{ListedKind, PlatformErrorCode};
 use migra_store::management::LocalManagementStore;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256, Sha384};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -396,6 +398,24 @@ fn read_source(
     Ok((source, directory))
 }
 
+/// `now` finds, fills in and records files the way `last`, the source of the
+/// file applied last, did. New values may be added for later files.
+fn continues(last: &SqlSource, now: &SqlSource) -> Result<(), Refused> {
+    let kept = |(name, value)| now.values.get(name) == Some(value);
+    for (at, same) in [
+        ("/source_id", last.source_id == now.source_id),
+        ("/directory", last.directory == now.directory),
+        ("/format", last.format == now.format),
+        ("/values", last.values.iter().all(kept)),
+        ("/record", last.record == now.record),
+    ] {
+        if !same {
+            return Err(in_source(at, "source-changed"));
+        }
+    }
+    Ok(())
+}
+
 /// The operation of a plan whose payload is `candidate`.
 pub(crate) fn authored(
     (registered, receipt_schema): (&d::OperationRegistration, &w::SchemaRef),
@@ -547,7 +567,6 @@ where
     let roots = host.roots();
     let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
     let error = |code, label| publications.error(code, label);
-    let conflict = |label| error(ErrorCode::Conflict, label);
     let corrupt = || error(ErrorCode::IntegrityFailed, "plan.sql-files");
     let timeout_seconds = timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
     if !(1..=3600).contains(&timeout_seconds) {
@@ -618,15 +637,16 @@ where
     let history =
         crate::live_status::external_file_history(registry, stores, call, &key, publications)
             .await?;
+    let table = format!("{}.{}", allowance.ledger.schema, allowance.ledger.table);
+    let conflict = |rule| sql_file_run::refused(rule, Some(table.clone()), publications);
     if history.unsettled {
-        return Err(conflict("plan.sql-run-unresolved"));
+        return Err(conflict("run-unresolved"));
     }
-    let adoption = history
-        .adoption
-        .ok_or_else(|| conflict("plan.sql-not-adopted"))?;
-    if history.file.is_some() {
-        return Err(error(ErrorCode::Unsupported, "plan.sql-continued-history"));
-    }
+    let adoption = history.adoption.ok_or_else(|| conflict("not-adopted"))?;
+    let last = match &history.file {
+        Some(file) => Some(load(registry, stores, file, call, publications).await?),
+        None => None,
+    };
     let ArtifactDocument::AdoptionEvidence(adopted) =
         objects::document(stores, registry, &adoption, call, publications).await?
     else {
@@ -651,38 +671,12 @@ where
     {
         return Err(error(ErrorCode::Denied, "plan.sql-file-ledger"));
     }
-
-    // The next file and the text it runs.
-    let rows = history_input::cells(&ledger.rows).ok_or_else(corrupt)?;
-    let listed = history_sqlx::list(roots, &directory, call).map_err(|code| {
-        refuse(in_source(
-            "/directory",
-            match code {
-                PlatformErrorCode::Missing => "directory-missing",
-                PlatformErrorCode::BudgetExceeded => "directory-limit",
-                _ => "directory-read",
-            },
-        ))
-    })?;
-    let found = files(source.format, listed).map_err(refuse)?;
-    let versions = applied(&source, &ledger.spec, &shape, &rows).map_err(refuse)?;
-    let version = next(&found, &versions, file_name).map_err(refuse)?;
-    let read = |pointer: &str, name: &str| {
-        let mut path = directory.clone();
-        path.segments.push(name.into());
-        history_wrangler::read_input(roots, &path, pointer, call, publications)
-    };
-    unchanged(
-        &source,
-        &ledger.spec,
-        &rows,
-        &found,
-        |version, name| read(&at_version(version), name),
-        refuse,
-    )?;
-    let bytes = read(FILE, file_name)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| refuse(refused(FILE, "file-encoding")))?;
-    let (rendered, statement_count) = script(&source, text).map_err(refuse)?;
+    if let Some(last) = &last {
+        if last.origin != adoption {
+            return Err(corrupt());
+        }
+        continues(&last.source, &source).map_err(refuse)?;
+    }
 
     // The database must still be what the files continue.
     let report = plan_observation::ledger_report(
@@ -701,17 +695,21 @@ where
                 .collect(),
         }],
         true,
+        history.file_last,
         call,
         publications,
     )
     .await?;
-    let ([live], Some(check)) = (report.ledgers.as_slice(), report.record_check) else {
+    let ([live], Some(check)) = (report.ledgers.as_slice(), &report.record_check) else {
         return Err(corrupt());
     };
-    if history_table::postgres_definition(&live.definition) != ledger.definition
-        || live.rows != rows
-    {
-        return Err(conflict("plan.sql-history-drift"));
+    let rows = &live.rows;
+    let unmoved = match &last {
+        Some(last) => sql_file_run::left(last, rows).ok_or_else(corrupt)?,
+        None => *rows == history_input::cells(&ledger.rows).ok_or_else(corrupt)?,
+    };
+    if !unmoved || history_table::postgres_definition(&live.definition) != ledger.definition {
+        return Err(conflict("history-drift"));
     }
     if !check.conforming_strings {
         return Err(error(ErrorCode::Unsupported, "plan.sql-string-setting"));
@@ -719,6 +717,51 @@ where
     if !check.lockable {
         return Err(error(ErrorCode::Denied, "plan.sql-history-lock"));
     }
+    if let Record::Insert { columns } = &source.record
+        && let Some(missing) = check
+            .required
+            .iter()
+            .find(|name| !columns.contains_key(*name))
+    {
+        let violation = Violation {
+            code: "record-column-missing",
+            pointer: format!("/record/columns/{missing}"),
+        };
+        return Err(history_input::at(publications, SOURCE, &violation));
+    }
+
+    // The next file and the text it runs.
+    let listed = history_sqlx::list(roots, &directory, call).map_err(|code| {
+        refuse(in_source(
+            "/directory",
+            match code {
+                PlatformErrorCode::Missing => "directory-missing",
+                PlatformErrorCode::BudgetExceeded => "directory-limit",
+                _ => "directory-read",
+            },
+        ))
+    })?;
+    let found = files(source.format, listed).map_err(refuse)?;
+    let versions = applied(&source, &ledger.spec, &shape, rows).map_err(refuse)?;
+    let version = next(&found, &versions, file_name).map_err(refuse)?;
+    let read = |pointer: &str, name: &str| {
+        let mut path = directory.clone();
+        path.segments.push(name.into());
+        history_wrangler::read_input(roots, &path, pointer, call, publications)
+    };
+    unchanged(
+        &source,
+        &ledger.spec,
+        rows,
+        &found,
+        |version, name| read(&at_version(version), name),
+        refuse,
+    )?;
+    let bytes = read(FILE, file_name)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| refuse(refused(FILE, "file-encoding")))?;
+    let (rendered, statement_count) = script(&source, text).map_err(refuse)?;
+
+    // The schema those files left, with every adopted history taken out.
     let locations: Vec<_> = ledgers
         .iter()
         .filter_map(|ledger| Some((ledger.spec.schema.clone()?, ledger.spec.table.clone())))
@@ -727,18 +770,36 @@ where
     if !before["unsupported"].as_array().is_some_and(Vec::is_empty) {
         return Err(error(ErrorCode::Unsupported, "adoption.unsupported-object"));
     }
+    let schema_drift = || {
+        let scope = selected.selected.scope.0.clone();
+        sql_file_run::refused("schema-drift", Some(scope), publications)
+    };
     let basis = if history.adopted_last {
         let (schema, _) =
             data_pages::read(stores, registry, &adopted.schema, call, publications).await?;
         let fixed = catalog::exclude(&schema["catalog"], &locations);
         if !catalog::same_schema(&before, &fixed) {
-            return Err(conflict("adoption.schema-drift"));
+            return Err(schema_drift());
         }
         if fixed["format_revision"] == before["format_revision"] {
             SchemaBasis::Adopted
         } else {
             SchemaBasis::AdoptedWithoutPrivileges
         }
+    } else if history.file_last.is_some() {
+        let left: FileState = report
+            .file_state
+            .as_deref()
+            .and_then(|state| serde_json::from_slice(state).ok())
+            .ok_or_else(corrupt)?;
+        let now = FileState {
+            catalog_format: catalog::CATALOG_FORMAT,
+            catalog: catalog::digest(&before).map_err(|_| corrupt())?,
+        };
+        if left != now {
+            return Err(schema_drift());
+        }
+        SchemaBasis::LastFile
     } else {
         SchemaBasis::Observed
     };
@@ -775,7 +836,13 @@ where
         history: HistoryBefore {
             spec: history_input::spec_value(&ledger.spec),
             definition: ledger.definition.clone(),
-            rows: ledger.rows.clone(),
+            rows: rows
+                .iter()
+                .map(|row| {
+                    let cells: Vec<_> = row.iter().map(history_input::cell).collect();
+                    json!({ "cells": cells })
+                })
+                .collect(),
         },
         timeout_seconds,
     };
@@ -892,7 +959,6 @@ mod tests {
     use super::*;
     use migra_app::execution::{LedgerColumn, LedgerScalar};
     use migra_core::{ScalarSemantics, StandardScalars};
-    use serde_json::json;
 
     fn source(format: &str, record: Value) -> SqlSource {
         serde_json::from_value(json!({"kind":"migra.sql_source","format_revision":1,
@@ -1096,6 +1162,49 @@ mod tests {
             ),
         ] {
             assert_eq!(rule(next(&files, &applied, name)), expected);
+        }
+    }
+
+    #[test]
+    fn later_files_are_read_and_recorded_like_the_last_one() {
+        let source = |change: fn(&mut Value)| -> SqlSource {
+            let mut value = json!({"kind":"migra.sql_source","format_revision":1,"source_id":"app",
+                "directory":"sql","format":"plain","search_path":["public"],
+                "values":{"owner":{"type":"identifier","value":"app"}},
+                "record":{"type":"insert","columns":{"id":{"type":"version"}}}});
+            change(&mut value);
+            serde_json::from_value(value).unwrap()
+        };
+        let last = source(|_| {});
+        for allowed in [
+            source(|_| {}),
+            source(|value| value["search_path"] = json!(["app"])),
+            source(|value| value["lock"] = json!("7")),
+            source(|value| value["values"]["later"] = json!({"type":"text","value":"x"})),
+        ] {
+            assert_eq!(continues(&last, &allowed), Ok(()));
+        }
+        for (at, changed) in [
+            ("source_id", source(|value| value["source_id"] = json!("b"))),
+            (
+                "directory",
+                source(|value| value["directory"] = json!("old")),
+            ),
+            ("format", source(|value| value["format"] = json!("tern"))),
+            (
+                "values",
+                source(|value| value["values"]["owner"]["value"] = json!("b")),
+            ),
+            ("values", source(|value| value["values"] = json!({}))),
+            (
+                "record",
+                source(|value| value["record"]["columns"]["id"] = json!({"type":"file_name"})),
+            ),
+        ] {
+            assert_eq!(
+                rule(continues(&last, &changed)),
+                (format!("{SOURCE}/{at}"), "source-changed")
+            );
         }
     }
 

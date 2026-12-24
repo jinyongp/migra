@@ -116,7 +116,7 @@ With `--sqlx-migrations-dir`, Migra lists that project directory the way SQLx 0.
 
 Each forward file is captured in the source snapshot (up to 1 MiB each) and hashed with SHA-384 over its exact bytes, without changing line endings. An applied version with no file stops planning with `file-missing`, and a version whose file hash differs from the ledger with `file-checksum`; both name `/body/intent/sqlx/migrations_dir/versions/<version>`. Forward files that the ledger does not list are recorded as `pending` entries. When the files match, the source reports `checksum_matched: true`. Without `--sqlx-migrations-dir` only the ledger is recorded.
 
-After adoption, continue with typed Migra changes on this target; the SQLx ledger stays as evidence and is protected like a mapped table.
+After adoption, continue with typed Migra changes on this target, or on PostgreSQL with [the next SQL file](#apply-postgresql-sql-files); the SQLx ledger stays as evidence and is protected like a mapped table.
 
 ## Read a Wrangler D1 ledger
 
@@ -202,7 +202,7 @@ D1 reports a failed statement other than a constraint violation without a defini
 
 ## Apply PostgreSQL SQL files
 
-After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL file of the earlier tool and record it in that tool's history table, so the tool can continue from there. Only PostgreSQL supports this, and this version runs one file per adoption: a second one stops planning with `plan.sql-continued-history`.
+After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL file of the earlier tool and record it in that tool's history table, so the tool can continue from there. Only PostgreSQL supports this.
 
 ### Describe the files
 
@@ -222,8 +222,8 @@ After an adoption with a [table map](#map-an-existing-history-table) or the [SQL
 - `directory` is relative to the project root. A file name starts with its version, as in `007_labels.sql`.
 - `format` is `plain` for files that are run whole, or `tern` for the part above tern's `---- create above / drop below ----` line.
 - `values` fills `{{.name}}`. An `identifier` is a name that needs no quotes, and `text` cannot hold quotes, backslashes, `$` or control characters.
-- `record` is `{"type": "advance"}` for a table with one row that holds the version. For a table with a row per file it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, and at most one checksum.
-- `lock` is the session advisory lock the earlier tool takes. `tern` files use tern's own.
+- `record` is `{"type": "advance"}` for a table with one row that holds the version. For a table with a row per file it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, at most one checksum, and every column that is `NOT NULL` without a default (`record-column-missing`).
+- `lock` is the session advisory lock the earlier tool takes, as a decimal number in quotes. `tern` files use tern's own. SQLx 0.8.6 takes 1026731422 times the CRC-32 of the database name.
 - `search_path` is where names without a schema are looked up. It starts with a registered schema and defaults to the registered schemas.
 
 The operator allows the history table in `sql-file-policy.json`, beside the connection's `policy.json`. The first four fields are those of [`external-history-policy.json`](postgresql.md#read-history-tables-outside-the-scope):
@@ -257,10 +257,21 @@ Apply runs the statements one at a time in one `READ COMMITTED` transaction, rec
 - a statement fails (`migra.execution.sql_statement_failed` with its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - the file changes a definition or writes a table or sequence outside the registered schemas, also through a function or a trigger
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
-- the schema or the history changed after planning, or the earlier tool holds its lock
+- the schema or the history changed after planning (`changed-after-plan`)
+- the earlier tool holds its lock, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
 - the file runs longer than its time, 300 seconds unless `--sql-timeout-seconds` says otherwise, up to 3600 (`apply.sql-timeout`)
 
-The error never repeats the server's message, because that can contain row values.
+The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
+
+### Continue with the next file
+
+Plan the next file the same way. After a file, planning compares the database with what that file left: the history table with the new record in it, and the business schema with its owners and privileges. When Migra changed the database in another way after the file, the plan fixes the schema as it is now.
+
+- `history-drift`: the history table is not what Migra left. The earlier tool applied a file of its own, or a row was changed.
+- `schema-drift`: something else changed the schema.
+- `source-changed`: a later file has to use the `source_id`, `directory`, `format`, `record` and `values` of the last one. New names may be added to `values`, and `search_path` and `lock` may change.
+
+The earlier tool can go on after Migra's files at any time, and it finds the history the way it would have left it. This adoption then ends for SQL files: once that tool has applied a file, Migra plans no further one, because it did not see what the file did. Undo the difference, or keep to the earlier tool.
 
 ### What Migra cannot check
 

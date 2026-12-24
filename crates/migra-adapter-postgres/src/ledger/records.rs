@@ -14,6 +14,7 @@ pub use reverse_table::{
 };
 #[path = "sql_files.rs"]
 mod sql_files;
+pub(crate) use sql_files::file_state;
 pub use sql_files::{
     FileRecord, FileRefusal, FileState, FileStep, RecordedValue, SqlFile, SqlFileBefore,
     SqlFileFailure,
@@ -130,6 +131,8 @@ pub struct LedgerRecordReceipt {
 pub enum LedgerPreparation<'a> {
     Original(LedgerRecordReceipt),
     Conflict,
+    /// Another session holds what a SQL file needs. Nothing was compared.
+    Busy,
     Ready(Box<PreparedLedgerMutation<'a>>),
 }
 /// The original transaction/meaning and proposed result are privately retained.

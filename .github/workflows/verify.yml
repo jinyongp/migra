@@ -112,7 +112,7 @@ jobs:
   postgres:
     name: PostgreSQL ${{ matrix.major }} integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +132,7 @@ jobs:
         run: |
           fixture=scripts/test-postgres-first-migration.py
           python3 "$fixture" --major "$MAJOR"
-          for journey in inspection bootstrap script sql-files apply-cli adoption adopt-existing cli-journey scope-cli scope-removal \
+          for journey in inspection bootstrap script sql-files apply-cli adoption adopt-existing cli-journey sql-files-cli scope-cli scope-removal \
               scope-removal-cli atomic-cli squash-cli rewrite scenario-cli; do
             python3 "$fixture" --major "$MAJOR" "--$journey"
           done
@@ -219,7 +219,10 @@ jobs:
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $expanded
           $bin = Join-Path $expanded 'pgsql/bin'
-          python scripts/test-postgres-first-migration.py --native-bin $bin --major 18 --cli-journey
+          foreach ($journey in '--cli-journey', '--sql-files-cli') {
+            python scripts/test-postgres-first-migration.py --native-bin $bin --major 18 $journey
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   release-plan:
     name: Releaseway candidate plan

@@ -17,7 +17,7 @@ use migra_adapter_postgres::{
     script,
 };
 use migra_app::{
-    execution::ObservedLedger,
+    execution::{LedgerValue, ObservedLedger},
     foundation::{CallContext, PortError},
 };
 use migra_contracts::{
@@ -106,6 +106,16 @@ fn record(source: &SqlSource, key: &[String], file: &MigrationSql) -> Option<Fil
                 .collect::<Option<_>>()?,
         },
     })
+}
+
+/// Whether `rows` is the history as the file of `payload` left it.
+pub(crate) fn left(payload: &MigrationFiles, rows: &[Vec<LedgerValue>]) -> Option<bool> {
+    let [file] = payload.files.as_slice() else {
+        return None;
+    };
+    let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
+    let before = history_input::cells(&payload.history.rows)?;
+    Some(record(&payload.source, &spec.key, file)?.explains(&spec, &before, rows))
 }
 
 /// The run `payload` fixes, with the other adopted histories in `ledgers`.
@@ -278,6 +288,12 @@ impl FileRun {
         }
     }
 
+    /// The file did not start: `rule` says what is wrong with the history.
+    pub(crate) fn not_started(&self, rule: &str, publications: &Publications) -> PortError {
+        let AllowedLedger { schema, table, .. } = &self.before.adopted.allowed[0];
+        refused(rule, Some(format!("{schema}.{table}")), publications)
+    }
+
     fn error(&self, failure: SqlFileFailure, publications: &Publications) -> PortError {
         let refuse = |diagnostic: &str, parameters: &[(&str, &str)]| {
             publications.issue_text(
@@ -318,14 +334,27 @@ impl FileRun {
                 FileRefusal::Lock => ("guard-lock-released", None),
             },
         };
-        // A diagnostic carries plain names only.
-        let object = object.filter(|name| {
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
-        });
-        let object = object.as_deref().unwrap_or("unnamed");
-        refuse("sql_file_refused", &[("rule", rule), ("object", object)])
+        refused(rule, object, publications)
     }
+}
+
+/// The current state, or what the file did, breaks `rule`.
+pub(crate) fn refused(
+    rule: &str,
+    object: Option<String>,
+    publications: &Publications,
+) -> PortError {
+    // A diagnostic carries plain names only.
+    let object = object.filter(|name| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+    });
+    let object = object.as_deref().unwrap_or("unnamed");
+    publications.issue_text(
+        "migra.execution.sql_file_refused",
+        ErrorCode::Conflict,
+        &[("rule", rule), ("object", object)],
+    )
 }
 
 /// A failure of the connection while the run was prepared or under way.

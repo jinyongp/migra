@@ -183,7 +183,7 @@ impl FileRecord {
 
     /// Whether this record alone turns `before` into `after`. Both are read in
     /// the same order. Columns the history was not read with are not compared.
-    fn explains(
+    pub fn explains(
         &self,
         spec: &LedgerObservationSpec,
         before: &[Vec<LedgerValue>],
@@ -230,6 +230,8 @@ const SEQUENCES: &str = "SELECT s.oid::pg_catalog.int8 FROM pg_catalog.pg_depend
        AND d.refobjid = $1 AND d.deptype IN ('a', 'i')";
 const TOOL_LOCK: &str = "SELECT pg_catalog.pg_try_advisory_xact_lock($1)";
 const STRINGS: &str = "SELECT pg_catalog.current_setting('standard_conforming_strings') = 'on'";
+const READ_STATE: &str = r#"SELECT record FROM "_migra"."records"
+ WHERE namespace = 'admission' AND id_left = $1 AND id_right = $2"#;
 const SEARCH_PATH: &str = "SELECT pg_catalog.set_config('search_path', $1, true)";
 
 async fn holds(
@@ -283,6 +285,39 @@ async fn oids(
         .collect()
 }
 
+/// The [`FileState`] kept under authority revision `revision`, if a file was
+/// committed there.
+pub(crate) async fn file_state(
+    transaction: &mut PgTransaction<'_>,
+    revision: i64,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, DriverFailure> {
+    let statement = transaction
+        .prepare(READ_STATE, &[Type::TEXT, Type::TEXT], deadline)
+        .await?;
+    let reply = transaction
+        .query(
+            &statement,
+            &[&revision.to_string(), &STATE],
+            READ_LIMITS,
+            deadline,
+        )
+        .await?;
+    match reply.rows() {
+        [] => Ok(None),
+        [row] if let [QueryValue::Bytes(bytes)] = row.as_slice() => Ok(Some(bytes.clone())),
+        _ => Err(invalid()),
+    }
+}
+
+enum Taken {
+    /// The database is not what the plan fixed.
+    Changed,
+    /// The earlier tool is at work, or another session writes its history.
+    Busy,
+    Ready(Box<FileGuard>),
+}
+
 /// What the transaction found before the file, compared again after it.
 pub(super) struct FileGuard {
     schemas: Vec<String>,
@@ -300,14 +335,12 @@ impl FileGuard {
         self.state.is_some()
     }
 
-    /// `None` when the database is not what the plan fixed, or the earlier
-    /// tool is at work.
     async fn take(
         transaction: &mut PgTransaction<'_>,
         schemas: &[String],
         before: SqlFileBefore,
         deadline: Instant,
-    ) -> Result<Option<Self>, DriverFailure> {
+    ) -> Result<Taken, DriverFailure> {
         let SqlFileBefore { adopted, lock } = before;
         let locations = adopted.locations();
         let Some((schema, table)) = locations.first() else {
@@ -316,7 +349,7 @@ impl FileGuard {
         if let Some(lock) = lock
             && !holds(transaction, TOOL_LOCK, Some(lock), deadline).await?
         {
-            return Ok(None);
+            return Ok(Taken::Busy);
         }
         // Without a limit on the server a client that gave up would keep
         // waiting there, in front of every later writer.
@@ -329,16 +362,18 @@ impl FileGuard {
             quoted(table)
         );
         match transaction.run(&lock, deadline).await {
-            Err(failure) if failure.sqlstate.as_deref() == Some("55P03") => return Ok(None),
+            Err(failure) if failure.sqlstate.as_deref() == Some("55P03") => {
+                return Ok(Taken::Busy);
+            }
             result => result?,
         }
         if !history::unchanged(transaction, schemas, &adopted, deadline).await? {
-            return Ok(None);
+            return Ok(Taken::Changed);
         }
         // Reading the history changed settings the file must not see.
         transaction.run("RESET ALL", deadline).await?;
         if !holds(transaction, STRINGS, None, deadline).await? {
-            return Ok(None);
+            return Ok(Taken::Changed);
         }
         let mut tables = vec![];
         for (schema, table) in &locations {
@@ -351,7 +386,7 @@ impl FileGuard {
             )
             .await?;
             let [oid] = found.as_slice() else {
-                return Ok(None);
+                return Ok(Taken::Changed);
             };
             tables.push(*oid);
         }
@@ -366,14 +401,14 @@ impl FileGuard {
             )
             .await?,
         );
-        Ok(Some(Self {
+        Ok(Taken::Ready(Box::new(Self {
             schemas: schemas.to_vec(),
             outside: outside::fingerprint(transaction, schemas, deadline).await?,
             adopted,
             tables,
             writable,
             state: None,
-        }))
+        })))
     }
 
     /// Nothing outside the registered schemas changed, except that
@@ -556,11 +591,16 @@ impl DatabaseGuard {
             LedgerPreparation::Ready(mut pending) => {
                 let transaction = &mut pending.transaction.transaction;
                 match FileGuard::take(transaction, schemas, before, deadline).await? {
-                    Some(guard) => {
-                        pending.sql_file = Some(guard);
+                    Taken::Ready(guard) => {
+                        pending.sql_file = Some(*guard);
                         Ok(LedgerPreparation::Ready(pending))
                     }
-                    None => rollback_conflict(pending.transaction, deadline).await,
+                    Taken::Changed => rollback_conflict(pending.transaction, deadline).await,
+                    Taken::Busy => {
+                        let rolled_back = pending.transaction.rollback(deadline).await;
+                        rolled_back.map_err(end_error)?;
+                        Ok(LedgerPreparation::Busy)
+                    }
                 }
             }
             prior => Ok(prior),

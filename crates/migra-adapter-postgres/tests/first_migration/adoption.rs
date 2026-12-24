@@ -225,6 +225,7 @@ async fn scenario(fixture: Fixture) {
                 target: target.clone(),
                 ledgers: $ledgers,
                 record_check: true,
+                file_state: None,
                 credential: lease(),
             })
         };
@@ -458,6 +459,8 @@ async fn scenario(fixture: Fixture) {
         Some(LedgerRecordCheck {
             conforming_strings,
             lockable,
+            // `applied` has a default and `checksum` may be null.
+            required: ["version", "name", "applied_at"].map(str::to_owned).into(),
         })
     };
     assert_eq!(report.record_check, check(true, true));

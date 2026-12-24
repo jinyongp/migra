@@ -352,6 +352,14 @@ const RECORD_CHECK: &str = "SELECT \
      pg_catalog.has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE, MAINTAIN') \
      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname::pg_catalog.text = $1 AND c.relname::pg_catalog.text = $2";
+/// Columns that take no null and have nothing to fill them.
+const REQUIRED: &str = "SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_attribute a \
+     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
+     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname::pg_catalog.text = $1 AND c.relname::pg_catalog.text = $2 \
+       AND a.attnum > 0 AND NOT a.attisdropped AND a.attnotnull AND NOT a.atthasdef \
+       AND a.attidentity = '' AND t.typdefault IS NULL ORDER BY a.attnum";
 
 /// What running SQL files that record in `specs` needs from this connection.
 /// The ledgers were read before in the same transaction.
@@ -363,9 +371,13 @@ pub(crate) async fn record_check(
     let statement = transaction
         .prepare(RECORD_CHECK, &[Type::TEXT, Type::TEXT], deadline)
         .await?;
+    let columns = transaction
+        .prepare(REQUIRED, &[Type::TEXT, Type::TEXT], deadline)
+        .await?;
     let mut check = LedgerRecordCheck {
         conforming_strings: true,
         lockable: true,
+        required: vec![],
     };
     for spec in specs {
         let reply = transaction
@@ -392,6 +404,20 @@ pub(crate) async fn record_check(
         };
         check.conforming_strings &= conforming;
         check.lockable &= lockable;
+        let limits = QueryLimits {
+            rows: 1600,
+            cell_bytes: 64,
+            total_bytes: 512 * 1024,
+        };
+        let reply = transaction
+            .query(&columns, &[&spec.schema, &spec.table], limits, deadline)
+            .await?;
+        for row in reply.into_rows() {
+            let [QueryValue::Text(name)] = row.as_slice() else {
+                return Err(invalid());
+            };
+            check.required.push(name.clone());
+        }
     }
     Ok(check)
 }

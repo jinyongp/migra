@@ -27648,8 +27648,13 @@
           "type": "string"
         },
         {
+          "const": "last_file",
+          "description": "Equal to the schema the last file left.",
+          "type": "string"
+        },
+        {
           "const": "observed",
-          "description": "Another change ran after the adoption, so nothing records the expected\nschema. This plan fixes the present one.",
+          "description": "Another change ran last, so nothing records the expected schema. This\nplan fixes the present one.",
           "type": "string"
         }
       ]

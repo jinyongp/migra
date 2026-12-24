@@ -756,6 +756,12 @@ impl PostgresInspector<'_> {
         } else {
             None
         };
+        let file_state = match request.file_state {
+            Some(revision) => crate::ledger::file_state(&mut transaction, revision, deadline)
+                .await
+                .map_err(driver)?,
+            None => None,
+        };
         transaction
             .rollback(deadline)
             .await
@@ -764,6 +770,7 @@ impl PostgresInspector<'_> {
         Ok(LedgerObservationReport {
             ledgers,
             record_check,
+            file_state,
             stamp: self.stamp(&call)?,
         })
     }

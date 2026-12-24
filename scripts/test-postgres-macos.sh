@@ -16,5 +16,7 @@ printf '%s  %s\n' 'e00a4a45e322bb966253bab691c83fac06ec8eacf6833da27c98d4179f505
   | shasum -a 256 -c
 hdiutil attach "$image" -nobrowse -readonly -mountpoint "$mount"
 trap 'hdiutil detach "$mount"' EXIT
-python3 scripts/test-postgres-first-migration.py --native-bin "$mount/Postgres.app/Contents/Versions/18/bin" \
-  --major 18 --cli-journey
+for journey in --cli-journey --sql-files-cli; do
+  python3 scripts/test-postgres-first-migration.py --native-bin "$mount/Postgres.app/Contents/Versions/18/bin" \
+    --major 18 "$journey"
+done

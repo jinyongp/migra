@@ -1531,7 +1531,20 @@ async fn dispatch(
         })?;
         match admission {
             LedgerPreparation::Conflict => {
-                return Err(publications.error(ErrorCode::Conflict, "apply.guard-precondition"));
+                return Err(match &statement {
+                    DispatchStatement::SqlFile(run) => {
+                        run.not_started("changed-after-plan", publications)
+                    }
+                    _ => publications.error(ErrorCode::Conflict, "apply.guard-precondition"),
+                });
+            }
+            LedgerPreparation::Busy => {
+                return Err(match &statement {
+                    DispatchStatement::SqlFile(run) => {
+                        run.not_started("history-in-use", publications)
+                    }
+                    _ => invalid(),
+                });
             }
             LedgerPreparation::Original(receipt) => receipt,
             LedgerPreparation::Ready(mut transaction) => {

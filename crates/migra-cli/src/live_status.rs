@@ -421,6 +421,8 @@ pub(crate) struct FileHistory {
     pub adoption: Option<ArtifactRef>,
     /// The payload of the latest external file committed after the adoption.
     pub file: Option<ArtifactRef>,
+    /// The authority revision of `file` when nothing was committed after it.
+    pub file_last: Option<i64>,
     /// Nothing was committed after the adoption.
     pub adopted_last: bool,
     /// A run is active or its outcome is unknown.
@@ -442,6 +444,16 @@ pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
                 .as_ref()
                 .is_some_and(|run| run.0 == head.origin.run.as_str())
         }),
+        file_last: history
+            .head
+            .as_ref()
+            .map(|head| head.origin.revision)
+            .filter(|head| {
+                history
+                    .external_file
+                    .as_ref()
+                    .is_some_and(|(revision, _)| u64::try_from(*head) == Ok(*revision))
+            }),
         adoption: history.adoption,
         file: history.external_file.map(|(_, file)| file),
         unsettled: history.uncertain || !history.active.is_empty(),
