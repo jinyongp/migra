@@ -187,7 +187,7 @@ pub(crate) async fn read(
 
 /// Report a rule with the position inside the named file. Positions are
 /// numeric or schema field names; anything else falls back to the file.
-fn at(
+pub(crate) fn at(
     publications: &Publications,
     pointer: &str,
     violation: &w::external_history::Violation,

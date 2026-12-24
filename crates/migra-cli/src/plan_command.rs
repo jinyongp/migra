@@ -469,6 +469,31 @@ where
         )
         .await;
     }
+    if let PlanIntentInput::SqlForward {
+        source_path,
+        file_name,
+        timeout_seconds,
+    } = &input.intent
+    {
+        if route != crate::execution_profile::Route::Postgres || frozen_history.is_some() {
+            return Err(publications.error(ErrorCode::Unsupported, "plan.sql-profile"));
+        }
+        return crate::sql_file_plan::create(
+            command_project,
+            crate::sql_file_plan::Create {
+                source_path,
+                file_name,
+                timeout_seconds: *timeout_seconds,
+                requested: selection,
+                selected: &admitted,
+                request: &id,
+                meaning,
+            },
+            publications,
+            progress,
+        )
+        .await;
+    }
     let (to, original, adoption) = match &input.intent {
         PlanIntentInput::Forward { to } => (to.clone(), None, None),
         intent @ (PlanIntentInput::Down { .. } | PlanIntentInput::Revert { .. }) => {
@@ -703,7 +728,7 @@ where
     {
         return Err(publications.error(ErrorCode::NotFound, "plan.retained-runtime"));
     }
-    if admitted.connection.adapter.0 != "postgresql"
+    if route != crate::execution_profile::Route::Postgres
         || !matches!(
             admitted.declaration.selector,
             SourceSelector::PostgresqlSchemas(_)
@@ -805,48 +830,18 @@ where
         publications,
     )
     .await?;
-    use migra_core::CheckResult;
-    for result in [
-        &observed.inspection.identity,
-        &observed.inspection.scope,
-        &observed.inspection.profile_eligibility,
-    ] {
-        match result {
-            CheckResult::Satisfied { .. } => {}
-            CheckResult::Unsatisfied { .. } => {
-                return Err(publications.error(ErrorCode::Conflict, "plan.target-observation"));
-            }
-            _ => return Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
-        }
-    }
-    if matches!(&observed.inspection.actual_identity, c::IdentityObservation::Observed { value, .. }
-        if matches!(value.as_ref(), c::ObservedTargetIdentity::Database { authority_presence: c::AuthorityPresence::Absent, .. }))
-    {
-        return Err(publications.error(
-            ErrorCode::Conflict,
-            "plan.authority-initialization-required",
-        ));
-    }
+    let (physical_target_id, target_incarnation) =
+        crate::plan_observation::identity(&observed, publications)?;
+    let key = w::HistoryKey {
+        physical_target_id,
+        target_incarnation,
+        project_id: w::OpaqueId(stores.project_id().as_str().into()),
+        scope_id: admitted.selected.scope.clone(),
+        graph_id: admitted.selected.graph.clone(),
+    };
     // An adopted live ledger belongs to its earlier tool, never to a forward
     // operation.
-    if let (Some(operation), None, None, c::IdentityObservation::Observed { value, .. }) = (
-        &operation,
-        &original,
-        &adoption,
-        &observed.inspection.actual_identity,
-    ) && let c::ObservedTargetIdentity::Database {
-        physical_target_id,
-        target_incarnation: Some(incarnation),
-        ..
-    } = value.as_ref()
-    {
-        let key = w::HistoryKey {
-            physical_target_id: w::OpaqueId(physical_target_id.as_str().into()),
-            target_incarnation: w::OpaqueId(incarnation.as_str().into()),
-            project_id: w::OpaqueId(stores.project_id().as_str().into()),
-            scope_id: admitted.selected.scope.clone(),
-            graph_id: admitted.selected.graph.clone(),
-        };
+    if let (Some(operation), None, None) = (&operation, &original, &adoption) {
         let ledgers =
             crate::history_input::adopted_ledgers(registry, stores, &key, call, publications)
                 .await?;
@@ -861,33 +856,8 @@ where
         if &binding.profile != profile || &binding.extent != scope.artifact() {
             return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-target"));
         }
-        let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
-        else {
-            return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-target"));
-        };
-        let c::ObservedTargetIdentity::Database {
-            physical_target_id,
-            target_incarnation: Some(incarnation),
-            ..
-        } = value.as_ref()
-        else {
-            return Err(publications.error(ErrorCode::Conflict, "squash.bootstrap-target"));
-        };
-        crate::squash_bootstrap::require_settled(
-            registry,
-            stores,
-            &w::HistoryKey {
-                physical_target_id: OpaqueId(physical_target_id.as_str().into()),
-                target_incarnation: OpaqueId(incarnation.as_str().into()),
-                project_id: OpaqueId(stores.project_id().as_str().into()),
-                scope_id: admitted.selected.scope.clone(),
-                graph_id: admitted.selected.graph.clone(),
-            },
-            None,
-            call,
-            publications,
-        )
-        .await?;
+        crate::squash_bootstrap::require_settled(registry, stores, &key, None, call, publications)
+            .await?;
     }
     if matches!(&input.intent, PlanIntentInput::Forward { .. })
         && let Some(base) = &candidate.base_candidate
@@ -991,24 +961,8 @@ where
     } else {
         None
     };
-    if let Some(history) = frozen_history {
-        let identity_matches = match (&observed.inspection.actual_identity, history) {
-            (c::IdentityObservation::Observed { value, .. }, Some(history)) => matches!(
-                value.as_ref(),
-                c::ObservedTargetIdentity::Database {
-                    physical_target_id, target_incarnation: Some(incarnation),
-                    authority_presence: c::AuthorityPresence::Present,
-                } if physical_target_id.as_str() == history.physical_target_id.0
-                    && incarnation.as_str() == history.target_incarnation.0
-                    && stores.project_id().as_str() == history.project_id.0
-                    && admitted.selected.scope == history.scope_id
-                    && admitted.selected.graph == history.graph_id
-            ),
-            _ => false,
-        };
-        if !identity_matches {
-            return Err(publications.error(ErrorCode::Conflict, "plan.set-history-changed"));
-        }
+    if frozen_history.is_some_and(|history| history != Some(&key)) {
+        return Err(publications.error(ErrorCode::Conflict, "plan.set-history-changed"));
     }
     publications.error_phase = w::Phase::Materialization;
     plan_publication::publish(
@@ -1028,6 +982,7 @@ where
             metadata_intent: None,
             scope_identity: None,
             restore_relation: None,
+            files: None,
             absent_column,
             lock: &lock.record,
             worktree_lock: lock_command::worktree_key(roots),
@@ -1124,10 +1079,27 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
     {
         return Err(invalid());
     }
+    // The profile says whose files an external file plan runs.
+    let sql_files = match (&manifest.intent, manifest.bindings.as_slice()) {
+        (PlanIntent::ExternalFile { file, .. }, [binding])
+            if binding.profile.adapter_id.0
+                == migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id =>
+        {
+            Some(crate::sql_file_plan::view(
+                file,
+                crate::sql_file_plan::load(registry, stores, file, call, publications).await?,
+            ))
+        }
+        _ => None,
+    };
     let mut summary = PlanSummary {
         id: record.id,
         r#ref: record.manifest.clone(),
-        intent: intent(&manifest.intent).into(),
+        intent: if sql_files.is_some() {
+            "sql_forward".into()
+        } else {
+            intent(&manifest.intent).into()
+        },
         has_changes: matches!(
             manifest.intent,
             PlanIntent::Baseline { .. }
@@ -1190,6 +1162,25 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 .await?,
             )
         }
+        // SQL files name the adoption whose history they continue. A schema
+        // that changed since is not the adopted one.
+        PlanIntent::ExternalFile { binding, .. } if sql_files.is_some() => (
+            None,
+            crate::history_input::view(
+                registry,
+                stores,
+                binding,
+                match sql_files.as_ref().map(|files| files.schema_basis) {
+                    Some(w::postgres::SchemaBasis::Observed) => w::cli::HistorySchemaState::Unknown,
+                    _ => w::cli::HistorySchemaState::Current,
+                },
+                planned,
+                None,
+                call,
+                publications,
+            )
+            .await?,
+        ),
         // A fixed Wrangler file names the file it runs on the adoption's source.
         PlanIntent::ExternalFile { file, .. } => {
             let [binding] = manifest.bindings.as_slice() else {
@@ -1228,7 +1219,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         _ => (None, None),
     };
     let external_file = match &manifest.intent {
-        PlanIntent::ExternalFile { file, .. } => Some(
+        PlanIntent::ExternalFile { file, .. } if sql_files.is_none() => Some(
             crate::atomic_target::external_file::view(registry, stores, file, call, publications)
                 .await?,
         ),
@@ -1264,6 +1255,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         adoption,
         external_history,
         external_file,
+        sql_files,
     })
 }
 
@@ -1324,7 +1316,62 @@ pub fn text_lines(view: &PlanShowData) -> Vec<crate::text::Detail> {
             ));
         }
     }
+    if let Some(files) = &view.sql_files {
+        sql_file_lines(files, &mut lines);
+    }
     lines
+}
+
+/// The files a plan runs and the whole text it sends.
+fn sql_file_lines(view: &w::cli::SqlFilesView, lines: &mut Vec<crate::text::Detail>) {
+    use crate::text::Detail;
+    use w::postgres::SchemaBasis;
+    let table = &view.table;
+    lines.push(Detail::exact("History source", view.source_id.clone()));
+    lines.push(Detail::exact(
+        "History table",
+        table.schema.as_ref().map_or_else(
+            || table.table.clone(),
+            |schema| format!("{schema}.{}", table.table),
+        ),
+    ));
+    lines.push(Detail::exact("Search path", view.search_path.join(", ")));
+    if let Some(lock) = &view.lock {
+        lines.push(Detail::exact("Advisory lock", lock.clone()));
+    }
+    lines.push(Detail::exact(
+        "Time limit",
+        format!("{} seconds", view.timeout_seconds),
+    ));
+    lines.push(Detail::Required(
+        match view.schema_basis {
+            SchemaBasis::Adopted => "The schema matches the adopted one.",
+            SchemaBasis::AdoptedWithoutPrivileges => {
+                "The schema matches the adopted one. The adoption recorded no owners or \
+                 privileges, so this plan fixes the current ones."
+            }
+            SchemaBasis::Observed => {
+                "Migra changed this database after the adoption, so this plan fixes the \
+                 current schema."
+            }
+        }
+        .into(),
+    ));
+    for file in &view.files {
+        lines.push(Detail::exact("SQL file", file.name.clone()));
+        lines.push(Detail::exact("SHA-256", file.sha256.clone()));
+        lines.push(Detail::exact("Statements", file.statement_count.0.clone()));
+        lines.push(Detail::Required(format!(
+            "SQL from line {} of the file:",
+            file.line.0
+        )));
+        // JSON output keeps every character.
+        lines.extend(
+            file.sql
+                .lines()
+                .map(|line| Detail::exact("", line.replace('\t', "    "))),
+        );
+    }
 }
 
 pub(crate) fn summary_lines(summary: &PlanSummary) -> Vec<crate::text::Detail> {

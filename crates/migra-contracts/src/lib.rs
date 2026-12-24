@@ -32,6 +32,7 @@ pub mod native_writer;
 pub mod output;
 pub mod output_policy;
 pub mod plan_collection;
+pub mod postgres;
 pub mod project_creation;
 pub mod protocol;
 pub mod raw_core;

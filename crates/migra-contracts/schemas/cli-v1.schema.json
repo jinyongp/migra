@@ -8053,6 +8053,14 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
+    "Direction": {
+      "enum": [
+        "up",
+        "baseline",
+        "down"
+      ],
+      "type": "string"
+    },
     "DispatchKnowledge": {
       "oneOf": [
         {
@@ -9252,6 +9260,20 @@
         "internal"
       ],
       "type": "string"
+    },
+    "FileFormat": {
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "The whole file is applied.",
+          "type": "string"
+        },
+        {
+          "const": "tern",
+          "description": "The part above tern's separator line is applied.",
+          "type": "string"
+        }
+      ]
     },
     "FileResult": {
       "additionalProperties": false,
@@ -13680,6 +13702,43 @@
         },
         {
           "additionalProperties": false,
+          "description": "Run `file_name`, the first pending SQL file of the adopted PostgreSQL\nhistory that the `migra.sql_source` document names, and record it in\nthat history table. Stored as `ExternalFile`.",
+          "properties": {
+            "file_name": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_path": {
+              "$ref": "#/$defs/PathInput"
+            },
+            "timeout_seconds": {
+              "description": "Limit for running the file; omission means 300 seconds.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 1,
+              "not": {
+                "type": "null"
+              },
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "sql_forward",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "source_path",
+            "file_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "correction_evidence": {
               "items": {
@@ -14005,6 +14064,19 @@
         },
         "set": {
           "$ref": "#/$defs/Nullable61"
+        },
+        "sql_files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SqlFilesView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
         },
         "summary": {
           "$ref": "#/$defs/Nullable58"
@@ -27562,6 +27634,26 @@
       ],
       "type": "object"
     },
+    "SchemaBasis": {
+      "description": "What the catalog was compared with when the plan was made.",
+      "oneOf": [
+        {
+          "const": "adopted",
+          "description": "Equal to the adopted schema.",
+          "type": "string"
+        },
+        {
+          "const": "adopted_without_privileges",
+          "description": "Equal to the adopted schema, which recorded no owners or privileges.\nThis plan fixes the present ones.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "Another change ran after the adoption, so nothing records the expected\nschema. This plan fixes the present one.",
+          "type": "string"
+        }
+      ]
+    },
     "SchemaData": {
       "additionalProperties": false,
       "properties": {
@@ -28269,6 +28361,104 @@
       "required": [
         "name",
         "source_file"
+      ],
+      "type": "object"
+    },
+    "SqlFileView": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "sql": {
+          "type": "string"
+        },
+        "statement_count": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "version": {
+          "$ref": "#/$defs/UInt64Decimal"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "sha256",
+        "line",
+        "statement_count",
+        "sql"
+      ],
+      "type": "object"
+    },
+    "SqlFilesView": {
+      "additionalProperties": false,
+      "description": "The SQL files a PostgreSQL plan runs, with the text it sends.",
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/SqlFileView"
+          },
+          "type": "array"
+        },
+        "format": {
+          "$ref": "#/$defs/FileFormat"
+        },
+        "lock": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "payload_ref": {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        "schema_basis": {
+          "$ref": "#/$defs/SchemaBasis"
+        },
+        "search_path": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "table": {
+          "$ref": "#/$defs/LedgerLocation"
+        },
+        "timeout_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "payload_ref",
+        "origin_ref",
+        "source_id",
+        "direction",
+        "format",
+        "files",
+        "table",
+        "search_path",
+        "schema_basis",
+        "timeout_seconds"
       ],
       "type": "object"
     },

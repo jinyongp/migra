@@ -489,6 +489,7 @@ pub(crate) async fn show<E: Fn(CodecFailure) -> CodecError>(
         adoption: None,
         external_history: None,
         external_file: None,
+        sql_files: None,
     }))
 }
 

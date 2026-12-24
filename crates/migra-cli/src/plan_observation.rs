@@ -485,6 +485,33 @@ pub(crate) async fn observe_ledgers<S: AuthorizationSource + 'static>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<ObservedLedger>, PortError> {
+    ledger_report(
+        policy,
+        identity,
+        target,
+        ledgers,
+        allowed,
+        false,
+        call,
+        publications,
+    )
+    .await
+    .map(|report| report.ledgers)
+}
+
+/// [`observe_ledgers`], and with `record_check` also what recording in them
+/// needs from the connection.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn ledger_report<S: AuthorizationSource + 'static>(
+    policy: Arc<RegisteredConnectionPolicy>,
+    identity: Arc<S>,
+    target: TargetBoundary<'_>,
+    ledgers: Vec<LedgerObservationSpec>,
+    allowed: Vec<migra_adapter_postgres::history::AllowedLedger>,
+    record_check: bool,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<LedgerObservationReport, PortError> {
     let (
         PreparedPostgres {
             authority,
@@ -521,20 +548,58 @@ pub(crate) async fn observe_ledgers<S: AuthorizationSource + 'static>(
     };
     let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
         .map_err(|error| issue(error, &call))?;
-    let report = inspector
+    inspector
         .observe_ledgers(LedgerObservationRequest {
             ctx: &call,
             auth: &auth,
             actor: &actor,
             target,
             ledgers,
+            record_check,
             credential: Some(CredentialLease {
                 auth: &secret_auth,
                 lease,
             }),
         })
-        .await?;
-    Ok(report.ledgers)
+        .await
+}
+
+/// The identity of the observed database, once every admission check holds and
+/// it has Migra's authority.
+pub(crate) fn identity(
+    observed: &TargetObservation,
+    publications: &Publications,
+) -> Result<(w::OpaqueId, w::OpaqueId), PortError> {
+    for result in [
+        &observed.inspection.identity,
+        &observed.inspection.scope,
+        &observed.inspection.profile_eligibility,
+    ] {
+        match result {
+            CheckResult::Satisfied { .. } => {}
+            CheckResult::Unsatisfied { .. } => {
+                return Err(publications.error(ErrorCode::Conflict, "plan.target-observation"));
+            }
+            _ => return Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
+        }
+    }
+    match &observed.inspection.actual_identity {
+        IdentityObservation::Observed { value, .. } => match value.as_ref() {
+            ObservedTargetIdentity::Database {
+                physical_target_id,
+                target_incarnation: Some(incarnation),
+                authority_presence: AuthorityPresence::Present,
+            } => Ok((
+                w::OpaqueId(physical_target_id.as_str().into()),
+                w::OpaqueId(incarnation.as_str().into()),
+            )),
+            _ => Err(publications.error(
+                ErrorCode::Conflict,
+                "plan.authority-initialization-required",
+            )),
+        },
+        _ => Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
+    }
 }
 
 pub(crate) async fn observe<S: AuthorizationSource + 'static>(

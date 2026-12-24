@@ -115,7 +115,7 @@ pub(crate) fn enrollments() -> impl Iterator<Item = Enrollment> {
             adapter_id: migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id,
             profile_id: POSTGRES_TCP_V1,
             capabilities: vec![],
-            operations: vec![POSTGRES_SCHEMA],
+            operations: vec![POSTGRES_SCHEMA, migra_contracts::postgres::MIGRATION_FILES],
         }])
 }
 

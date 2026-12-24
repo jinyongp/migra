@@ -389,7 +389,9 @@ where
     Ok((sources, digest))
 }
 
-fn postgres_definition(definition: &migra_app::execution::LedgerDefinition) -> serde_json::Value {
+pub(crate) fn postgres_definition(
+    definition: &migra_app::execution::LedgerDefinition,
+) -> serde_json::Value {
     serde_json::json!({
         "engine": "postgresql",
         "schema": definition.schema, "table": definition.table, "key": definition.key,

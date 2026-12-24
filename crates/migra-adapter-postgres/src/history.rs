@@ -7,8 +7,8 @@
 //! policy that would hide rows fails with 42501 instead of returning a subset.
 use crate::{catalog, driver::*};
 use migra_app::execution::{
-    LedgerColumn, LedgerDefinition, LedgerObservationSpec, LedgerScalar, LedgerValue,
-    ObservedLedger, ObservedLedgerColumn,
+    LedgerColumn, LedgerDefinition, LedgerObservationSpec, LedgerRecordCheck, LedgerScalar,
+    LedgerValue, ObservedLedger, ObservedLedgerColumn,
 };
 use serde_json::{Map, Value};
 use std::time::Instant;
@@ -339,6 +339,56 @@ pub(crate) async fn read(
         observed.push(one(transaction, spec, schema, deadline).await?);
     }
     Ok(observed)
+}
+
+/// Any of these privileges allows `SHARE ROW EXCLUSIVE`; `INSERT` does not.
+const RECORD_CHECK: &str = "SELECT \
+     pg_catalog.current_setting('standard_conforming_strings') = 'on', \
+     pg_catalog.has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE, MAINTAIN') \
+     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname::pg_catalog.text = $1 AND c.relname::pg_catalog.text = $2";
+
+/// What running SQL files that record in `specs` needs from this connection.
+/// The ledgers were read before in the same transaction.
+pub(crate) async fn record_check(
+    transaction: &mut PgTransaction<'_>,
+    specs: &[LedgerObservationSpec],
+    deadline: Instant,
+) -> Result<LedgerRecordCheck, DriverFailure> {
+    let statement = transaction
+        .prepare(RECORD_CHECK, &[Type::TEXT, Type::TEXT], deadline)
+        .await?;
+    let mut check = LedgerRecordCheck {
+        conforming_strings: true,
+        lockable: true,
+    };
+    for spec in specs {
+        let reply = transaction
+            .query(
+                &statement,
+                &[&spec.schema, &spec.table],
+                QueryLimits {
+                    rows: 1,
+                    cell_bytes: 16,
+                    total_bytes: 512,
+                },
+                deadline,
+            )
+            .await?;
+        let [row] = reply.rows() else {
+            return Err(invalid());
+        };
+        let [
+            QueryValue::Boolean(conforming),
+            QueryValue::Boolean(lockable),
+        ] = row.as_slice()
+        else {
+            return Err(invalid());
+        };
+        check.conforming_strings &= conforming;
+        check.lockable &= lockable;
+    }
+    Ok(check)
 }
 
 /// Compare the live schema and ledgers with the adoption plan. A refused or

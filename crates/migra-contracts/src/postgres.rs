@@ -1,0 +1,150 @@
+//! Fixed PostgreSQL payloads that carry an operator's SQL files.
+use crate::{ArtifactRef, sql_source::SqlSource};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The operation type, also the `kind` of its payload.
+pub const MIGRATION_FILES: &str = "postgresql.migration.files";
+/// The schema of [`MigrationFiles`], as a lock pins it.
+pub const MIGRATION_FILES_SCHEMA: &str =
+    include_str!("../schemas/postgresql-migration-files-v1.schema.json");
+/// Longest text of one entry of [`MigrationSql::sql`].
+pub const SQL_PIECE_BYTES: usize = 64 * 1024;
+
+/// `postgresql.migration.files` revision 1: the SQL files one plan runs, the
+/// history they continue and everything compared before they run. Every value
+/// is fixed when the plan is made. Statement boundaries are not stored: a plan
+/// runs with the runtime that made it, which finds the same ones again.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MigrationFiles {
+    pub kind: MigrationFilesKind,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
+    pub format_revision: u32,
+    pub direction: Direction,
+    /// Where the history these files continue comes from: the adoption
+    /// evidence of the database.
+    pub origin: ArtifactRef,
+    /// The operator's document, with the search path it resolved to.
+    pub source: SqlSource,
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    pub files: Vec<MigrationSql>,
+    pub before: SchemaBefore,
+    pub history: HistoryBefore,
+    /// Limit for running the files, without the time to connect.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 3600)))]
+    pub timeout_seconds: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum MigrationFilesKind {
+    #[serde(rename = "postgresql.migration.files")]
+    Files,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Up,
+    Baseline,
+    Down,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MigrationSql {
+    pub name: String,
+    /// The number the file name starts with.
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9]{1,19}$")))]
+    pub version: String,
+    /// Digest of the original file.
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9a-f]{64}$")))]
+    pub sha256: String,
+    /// Line of the original file where `sql` starts, from 1.
+    pub line: u64,
+    pub statement_count: u64,
+    /// The SQL to run, in pieces that join without a separator.
+    pub sql: Vec<String>,
+    /// The same part of the file before its values were filled in; absent when
+    /// no value changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub template: Option<Vec<String>>,
+}
+
+/// The catalog of the registered schemas the files start from.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SchemaBefore {
+    pub basis: SchemaBasis,
+    pub catalog: Value,
+}
+
+/// What the catalog was compared with when the plan was made.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaBasis {
+    /// Equal to the adopted schema.
+    Adopted,
+    /// Equal to the adopted schema, which recorded no owners or privileges.
+    /// This plan fixes the present ones.
+    AdoptedWithoutPrivileges,
+    /// Another change ran after the adoption, so nothing records the expected
+    /// schema. This plan fixes the present one.
+    Observed,
+}
+
+/// The earlier tool's history table as the files find it, in the same form as
+/// adoption keeps it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HistoryBefore {
+    /// The columns and key that were read.
+    pub spec: Value,
+    pub definition: Value,
+    pub rows: Vec<Value>,
+}
+
+/// Cut `sql` into pieces of at most [`SQL_PIECE_BYTES`], at character
+/// boundaries.
+pub fn pieces(sql: &str) -> Vec<String> {
+    let mut rest = sql;
+    let mut pieces = vec![];
+    while !rest.is_empty() {
+        let mut end = rest.len().min(SQL_PIECE_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, tail) = rest.split_at(end);
+        pieces.push(piece.to_owned());
+        rest = tail;
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_join_to_the_same_text_and_never_cut_a_character() {
+        assert!(pieces("").is_empty());
+        assert_eq!(pieces("select 1"), ["select 1"]);
+        let text = format!(
+            "{}{}",
+            "a".repeat(SQL_PIECE_BYTES - 1),
+            "주문".repeat(40_000)
+        );
+        let cut = pieces(&text);
+        assert!(cut.len() > 1);
+        assert!(cut.iter().all(|piece| piece.len() <= SQL_PIECE_BYTES));
+        assert_eq!(cut.concat(), text);
+    }
+}

@@ -363,6 +363,7 @@ where
             candidate: candidate.artifact().clone(),
             recipe,
             operation: None,
+            files: None,
             absent_column: None,
             reverse: None,
             adoption: None,

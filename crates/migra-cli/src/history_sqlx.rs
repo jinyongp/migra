@@ -136,16 +136,12 @@ fn linked(dir: &SourcePath, target: &std::ffi::OsStr) -> Option<SourcePath> {
     (!segments.is_empty()).then_some(SourcePath { segments })
 }
 
-/// List the migrations directory inside the project root and resolve its
-/// forward files.
-pub(crate) fn discover(
+/// The children of a directory inside the project root.
+pub(crate) fn list(
     roots: &migra_host::local_roots::RegisteredLocalRoots,
-    dir: &migra_contracts::cli::PathInput,
+    path: &SourcePath,
     call: &CallContext,
-    publications: &Publications,
-) -> Result<Vec<Found>, PortError> {
-    let invalid = |rule| publications.history_input(DIR, rule);
-    let path = crate::drafts::path(&dir.0).ok_or_else(|| invalid("path"))?;
+) -> Result<Vec<Listed>, migra_platform::PlatformErrorCode> {
     let relative = migra_platform::RelativePath {
         segments: path
             .segments
@@ -156,15 +152,10 @@ pub(crate) fn discover(
     let mut context = crate::local_initialization::native(call);
     context.max_write_bytes = 0;
     context.max_entries = 4096;
-    let listed = roots
+    Ok(roots
         .source()
         .list(&relative, &context)
-        .map_err(|cause| match cause.code {
-            migra_platform::PlatformErrorCode::Missing => invalid("directory-missing"),
-            migra_platform::PlatformErrorCode::BudgetExceeded => invalid("directory-limit"),
-            code => publications.error(crate::local_errors::native(&code), "adoption.sqlx-files"),
-        })?;
-    let listed = listed
+        .map_err(|cause| cause.code)?
         .into_iter()
         .map(|entry| Listed {
             name: match entry.name {
@@ -173,7 +164,24 @@ pub(crate) fn discover(
             },
             kind: entry.kind,
         })
-        .collect();
+        .collect())
+}
+
+/// List the migrations directory inside the project root and resolve its
+/// forward files.
+pub(crate) fn discover(
+    roots: &migra_host::local_roots::RegisteredLocalRoots,
+    dir: &migra_contracts::cli::PathInput,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Vec<Found>, PortError> {
+    let invalid = |rule| publications.history_input(DIR, rule);
+    let path = crate::drafts::path(&dir.0).ok_or_else(|| invalid("path"))?;
+    let listed = list(roots, &path, call).map_err(|code| match code {
+        migra_platform::PlatformErrorCode::Missing => invalid("directory-missing"),
+        migra_platform::PlatformErrorCode::BudgetExceeded => invalid("directory-limit"),
+        code => publications.error(crate::local_errors::native(&code), "adoption.sqlx-files"),
+    })?;
     let found = resolve(&path, listed)
         .map_err(|refused| publications.history_input(&refused.pointer, refused.rule))?;
     // A link target must itself be a regular file: every component of the

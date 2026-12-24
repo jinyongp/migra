@@ -119,18 +119,20 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Fixed, PortError> {
-    let (adoption, committed, unsettled) =
+    let history =
         crate::live_status::external_file_history(registry, stores, call, key, publications)
             .await?;
-    if unsettled {
+    if history.unsettled {
         return Err(conflict(publications, "wrangler.run-unresolved"));
     }
-    let adoption = adoption.ok_or_else(|| conflict(publications, "wrangler.not-adopted"))?;
+    let adoption = history
+        .adoption
+        .ok_or_else(|| conflict(publications, "wrangler.not-adopted"))?;
     fixed_from(
         registry,
         stores,
         &adoption,
-        committed.as_ref(),
+        history.file.as_ref(),
         call,
         publications,
     )

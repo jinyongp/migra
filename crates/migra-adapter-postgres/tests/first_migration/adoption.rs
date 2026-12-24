@@ -224,6 +224,7 @@ async fn scenario(fixture: Fixture) {
                 actor: &authority.actor,
                 target: target.clone(),
                 ledgers: $ledgers,
+                record_check: true,
                 credential: lease(),
             })
         };
@@ -450,6 +451,41 @@ async fn scenario(fixture: Fixture) {
     let column_reader = reader("migra_reader", vec![]);
     let granted = observe!(&column_reader, vec![history()]).await.unwrap();
     assert_eq!(granted.ledgers[0].rows, observed.rows);
+    // Recording in a ledger needs more than reading or inserting: the lock
+    // against other writers takes a wider privilege. The role's own string
+    // setting is reported too.
+    let check = |conforming_strings, lockable| {
+        Some(LedgerRecordCheck {
+            conforming_strings,
+            lockable,
+        })
+    };
+    assert_eq!(report.record_check, check(true, true));
+    assert_eq!(granted.record_check, check(true, false));
+    for (statement, expected) in [
+        (
+            "GRANT INSERT ON public.history TO migra_reader",
+            check(true, false),
+        ),
+        (
+            "GRANT UPDATE ON public.history TO migra_reader",
+            check(true, true),
+        ),
+        (
+            "ALTER ROLE migra_reader SET standard_conforming_strings = off",
+            check(false, true),
+        ),
+    ] {
+        run(&mut admin, statement, deadline).await;
+        let report = observe!(&column_reader, vec![history()]).await.unwrap();
+        assert_eq!(report.record_check, expected, "{statement}");
+    }
+    for statement in [
+        "REVOKE INSERT, UPDATE ON public.history FROM migra_reader",
+        "ALTER ROLE migra_reader RESET standard_conforming_strings",
+    ] {
+        run(&mut admin, statement, deadline).await;
+    }
     // Row security never returns a filtered subset.
     let guarded = || {
         ledger(

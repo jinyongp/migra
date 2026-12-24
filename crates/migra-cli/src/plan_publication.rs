@@ -50,6 +50,9 @@ pub(crate) struct ReadyPlan<'a> {
     pub candidate: w::ArtifactRef,
     pub recipe: d::RecipeIr,
     pub operation: Option<crate::plan_lowering::TableOperation>,
+    /// The operation that runs an operator's PostgreSQL SQL files. Its payload
+    /// is among `pages` and `metadata_intent` names it.
+    pub files: Option<crate::atomic_target::plan::Lowered>,
     pub absent_column: Option<FrozenProtocolArtifact>,
     pub reverse: Option<crate::reverse_plan::ReadyReverse>,
     pub adoption: Option<crate::squash_adoption::Adoption>,
@@ -64,7 +67,8 @@ pub(crate) struct ReadyPlan<'a> {
     pub profile: &'a d::FixedRuntimeProfileRef,
     pub scope: &'a FrozenProtocolArtifact,
     pub observed: PlanObservation,
-    /// Pages of the observation a PostgreSQL baseline names as its candidate.
+    /// Artifacts the candidate of a PostgreSQL plan names, and the candidate
+    /// itself when only this plan has it.
     pub pages: Vec<FrozenProtocolArtifact>,
     pub alias: Option<ProjectReadCondition>,
 }
@@ -271,6 +275,17 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         || plan.adoption.is_some()
         || plan.metadata_intent.is_some()
         || sqlite_unit.is_some();
+    let files = plan
+        .files
+        .map(|files| {
+            files.bind(
+                target.clone(),
+                policy.artifact().clone(),
+                &plan_id,
+                publications,
+            )
+        })
+        .transpose()?;
     let units = plan
         .operation
         .map(|operation| {
@@ -284,6 +299,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
         .transpose()?
         .into_iter()
         .chain(sqlite_unit)
+        .chain(files)
         .collect();
     let credential = freeze("migra.data", credential_value)?;
     let scope_schema = freeze("migra.schema", schema_value)?;

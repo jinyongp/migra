@@ -39,6 +39,8 @@ pub struct Rendered {
     pub sql: String,
     /// Line of the file where `sql` starts, from 1. Values never add lines.
     pub line: usize,
+    /// The same part before values were put in, when they changed it.
+    pub template: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,7 +90,12 @@ pub fn render(source: &SqlSource, file: &str) -> Result<Rendered, Broken> {
             line: line + at,
         });
     }
-    Ok(Rendered { sql, line })
+    let template = (sql != part).then(|| part.to_owned());
+    Ok(Rendered {
+        sql,
+        line,
+        template,
+    })
 }
 
 fn fill(source: &SqlSource, part: &str, line: usize) -> Result<String, Broken> {
@@ -172,7 +179,10 @@ mod tests {
             render(&source, file).unwrap(),
             Rendered {
                 sql: "ALTER TABLE app.items ADD label text DEFAULT '새 이름';".into(),
-                line: 3
+                line: 3,
+                template: Some(
+                    "ALTER TABLE {{.schema}}.items ADD label text DEFAULT '{{ .label }}';".into()
+                ),
             }
         );
         for (text, reason, line) in [
@@ -220,6 +230,7 @@ mod tests {
         let text = "\nSELECT '{{1,2},{3,4}}'::int[], '{{.a}}';\n";
         let literal = render(&source("plain", json!({})), text).unwrap();
         assert_eq!((literal.sql.as_str(), literal.line), (text, 1));
+        assert_eq!(literal.template, None);
         let values = source("plain", json!({"a":{"type":"text","value":"x"}}));
         assert_eq!(render(&values, " {{.a}} }}\n").unwrap().sql, " x }}\n");
         assert_eq!(

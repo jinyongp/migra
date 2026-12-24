@@ -36,6 +36,7 @@ struct History {
     uncertain: bool,
     failed: Vec<CheckResult>,
     adoption: Option<ArtifactRef>,
+    adoption_run: Option<OpaqueId>,
     /// The highest authority revision of a committed external file, and the
     /// payload its plan fixed.
     external_file: Option<(u64, ArtifactRef)>,
@@ -415,21 +416,36 @@ pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
-/// The adoption evidence of `key` and the payload of the latest external file
-/// committed after it, if any; uncertain runs are reported as `true`.
+/// What a plan for the next external file of a history continues.
+pub(crate) struct FileHistory {
+    pub adoption: Option<ArtifactRef>,
+    /// The payload of the latest external file committed after the adoption.
+    pub file: Option<ArtifactRef>,
+    /// Nothing was committed after the adoption.
+    pub adopted_last: bool,
+    /// A run is active or its outcome is unknown.
+    pub unsettled: bool,
+}
+
 pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     call: &CallContext,
     key: &HistoryKey,
     publications: &Publications,
-) -> Result<(Option<w::ArtifactRef>, Option<w::ArtifactRef>, bool), PortError> {
+) -> Result<FileHistory, PortError> {
     let history = read_history(registry, stores, call, key, None, publications).await?;
-    Ok((
-        history.adoption,
-        history.external_file.map(|(_, file)| file),
-        history.uncertain || !history.active.is_empty(),
-    ))
+    Ok(FileHistory {
+        adopted_last: history.head.as_ref().is_some_and(|head| {
+            history
+                .adoption_run
+                .as_ref()
+                .is_some_and(|run| run.0 == head.origin.run.as_str())
+        }),
+        adoption: history.adoption,
+        file: history.external_file.map(|(_, file)| file),
+        unsettled: history.uncertain || !history.active.is_empty(),
+    })
 }
 
 async fn read_history<E: Fn(CodecFailure) -> CodecError>(
@@ -500,6 +516,7 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                 && state.kind == crate::bootstrap_plan::ADOPTION
             {
                 result.adoption = Some(state.clone());
+                result.adoption_run = Some(run.run_id.clone());
             }
             // The latest committed external file carries the external ledger on.
             if let (

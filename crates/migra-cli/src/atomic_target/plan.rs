@@ -55,7 +55,7 @@ pub(crate) struct Lowered {
     authored: d::Operation,
     digest: w::Digest,
     step: d::StepPath,
-    /// The forward DDL; a fixed migration file has none.
+    /// The forward DDL; fixed migration files have none.
     ddl: Option<Operation>,
 }
 
@@ -728,6 +728,7 @@ where
             candidate,
             recipe,
             operation: None,
+            files: None,
             absent_column: None,
             reverse: None,
             adoption: None,
@@ -777,7 +778,8 @@ fn baseline<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-fn empty_recipe(context: d::CandidateContext, request: &c::RequestId) -> d::RecipeIr {
+/// The recipe of a plan whose fixed operation has no recipe step.
+pub(crate) fn empty_recipe(context: d::CandidateContext, request: &c::RequestId) -> d::RecipeIr {
     d::RecipeIr {
         kind: d::RecipeKind::MigraIr,
         ir_version: 1,

@@ -747,6 +747,15 @@ impl PostgresInspector<'_> {
             LedgerReadFailure::Refused(refusal) => (self.issue)(F::LedgerRefused(refusal), &call),
             LedgerReadFailure::Driver(error) => driver(error),
         })?;
+        let record_check = if request.record_check {
+            Some(
+                crate::history::record_check(&mut transaction, &request.ledgers, deadline)
+                    .await
+                    .map_err(driver)?,
+            )
+        } else {
+            None
+        };
         transaction
             .rollback(deadline)
             .await
@@ -754,6 +763,7 @@ impl PostgresInspector<'_> {
         authorize().await?;
         Ok(LedgerObservationReport {
             ledgers,
+            record_check,
             stamp: self.stamp(&call)?,
         })
     }

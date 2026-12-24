@@ -1466,6 +1466,7 @@ where
                 candidate: state.clone(),
                 recipe,
                 operation: None,
+                files: None,
                 absent_column: None,
                 reverse: None,
                 adoption: None,

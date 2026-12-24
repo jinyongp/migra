@@ -213,6 +213,7 @@ where
             candidate: backup.clone(),
             recipe,
             operation: None,
+            files: None,
             absent_column: None,
             reverse: None,
             adoption: None,

@@ -16,8 +16,11 @@ const MAX_COLUMNS: usize = 32;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SqlSource {
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^migra\.sql_source$")))]
     pub kind: String,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
     pub format_revision: u32,
     /// The adopted history source these files continue.
     pub source_id: String,
@@ -30,14 +33,19 @@ pub struct SqlSource {
     pub record: Record,
     /// Session advisory lock the earlier tool takes, a signed 64-bit decimal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub lock: Option<String>,
-    /// Omission means the registered schemas in their registered order.
+    /// Where unqualified names are looked up. New objects go to the first one,
+    /// so it must be a registered schema. Omission means the registered
+    /// schemas in their registered order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub search_path: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FileFormat {
     /// The whole file is applied.
     Plain,
@@ -48,6 +56,7 @@ pub enum FileFormat {
 /// A value put into the file as it is. The type decides what it may contain.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Value {
     /// An SQL name that needs no quotes.
     Identifier { value: String },
@@ -87,6 +96,7 @@ impl Value {
 /// How an applied file is written to the earlier tool's history table.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Record {
     /// One row holds the version; it moves to the file's version.
     Advance {},
@@ -98,6 +108,7 @@ pub enum Record {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RecordValue {
     /// The number the file name starts with.
     Version {},
@@ -116,6 +127,7 @@ pub enum RecordValue {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ChecksumOf {
     /// The bytes of the original file.
     File,
@@ -125,6 +137,7 @@ pub enum ChecksumOf {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ChecksumAlgorithm {
     Sha256,
     Sha384,
@@ -132,6 +145,7 @@ pub enum ChecksumAlgorithm {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ChecksumEncoding {
     /// Lowercase hexadecimal text.
     Hex,

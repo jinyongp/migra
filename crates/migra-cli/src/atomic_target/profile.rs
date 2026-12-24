@@ -88,6 +88,12 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
                 .map_err(|_| invalid())?
                 .clone(),
         ),
+        (
+            w::postgres::MIGRATION_FILES,
+            "postgresql.migration.files.payload",
+            false,
+            serde_json::from_str(w::postgres::MIGRATION_FILES_SCHEMA).map_err(|_| invalid())?,
+        ),
     ] {
         if selected
             .iter()

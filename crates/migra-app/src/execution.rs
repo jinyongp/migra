@@ -199,7 +199,18 @@ pub struct LedgerObservationRequest<'a> {
     pub actor: &'a ActorScope,
     pub target: InspectionTarget,
     pub ledgers: Vec<LedgerObservationSpec>,
+    /// Also report what running SQL files that record in `ledgers` needs.
+    pub record_check: bool,
     pub credential: Option<CredentialLease<'a>>,
+}
+/// Whether this connection could run an operator's SQL files and record them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LedgerRecordCheck {
+    /// Strings end where the statement splitter ends them: a backslash in an
+    /// ordinary string is a backslash.
+    pub conforming_strings: bool,
+    /// The role may lock every requested ledger against other writers.
+    pub lockable: bool,
 }
 /// One observed cell in its provider-neutral spelling. Integers are decimal
 /// text, blobs lowercase hex and timestamps UTC RFC 3339 with microseconds.
@@ -239,6 +250,8 @@ pub struct ObservedLedger {
 }
 pub struct LedgerObservationReport {
     pub ledgers: Vec<ObservedLedger>,
+    /// Present exactly when the request asked for it.
+    pub record_check: Option<LedgerRecordCheck>,
     pub stamp: ObservationStamp,
 }
 pub enum BootstrapReport {

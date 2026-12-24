@@ -814,6 +814,32 @@ mod tests {
         }
     }
     #[test]
+    fn sql_next_selects_the_forward_files_intent() {
+        let registry = registry();
+        let spec = spec(&registry, &["plan", "create"]);
+        let bound = |values: &[&str]| bind(spec, &args(values), None, &BTreeMap::new());
+        assert_eq!(
+            bound(&[
+                "--sql-source=sql.json",
+                "--sql-next=007_labels.sql",
+                "--sql-timeout-seconds=60",
+                "--target=t",
+            ])
+            .unwrap()
+            .request
+            .pointer("/body/intent"),
+            Some(&json!({"type":"sql_forward","source_path":"sql.json",
+                "file_name":"007_labels.sql","timeout_seconds":60}))
+        );
+        for values in [
+            &["--sql-next=a.sql", "--adopt-existing"][..],
+            &["--sql-source=sql.json", "--wrangler-next=a.sql"][..],
+            &["--sql-timeout-seconds=60", "--intent=forward"][..],
+        ] {
+            assert!(bound(values).is_err(), "{values:?}");
+        }
+    }
+    #[test]
     fn stdin_has_one_consumer_and_terminator_preserves_literal_values() {
         let registry = registry();
         let spec = spec(&registry, &["env", "create"]);

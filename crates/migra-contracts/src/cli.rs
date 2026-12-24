@@ -520,7 +520,10 @@ records! {
     PlanShowInput { plan_id: OpaqueId } optional {}
     PlanListInput { page: PageInput } optional {}
     PlanExportInput { plan_id: OpaqueId, out: PathInput } optional {}
-    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView, external_file: ExternalFileView }
+    PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView, external_file: ExternalFileView, sql_files: SqlFilesView }
+    /// The SQL files a PostgreSQL plan runs, with the text it sends.
+    SqlFilesView { payload_ref: ArtifactRef, origin_ref: ArtifactRef, source_id: String, direction: crate::postgres::Direction, format: crate::sql_source::FileFormat, files: Vec<SqlFileView>, table: crate::execution::LedgerLocation, search_path: Vec<String>, schema_basis: crate::postgres::SchemaBasis, timeout_seconds: u32 } optional { lock: String }
+    SqlFileView { name: String, version: UInt64Decimal, sha256: String, line: UInt64Decimal, statement_count: UInt64Decimal, sql: String } optional {}
     ExternalFileView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: ExternalFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
     CascadeView { parent: String, child: String, action: CascadeAction, allowed: bool } optional {}
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
@@ -753,6 +756,21 @@ pub enum PlanIntentInput {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
         allow_cascade: Vec<String>,
+    },
+    /// Run `file_name`, the first pending SQL file of the adopted PostgreSQL
+    /// history that the `migra.sql_source` document names, and record it in
+    /// that history table. Stored as `ExternalFile`.
+    SqlForward {
+        source_path: PathInput,
+        #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
+        file_name: String,
+        /// Limit for running the file; omission means 300 seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(range(min = 1, max = 3600), extend("not" = {"type":"null"}))
+        )]
+        timeout_seconds: Option<u32>,
     },
     Repair {
         from_run: OpaqueId,

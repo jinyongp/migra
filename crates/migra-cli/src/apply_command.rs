@@ -344,6 +344,10 @@ where
             ..
         }
     );
+    // This version plans SQL files and does not run them yet.
+    if matches!(core.intent, d::PlanIntent::ExternalFile { .. }) {
+        return Err(publications.error(ErrorCode::Unsupported, "apply.sql-files"));
+    }
     if !summary.ready
         || !(reversing
             || adopting

@@ -15352,6 +15352,43 @@
         },
         {
           "additionalProperties": false,
+          "description": "Run `file_name`, the first pending SQL file of the adopted PostgreSQL\nhistory that the `migra.sql_source` document names, and record it in\nthat history table. Stored as `ExternalFile`.",
+          "properties": {
+            "file_name": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_path": {
+              "$ref": "#/$defs/PathInput"
+            },
+            "timeout_seconds": {
+              "description": "Limit for running the file; omission means 300 seconds.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 1,
+              "not": {
+                "type": "null"
+              },
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "sql_forward",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "source_path",
+            "file_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "correction_evidence": {
               "items": {

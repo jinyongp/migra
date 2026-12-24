@@ -1,0 +1,512 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/UInt64Decimal"
+        },
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "digest",
+        "byte_length"
+      ],
+      "type": "object"
+    },
+    "ChecksumAlgorithm": {
+      "enum": [
+        "sha256",
+        "sha384"
+      ],
+      "type": "string"
+    },
+    "ChecksumEncoding": {
+      "oneOf": [
+        {
+          "enum": [
+            "bytes"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "hex",
+          "description": "Lowercase hexadecimal text.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChecksumOf": {
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "The bytes of the original file.",
+          "type": "string"
+        },
+        {
+          "const": "rendered",
+          "description": "The applied part after values are filled in.",
+          "type": "string"
+        }
+      ]
+    },
+    "Digest": {
+      "description": "A digest whose domain is fixed by the containing kind/schema/profile.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "Direction": {
+      "enum": [
+        "up",
+        "baseline",
+        "down"
+      ],
+      "type": "string"
+    },
+    "FileFormat": {
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "The whole file is applied.",
+          "type": "string"
+        },
+        {
+          "const": "tern",
+          "description": "The part above tern's separator line is applied.",
+          "type": "string"
+        }
+      ]
+    },
+    "HistoryBefore": {
+      "additionalProperties": false,
+      "description": "The earlier tool's history table as the files find it, in the same form as\nadoption keeps it.",
+      "properties": {
+        "definition": true,
+        "rows": {
+          "items": true,
+          "type": "array"
+        },
+        "spec": {
+          "description": "The columns and key that were read."
+        }
+      },
+      "required": [
+        "spec",
+        "definition",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "MigrationFilesKind": {
+      "enum": [
+        "postgresql.migration.files"
+      ],
+      "type": "string"
+    },
+    "MigrationSql": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "description": "Line of the original file where `sql` starts, from 1.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Digest of the original file.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sql": {
+          "description": "The SQL to run, in pieces that join without a separator.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "statement_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "template": {
+          "description": "The same part of the file before its values were filled in; absent when\nno value changed it.",
+          "items": {
+            "type": "string"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "The number the file name starts with.",
+          "pattern": "^[0-9]{1,19}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "sha256",
+        "line",
+        "statement_count",
+        "sql"
+      ],
+      "type": "object"
+    },
+    "Record": {
+      "description": "How an applied file is written to the earlier tool's history table.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "One row holds the version; it moves to the file's version.",
+          "properties": {
+            "type": {
+              "const": "advance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every file adds a row.",
+          "properties": {
+            "columns": {
+              "additionalProperties": {
+                "$ref": "#/$defs/RecordValue"
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "insert",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "columns"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RecordValue": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The number the file name starts with.",
+          "properties": {
+            "type": {
+              "const": "version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "file_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "algorithm": {
+              "$ref": "#/$defs/ChecksumAlgorithm"
+            },
+            "encoding": {
+              "$ref": "#/$defs/ChecksumEncoding"
+            },
+            "of": {
+              "$ref": "#/$defs/ChecksumOf"
+            },
+            "type": {
+              "const": "checksum",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "of",
+            "algorithm",
+            "encoding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "applied_at",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The text form of a value of the column's type.",
+          "properties": {
+            "type": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SchemaBasis": {
+      "description": "What the catalog was compared with when the plan was made.",
+      "oneOf": [
+        {
+          "const": "adopted",
+          "description": "Equal to the adopted schema.",
+          "type": "string"
+        },
+        {
+          "const": "adopted_without_privileges",
+          "description": "Equal to the adopted schema, which recorded no owners or privileges.\nThis plan fixes the present ones.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "Another change ran after the adoption, so nothing records the expected\nschema. This plan fixes the present one.",
+          "type": "string"
+        }
+      ]
+    },
+    "SchemaBefore": {
+      "additionalProperties": false,
+      "description": "The catalog of the registered schemas the files start from.",
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/SchemaBasis"
+        },
+        "catalog": true
+      },
+      "required": [
+        "basis",
+        "catalog"
+      ],
+      "type": "object"
+    },
+    "SqlSource": {
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "description": "Directory of the files, relative to the project root.",
+          "type": "string"
+        },
+        "format": {
+          "$ref": "#/$defs/FileFormat"
+        },
+        "format_revision": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "pattern": "^migra\\.sql_source$",
+          "type": "string"
+        },
+        "lock": {
+          "description": "Session advisory lock the earlier tool takes, a signed 64-bit decimal.",
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record": {
+          "$ref": "#/$defs/Record"
+        },
+        "search_path": {
+          "description": "Where unqualified names are looked up. New objects go to the first one,\nso it must be a registered schema. Omission means the registered\nschemas in their registered order.",
+          "items": {
+            "type": "string"
+          },
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "source_id": {
+          "description": "The adopted history source these files continue.",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          },
+          "description": "Values for `{{.name}}`.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "format_revision",
+        "source_id",
+        "directory",
+        "format",
+        "record"
+      ],
+      "type": "object"
+    },
+    "UInt64Decimal": {
+      "description": "Exact unsigned 64-bit decimal text, including the upper bound.",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "type": "string"
+    },
+    "Value": {
+      "description": "A value put into the file as it is. The type decides what it may contain.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An SQL name that needs no quotes.",
+          "properties": {
+            "type": {
+              "const": "identifier",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text that cannot end the quotes the file puts around it.",
+          "properties": {
+            "type": {
+              "const": "text",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`postgresql.migration.files` revision 1: the SQL files one plan runs, the\nhistory they continue and everything compared before they run. Every value\nis fixed when the plan is made. Statement boundaries are not stored: a plan\nruns with the runtime that made it, which finds the same ones again.",
+  "properties": {
+    "before": {
+      "$ref": "#/$defs/SchemaBefore"
+    },
+    "direction": {
+      "$ref": "#/$defs/Direction"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/MigrationSql"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "format_revision": {
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "history": {
+      "$ref": "#/$defs/HistoryBefore"
+    },
+    "kind": {
+      "$ref": "#/$defs/MigrationFilesKind"
+    },
+    "origin": {
+      "$ref": "#/$defs/ArtifactRef",
+      "description": "Where the history these files continue comes from: the adoption\nevidence of the database."
+    },
+    "source": {
+      "$ref": "#/$defs/SqlSource",
+      "description": "The operator's document, with the search path it resolved to."
+    },
+    "timeout_seconds": {
+      "description": "Limit for running the files, without the time to connect.",
+      "format": "uint32",
+      "maximum": 3600,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "kind",
+    "format_revision",
+    "direction",
+    "origin",
+    "source",
+    "files",
+    "before",
+    "history",
+    "timeout_seconds"
+  ],
+  "title": "MigrationFiles",
+  "type": "object"
+}
