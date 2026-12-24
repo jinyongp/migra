@@ -247,16 +247,12 @@ fn regular_key(
     name: &OsStr,
     ctx: &PlatformContext,
 ) -> Result<NativeObjectKey, PlatformError> {
-    let file = regular(root, name, ctx)?;
-    let meta = file
-        .metadata()
-        .map_err(|cause| io_error(ctx, cause, PlatformPhase::Opened, false))?;
-    let (device, inode, birth) = super::apple::identity(&meta, ctx)?;
-    Ok(NativeObjectKey::Posix {
-        device,
-        inode,
-        birthtime_ns: Some(birth),
-    })
+    // This process may already have the catalog open. Opening and closing the
+    // database or its sidecars here would release SQLite's record locks, and
+    // another process could then truncate the shared memory this one maps.
+    let key = target_key(root, name, ctx)?;
+    super::apple::private_acl_at(&root.path.join(name), ctx)?;
+    Ok(key)
 }
 
 fn guard(root: &Directory, create: bool, ctx: &PlatformContext) -> Result<File, PlatformError> {

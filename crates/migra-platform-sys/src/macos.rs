@@ -14,6 +14,41 @@ fn checked(status: libc::c_int) -> io::Result<()> {
     }
 }
 
+/// Whether the named file carries extended ACL entries. The lookup opens no
+/// descriptor, so closing one cannot release record locks this process holds
+/// on the file. A symbolic link is not followed.
+pub fn has_acl_entries(path: &CStr) -> io::Result<bool> {
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+    const ACL_FIRST_ENTRY: libc::c_int = 0;
+    unsafe extern "C" {
+        fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_get_entry(
+            acl: *mut libc::c_void,
+            entry_id: libc::c_int,
+            entry: *mut *mut libc::c_void,
+        ) -> libc::c_int;
+        fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+    }
+    // SAFETY: The path is a live null-terminated string for this call.
+    let acl = unsafe { acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let cause = io::Error::last_os_error();
+        // Apple Libc reports ENOENT for a file without an ACL.
+        return if cause.kind() == io::ErrorKind::NotFound {
+            Ok(false)
+        } else {
+            Err(cause)
+        };
+    }
+    let mut entry = ptr::null_mut();
+    // SAFETY: The ACL is live and the entry output slot is writable. Darwin
+    // returns zero when it stored an entry and -1 when there is none.
+    let found = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+    // SAFETY: This allocation has one owner and no entry outlives it.
+    unsafe { acl_free(acl) };
+    Ok(found)
+}
+
 struct Attributes(libc::posix_spawnattr_t);
 
 impl Attributes {

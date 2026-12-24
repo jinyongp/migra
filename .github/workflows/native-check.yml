@@ -72,6 +72,9 @@ jobs:
             cargo test --locked -p migra-catalog --features sqlite-bundled --lib \
               sqlite::native::tests::native_creation_
           fi
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            cargo test --locked -p migra-catalog --features sqlite-bundled --lib sqlite::native::tests
+          fi
       - name: Exercise the Windows installer and selector
         if: ${{ !cancelled() && inputs.windows-installation && runner.os == 'Windows' }}
         run: python scripts/test-native-installation.py --packaging

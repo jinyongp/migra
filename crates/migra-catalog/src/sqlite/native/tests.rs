@@ -20,7 +20,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let parent = std::env::temp_dir();
+        // macOS reaches its temporary directory through a symbolic link, which
+        // the catalog's SQLite connection does not follow.
+        #[cfg(target_os = "macos")]
+        let parent = parent.canonicalize().unwrap();
+        let path = parent.join(format!(
             "migra-native-catalog-{}-{}-{}",
             std::process::id(),
             monotonic_ns(),
@@ -380,6 +385,44 @@ fn closing_one_native_view_preserves_another_writers_posix_locks() {
     assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
     assert!(matches!(tx.rollback(), CatalogRollback::Confirmed {}));
     writer.close().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn extended_acl_on_a_catalog_file_is_refused() {
+    let fixture = Fixture::new();
+    fixture.create("create-original").close().unwrap();
+    for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
+        let chmod = |change: &[&str]| {
+            assert!(
+                std::process::Command::new("/bin/chmod")
+                    .args(change)
+                    .arg(fixture.path.join(name))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        chmod(&["+a", "everyone allow read"]);
+        assert!(
+            matches!(
+                fixture
+                    .catalog
+                    .open_existing_read_write(fixture.request("shared")),
+                Err(CatalogError {
+                    code: CatalogErrorCode::Inaccessible,
+                    ..
+                })
+            ),
+            "{name}"
+        );
+        chmod(&["-N"]);
+        let private = fixture
+            .catalog
+            .open_existing_read_write(fixture.request("private"))
+            .unwrap();
+        private.close().unwrap();
+    }
 }
 
 #[test]

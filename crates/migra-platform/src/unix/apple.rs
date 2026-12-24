@@ -2,12 +2,29 @@
 //! privacy on a filesystem that supports extended ACLs.
 
 use super::*;
-use std::os::fd::AsFd;
+use std::{ffi::CString, os::fd::AsFd, path::Path};
 
 pub(super) fn private_acl(fd: impl AsFd, ctx: &PlatformContext) -> Result<(), PlatformError> {
     let acl = calcifer_macos_acl::read_acl(fd.as_fd())
         .map_err(|cause| io_error(ctx, cause, PlatformPhase::Opened, false))?;
     if !acl.is_empty() {
+        return Err(error(
+            ctx,
+            PlatformErrorCode::PermissionDenied,
+            PlatformPhase::Opened,
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// The same privacy rule for a file SQLite may have open in this process.
+pub(super) fn private_acl_at(path: &Path, ctx: &PlatformContext) -> Result<(), PlatformError> {
+    let entries = CString::new(path.as_os_str().as_bytes())
+        .map_err(std::io::Error::from)
+        .and_then(|path| migra_platform_sys::macos::has_acl_entries(&path))
+        .map_err(|cause| io_error(ctx, cause, PlatformPhase::Opened, false))?;
+    if entries {
         return Err(error(
             ctx,
             PlatformErrorCode::PermissionDenied,
