@@ -202,7 +202,7 @@ D1 reports a failed statement other than a constraint violation without a defini
 
 ## Apply PostgreSQL SQL files
 
-After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL file of the earlier tool and record it in that tool's history table, so the tool can continue from there. Only PostgreSQL supports this.
+After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL files of the earlier tool and record them in that tool's history table, so the tool can continue from there. Only PostgreSQL supports this.
 
 ### Describe the files
 
@@ -254,7 +254,7 @@ Planning refuses statements that cannot run inside one transaction, or that no s
 
 Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The file runs with the rights of the connection's role, which also needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
 
-- a statement fails (`migra.execution.sql_statement_failed` with its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
+- a statement fails (`migra.execution.sql_statement_failed` with the file, its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - the file changes a definition or writes a table or sequence outside the registered schemas, also through a function or a trigger
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
@@ -264,6 +264,21 @@ Apply runs the statements one at a time in one `READ COMMITTED` transaction, rec
 The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
 
 A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. `migra run wait` waits up to 59 seconds, so repeat it for a longer file.
+
+### Apply several files at once
+
+Add the last file to run, and the plan takes every file from the next one up to it, at most 128:
+
+```sh
+migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --sql-source sql.json --sql-next 007_labels.sql --sql-through 009_owner.sql
+```
+
+All of them run in one transaction and either all are recorded or none. Each file starts with the role's own settings, without the temporary tables of the file before, and sees that file's record in the history. The history table gets a record for each file, and Migra keeps one receipt for the plan. This differs from the earlier tool, which commits after each file:
+
+- Planning refuses the whole range when one file cannot run inside a transaction. The refusal names that file by its version, as in `/directory/8`. Migra cannot run such a file on its own either: end the range before it and [go on with the earlier tool](#continue-with-the-next-file).
+- A file cannot use an enum value that an earlier file of the range adds. PostgreSQL refuses it with SQLSTATE 55P04 and nothing is applied. End the range before that file.
+- Locks last until the last file is done, and `--sql-timeout-seconds` covers all files together. For large tables or a busy database, apply one file at a time.
 
 ### When the result is unknown
 
@@ -282,7 +297,7 @@ Until the run is settled, `migra status --live` reports the schema and the histo
 
 ### Continue with the next file
 
-Plan the next file the same way. After a file, planning compares the database with what that file left: the history table with the new record in it, and the business schema with its owners and privileges. When Migra changed the database in another way after the file, the plan fixes the schema as it is now.
+Plan the next file the same way. After a plan was applied, planning compares the database with what its last file left: the history table with the new record in it, and the business schema with its owners and privileges. When Migra changed the database in another way after the file, the plan fixes the schema as it is now.
 
 - `history-drift`: the history table is not what Migra left. The earlier tool applied a file of its own, or a row was changed.
 - `schema-drift`: something else changed the schema.

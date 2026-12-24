@@ -472,6 +472,7 @@ where
     if let PlanIntentInput::SqlForward {
         source_path,
         file_name,
+        through_name,
         timeout_seconds,
     } = &input.intent
     {
@@ -483,6 +484,7 @@ where
             crate::sql_file_plan::Create {
                 source_path,
                 file_name,
+                through_name: through_name.as_deref(),
                 timeout_seconds: *timeout_seconds,
                 requested: selection,
                 selected: &admitted,

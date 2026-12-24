@@ -8,6 +8,8 @@ pub const MIGRATION_FILES: &str = "postgresql.migration.files";
 /// The schema of [`MigrationFiles`], as a lock pins it.
 pub const MIGRATION_FILES_SCHEMA: &str =
     include_str!("../schemas/postgresql-migration-files-v1.schema.json");
+/// Most files of one plan.
+pub const MIGRATION_FILES_MAX: usize = 128;
 /// Longest text of one entry of [`MigrationSql::sql`].
 pub const SQL_PIECE_BYTES: usize = 64 * 1024;
 
@@ -28,7 +30,8 @@ pub struct MigrationFiles {
     pub origin: ArtifactRef,
     /// The operator's document, with the search path it resolved to.
     pub source: SqlSource,
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    /// In the order they run, all in one transaction.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     pub files: Vec<MigrationSql>,
     pub before: SchemaBefore,
     pub history: HistoryBefore,

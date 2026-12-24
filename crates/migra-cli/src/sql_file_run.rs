@@ -1,4 +1,4 @@
-//! Run the SQL file a plan fixed and record it in the adopted history.
+//! Run the SQL files a plan fixed and record each in the adopted history.
 //!
 //! Everything the run needs comes from the plan. The operator's policy must
 //! still allow the history table, and the database must still be what the plan
@@ -12,8 +12,8 @@ use migra_adapter_postgres::{
     driver::{DriverFailure, DriverFailureCode, DriverLimits, PgControl},
     history::{AdoptionExpectation, AllowedLedger},
     ledger::{
-        FileRecord, FileRefusal, FileState, FileStep, PreparedLedgerMutation, RecordedValue,
-        SqlFile, SqlFileBefore, SqlFileFailure,
+        FailedSqlFile, FileRecord, FileRefusal, FileState, FileStep, PreparedLedgerMutation,
+        RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
     },
     script,
 };
@@ -39,7 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Time a commit gets when the file used up its own. Once it is sent, giving
+/// Time a commit gets when the files used up their own. Once it is sent, giving
 /// up early only turns a known result into an unknown one.
 const COMMIT: Duration = Duration::from_secs(30);
 /// Time to tell the server to stop a statement nobody waits for any more.
@@ -58,13 +58,18 @@ pub(crate) struct Fixed<'a> {
 
 pub(crate) struct FileRun {
     before: SqlFileBefore,
+    files: Vec<RunFile>,
+    search_path: Vec<String>,
+    timeout: Duration,
+}
+
+struct RunFile {
+    name: String,
     record: FileRecord,
     sql: String,
     statements: Vec<Range<usize>>,
     /// Line of the original file where `sql` starts.
     line: u64,
-    search_path: Vec<String>,
-    timeout: Duration,
 }
 
 /// How `source` records `file`.
@@ -110,29 +115,24 @@ fn record(source: &SqlSource, key: &[String], file: &MigrationSql) -> Option<Fil
     })
 }
 
-/// What `rows` are to the history the file of `payload` left: `current`, with
+/// What `rows` are to the history the files of `payload` left: `current`, with
 /// later files of the earlier tool `external_advance`, else drift.
 pub(crate) fn history_state(
     payload: &MigrationFiles,
     rows: &[Vec<LedgerValue>],
 ) -> Option<HistorySourceState> {
-    let [file] = payload.files.as_slice() else {
-        return None;
-    };
     let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
     let before = history_input::cells(&payload.history.rows)?;
-    let record = record(&payload.source, &spec.key, file)?;
-    Some(if record.explains(&spec, &before, rows) {
-        HistorySourceState::Current
-    } else if record.precedes(&spec, &before, rows) {
-        HistorySourceState::ExternalAdvance
-    } else {
-        HistorySourceState::LedgerDrift
-    })
+    let records: Vec<_> = payload
+        .files
+        .iter()
+        .map(|file| record(&payload.source, &spec.key, file))
+        .collect::<Option<_>>()?;
+    Some(FileRecord::compare(&records, &spec, &before, rows))
 }
 
 /// What `business`, a catalog without the adopted histories, is to the schema
-/// a file left. `unknown` when another Migra version described that one.
+/// the files left. `unknown` when another Migra version described that one.
 pub(crate) fn schema_state(
     state: &[u8],
     business: &serde_json::Value,
@@ -149,15 +149,22 @@ pub(crate) fn schema_state(
 
 /// The run `payload` fixes, with the other adopted histories in `ledgers`.
 fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<FileRun> {
-    let [file] = payload.files.as_slice() else {
-        return None;
-    };
-    let sql = file.sql.concat();
-    let statements = script::statements(&sql).ok()?;
-    if statements.len() as u64 != file.statement_count {
-        return None;
-    }
     let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
+    let files = payload
+        .files
+        .iter()
+        .map(|file| {
+            let sql = file.sql.concat();
+            let statements = script::statements(&sql).ok()?;
+            (statements.len() as u64 == file.statement_count).then_some(RunFile {
+                name: file.name.clone(),
+                record: record(&payload.source, &spec.key, file)?,
+                sql,
+                statements,
+                line: file.line,
+            })
+        })
+        .collect::<Option<_>>()?;
     let schema = spec.schema.clone()?;
     let ledger = ObservedLedger {
         source_id: spec.source_id.clone(),
@@ -177,8 +184,6 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
         Some(lock) => Some(lock.parse().ok()?),
         None => None,
     };
-    let record = record(&payload.source, &spec.key, file)?;
-    let line = file.line;
     Some(FileRun {
         before: SqlFileBefore {
             adopted: AdoptionExpectation {
@@ -197,10 +202,7 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             },
             lock,
         },
-        record,
-        sql,
-        statements,
-        line,
+        files,
         search_path: payload.source.search_path?,
         timeout: Duration::from_secs(payload.timeout_seconds.into()),
     })
@@ -288,7 +290,7 @@ impl FileRun {
         self.before.clone()
     }
 
-    /// Run the statements and the record. Returns the commit's deadline.
+    /// Run every file and its record. Returns the commit's deadline.
     pub(crate) async fn apply(
         &self,
         pending: &mut PreparedLedgerMutation<'_>,
@@ -296,33 +298,44 @@ impl FileRun {
         deadline: Instant,
         publications: &Publications,
     ) -> Result<Instant, PortError> {
-        let statements: Vec<_> = self
-            .statements
+        let statements: Vec<Vec<_>> = self
+            .files
             .iter()
-            .map(|range| &self.sql[range.clone()])
+            .map(|file| {
+                let text = |range: &Range<usize>| &file.sql[range.clone()];
+                file.statements.iter().map(text).collect()
+            })
             .collect();
-        let file = SqlFile {
-            statements: &statements,
-            search_path: &self.search_path,
-            record: &self.record,
-        };
-        match pending.apply_sql_file(&file, deadline).await {
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .zip(&statements)
+            .map(|(file, statements)| SqlFile {
+                statements,
+                search_path: &self.search_path,
+                record: &file.record,
+            })
+            .collect();
+        match pending.apply_sql_files(&files, deadline).await {
             Ok(()) => Ok(deadline.max(Instant::now() + COMMIT)),
-            Err(failure) => {
+            Err(FailedSqlFile { file, failure }) => {
                 if matches!(failure, SqlFileFailure::Driver(_)) {
                     stop(control).await;
                 }
-                Err(self.error(failure, publications))
+                Err(self.files[file].error(failure, publications))
             }
         }
     }
 
-    /// The file did not start: `rule` says what is wrong with the history.
+    /// No file started: `rule` says what is wrong with the history.
     pub(crate) fn not_started(&self, rule: &str, publications: &Publications) -> PortError {
         let AllowedLedger { schema, table, .. } = &self.before.adopted.allowed[0];
-        refused(rule, Some(format!("{schema}.{table}")), publications)
+        let history = Some(format!("{schema}.{table}"));
+        refused(&self.files[0].name, rule, history, publications)
     }
+}
 
+impl RunFile {
     fn error(&self, failure: SqlFileFailure, publications: &Publications) -> PortError {
         let refuse = |diagnostic: &str, parameters: &[(&str, &str)]| {
             publications.issue_text(
@@ -341,6 +354,7 @@ impl FileRun {
                         return refuse(
                             "sql_statement_failed",
                             &[
+                                ("file", plain(&self.name)),
                                 ("statement", &(index + 1).to_string()),
                                 ("line", &line.to_string()),
                                 ("sqlstate", sqlstate),
@@ -350,7 +364,11 @@ impl FileRun {
                     FileStep::Deferred => "deferred-constraints",
                     FileStep::Record => "history-record",
                 };
-                return refuse("sql_step_failed", &[("step", step), ("sqlstate", sqlstate)]);
+                let file = plain(&self.name);
+                return refuse(
+                    "sql_step_failed",
+                    &[("file", file), ("step", step), ("sqlstate", sqlstate)],
+                );
             }
             SqlFileFailure::Driver(failure) => return driver(failure, publications),
             SqlFileFailure::Refused(refusal) => match refusal {
@@ -363,26 +381,32 @@ impl FileRun {
                 FileRefusal::Lock => ("guard-lock-released", None),
             },
         };
-        refused(rule, object, publications)
+        refused(&self.name, rule, object, publications)
     }
 }
 
-/// The current state, or what the file did, breaks `rule`.
+/// A diagnostic carries plain names only.
+fn plain(name: &str) -> &str {
+    let known = |byte: u8| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte);
+    if !name.is_empty() && name.bytes().all(known) {
+        name
+    } else {
+        "unnamed"
+    }
+}
+
+/// The current state, or what `file` did, breaks `rule`.
 pub(crate) fn refused(
+    file: &str,
     rule: &str,
     object: Option<String>,
     publications: &Publications,
 ) -> PortError {
-    // A diagnostic carries plain names only.
-    let object = object.filter(|name| {
-        name.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
-    });
-    let object = object.as_deref().unwrap_or("unnamed");
+    let object = plain(object.as_deref().unwrap_or_default());
     publications.issue_text(
         "migra.execution.sql_file_refused",
         ErrorCode::Conflict,
-        &[("rule", rule), ("object", object)],
+        &[("file", plain(file)), ("rule", rule), ("object", object)],
     )
 }
 
@@ -441,12 +465,20 @@ mod tests {
 
     #[test]
     fn a_payload_fixes_the_whole_run() {
-        let run = run(|_| {}).unwrap();
-        let [first, second] = run.statements.as_slice() else {
+        let run = run(|value| {
+            let mut later = value["files"][0].clone();
+            later["name"] = json!("0005_c.sql");
+            value["files"].as_array_mut().unwrap().push(later);
+        })
+        .unwrap();
+        let [file, later] = run.files.as_slice() else {
+            panic!("two files");
+        };
+        let [first, second] = file.statements.as_slice() else {
             panic!("two statements");
         };
-        assert_eq!(&run.sql[first.clone()], "select 1");
-        assert_eq!(&run.sql[second.clone()], "select 2");
+        assert_eq!(&file.sql[first.clone()], "select 1");
+        assert_eq!(&file.sql[second.clone()], "select 2");
         assert_eq!(run.before.lock, Some(-7));
         assert_eq!(
             run.before.adopted.others,
@@ -454,18 +486,17 @@ mod tests {
         );
         assert_eq!(run.timeout(), Duration::from_secs(9));
         let text = |value: &str| RecordedValue::Text(value.into());
-        assert_eq!(
-            run.record,
-            FileRecord::Insert {
-                columns: vec![
-                    ("at".into(), RecordedValue::AppliedAt),
-                    ("id".into(), text("0004")),
-                    ("name".into(), text("0004_b.sql")),
-                    ("ok".into(), text("t")),
-                    ("sum".into(), RecordedValue::Bytes(vec![0xab; 32])),
-                ]
-            }
-        );
+        let recorded = |version: &str, name: &str| FileRecord::Insert {
+            columns: vec![
+                ("at".into(), RecordedValue::AppliedAt),
+                ("id".into(), text(version)),
+                ("name".into(), text(name)),
+                ("ok".into(), text("t")),
+                ("sum".into(), RecordedValue::Bytes(vec![0xab; 32])),
+            ],
+        };
+        assert_eq!(file.record, recorded("0004", "0004_b.sql"));
+        assert_eq!(later.record, recorded("0005", "0005_c.sql"));
     }
 
     #[test]
@@ -489,7 +520,7 @@ mod tests {
     fn one_row_moves_by_its_key() {
         let run = run(|value| value["source"]["record"] = json!({"type":"advance"})).unwrap();
         assert_eq!(
-            run.record,
+            run.files[0].record,
             FileRecord::Advance {
                 column: "id".into(),
                 version: "0004".into()

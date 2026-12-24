@@ -1,9 +1,10 @@
-//! Fix the next SQL file of an adopted PostgreSQL history in a plan.
+//! Fix the next SQL files of an adopted PostgreSQL history in a plan.
 //!
 //! The operator's `migra.sql_source` document names the directory, the format
 //! and the history the files continue. A plan takes the first file that
-//! history has not recorded, fills in its values, and keeps the text it would
-//! run together with the schema and the history rows it starts from.
+//! history has not recorded, and the ones after it up to the last one asked
+//! for. It fills in their values, and keeps the text it would run together
+//! with the schema and the history rows it starts from.
 use crate::{
     atomic_target::plan::{Lowered, empty_recipe},
     bootstrap_plan, build_artifacts as objects, data_pages,
@@ -62,6 +63,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The document, then positions inside it.
 const SOURCE: &str = "/body/intent/source_path";
 const FILE: &str = "/body/intent/file_name";
+const THROUGH: &str = "/body/intent/through_name";
 /// Step of the plan's only unit.
 pub(crate) const STEP: &str = "sql";
 const DEFAULT_TIMEOUT_SECONDS: u32 = 300;
@@ -69,6 +71,7 @@ const DEFAULT_TIMEOUT_SECONDS: u32 = 300;
 pub(crate) struct Create<'a> {
     pub source_path: &'a PathInput,
     pub file_name: &'a str,
+    pub through_name: Option<&'a str>,
     pub timeout_seconds: Option<u32>,
     pub requested: &'a SelectionInput,
     pub selected: &'a RegisteredSelection,
@@ -212,13 +215,17 @@ fn applied(
     }
 }
 
+fn named(files: &BTreeMap<i64, String>, requested: &str, at: &str) -> Result<i64, Refused> {
+    files
+        .iter()
+        .find_map(|(version, name)| (name == requested).then_some(*version))
+        .ok_or_else(|| refused(at, "file-missing"))
+}
+
 /// `requested` must be the first file the history has not recorded. Versions
 /// only have to grow, and files of recorded versions may be gone.
 fn next(files: &BTreeMap<i64, String>, applied: &Applied, requested: &str) -> Result<i64, Refused> {
-    let version = files
-        .iter()
-        .find_map(|(version, name)| (name == requested).then_some(*version))
-        .ok_or_else(|| refused(FILE, "file-missing"))?;
+    let version = named(files, requested, FILE)?;
     if applied.contains(version) {
         return Err(refused(FILE, "file-applied"));
     }
@@ -236,6 +243,27 @@ fn next(files: &BTreeMap<i64, String>, applied: &Applied, requested: &str) -> Re
         return Err(refused(FILE, "file-not-next"));
     }
     Ok(version)
+}
+
+/// Every file from the next one, `first`, up to `requested`.
+fn through<'a>(
+    files: &'a BTreeMap<i64, String>,
+    first: i64,
+    requested: Option<&str>,
+) -> Result<Vec<(i64, &'a String)>, Refused> {
+    let last = requested.map_or(Ok(first), |name| named(files, name, THROUGH))?;
+    // Files before the next one are recorded.
+    if last < first {
+        return Err(refused(THROUGH, "file-applied"));
+    }
+    let range: Vec<_> = files
+        .range(first..=last)
+        .map(|(version, name)| (*version, name))
+        .collect();
+    if range.len() > p::MIGRATION_FILES_MAX {
+        return Err(refused(THROUGH, "file-range-limit"));
+    }
+    Ok(range)
 }
 
 fn hex(bytes: impl AsRef<[u8]>) -> String {
@@ -341,11 +369,15 @@ fn refusal_rule(reason: RefusalReason) -> &'static str {
     }
 }
 
-/// The text to run and the number of its statements.
-fn script(source: &SqlSource, text: &str) -> Result<(sql_file::Rendered, usize), Refused> {
+/// The text to run and the number of its statements. `at` names the file.
+fn script(
+    source: &SqlSource,
+    at: &str,
+    text: &str,
+) -> Result<(sql_file::Rendered, usize), Refused> {
     let rendered = sql_file::render(source, text).map_err(|broken| {
         refused(
-            format!("{FILE}/lines/{}", broken.line),
+            format!("{at}/lines/{}", broken.line),
             match broken.reason {
                 BrokenReason::OwnTransaction => "file-own-transaction",
                 BrokenReason::Expression => "file-expression",
@@ -357,7 +389,7 @@ fn script(source: &SqlSource, text: &str) -> Result<(sql_file::Rendered, usize),
         .map_err(|refusal| {
             refused(
                 format!(
-                    "{FILE}/statements/{}/lines/{}",
+                    "{at}/statements/{}/lines/{}",
                     refusal.statement,
                     refusal.line + rendered.line - 1
                 ),
@@ -559,6 +591,7 @@ where
     let Create {
         source_path,
         file_name,
+        through_name,
         timeout_seconds,
         requested,
         selected,
@@ -640,7 +673,7 @@ where
         crate::live_status::external_file_history(registry, stores, call, &key, publications)
             .await?;
     let table = format!("{}.{}", allowance.ledger.schema, allowance.ledger.table);
-    let conflict = |rule| sql_file_run::refused(rule, Some(table.clone()), publications);
+    let conflict = |rule| sql_file_run::refused(file_name, rule, Some(table.clone()), publications);
     // A run whose outcome is unknown commits only from the revision it was
     // planned at. While the database is still there it has not committed, and
     // of it and this plan only one ever will.
@@ -743,7 +776,7 @@ where
         return Err(history_input::at(publications, SOURCE, &violation));
     }
 
-    // The next file and the text it runs.
+    // The next files and the text they run.
     let listed = history_sqlx::list(roots, &directory, call).map_err(|code| {
         refuse(in_source(
             "/directory",
@@ -756,7 +789,8 @@ where
     })?;
     let found = files(source.format, listed).map_err(refuse)?;
     let versions = applied(&source, &ledger.spec, &shape, rows).map_err(refuse)?;
-    let version = next(&found, &versions, file_name).map_err(refuse)?;
+    let first = next(&found, &versions, file_name).map_err(refuse)?;
+    let range = through(&found, first, through_name).map_err(refuse)?;
     let read = |pointer: &str, name: &str| {
         let mut path = directory.clone();
         path.segments.push(name.into());
@@ -770,11 +804,37 @@ where
         |version, name| read(&at_version(version), name),
         refuse,
     )?;
-    let bytes = read(FILE, file_name)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| refuse(refused(FILE, "file-encoding")))?;
-    let (rendered, statement_count) = script(&source, text).map_err(refuse)?;
+    let recorded = checksum(&source).map(|(_, of, algorithm, _)| (of, algorithm));
+    let mut planned = vec![];
+    for (version, name) in range {
+        let at = if version == first {
+            FILE.to_owned()
+        } else {
+            at_version(version)
+        };
+        let bytes = read(&at, name)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| refuse(refused(&*at, "file-encoding")))?;
+        let (rendered, statement_count) = script(&source, &at, text).map_err(refuse)?;
+        planned.push(MigrationSql {
+            name: name.clone(),
+            version: version.to_string(),
+            sha256: history_wrangler::sha256(&bytes),
+            checksum: recorded.map(|(of, algorithm)| {
+                let kept = match of {
+                    ChecksumOf::File => &bytes,
+                    ChecksumOf::Rendered => rendered.sql.as_bytes(),
+                };
+                digest(algorithm, kept)
+            }),
+            line: rendered.line as u64,
+            statement_count: statement_count as u64,
+            sql: p::pieces(&rendered.sql),
+            template: rendered.template.as_deref().map(p::pieces),
+        });
+    }
 
-    // The schema those files left, with every adopted history taken out.
+    // The schema the recorded files left, with every adopted history taken out.
     let locations: Vec<_> = ledgers
         .iter()
         .filter_map(|ledger| Some((ledger.spec.schema.clone()?, ledger.spec.table.clone())))
@@ -785,7 +845,7 @@ where
     }
     let schema_drift = || {
         let scope = selected.selected.scope.0.clone();
-        sql_file_run::refused("schema-drift", Some(scope), publications)
+        sql_file_run::refused(file_name, "schema-drift", Some(scope), publications)
     };
     let basis = if history.adopted_last {
         let (schema, _) =
@@ -813,31 +873,18 @@ where
         SchemaBasis::Observed
     };
 
-    let recorded = checksum(&source).map(|(_, of, algorithm, _)| {
-        digest(
-            algorithm,
-            match of {
-                ChecksumOf::File => &bytes,
-                ChecksumOf::Rendered => rendered.sql.as_bytes(),
-            },
-        )
-    });
+    let mut arrays = vec!["/history/rows".to_owned()];
+    for at in 0..planned.len() {
+        arrays.extend(["sql", "template"].map(|part| format!("/files/{at}/{part}")));
+    }
+    arrays.extend(data_pages::postgres_catalog("/before/catalog"));
     let payload = MigrationFiles {
         kind: MigrationFilesKind::Files,
         format_revision: 1,
         direction: Direction::Up,
         origin: adoption.clone(),
         source,
-        files: vec![MigrationSql {
-            name: file_name.into(),
-            version: version.to_string(),
-            sha256: history_wrangler::sha256(&bytes),
-            checksum: recorded,
-            line: rendered.line as u64,
-            statement_count: statement_count as u64,
-            sql: p::pieces(&rendered.sql),
-            template: rendered.template.as_deref().map(p::pieces),
-        }],
+        files: planned,
         before: SchemaBefore {
             basis,
             catalog: before,
@@ -855,10 +902,6 @@ where
         },
         timeout_seconds,
     };
-    let mut arrays: Vec<String> = ["/files/0/sql", "/files/0/template", "/history/rows"]
-        .map(str::to_owned)
-        .into();
-    arrays.extend(data_pages::postgres_catalog("/before/catalog"));
     let payload = data_pages::freeze(
         registry,
         serde_json::to_value(&payload).map_err(|_| corrupt())?,
@@ -926,7 +969,7 @@ pub(crate) async fn load<E: Fn(CodecFailure) -> CodecError>(
         .filter(|payload: &MigrationFiles| {
             payload.format_revision == 1
                 && payload.direction == Direction::Up
-                && payload.files.len() == 1
+                && (1..=p::MIGRATION_FILES_MAX).contains(&payload.files.len())
         })
         .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "plan.sql-files"))
 }
@@ -1172,6 +1215,27 @@ mod tests {
         ] {
             assert_eq!(rule(next(&files, &applied, name)), expected);
         }
+
+        let files = found(&[3, 9, 12, 20]);
+        let versions = |through| -> Vec<i64> {
+            let range = super::through(&files, 9, through).unwrap();
+            range.into_iter().map(|(version, _)| version).collect()
+        };
+        assert_eq!(versions(None), [9]);
+        assert_eq!(versions(Some("9_x.sql")), [9]);
+        assert_eq!(versions(Some("20_x.sql")), [9, 12, 20]);
+        let many = found(&(1..=129).collect::<Vec<_>>());
+        for (files, first, name, expected) in [
+            (&files, 9, "3_x.sql", "file-applied"),
+            (&files, 9, "10_x.sql", "file-missing"),
+            (&many, 1, "129_x.sql", "file-range-limit"),
+        ] {
+            assert_eq!(
+                rule(through(files, first, Some(name))),
+                (THROUGH.to_owned(), expected)
+            );
+        }
+        assert_eq!(through(&many, 2, Some("129_x.sql")).unwrap().len(), 128);
     }
 
     #[test]
@@ -1220,19 +1284,19 @@ mod tests {
     #[test]
     fn refusals_name_the_line_in_the_original_file() {
         let tern = source("tern", json!({"type":"advance"}));
-        let (rendered, count) = script(&tern, "\n\nSELECT 1;\nSELECT 2;\n").unwrap();
+        let (rendered, count) = script(&tern, FILE, "\n\nSELECT 1;\nSELECT 2;\n").unwrap();
         assert_eq!((rendered.line, count), (3, 2));
         assert_eq!(
-            rule(script(&tern, "\n\nSELECT 1;\nCOMMIT;\n")),
+            rule(script(&tern, FILE, "\n\nSELECT 1;\nCOMMIT;\n")),
             (
                 format!("{FILE}/statements/2/lines/4"),
                 "file-transaction-control"
             )
         );
         assert_eq!(
-            rule(script(&tern, "\nSELECT {{.name}};")),
+            rule(script(&tern, FILE, "\nSELECT {{.name}};")),
             (format!("{FILE}/lines/2"), "file-value")
         );
-        assert_eq!(rule(script(&tern, "\n-- nothing\n")).1, "file-empty");
+        assert_eq!(rule(script(&tern, FILE, "\n-- nothing\n")).1, "file-empty");
     }
 }

@@ -822,6 +822,7 @@ mod tests {
             bound(&[
                 "--sql-source=sql.json",
                 "--sql-next=007_labels.sql",
+                "--sql-through=009_later.sql",
                 "--sql-timeout-seconds=60",
                 "--target=t",
             ])
@@ -829,10 +830,12 @@ mod tests {
             .request
             .pointer("/body/intent"),
             Some(&json!({"type":"sql_forward","source_path":"sql.json",
-                "file_name":"007_labels.sql","timeout_seconds":60}))
+                "file_name":"007_labels.sql","through_name":"009_later.sql",
+                "timeout_seconds":60}))
         );
         for values in [
             &["--sql-next=a.sql", "--adopt-existing"][..],
+            &["--sql-through=a.sql", "--intent=forward"][..],
             &["--sql-source=sql.json", "--wrangler-next=a.sql"][..],
             &["--sql-timeout-seconds=60", "--intent=forward"][..],
         ] {

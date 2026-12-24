@@ -764,7 +764,15 @@ pub enum PlanIntentInput {
         source_path: PathInput,
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
         file_name: String,
-        /// Limit for running the file; omission means 300 seconds.
+        /// The last file to run. It and every file before it run in the same
+        /// transaction; omission means only `file_name`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(length(min = 1, max = 1024), extend("not" = {"type":"null"}))
+        )]
+        through_name: Option<String>,
+        /// Limit for running all files; omission means 300 seconds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
             feature = "schema",

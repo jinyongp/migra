@@ -1,10 +1,10 @@
-//! Run a reviewed SQL file and record it in the history table of the tool that
+//! Run reviewed SQL files and record each in the history table of the tool that
 //! wrote it, in the transaction that keeps Migra's own receipt.
 //!
 //! The statements run one at a time with the settings the role starts with,
-//! like the earlier tool runs them. Before the commit the transaction must
-//! have left everything outside the registered schemas alone, and the history
-//! must have gained exactly the new record.
+//! like the earlier tool runs them. After each file the transaction must have
+//! left everything outside the registered schemas alone, and the history must
+//! have gained exactly the new record.
 use super::*;
 use crate::{
     catalog,
@@ -12,15 +12,16 @@ use crate::{
     ledger::outside::{self, Histories},
 };
 use migra_app::execution::{LedgerObservationSpec, LedgerValue};
+use migra_contracts::cli::HistorySourceState;
 use serde::{Deserialize, Serialize};
 
 /// Marks the schema a file left, under the authority revision of its receipt.
 const STATE: &str = "migra.file-state/1";
 
-/// What must still hold when the file starts.
+/// What must still hold when the first file starts.
 #[derive(Clone)]
 pub struct SqlFileBefore {
-    /// The schema, and the one history the file is recorded in.
+    /// The schema, and the one history the files are recorded in.
     pub adopted: AdoptionExpectation,
     /// Advisory lock the earlier tool takes while it runs.
     pub lock: Option<i64>,
@@ -52,7 +53,7 @@ pub enum RecordedValue {
     AppliedAt,
 }
 
-/// The schema right after a file, for the next plan to compare.
+/// The schema right after the last file, for the next plan to compare.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileState {
@@ -89,7 +90,15 @@ pub enum FileRefusal {
     Lock,
 }
 
-/// Why a file did not run. The transaction must be rolled back.
+/// The transaction must be rolled back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailedSqlFile {
+    /// Position among the files, from 0.
+    pub file: usize,
+    pub failure: SqlFileFailure,
+}
+
+/// Why a file did not run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SqlFileFailure {
     /// The server refused a step.
@@ -181,85 +190,64 @@ impl FileRecord {
         }
     }
 
-    /// Whether this record alone turns `before` into `after`. Both are read in
-    /// the same order. Columns the history was not read with are not compared.
-    pub fn explains(
-        &self,
-        spec: &LedgerObservationSpec,
-        before: &[Vec<LedgerValue>],
-        after: &[Vec<LedgerValue>],
-    ) -> bool {
-        let position = |name: &str| spec.columns.iter().position(|column| column.name == name);
-        match self {
-            Self::Advance { column, version } => match (before, after, position(column)) {
-                ([before], [after], Some(moved)) => {
-                    before.len() == after.len()
-                        && after.iter().enumerate().all(|(at, cell)| {
-                            if at == moved {
-                                RecordedValue::Text(version.clone()).stored(cell)
-                            } else {
-                                *cell == before[at]
-                            }
-                        })
-                }
-                _ => false,
-            },
-            Self::Insert { columns } => {
-                let new = before
-                    .iter()
-                    .zip(after)
-                    .take_while(|(before, after)| before == after)
-                    .count();
-                after.len() == before.len() + 1
-                    && after[new + 1..] == before[new..]
-                    && columns.iter().all(|(name, value)| {
-                        position(name).is_none_or(|at| value.stored(&after[new][at]))
-                    })
-            }
-        }
+    /// Whether `row` can be the one this record adds.
+    fn added(&self, spec: &LedgerObservationSpec, row: &[LedgerValue]) -> bool {
+        let Self::Insert { columns } = self else {
+            return false;
+        };
+        columns.iter().all(|(name, value)| {
+            let at = spec.columns.iter().position(|column| &column.name == name);
+            at.is_none_or(|at| value.stored(&row[at]))
+        })
     }
 
-    /// Whether `after` still has what this record made of `before`, and only
-    /// later files of the earlier tool on top of it.
-    pub fn precedes(
-        &self,
+    /// What `after` is to `before` with `records` on top, one for each file in
+    /// order: `Current` when nothing else happened, `ExternalAdvance` when the
+    /// earlier tool only added later files, else `LedgerDrift`. Both are read
+    /// in the same order. Columns the history was not read with are not
+    /// compared.
+    pub fn compare(
+        records: &[Self],
         spec: &LedgerObservationSpec,
         before: &[Vec<LedgerValue>],
         after: &[Vec<LedgerValue>],
-    ) -> bool {
-        let position = |name: &str| spec.columns.iter().position(|column| column.name == name);
-        match self {
-            Self::Advance { column, version } => {
-                let number = |text: &str| text.trim().parse::<i64>().ok();
-                match (before, after, position(column)) {
-                    ([before], [after], Some(moved)) => {
-                        before.len() == after.len()
-                            && after.iter().enumerate().all(|(at, cell)| match cell {
-                                LedgerValue::Integer(now) | LedgerValue::Text(now)
-                                    if at == moved =>
-                                {
-                                    number(now) > number(version)
-                                }
-                                _ => at != moved && *cell == before[at],
-                            })
-                    }
-                    _ => false,
+    ) -> HistorySourceState {
+        use HistorySourceState::{Current, ExternalAdvance, LedgerDrift};
+        // Of a single row only the last record is left.
+        if let Some(Self::Advance { column, version }) = records.last() {
+            let at = spec.columns.iter().position(|known| &known.name == column);
+            let ([before], [after], Some(at)) = (before, after, at) else {
+                return LedgerDrift;
+            };
+            let kept = before.len() == after.len()
+                && (before.iter().zip(after).enumerate())
+                    .all(|(column, (was, now))| column == at || was == now);
+            let number = |text: &str| text.trim().parse::<i64>().ok();
+            return match &after[at] {
+                _ if !kept => LedgerDrift,
+                cell if RecordedValue::Text(version.clone()).stored(cell) => Current,
+                LedgerValue::Integer(now) | LedgerValue::Text(now)
+                    if number(now) > number(version) =>
+                {
+                    ExternalAdvance
                 }
-            }
-            Self::Insert { columns } => {
-                let mut kept = before.iter().peekable();
-                let added: Vec<_> = after
-                    .iter()
-                    .filter(|row| kept.next_if_eq(row).is_none())
-                    .collect();
-                kept.peek().is_none()
-                    && added.len() > 1
-                    && added.iter().any(|row| {
-                        columns.iter().all(|(name, value)| {
-                            position(name).is_none_or(|at| value.stored(&row[at]))
-                        })
-                    })
-            }
+                _ => LedgerDrift,
+            };
+        }
+        let mut kept = before.iter().peekable();
+        let added: Vec<_> = after
+            .iter()
+            .filter(|row| kept.next_if_eq(row).is_none())
+            .collect();
+        let recorded = |record: &Self| added.iter().any(|row| record.added(spec, row));
+        if kept.peek().is_some() || !records.iter().all(recorded) {
+            LedgerDrift
+        } else if added.len() > records.len() {
+            ExternalAdvance
+        } else if added.len() == records.len() {
+            Current
+        } else {
+            LedgerDrift
         }
     }
 }
@@ -272,6 +260,16 @@ const SEQUENCES: &str = "SELECT s.oid::pg_catalog.int8 FROM pg_catalog.pg_depend
      JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S' \
      WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refclassid = d.classid \
        AND d.refobjid = $1 AND d.deptype IN ('a', 'i')";
+/// Rows this transaction wrote to a table so far, kept or not.
+const WRITES: &str = "SELECT pg_catalog.concat_ws(' ', \
+     pg_catalog.pg_stat_get_xact_tuples_inserted($1), \
+     pg_catalog.pg_stat_get_xact_tuples_updated($1), \
+     pg_catalog.pg_stat_get_xact_tuples_deleted($1))";
+/// Constraints a transaction checks at once although they can wait.
+const IMMEDIATE: &str = "SELECT 'SET CONSTRAINTS ' || pg_catalog.string_agg(DISTINCT \
+     pg_catalog.format('%I.%I', n.nspname, c.conname), ', ') || ' IMMEDIATE' \
+     FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid = c.connamespace \
+     WHERE c.condeferrable AND NOT c.condeferred AND n.nspname = ANY($1)";
 const TOOL_LOCK: &str = "SELECT pg_catalog.pg_try_advisory_xact_lock($1)";
 const STRINGS: &str = "SELECT pg_catalog.current_setting('standard_conforming_strings') = 'on'";
 const READ_STATE: &str = r#"SELECT record FROM "_migra"."records"
@@ -329,7 +327,25 @@ async fn oids(
         .collect()
 }
 
-/// The [`FileState`] kept under authority revision `revision`, if a file was
+/// The one text or null a query returns.
+async fn text(
+    transaction: &mut PgTransaction<'_>,
+    sql: &str,
+    parameter: (Type, &(dyn ToSql + Sync)),
+    deadline: Instant,
+) -> Result<Option<String>, DriverFailure> {
+    let statement = transaction.prepare(sql, &[parameter.0], deadline).await?;
+    let reply = transaction
+        .query(&statement, &[parameter.1], READ_LIMITS, deadline)
+        .await?;
+    match reply.into_rows().pop().as_deref() {
+        Some([QueryValue::Text(value)]) => Ok(Some(value.clone())),
+        Some([QueryValue::Null]) => Ok(None),
+        _ => Err(invalid()),
+    }
+}
+
+/// The [`FileState`] kept under authority revision `revision`, if files were
 /// committed there.
 pub(crate) async fn file_state(
     transaction: &mut PgTransaction<'_>,
@@ -362,15 +378,19 @@ enum Taken {
     Ready(Box<FileGuard>),
 }
 
-/// What the transaction found before the file, compared again after it.
+/// What the transaction found before the files, compared again after each.
 pub(super) struct FileGuard {
     schemas: Vec<String>,
+    /// With the rows of the history as the last record left them.
     adopted: AdoptionExpectation,
-    /// The history the file is recorded in, then the other adopted ones.
+    /// The history the files are recorded in, then the other adopted ones.
     tables: Vec<u32>,
     /// That history and the sequences of its columns.
     writable: Vec<u32>,
     outside: String,
+    /// [`WRITES`] of the history after the last record. Its locks stay, so
+    /// they no longer tell whether a later file wrote there as well.
+    writes: Option<String>,
     state: Option<Vec<u8>>,
 }
 
@@ -451,20 +471,23 @@ impl FileGuard {
             adopted,
             tables,
             writable,
+            writes: None,
             state: None,
         })))
     }
 
-    /// Nothing outside the registered schemas changed, except that
-    /// `writable` may have been written.
+    /// Nothing outside the registered schemas changed, except for the records
+    /// of earlier files and, once `recorded`, of this one.
     async fn contained(
         &self,
         transaction: &mut PgTransaction<'_>,
-        writable: &[u32],
+        recorded: bool,
         deadline: Instant,
     ) -> Result<(), SqlFileFailure> {
+        let when = |allowed: bool| if allowed { &self.writable[..] } else { &[] };
         let histories = Histories {
-            writable,
+            writable: when(recorded),
+            inserted: when(self.writes.is_some()),
             tables: &self.tables,
             locked: self.tables[0],
         };
@@ -472,6 +495,13 @@ impl FileGuard {
             match outside::written(transaction, &self.schemas, histories, deadline).await? {
                 Some((true, name)) => FileRefusal::History(name),
                 Some((false, name)) => FileRefusal::OutsideRelation(name),
+                None if !recorded
+                    && self.writes.is_some()
+                    && self.writes != self.writes(transaction, deadline).await? =>
+                {
+                    let (schema, table) = &self.adopted.locations()[0];
+                    FileRefusal::History(format!("{schema}.{table}"))
+                }
                 None if outside::fingerprint(transaction, &self.schemas, deadline).await?
                     != self.outside =>
                 {
@@ -482,14 +512,22 @@ impl FileGuard {
         Err(SqlFileFailure::Refused(refusal))
     }
 
-    async fn record(
+    async fn writes(
         &self,
+        transaction: &mut PgTransaction<'_>,
+        deadline: Instant,
+    ) -> Result<Option<String>, DriverFailure> {
+        text(transaction, WRITES, (Type::OID, &self.tables[0]), deadline).await
+    }
+
+    async fn record(
+        &mut self,
         transaction: &mut PgTransaction<'_>,
         record: &FileRecord,
         deadline: Instant,
     ) -> Result<(), SqlFileFailure> {
         let refused = SqlFileFailure::Refused(FileRefusal::Record);
-        let (spec, before) = &self.adopted.ledgers[0];
+        let (spec, before) = &mut self.adopted.ledgers[0];
         let statement = transaction
             .prepare(&record.sql(spec), &[], deadline)
             .await
@@ -514,15 +552,37 @@ impl FileGuard {
             Err(LedgerReadFailure::Refused(_)) => return Err(refused),
             Err(LedgerReadFailure::Driver(failure)) => return Err(failure.into()),
         };
-        match after.as_slice() {
-            [after]
+        let records = std::slice::from_ref(record);
+        match <[_; 1]>::try_from(after) {
+            Ok([after])
                 if after.definition == before.definition
-                    && record.explains(spec, &before.rows, &after.rows) =>
+                    && FileRecord::compare(records, spec, &before.rows, &after.rows)
+                        == HistorySourceState::Current =>
             {
-                Ok(())
+                *before = after;
             }
-            _ => Err(refused),
+            _ => return Err(refused),
         }
+        self.writes = self.writes(transaction, deadline).await?;
+        Ok(())
+    }
+
+    /// Let constraints wait again the way they do when a transaction starts.
+    /// One that a later file creates itself waits for the end of that file
+    /// even if it is `INITIALLY IMMEDIATE`.
+    async fn defer(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        deadline: Instant,
+    ) -> Result<(), DriverFailure> {
+        transaction
+            .run("SET CONSTRAINTS ALL DEFERRED", deadline)
+            .await?;
+        let schemas = (Type::TEXT_ARRAY, &self.schemas as &(dyn ToSql + Sync));
+        if let Some(sql) = text(transaction, IMMEDIATE, schemas, deadline).await? {
+            transaction.run(&sql, deadline).await?;
+        }
+        Ok(())
     }
 
     async fn apply(
@@ -533,6 +593,9 @@ impl FileGuard {
     ) -> Result<(), SqlFileFailure> {
         let refuse = |refusal| Err(SqlFileFailure::Refused(refusal));
         let transaction = &mut guarded.transaction;
+        if self.writes.is_some() {
+            self.defer(transaction, deadline).await?;
+        }
         let path: Vec<_> = file.search_path.iter().map(|name| quoted(name)).collect();
         let statement = transaction
             .prepare(SEARCH_PATH, &[Type::TEXT], deadline)
@@ -558,6 +621,7 @@ impl FileGuard {
             "RESET SESSION AUTHORIZATION",
             "RESET ROLE",
             "RESET ALL",
+            "DISCARD TEMP",
         ] {
             transaction.run(sql, deadline).await?;
         }
@@ -568,12 +632,20 @@ impl FileGuard {
         if !scope_matches(transaction, &self.schemas, deadline).await? {
             return refuse(FileRefusal::Schema);
         }
-        self.contained(transaction, &[], deadline).await?;
+        self.contained(transaction, false, deadline).await?;
         self.record(transaction, file.record, deadline).await?;
         transaction.run("RESET ALL", deadline).await?;
         // A trigger on the history can write elsewhere too.
-        self.contained(transaction, &self.writable, deadline)
-            .await?;
+        self.contained(transaction, true, deadline).await
+    }
+
+    /// Keep the schema the files left.
+    async fn finish(
+        &mut self,
+        transaction: &mut PgTransaction<'_>,
+        deadline: Instant,
+    ) -> Result<(), SqlFileFailure> {
+        let refuse = |refusal| Err(SqlFileFailure::Refused(refusal));
         let snapshot = catalog::snapshot(transaction, &self.schemas, deadline).await?;
         let snapshot = catalog::exclude(&snapshot, &self.adopted.locations());
         if let Some(object) = snapshot["unsupported"]
@@ -653,23 +725,34 @@ impl DatabaseGuard {
 }
 
 impl PreparedLedgerMutation<'_> {
-    /// Run the file and record it. After a failure this mutation cannot be
-    /// committed any more.
-    pub async fn apply_sql_file(
+    /// Run the files in order and record each. After a failure this mutation
+    /// cannot be committed any more.
+    pub async fn apply_sql_files(
         &mut self,
-        file: &SqlFile<'_>,
+        files: &[SqlFile<'_>],
         deadline: Instant,
-    ) -> Result<(), SqlFileFailure> {
-        match &mut self.sql_file {
-            Some(guard) if !guard.finished() => {
-                guard.apply(&mut self.transaction, file, deadline).await
-            }
-            _ => Err(failure(
+    ) -> Result<(), FailedSqlFile> {
+        let in_file = |file| move |failure| FailedSqlFile { file, failure };
+        let (Some(guard), Some(last)) = (
+            self.sql_file.as_mut().filter(|guard| !guard.finished()),
+            files.len().checked_sub(1),
+        ) else {
+            let unusable = failure(
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,
-            )
-            .into()),
+            );
+            return Err(in_file(0)(unusable.into()));
+        };
+        for (index, file) in files.iter().enumerate() {
+            guard
+                .apply(&mut self.transaction, file, deadline)
+                .await
+                .map_err(in_file(index))?;
         }
+        guard
+            .finish(&mut self.transaction.transaction, deadline)
+            .await
+            .map_err(in_file(last))
     }
 }
 
@@ -730,14 +813,18 @@ mod tests {
         let at = spec(&["version", "dirty"]);
         let row = |version: &str, dirty| vec![integer(version), LedgerValue::Boolean(dirty)];
         let before = [row("3", false)];
-        assert!(advance.explains(&at, &before, &[row("4", false)]));
+        let explained = |record: &FileRecord, at, before: &[_], after: &[_]| {
+            FileRecord::compare(std::slice::from_ref(record), at, before, after)
+                == HistorySourceState::Current
+        };
+        assert!(explained(&advance, &at, &before, &[row("4", false)]));
         for after in [
             vec![row("3", false)],
             vec![row("4", true)],
             vec![],
             vec![row("4", false), row("4", false)],
         ] {
-            assert!(!advance.explains(&at, &before, &after), "{after:?}");
+            assert!(!explained(&advance, &at, &before, &after), "{after:?}");
         }
 
         let insert = FileRecord::Insert {
@@ -750,12 +837,13 @@ mod tests {
         let at = spec(&["version", "sum"]);
         let row = |version: &str, sum: &str| vec![integer(version), LedgerValue::Blob(sum.into())];
         let before = [row("1", "00"), row("3", "00")];
-        assert!(insert.explains(
+        assert!(explained(
+            &insert,
             &at,
             &before,
             &[row("1", "00"), row("2", "ab"), row("3", "00")]
         ));
-        assert!(insert.explains(&at, &[], &[row("2", "ab")]));
+        assert!(explained(&insert, &at, &[], &[row("2", "ab")]));
         for after in [
             // Nothing, another value, a changed row, a second new row.
             vec![row("1", "00"), row("3", "00")],
@@ -768,7 +856,7 @@ mod tests {
                 row("3", "00"),
             ],
         ] {
-            assert!(!insert.explains(&at, &before, &after), "{after:?}");
+            assert!(!explained(&insert, &at, &before, &after), "{after:?}");
         }
         // Text columns keep the digits of the file name.
         let text = |value: &str| {
@@ -777,54 +865,69 @@ mod tests {
                 LedgerValue::Blob("ab".into()),
             ]
         };
-        assert!(insert.explains(&at, &[], &[text("002")]));
-        assert!(!insert.explains(&at, &[], &[text("2")]));
+        assert!(explained(&insert, &at, &[], &[text("002")]));
+        assert!(!explained(&insert, &at, &[], &[text("2")]));
         assert!(!RecordedValue::AppliedAt.stored(&LedgerValue::Null));
     }
 
     #[test]
-    fn the_earlier_tool_goes_on_after_a_record() {
-        let advance = FileRecord::Advance {
+    fn a_history_is_compared_with_every_record_of_a_plan() {
+        use HistorySourceState::{Current, ExternalAdvance, LedgerDrift};
+        let advance = |version: &str| FileRecord::Advance {
             column: "version".into(),
-            version: "007".into(),
+            version: version.into(),
         };
+        let records = [advance("006"), advance("007")];
         let at = spec(&["version", "dirty"]);
         let row = |version: &str, dirty| vec![integer(version), LedgerValue::Boolean(dirty)];
         let before = [row("3", false)];
-        assert!(advance.precedes(&at, &before, &[row("8", false)]));
-        for after in [
-            // What the record itself left, an older version, another change.
-            vec![row("7", false)],
-            vec![row("3", false)],
-            vec![row("8", true)],
-            vec![row("7", false), row("8", false)],
-            vec![],
+        for (after, state) in [
+            (vec![row("7", false)], Current),
+            (vec![row("8", false)], ExternalAdvance),
+            // Not the last version, an older one, another change.
+            (vec![row("6", false)], LedgerDrift),
+            (vec![row("3", false)], LedgerDrift),
+            (vec![row("8", true)], LedgerDrift),
+            (vec![row("7", false), row("8", false)], LedgerDrift),
+            (vec![], LedgerDrift),
         ] {
-            assert!(!advance.precedes(&at, &before, &after), "{after:?}");
+            let found = FileRecord::compare(&records, &at, &before, &after);
+            assert_eq!(found, state, "{after:?}");
         }
 
-        let insert = FileRecord::Insert {
+        let insert = |version: &str, sum| FileRecord::Insert {
             columns: vec![
-                ("version".into(), RecordedValue::Text("2".into())),
-                ("sum".into(), RecordedValue::Bytes(vec![171])),
+                ("version".into(), RecordedValue::Text(version.into())),
+                ("sum".into(), RecordedValue::Bytes(vec![sum])),
             ],
         };
+        let records = [insert("2", 0xab), insert("10", 0xcd)];
         let at = spec(&["version", "sum"]);
         let row = |version: &str, sum: &str| vec![integer(version), LedgerValue::Blob(sum.into())];
-        let before = [row("1", "00")];
-        assert!(insert.precedes(
-            &at,
-            &before,
-            &[row("1", "00"), row("2", "ab"), row("3", "cd")]
-        ));
-        for after in [
-            vec![row("1", "00"), row("2", "ab")],
-            // The record or an earlier row is gone or changed.
-            vec![row("1", "00"), row("3", "cd"), row("4", "ef")],
-            vec![row("1", "01"), row("2", "ab"), row("3", "cd")],
-            vec![row("2", "ab"), row("3", "cd")],
+        // Rows come in the order of a text key.
+        let before = [row("1", "00"), row("9", "00")];
+        let (first, second) = (row("2", "ab"), row("10", "cd"));
+        let of = |added: &[&Vec<LedgerValue>]| {
+            let mut rows = before.to_vec();
+            rows.splice(1..1, added.iter().map(|row| (*row).clone()));
+            rows
+        };
+        for (after, state) in [
+            (of(&[&second, &first]), Current),
+            (of(&[&second, &row("11", "ef"), &first]), ExternalAdvance),
+            // A record is missing or changed.
+            (of(&[]), LedgerDrift),
+            (of(&[&first]), LedgerDrift),
+            (of(&[&second, &row("2", "ac")]), LedgerDrift),
+            (of(&[&row("11", "ef"), &first]), LedgerDrift),
+            // An earlier row is gone.
+            (
+                vec![row("1", "00"), second.clone(), first.clone()],
+                LedgerDrift,
+            ),
         ] {
-            assert!(!insert.precedes(&at, &before, &after), "{after:?}");
+            let found = FileRecord::compare(&records, &at, &before, &after);
+            assert_eq!(found, state, "{after:?}");
         }
     }
 }

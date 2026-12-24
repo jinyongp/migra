@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:a0fd07635273b75e15cac8f36f2ceeccc29f0c91cadef26c6bff57135f3c5e5f",
+        "digest": "sha256:e897abff119360607a47b37f1fe7f54136d85ec60bfbf20fe401d78a3d14b9a0",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:00c39c00658531f21b61c7e4fe035c3595f4950bfe2919b1b3c0563d26a268c0",
+        "digest": "sha256:3b614dcd0d9f8432bc2d95139878c792fe396f4148b67356dd00e345950eb3e5",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -806,7 +806,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:c4a6e9c49c36645dbf9a0b436be5a22788259dd187f432ba44c3d32d77b31466",
+        "digest": "sha256:30ea2a49bc4e07c7871757052cc4c0f88e5f19374510668e6a14345fd910844c",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -1466,7 +1466,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a0fd07635273b75e15cac8f36f2ceeccc29f0c91cadef26c6bff57135f3c5e5f",
+        "digest": "sha256:e897abff119360607a47b37f1fe7f54136d85ec60bfbf20fe401d78a3d14b9a0",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1526,7 +1526,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:00c39c00658531f21b61c7e4fe035c3595f4950bfe2919b1b3c0563d26a268c0",
+        "digest": "sha256:3b614dcd0d9f8432bc2d95139878c792fe396f4148b67356dd00e345950eb3e5",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2416,7 +2416,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c4a6e9c49c36645dbf9a0b436be5a22788259dd187f432ba44c3d32d77b31466",
+        "digest": "sha256:30ea2a49bc4e07c7871757052cc4c0f88e5f19374510668e6a14345fd910844c",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -5886,7 +5886,7 @@
           },
           {
             "code": "plan_intent_shape",
-            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field; wrangler_forward names the next pending file of the adopted Wrangler binding, takes --wrangler-expected-sha256 and --wrangler-mode together or neither, an optional deploy manifest and repeated cascade children, and runs only on d1-rest-v2; sql_forward names a migra.sql_source document and the next pending file of the adopted PostgreSQL history it continues, both required, with an optional run limit of 1 to 3600 seconds.",
+            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field; wrangler_forward names the next pending file of the adopted Wrangler binding, takes --wrangler-expected-sha256 and --wrangler-mode together or neither, an optional deploy manifest and repeated cascade children, and runs only on d1-rest-v2; sql_forward names a migra.sql_source document and the next pending file of the adopted PostgreSQL history it continues, both required, with an optional last file that makes it a range of at most 128 files in one transaction and an optional run limit of 1 to 3600 seconds.",
             "type": "semantic_check"
           },
           {
@@ -6207,6 +6207,25 @@
             "source": "semantic",
             "spelling": {
               "long": "--sql-next",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "binding": {
+              "discriminator_path": "/body/intent/type",
+              "type": "with_variant",
+              "variant": "sql_forward"
+            },
+            "enum_values": [],
+            "field_path": "/body/intent/through_name",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--sql-through",
               "type": "flag"
             }
           },

@@ -478,9 +478,11 @@
       "$ref": "#/$defs/Direction"
     },
     "files": {
+      "description": "In the order they run, all in one transaction.",
       "items": {
         "$ref": "#/$defs/MigrationSql"
       },
+      "maxItems": 128,
       "minItems": 1,
       "type": "array"
     },

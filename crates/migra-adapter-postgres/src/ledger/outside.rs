@@ -194,8 +194,9 @@ pub(super) async fn fingerprint(
     }
 }
 
-/// `$2` may be written, `$3` are the adopted history tables, and `$4` is the
-/// one this transaction holds in SHARE ROW EXCLUSIVE mode itself.
+/// `$2` may be written, `$3` are the adopted history tables, `$4` is the one
+/// this transaction holds in SHARE ROW EXCLUSIVE mode itself, and `$5` still
+/// have the lock of a row Migra wrote.
 fn written_sql() -> String {
     format!(
         "WITH inside AS MATERIALIZED ({INSIDE}) \
@@ -209,6 +210,7 @@ fn written_sql() -> String {
              WHERE d.datname = pg_catalog.current_database()) \
            AND l.mode NOT IN ('AccessShareLock', 'RowShareLock') \
            AND l.relation <> ALL($2) \
+           AND NOT (l.relation = ANY($5) AND l.mode = 'RowExclusiveLock') \
            AND CASE WHEN l.relation = ANY($3) \
              THEN l.relation <> $4 OR l.mode <> 'ShareRowExclusiveLock' \
              ELSE c.relkind IN ('r', 'p', 'm', 'S', 'f', 'v') \
@@ -220,6 +222,8 @@ fn written_sql() -> String {
 pub(super) struct Histories<'a> {
     /// Relations the record of a file may write.
     pub writable: &'a [u32],
+    /// Those the record of an earlier file has written.
+    pub inserted: &'a [u32],
     /// Every adopted history table.
     pub tables: &'a [u32],
     pub locked: u32,
@@ -241,6 +245,7 @@ pub(super) async fn written(
                 Type::OID_ARRAY,
                 Type::OID_ARRAY,
                 Type::OID,
+                Type::OID_ARRAY,
             ],
             deadline,
         )
@@ -253,6 +258,7 @@ pub(super) async fn written(
                 &histories.writable,
                 &histories.tables,
                 &histories.locked,
+                &histories.inserted,
             ],
             READ_LIMITS,
             deadline,

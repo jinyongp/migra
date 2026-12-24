@@ -3513,12 +3513,18 @@ async fn initialize_authority(
                 (
                     "SELECT 1 / 0;",
                     "sql_statement_failed",
-                    &[("statement", "2"), ("line", "5"), ("sqlstate", "22012")][..],
+                    &[
+                        ("file", "007_labels.sql"),
+                        ("statement", "2"),
+                        ("line", "5"),
+                        ("sqlstate", "22012"),
+                    ][..],
                 ),
                 (
                     "UPDATE legacy.schema_migrations SET version = 7;",
                     "sql_file_refused",
                     &[
+                        ("file", "007_labels.sql"),
                         ("rule", "history-written-by-file"),
                         ("object", "legacy.schema_migrations"),
                     ],
@@ -3869,6 +3875,87 @@ async fn initialize_authority(
                 );
             }
             assert_eq!(compared(), json!(["current", "current"]));
+
+            // Several files in one transaction, each with its own record.
+            let names = ["type", "value", "index"]
+                .into_iter()
+                .zip(6..)
+                .map(|(name, day)| format!("202401{day:02}000000_{name}.sql"))
+                .collect::<Vec<_>>();
+            let [first, second, third] = names.as_slice() else {
+                panic!("three files");
+            };
+            write(
+                first,
+                "CREATE TYPE kind AS ENUM ('a');\nALTER TABLE file_note ADD COLUMN k kind;\n",
+            );
+            write(second, "\nSELECT 1;\nVACUUM;\n");
+            write(third, "CREATE INDEX file_note_k ON file_note (k);\n");
+            let range = |request: &str, last: &str| {
+                let mut args = sql_plan(first, request);
+                args.extend(["--sql-through".into(), last.into()]);
+                args
+            };
+            let refused = |request: &str, last: &str, reason: &str| {
+                let output = cli.invoke_status(&strings(&range(request, last)), 2);
+                assert!(output.to_string().contains(reason), "{reason}: {output}");
+            };
+            refused("journey-range-old", note, "through_name");
+            // One file that needs its own commit keeps all of them out.
+            refused(
+                "journey-range-outside",
+                third,
+                "directory/20240107000000/statements/2/lines/3",
+            );
+            write(
+                second,
+                "SELECT 1;\nINSERT INTO file_note (k) VALUES ('b');\n",
+            );
+            let planned = |request: &str| {
+                cli.invoke(&strings(&range(request, third)))["data"]["plan"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let failed = run(&planned("journey-range-bad-plan"), "journey-range-bad", 4);
+            assert_eq!(failed["effect_status"], "none", "{failed}");
+            let parameters = &failed["diagnostics"][0]["parameters"];
+            for (parameter, expected) in [
+                ("file", second.as_str()),
+                ("statement", "2"),
+                ("line", "2"),
+                ("sqlstate", "22P02"),
+            ] {
+                assert_eq!(parameters[parameter]["value"], expected, "{failed}");
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
+            write(second, "INSERT INTO file_note (k) VALUES ('a');\n");
+            let plan = planned("journey-range-plan");
+            let shown = cli.invoke(&["plan", "show", &plan]);
+            let files = &shown["data"]["sql_files"];
+            let shown: Vec<_> = files["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(shown, names);
+            assert_eq!(files["schema_basis"], "last_file");
+            let applied = run(&plan, "journey-range", 0);
+            assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+            let rows = "SELECT count(*)::int8 FROM public.file_note WHERE k = 'a'";
+            for (count, expected) in [(rows, 1), (recorded, 8), (journal, receipts + 3)] {
+                assert_eq!(
+                    fixture_count(&endpoint, credentials, count).await,
+                    expected,
+                    "{count}"
+                );
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
+            // The next file goes on after the last one of the range.
+            let next = "20240109000000_next.sql";
+            write(next, "SELECT 1;\n");
+            cli.invoke(&strings(&sql_plan(next, "journey-range-next")));
         }
         assert_eq!(
             cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4)["effect_status"],

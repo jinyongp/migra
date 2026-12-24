@@ -1170,8 +1170,9 @@
     "migra.execution.sql_file_refused": {
       "group": "conflict",
       "summary": "A SQL file cannot be planned or applied in the current state, or broke a rule of its plan and was rolled back",
-      "template": "The SQL file was not applied: {rule} (object: {object}). Nothing was changed.",
+      "template": "The SQL file {file} was not applied: {rule} (object: {object}). Nothing was changed.",
       "parameters": {
+        "file": "label",
         "object": "label",
         "rule": "label"
       },
@@ -1179,9 +1180,10 @@
     },
     "migra.execution.sql_statement_failed": {
       "group": "conflict",
-      "summary": "The server refused a statement of a reviewed SQL file, and the file was rolled back",
-      "template": "PostgreSQL refused statement {statement} on line {line} of the SQL file with SQLSTATE {sqlstate}. Everything the file did was rolled back.",
+      "summary": "The server refused a statement of a reviewed SQL file, and the whole plan was rolled back",
+      "template": "PostgreSQL refused statement {statement} on line {line} of the SQL file {file} with SQLSTATE {sqlstate}. Everything the plan did was rolled back.",
       "parameters": {
+        "file": "label",
         "line": "label",
         "sqlstate": "label",
         "statement": "label"
@@ -1190,9 +1192,10 @@
     },
     "migra.execution.sql_step_failed": {
       "group": "conflict",
-      "summary": "The server refused what follows the statements of a SQL file, and the file was rolled back",
-      "template": "PostgreSQL refused the step {step} after the SQL file with SQLSTATE {sqlstate}. Everything the file did was rolled back.",
+      "summary": "The server refused what follows the statements of a SQL file, and the whole plan was rolled back",
+      "template": "PostgreSQL refused the step {step} after the SQL file {file} with SQLSTATE {sqlstate}. Everything the plan did was rolled back.",
       "parameters": {
+        "file": "label",
         "sqlstate": "label",
         "step": "label"
       },

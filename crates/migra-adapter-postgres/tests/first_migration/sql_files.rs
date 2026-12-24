@@ -10,8 +10,8 @@ use migra_adapter_postgres::{
     driver::PgSession,
     history::{AdoptionExpectation, AllowedLedger},
     ledger::{
-        AuthorityBootstrapOutcome, BootstrapDestination, FileRecord, FileRefusal, FileState,
-        FileStep, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
+        AuthorityBootstrapOutcome, BootstrapDestination, FailedSqlFile, FileRecord, FileRefusal,
+        FileState, FileStep, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
     },
 };
 
@@ -67,6 +67,27 @@ impl Harness<'_> {
         statements: &[&str],
         limit: Duration,
     ) -> Attempt {
+        let files = [(record, statements)];
+        match self
+            .attempt_files(request, revision, before, &files, limit)
+            .await
+        {
+            Ok(attempt) => attempt,
+            Err(failed) => {
+                assert_eq!(failed.file, 0);
+                Attempt::Failed(failed.failure)
+            }
+        }
+    }
+
+    async fn attempt_files(
+        &self,
+        request: &str,
+        revision: i64,
+        before: &SqlFileBefore,
+        files: &[(&FileRecord, &[&str])],
+        limit: Duration,
+    ) -> Result<Attempt, FailedSqlFile> {
         // A connection given up while a statement runs keeps its lock until
         // the statement ends.
         let mut guard = loop {
@@ -80,26 +101,22 @@ impl Harness<'_> {
             }
         };
         let attempt = self
-            .run(
-                &mut guard, request, revision, before, record, statements, limit,
-            )
+            .run(&mut guard, request, revision, before, files, limit)
             .await;
         let released = guard.release(self.deadline).await;
-        assert!(released.is_ok() || matches!(attempt, Attempt::Failed(_)));
+        assert!(released.is_ok() || attempt.is_err());
         attempt
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one call of the harness")]
     async fn run(
         &self,
         guard: &mut DatabaseGuard,
         request: &str,
         revision: i64,
         before: &SqlFileBefore,
-        record: &FileRecord,
-        statements: &[&str],
+        files: &[(&FileRecord, &[&str])],
         limit: Duration,
-    ) -> Attempt {
+    ) -> Result<Attempt, FailedSqlFile> {
         let deadline = self.deadline;
         let endpoint = self.fixture.endpoint();
         let mutation = LedgerMutation {
@@ -131,29 +148,36 @@ impl Harness<'_> {
             .await
             .unwrap_or_else(|error| panic!("{request}: {error:?}"));
         let mut pending = match prepared {
-            LedgerPreparation::Conflict => return Attempt::Conflict,
-            LedgerPreparation::Busy => return Attempt::Busy,
+            LedgerPreparation::Conflict => return Ok(Attempt::Conflict),
+            LedgerPreparation::Busy => return Ok(Attempt::Busy),
             LedgerPreparation::Original(receipt) => {
-                return Attempt::Replayed(receipt.authority_revision);
+                return Ok(Attempt::Replayed(receipt.authority_revision));
             }
             LedgerPreparation::Ready(pending) => pending,
         };
-        let file = SqlFile {
-            statements,
-            search_path: &["public".into(), "app".into()],
-            record,
-        };
-        if let Err(failure) = pending.apply_sql_file(&file, Instant::now() + limit).await {
-            // A mutation whose file did not finish can never be committed.
+        let search_path = ["public".into(), "app".into()];
+        let files: Vec<_> = files
+            .iter()
+            .map(|(record, statements)| SqlFile {
+                statements,
+                search_path: &search_path,
+                record,
+            })
+            .collect();
+        if let Err(failed) = pending
+            .apply_sql_files(&files, Instant::now() + limit)
+            .await
+        {
+            // A mutation whose files did not finish can never be committed.
             assert!(matches!(
                 pending.commit(deadline).await,
                 LedgerWriteOutcome::NotCommitted { .. }
             ));
-            return Attempt::Failed(failure);
+            return Err(failed);
         }
         match pending.commit(deadline).await {
             LedgerWriteOutcome::Committed(receipt) => {
-                Attempt::Committed(receipt.authority_revision)
+                Ok(Attempt::Committed(receipt.authority_revision))
             }
             LedgerWriteOutcome::NotCommitted { failure, .. }
             | LedgerWriteOutcome::Unknown { failure, .. } => bootstrap_failure(failure),
@@ -756,4 +780,173 @@ async fn scenario(fixture: Fixture) {
     );
     let (_, _, second) = harness.observe(&history, 3).await;
     assert_ne!(second.expect("a kept state").catalog, first);
+    ranges(&harness, &mut admin, &history).await;
+}
+
+/// Several files in one transaction, each run and recorded as if it were alone.
+async fn ranges(harness: &Harness<'_>, admin: &mut PgSession, history: &LedgerObservationSpec) {
+    let deadline = harness.deadline;
+    let limit = Duration::from_secs(20);
+    let before = harness
+        .before(history, &[("ops", "schema_version")], None)
+        .await;
+    let insert = |name: &str| FileRecord::Insert {
+        columns: vec![
+            ("name".into(), RecordedValue::Text(name.into())),
+            ("checksum".into(), RecordedValue::Bytes(vec![1])),
+            ("ok".into(), RecordedValue::Text("t".into())),
+            ("at".into(), RecordedValue::AppliedAt),
+        ],
+    };
+    let (three, four, five) = (insert("003.sql"), insert("004.sql"), insert("005.sql"));
+    let written = |name: &str| SqlFileFailure::Refused(FileRefusal::History(name.into()));
+    let one = "CREATE TABLE app.ranged (id integer)";
+    // Whatever stops a later file, the earlier ones leave nothing either.
+    for (request, second, expected) in [
+        // Only `name` and `checksum` are read. `ok` is not.
+        (
+            "own-history",
+            "UPDATE applied SET ok = false WHERE name = '003.sql'",
+            written("public.applied"),
+        ),
+        (
+            "own-history-kept",
+            "DO $$BEGIN DELETE FROM applied WHERE id = 1; \
+             INSERT INTO applied SELECT 1, '001_a.sql', '\\x01', true, now(); END$$",
+            written("public.applied"),
+        ),
+        (
+            "other-history-later",
+            "UPDATE ops.schema_version SET version = version",
+            written("ops.schema_version"),
+        ),
+        (
+            "outside-later",
+            "INSERT INTO other.t VALUES (1)",
+            SqlFileFailure::Refused(FileRefusal::OutsideRelation("other.t".into())),
+        ),
+    ] {
+        let files = [(&three, &[one][..]), (&four, &[second][..])];
+        let failed = harness
+            .attempt_files(request, 3, &before, &files, limit)
+            .await
+            .err()
+            .expect(request);
+        assert_eq!(
+            failed,
+            FailedSqlFile {
+                file: 1,
+                failure: expected
+            },
+            "{request}"
+        );
+    }
+    // A value an earlier file adds to a type needs its own commit first.
+    for (request, first, second, step, state) in [
+        (
+            "enum",
+            "ALTER TYPE mood ADD VALUE 'new'",
+            "INSERT INTO moods VALUES ('new')",
+            FileStep::Statement(0),
+            "55P04",
+        ),
+        (
+            "deferred-later",
+            "SET CONSTRAINTS ALL IMMEDIATE",
+            "INSERT INTO child VALUES (99, 99)",
+            FileStep::Deferred,
+            "23503",
+        ),
+    ] {
+        run(
+            admin,
+            "DO $$BEGIN IF to_regtype('public.mood') IS NULL THEN CREATE TYPE public.mood \
+             AS ENUM ('old'); CREATE TABLE public.moods (m public.mood); \
+             CREATE TABLE public.child (id integer UNIQUE DEFERRABLE, \
+               item integer REFERENCES public.items DEFERRABLE INITIALLY DEFERRED); \
+             END IF; END$$",
+            deadline,
+        )
+        .await;
+        let before = harness
+            .before(history, &[("ops", "schema_version")], None)
+            .await;
+        let files = [(&three, &[one, first][..]), (&four, &[second][..])];
+        let failed = harness
+            .attempt_files(request, 3, &before, &files, limit)
+            .await
+            .err()
+            .expect(request);
+        assert_eq!(failed.file, 1, "{request}");
+        assert!(
+            matches!(&failed.failure, SqlFileFailure::Rejected { step: at, failure }
+                if *at == step && failure.sqlstate.as_deref() == Some(state)),
+            "{request}: {failed:?}"
+        );
+    }
+    assert!(
+        truth(
+            admin,
+            "SELECT to_regclass('app.ranged') IS NULL \
+             AND (SELECT count(*) FROM public.applied) = 2 \
+             AND (SELECT revision FROM _migra.authority) = 3",
+            deadline
+        )
+        .await
+    );
+
+    // Every file starts with its own session: settings, temporary tables and
+    // the time constraints are checked at.
+    let before = harness
+        .before(history, &[("ops", "schema_version")], None)
+        .await;
+    let files = [
+        (
+            &three,
+            &[
+                one,
+                "CREATE TEMP TABLE scratch ON COMMIT DROP AS SELECT 1 AS id",
+                "SET timezone = 'UTC'",
+                "SET search_path = app",
+                "SET CONSTRAINTS ALL DEFERRED",
+                "SET ROLE pg_read_all_data",
+            ][..],
+        ),
+        (
+            &four,
+            &[
+                // It sees the record of the file before.
+                "INSERT INTO app.ranged SELECT count(*) FROM applied",
+                "CREATE TEMP TABLE scratch AS SELECT current_setting('TimeZone') AS zone",
+                "CREATE TABLE zones AS SELECT zone FROM scratch",
+                "INSERT INTO child VALUES (1, 77)",
+                "INSERT INTO items VALUES (77)",
+                // Not deferred by the file before: caught here, not at the end.
+                "DO $$BEGIN INSERT INTO child VALUES (1, NULL); \
+                 EXCEPTION WHEN unique_violation THEN \
+                 INSERT INTO child VALUES (2, NULL); END$$",
+            ],
+        ),
+        (&five, &["ALTER TABLE child ADD COLUMN note text"]),
+    ];
+    let attempt = harness
+        .attempt_files("range", 3, &before, &files, limit)
+        .await
+        .unwrap_or_else(|failed| panic!("{failed:?}"));
+    assert!(matches!(attempt, Attempt::Committed(4)));
+    assert!(
+        truth(
+            admin,
+            "SELECT (SELECT array_agg(name ORDER BY name) FROM public.applied) \
+               = ARRAY['001_a.sql', '002_b''s.sql', '003.sql', '004.sql', '005.sql'] \
+             AND (SELECT id FROM app.ranged) = 3 \
+             AND (SELECT zone FROM public.zones) = 'Asia/Seoul' \
+             AND (SELECT count(*) FROM public.child WHERE note IS NULL) = 2 \
+             AND (SELECT count(*) FROM _migra.journal) = 3 \
+             AND (SELECT count(*) FROM _migra.records \
+                  WHERE id_right = 'migra.file-state/1') = 3",
+            deadline
+        )
+        .await
+    );
 }

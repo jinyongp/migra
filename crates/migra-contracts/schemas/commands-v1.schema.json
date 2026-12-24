@@ -15362,8 +15362,20 @@
             "source_path": {
               "$ref": "#/$defs/PathInput"
             },
+            "through_name": {
+              "description": "The last file to run. It and every file before it run in the same\ntransaction; omission means only `file_name`.",
+              "maxLength": 1024,
+              "minLength": 1,
+              "not": {
+                "type": "null"
+              },
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "timeout_seconds": {
-              "description": "Limit for running the file; omission means 300 seconds.",
+              "description": "Limit for running all files; omission means 300 seconds.",
               "format": "uint32",
               "maximum": 3600,
               "minimum": 1,

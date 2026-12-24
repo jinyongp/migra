@@ -70,7 +70,8 @@ DROP TABLE {{.schema}}.notes;
 """,
     "004_slow.sql": "INSERT INTO notes (m) VALUES ('a');\nSELECT pg_sleep(5);\n",
     "005_later.sql": "UPDATE orders SET note = 'after';\nCREATE INDEX later ON notes (note);\n",
-    "006_never.sql": "SELECT 1;\n",
+    "006_tail.sql": "ALTER TABLE orders ADD COLUMN tail int;\n",
+    "007_never.sql": "SELECT 1;\n",
 }
 
 
@@ -231,8 +232,8 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
         format_revision=1, target_binding=target["record_ref"], target_revision=target["revision"], graph_id=GRAPH,
         valid_until="2099-01-01T00:00:00Z", ledger=dict(schema="public", table="schema_version")))
 
-    def plan(name, request, expected=0):
-        planned = cli("plan", "create", "--sql-source", "files.json", "--sql-next", name, *select,
+    def plan(name, request, *through, expected=0):
+        planned = cli("plan", "create", "--sql-source", "files.json", "--sql-next", name, *through, *select,
                       "--request-id", request, expected=expected)
         return planned and planned["plan"]["id"]
 
@@ -257,15 +258,15 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
         assert version() == "2"
         assert cli("apply", "--plan", second, "--request-id", "apply-notes")["run"]["status"] == "succeeded"
         assert version() == "3"
-        # tern waits while Migra works on a file, and goes on after it.
-        slow = plan("004_slow.sql", "plan-slow")
+        # tern waits while Migra works on two files, and goes on after them.
+        slow = plan("004_slow.sql", "plan-slow", "--sql-through", "005_later.sql")
         working = tools.submit(cli, "apply", "--plan", slow, "--request-id", "apply-slow")
         lock_taken()
-        tern("migra_fixture", 5)
+        tern("migra_fixture", 6)
         assert working.result()["run"]["status"] == "succeeded"
-    assert version() == "5"
+    assert version() == "6"
     assert sql("SELECT id, note, priority FROM public.orders") == "1|after|5"
-    tern("only_tern", 5)
+    tern("only_tern", 6)
     shared, alone = (
         [line for line in execute("pg_dump", "-U", "migra_fixture", "-d", database, "--schema=public",
                                   "--exclude-table=public.labels").splitlines()
@@ -273,7 +274,7 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
         for database in ("migra_fixture", "only_tern"))
     assert shared == alone, "\n".join(unified_diff(alone, shared, lineterm=""))
     # What tern wrote since is not Migra's to continue.
-    plan("006_never.sql", "plan-never", expected=4)
+    plan("007_never.sql", "plan-never", expected=4)
 
 
 def tern_program(directory):
