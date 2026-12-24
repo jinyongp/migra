@@ -14,14 +14,15 @@ Because the descriptor is frozen, never change the capabilities or operations of
 | `d1-rest-v1` | `migra.d1` | `d1`, `migra.d1` | none |
 | `sqlite-local-v2` | `migra.sqlite` | `sqlite`, `migra.sqlite` | `adoption.observe`, `adoption.write` |
 | `d1-rest-v2` | `migra.d1` | `d1`, `migra.d1` | `adoption.observe`, `adoption.write`, `adoption.external_file` for `wrangler.d1` |
+| `postgres-tcp-v1` | `migra.postgres` | `postgresql`, `migra.postgres` | none |
 
-PostgreSQL connections (`postgresql`, `migra.postgres`) take their profile from the registered connection policy. PostgreSQL profiles declare no adoption capabilities: the native PostgreSQL provider supports `plan create --adopt-existing` for every registered profile.
+PostgreSQL connections take their profile from the registered [connection policy](postgresql.md#authorize-the-connection). PostgreSQL profiles declare no adoption capabilities: the native PostgreSQL provider supports `plan create --adopt-existing` for every registered profile.
 
 ## Registering a built-in profile
 
 A built-in profile needs three registrations:
 
-1. An entry in `BUILTIN` in `crates/migra-cli/src/execution_profile.rs`. It names the adapter, profile, accepted `connections.adapter` values, native provider and declared capabilities.
+1. An entry in `BUILTIN` in `crates/migra-cli/src/execution_profile.rs`. It names the adapter, profile, accepted `connections.adapter` values, native provider and declared capabilities. A PostgreSQL profile goes into `enrollments` in the same file instead, because no connection names it.
 2. The profile in the release reader profile list (`scripts/release-assets.py`), so that the release names its runtime artifact.
 3. `migra lock update --cli <version> --if-revision <revision>`, which enrolls every built-in profile that the selected release also lists.
 

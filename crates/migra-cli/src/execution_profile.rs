@@ -82,6 +82,43 @@ pub(crate) const BUILTIN: [BuiltinProfile; 4] = [
 /// profile comes from the registered connection policy.
 const POSTGRES: [&str; 2] = ["postgresql", "migra.postgres"];
 
+/// The profile that such a policy names in a released CLI.
+pub(crate) const POSTGRES_TCP_V1: &str = "postgres-tcp-v1";
+pub(crate) const POSTGRES_SCHEMA: &str = "postgresql.schema.transactional";
+
+/// What `migra lock update` pins for one native profile. The descriptor built
+/// from it is frozen once a release lists the profile.
+pub(crate) struct Enrollment {
+    pub adapter_id: &'static str,
+    pub profile_id: &'static str,
+    pub capabilities: Vec<x::CapabilityDeclaration>,
+    /// Operation types at revision 1, in descriptor order.
+    pub operations: Vec<&'static str>,
+}
+
+pub(crate) fn enrollments() -> impl Iterator<Item = Enrollment> {
+    BUILTIN
+        .iter()
+        .map(|entry| {
+            let mut operations = vec![migra_sqlite_schema::OPERATION];
+            if entry.external_file.is_some() {
+                operations.push(migra_sqlite_schema::external_file::OPERATION);
+            }
+            Enrollment {
+                adapter_id: entry.adapter_id,
+                profile_id: entry.profile_id,
+                capabilities: entry.declarations(),
+                operations,
+            }
+        })
+        .chain([Enrollment {
+            adapter_id: migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id,
+            profile_id: POSTGRES_TCP_V1,
+            capabilities: vec![],
+            operations: vec![POSTGRES_SCHEMA],
+        }])
+}
+
 impl BuiltinProfile {
     pub(crate) fn declarations(&self) -> Vec<x::CapabilityDeclaration> {
         let declared = |name: &str, constraints| x::CapabilityDeclaration {

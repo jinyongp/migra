@@ -29026,6 +29026,19 @@
         "observed_identity": {
           "$ref": "#/$defs/Nullable26"
         },
+        "record_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
         "revision": {
           "$ref": "#/$defs/Revision"
         },

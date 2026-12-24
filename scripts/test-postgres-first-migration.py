@@ -127,7 +127,7 @@ def hosted_postgres(directory, bin_dir, password):
     }
 
     def execute(name, *args):
-        run([binary(name), *args], env=client)
+        return run([binary(name), *args], env=client, text=True, stdout=subprocess.PIPE).stdout
 
     log = directory / "postgres.log"
     shutil.copyfile(directory / "server.pem", data / "server.crt")
@@ -185,7 +185,7 @@ def docker_postgres(directory, major):
             raise RuntimeError("Fixture must have one loopback-only binding")
 
         def execute(name, *args):
-            run(["docker", "exec", container, name, *args])
+            return run(["docker", "exec", container, name, *args], text=True, stdout=subprocess.PIPE).stdout
 
         yield "127.0.0.1:" + bindings[0]["HostPort"], execute
     finally:

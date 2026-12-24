@@ -85,7 +85,13 @@ fn shape(record: &TargetRecord, call: &CallContext) -> Result<(), TargetReadFail
     }
     Ok(())
 }
-fn view(record: TargetRecord, revision: w::Revision) -> Result<TargetView, TargetReadFailure> {
+fn view(observed: TargetObservation) -> Result<TargetView, TargetReadFailure> {
+    let TargetObservation {
+        record,
+        revision,
+        payload,
+        ..
+    } = observed;
     let TargetState::Active {
         name,
         adapter_id,
@@ -116,6 +122,8 @@ fn view(record: TargetRecord, revision: w::Revision) -> Result<TargetView, Targe
         revision,
         scope_snapshots,
         observed_identity: w::Nullable::Null,
+        // The `target_binding` that a registered connection policy pins.
+        record_ref: Some(payload),
     })
 }
 impl<E: Fn(CodecFailure) -> CodecError> TargetReader<'_, E> {
@@ -254,7 +262,7 @@ impl<E: Fn(CodecFailure) -> CodecError> TargetReader<'_, E> {
         target: RegisteredTargetId,
     ) -> Result<Option<TargetView>, TargetReadFailure> {
         match self.lookup(context, project_id, target).await? {
-            TargetLookup::Found(observed) => view(observed.record, observed.revision).map(Some),
+            TargetLookup::Found(observed) => view(observed).map(Some),
             TargetLookup::Missing | TargetLookup::Removed { .. } => Ok(None),
         }
     }
@@ -318,7 +326,7 @@ impl<E: Fn(CodecFailure) -> CodecError> TargetReader<'_, E> {
                     &mut remaining,
                 )
                 .await?;
-            items.push(view(observed.record, observed.revision)?);
+            items.push(view(observed)?);
         }
         Ok(TargetPage {
             items,

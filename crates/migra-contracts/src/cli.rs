@@ -363,7 +363,7 @@ records! {
     EnvUpdateInput { env: String, if_revision: Revision, name: String } optional {}
     EnvRemoveInput { env: String, if_revision: Revision } optional {}
     EnvUnbindInput { env: String, resource: String, if_revision: Revision } optional {}
-    TargetView { id: OpaqueId, name: String, adapter_id: String, connection_ref: String, connection_revision: Revision, scope_refs: Vec<OpaqueId>, revision: Revision, scope_snapshots: Vec<ScopeSnapshot>, observed_identity: Nullable<PhysicalIdentityView> } optional {}
+    TargetView { id: OpaqueId, name: String, adapter_id: String, connection_ref: String, connection_revision: Revision, scope_refs: Vec<OpaqueId>, revision: Revision, scope_snapshots: Vec<ScopeSnapshot>, observed_identity: Nullable<PhysicalIdentityView> } optional { record_ref: ArtifactRef }
     ScopeSnapshot { id: OpaqueId, revision: Revision, digest: Digest } optional {}
     PhysicalIdentityView { physical_target_id: OpaqueId, target_incarnation: OpaqueId, evidence_ref: ArtifactRef, observed_at: Timestamp } optional {}
     TargetShowInput { target: OpaqueId } optional {}

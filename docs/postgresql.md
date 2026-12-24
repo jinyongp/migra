@@ -26,13 +26,125 @@ migra --config ./checkout/preview.toml env list
 
 Migra resolves the project and its lock relative to that file. A missing or invalid explicit file stops the command.
 
+## Connect a PostgreSQL target
+
+### Declare and register the target
+
+1. Pin the CLI. Set `version` to the release that `migra version` shows, without the part after `+`, and `lock_revision` to `data.lock_revision` of `migra lock check --cli --output json`.
+
+   ```sh
+   migra lock update --cli "$version" --if-revision "$lock_revision"
+   migra adapter list
+   ```
+
+   The list must contain `migra.postgres`. If it does not, that release has no PostgreSQL profile and cannot run PostgreSQL migrations; [update Migra](updating.md) and update the lock again.
+
+2. Declare the connection and the schemas that Migra manages in `migra.toml`. The connection must use TLS with a verified server name.
+
+   ```toml
+   [[connections]]
+   id = "orders-db"
+   adapter = "postgresql"
+   endpoint = { kind = "tcp_database", host = "db.example.com", port = 5432, database = "orders", user = "migration", tls = { kind = "verify_full", trust_ref = "orders-ca" } }
+   credential = { kind = "provider", provider = "local", reference = "orders-password" }
+
+   [[scopes]]
+   id = "orders"
+   adapter = "postgresql"
+   selector = { type = "postgresql.schemas", version = 1, names = ["public"] }
+   ```
+
+3. Register the target and read its record. The policy in the next section needs `id`, `revision` and `record_ref` from the output.
+
+   ```sh
+   migra target register Orders --adapter postgresql --connection-ref orders-db --scope-ref orders
+   migra target show "$target_id" --output json
+   ```
+
+### Authorize the connection
+
+The database owner authorizes one target and scope with files in the project's host state, which is `~/.migra` unless the project was set up elsewhere. Keep every directory at mode `0700` and every file at `0600`, and keep them outside the checkout.
+
+| File in `connection-policies/<key>/` | Contents |
+| --- | --- |
+| `policy.json` | The authorization described below. |
+| `ca.der` | The certificate authority that signed the server certificate, in DER form. |
+| `credentials/password` | The password of the connection's `user`, without a line break at the end. |
+
+`<key>` and one policy field are digests of small JSON documents. The keys are in alphabetical order and there are no spaces.
+
+```sh
+digest() { printf '%s\0%s' "$1" "$2" | sha256sum | cut -d ' ' -f 1; }
+
+# <key>
+digest migra/connection-policy-path/1/jcs-rfc8785-v1 '{"project":"shop","scope":"orders","target":"target:…"}'
+
+# requested_scope: the scope's selector, whose byte_length is the length of this JSON text
+digest migra/data/1/jcs-rfc8785-v1 '{"names":["public"],"type":"postgresql.schemas","version":1}'
+```
+
+`policy.json` names the physical database, so that a connection that reaches another server is refused. Run this query as the connection user to get its ID.
+
+```sql
+SELECT 'postgresql:' || encode(sha256(
+         convert_to('migra/postgresql-database-identity/1', 'UTF8') || '\x00'::bytea
+         || int8send(system_identifier) || substring(int8send(d.oid::int8) FROM 5)), 'hex')
+FROM pg_control_system(), pg_database AS d
+WHERE d.datname = current_database();
+```
+
+This policy lets Migra create its history in a database that has none.
+
+```json
+{
+  "project_id": "shop",
+  "scope_id": "orders",
+  "target": {
+    "registered_target_id": "target:…",
+    "binding": {"kind": "migra.target_record", "format_revision": 1, "digest": "sha256:…", "byte_length": "…"},
+    "binding_revision": "catalog:…",
+    "profile": {"adapter_id": "migra.postgres", "profile_id": "postgres-tcp-v1", "…": "…"},
+    "requested_scope": {"kind": "migra.data", "format_revision": 1, "digest": "sha256:…", "byte_length": "60"},
+    "expected_identity": {"kind": "database", "physical_target_id": "postgresql:…", "authority_presence": "absent"}
+  },
+  "address": "192.0.2.10",
+  "certificate_authority": {"digest": "sha256:…", "byte_length": "…"},
+  "trust_ref": "orders-ca",
+  "secret_ref": "orders-password",
+  "credential_provider_id": "local",
+  "secret_provider": {"kind": "migra.data", "format_revision": 1, "digest": "sha256:…", "byte_length": "…"},
+  "minimum_server_version": 180000,
+  "valid_until": "2027-01-01T00:00:00Z",
+  "bootstrap": {"graph_id": "main", "incarnation": "orders-1"}
+}
+```
+
+- `target.binding` is the target's `record_ref` and `target.binding_revision` is its `revision`. Registering a changed target gives new values, and the old policy stops working.
+- `target.profile` is the whole `postgres-tcp-v1` entry of `profiles` in `migra.lock.json`.
+- `address` is the IP address to connect to. The server certificate is checked against the connection's `host`.
+- `certificate_authority` is the SHA-256 digest and size of `ca.der`.
+- `trust_ref`, `secret_ref` and `credential_provider_id` repeat the connection's `trust_ref`, `reference` and `provider`.
+- `secret_provider` identifies where the password is kept. For the local file, use the profile's `runtime_manifest`.
+- `minimum_server_version` is a `server_version_num` of PostgreSQL 17 or 18, such as `170000`. It also fixes the major version.
+- `bootstrap` allows a baseline or adoption plan for one graph. Choose an `incarnation` name for this generation of the database.
+
+After the first plan has been applied, replace the policy: remove `bootstrap`, list the graphs that may run changes in `dispatch_graphs`, and record the created history in `expected_identity`.
+
+```json
+"expected_identity": {"kind": "database", "physical_target_id": "postgresql:…", "authority_presence": "present", "target_incarnation": "orders-1"}
+```
+
+```json
+"dispatch_graphs": ["main"]
+```
+
 ## Review and apply a fixed plan
 
 Before running a live migration, prepare the following.
 
-- A registered PostgreSQL target, managed schema scope, and migration graph.
-- An owner-managed TLS connection and authorization. First authority initialization requires an explicit baseline plan and owner grant.
-- A verified release and profile in `migra.lock.json`, plus a built change candidate.
+- A registered PostgreSQL target with a current [connection policy](#connect-a-postgresql-target), managed schema scope, and migration graph.
+- An existing Migra history in the database. Create it with an explicit baseline plan for an empty database, or by [adopting an existing database](#adopt-an-existing-database).
+- A built change candidate with one `postgresql.schema.transactional` version 1 operation, or with a `create_table` and an `add_nullable_column` for the same new table in one atomic step. The supported payload kinds are `create_table` and `add_nullable_column`. `add_nullable_column` accepts an ordinary table without indexes, keys, constraints other than `NOT NULL`, triggers, column defaults, row security or partitions. [Payload schema](../crates/migra-adapter-postgres/schemas/payloads-v1.schema.json)
 
 1. Set `target_id`, `scope_id`, and `graph_id` to the selected target, scope, and graph. Set `candidate_id` to the built candidate's ID. Inspect the target and create the plan. Use a distinct request ID for each new operation.
 

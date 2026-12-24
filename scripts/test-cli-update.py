@@ -201,7 +201,8 @@ def move_lock(cli, project, selection, draft, assets):
     moved = json.loads(lock.read_bytes())
     assert all(profile in moved["profiles"] for profile in published["profiles"])
     assert all(document in moved["schemas"]["documents"] for document in published["schemas"]["documents"])
-    assert {profile["profile_id"] for profile in moved["profiles"]} >= {"sqlite-local-v2", "d1-rest-v2"}
+    assert {profile["profile_id"] for profile in moved["profiles"]} >= {
+        "sqlite-local-v2", "d1-rest-v2", "postgres-tcp-v1"}
     after = add_column(cli, project, selection, draft, "after_lock")
     assert cli("apply", "--plan", after, "--request-id", "moved-apply")["run"]["status"] == "succeeded"
 

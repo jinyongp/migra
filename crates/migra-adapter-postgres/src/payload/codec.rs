@@ -48,6 +48,10 @@ impl PayloadClass {
     pub fn schema(self) -> Result<SchemaRef, CodecFailure> {
         Ok(metadata(self)?.schema.clone())
     }
+    /// The schema document that `schema` names, for a lock that pins it.
+    pub fn document(self) -> Result<&'static serde_json::Value, CodecFailure> {
+        Ok(&metadata(self)?.document)
+    }
 }
 #[derive(Debug)]
 pub enum PayloadCause {
@@ -66,6 +70,7 @@ impl From<sql::SqlBuildFailure> for PayloadCause {
 }
 struct Metadata {
     schema: SchemaRef,
+    document: serde_json::Value,
     validator: jsonschema::Validator,
 }
 static METADATA: OnceLock<Result<[Metadata; 2], CodecFailure>> = OnceLock::new();
@@ -88,6 +93,7 @@ fn metadata(class: PayloadClass) -> Result<&'static Metadata, CodecFailure> {
                 Ok(Metadata {
                     schema,
                     validator: codec::offline_validator(&value)?,
+                    document: value,
                 })
             };
             Ok([

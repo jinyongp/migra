@@ -1,9 +1,11 @@
 //! Materialize official profile artifacts from the exact verified release.
 use super::*;
 use crate::{build_artifacts as objects, environment_outcome::OperationContext};
+use migra_adapter_postgres::payload::PayloadClass;
 use migra_contracts::{
     codec::CodecFailure,
     commands::{CodecError, ContractId, LockDocument},
+    protocol::FrozenProtocolArtifact,
     registry::BuiltinRegistry,
     release::ReleaseProfiles,
 };
@@ -11,6 +13,14 @@ use migra_store::management::LocalManagementStore;
 
 /// The payload schema id of `sqlite.migration.file` revision 1.
 pub(crate) const EXTERNAL_FILE_PAYLOAD: &str = "sqlite.migration.file.payload";
+
+/// One operation type and the schema its payloads follow.
+struct Payload {
+    kind: &'static str,
+    reference: w::SchemaRef,
+    document: FrozenProtocolArtifact,
+    supports_atomic_group: bool,
+}
 
 pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
@@ -29,8 +39,8 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     let invalid = || corrupt(publications);
     let conflict = || error(publications, ErrorCode::Conflict);
     let mut selected = Vec::new();
-    // Built-in profiles that this exact release also lists.
-    for entry in &crate::execution_profile::BUILTIN {
+    // Native profiles that this exact release also lists.
+    for entry in crate::execution_profile::enrollments() {
         let id = entry.profile_id;
         if let Some(declared) = released
             .reader_profiles
@@ -50,18 +60,53 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     if selected.is_empty() {
         return Ok(());
     }
-    let payload = freeze(
-        "migra.schema",
-        serde_json::from_str(include_str!(
-            "../../../migra-contracts/schemas/sqlite-transactional-v1.schema.json"
-        ))
-        .map_err(|_| invalid())?,
-    )?;
-    let payload_ref = w::SchemaRef {
-        id: "sqlite.schema.transactional.payload".into(),
-        revision: 1,
-        digest: payload.artifact().digest.clone(),
-    };
+    // The payload schema of every operation that a selected profile runs.
+    let mut payloads = Vec::new();
+    for (kind, id, supports_atomic_group, document) in [
+        (
+            migra_sqlite_schema::OPERATION,
+            "sqlite.schema.transactional.payload",
+            false,
+            serde_json::from_str(include_str!(
+                "../../../migra-contracts/schemas/sqlite-transactional-v1.schema.json"
+            ))
+            .map_err(|_| invalid())?,
+        ),
+        (
+            migra_sqlite_schema::external_file::OPERATION,
+            EXTERNAL_FILE_PAYLOAD,
+            false,
+            serde_json::from_str(crate::execution_profile::MIGRATION_FILE_SCHEMA)
+                .map_err(|_| invalid())?,
+        ),
+        (
+            crate::execution_profile::POSTGRES_SCHEMA,
+            "postgresql.schema.transactional.payload",
+            true,
+            PayloadClass::Transactional
+                .document()
+                .map_err(|_| invalid())?
+                .clone(),
+        ),
+    ] {
+        if selected
+            .iter()
+            .any(|(entry, _)| entry.operations.contains(&kind))
+        {
+            let document = freeze("migra.schema", document)?;
+            let reference = w::SchemaRef {
+                id: id.into(),
+                revision: 1,
+                digest: document.artifact().digest.clone(),
+            };
+            payloads.push(Payload {
+                kind,
+                reference,
+                document,
+                supports_atomic_group,
+            });
+        }
+    }
     let fixed_schema = |kind: &str| {
         let reference = registry
             .contract(&ContractId {
@@ -78,36 +123,20 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     };
     let (operation_ref, operation_schema) = fixed_schema("migra.operation")?;
     let (receipt_ref, receipt_schema) = fixed_schema("migra.plan_run_receipt")?;
-    // Only profiles that run an external format's files carry this one.
-    let file_schema = if selected
+    // Published locks list the first payload before the two shared schemas.
+    let mut schemas: Vec<_> = payloads
         .iter()
-        .any(|(entry, _)| entry.external_file.is_some())
-    {
-        let artifact = freeze(
-            "migra.schema",
-            serde_json::from_str(crate::execution_profile::MIGRATION_FILE_SCHEMA)
-                .map_err(|_| invalid())?,
-        )?;
-        let reference = w::SchemaRef {
-            id: EXTERNAL_FILE_PAYLOAD.into(),
-            revision: 1,
-            digest: artifact.artifact().digest.clone(),
-        };
-        Some((reference, artifact))
-    } else {
-        None
-    };
-    for (reference, artifact) in [
-        (&payload_ref, &payload),
-        (&operation_ref, &operation_schema),
-        (&receipt_ref, &receipt_schema),
-    ]
-    .into_iter()
-    .chain(
-        file_schema
-            .as_ref()
-            .map(|(reference, artifact)| (reference, artifact)),
-    ) {
+        .map(|payload| (&payload.reference, &payload.document))
+        .collect();
+    schemas.splice(
+        1..1,
+        [
+            (&operation_ref, &operation_schema),
+            (&receipt_ref, &receipt_schema),
+        ],
+    );
+    for (reference, artifact) in &schemas {
+        let (reference, artifact) = (*reference, *artifact);
         let entry = d::ArtifactEntry {
             name: d::Name(reference.id.clone()),
             artifact: artifact.artifact().clone(),
@@ -137,22 +166,22 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             lock.schemas.roots.push(reference.clone());
         }
     }
-    let key = json!({"namespace":"sqlite.schema","name":"transactional","semantic_revision":1});
-    let file_key = json!({"namespace":"sqlite.migration","name":"file","semantic_revision":1});
-    let described = |key: &serde_json::Value, payload: &w::SchemaRef| {
-        json!({"key":key,"payload_schema":payload,"roles":["execute"],"supports_atomic_group":false,
-            "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_ref})
-    };
     let mut profiles = Vec::new();
     for (entry, runtime) in &selected {
         let (adapter, id) = (entry.adapter_id, entry.profile_id);
-        let capabilities = serde_json::to_value(entry.declarations()).map_err(|_| invalid())?;
-        let mut operations = vec![described(&key, &payload_ref)];
-        let mut keys = vec![key.clone()];
-        if entry.external_file.is_some() {
-            let (reference, _) = file_schema.as_ref().ok_or_else(invalid)?;
-            operations.push(described(&file_key, reference));
-            keys.push(file_key.clone());
+        let capabilities = serde_json::to_value(&entry.capabilities).map_err(|_| invalid())?;
+        let (mut operations, mut keys) = (Vec::new(), Vec::new());
+        for kind in &entry.operations {
+            let payload = payloads
+                .iter()
+                .find(|payload| payload.kind == *kind)
+                .ok_or_else(invalid)?;
+            let (namespace, name) = kind.rsplit_once('.').ok_or_else(invalid)?;
+            let key = json!({"namespace":namespace,"name":name,"semantic_revision":1});
+            operations.push(json!({"key":key,"payload_schema":payload.reference,"roles":["execute"],
+                "supports_atomic_group":payload.supports_atomic_group,
+                "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_ref}));
+            keys.push(key);
         }
         let descriptor = freeze(
             "migra.adapter",
@@ -179,33 +208,14 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         } else {
             lock.profiles.push(profile.clone());
         }
-        profiles.push((profile, runtime, descriptor, entry.external_file.is_some()));
+        profiles.push((runtime, descriptor));
     }
-    let mut registrations = vec![(
-        migra_sqlite_schema::OPERATION,
-        payload_ref.clone(),
-        profiles
-            .iter()
-            .map(|(profile, ..)| profile.profile_id.clone())
-            .collect::<Vec<_>>(),
-    )];
-    if let Some((reference, _)) = &file_schema {
-        registrations.push((
-            migra_sqlite_schema::external_file::OPERATION,
-            reference.clone(),
-            profiles
-                .iter()
-                .filter(|(.., runs_files)| *runs_files)
-                .map(|(profile, ..)| profile.profile_id.clone())
-                .collect(),
-        ));
-    }
-    for (kind, payload_schema, members) in registrations {
+    for payload in &payloads {
         let mut registration = d::OperationRegistration {
-            r#type: d::Name(kind.into()),
+            r#type: d::Name(payload.kind.into()),
             version: d::PositiveInt(1),
             schema: operation_ref.clone(),
-            payload_schema,
+            payload_schema: payload.reference.clone(),
             profiles: vec![],
             required_capabilities: vec![],
         };
@@ -221,8 +231,10 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             }
             registration.profiles.clone_from(&original.profiles);
         }
-        for member in members {
-            if !registration.profiles.contains(&member) {
+        for (entry, _) in &selected {
+            let member = OpaqueId(entry.profile_id.into());
+            if entry.operations.contains(&payload.kind) && !registration.profiles.contains(&member)
+            {
                 registration.profiles.push(member);
             }
         }
@@ -236,10 +248,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             lock.operations.push(registration);
         }
     }
-    for item in [&payload, &operation_schema, &receipt_schema]
-        .into_iter()
-        .chain(file_schema.as_ref().map(|(_, artifact)| artifact))
-    {
+    for (_, item) in schemas {
         objects::publish(
             stores,
             registry,
@@ -251,7 +260,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
         )
         .await?;
     }
-    for (_, runtime, descriptor, _) in profiles {
+    for (runtime, descriptor) in profiles {
         for item in [runtime, &descriptor] {
             objects::publish(
                 stores,

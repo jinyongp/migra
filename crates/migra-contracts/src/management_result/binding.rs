@@ -586,19 +586,21 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
         {
             return Err(fail());
         }
-        let (revision, disposition) = match &record.revision {
-            ManagementRevisionSource::Written { key } => (
-                batch
+        let (revision, disposition, record_ref) = match &record.revision {
+            ManagementRevisionSource::Written { key } => {
+                let row = batch
                     .records
                     .iter()
                     .find(|row| row.key == key.native())
-                    .ok_or_else(fail)?
-                    .revision
-                    .clone(),
-                MutationDisposition::Committed,
-            ),
+                    .ok_or_else(fail)?;
+                (
+                    row.revision.clone(),
+                    MutationDisposition::Committed,
+                    Some(row.payload.clone()),
+                )
+            }
             ManagementRevisionSource::Observed { revision, .. } => {
-                (revision.clone(), MutationDisposition::Unchanged)
+                (revision.clone(), MutationDisposition::Unchanged, None)
             }
         };
         if record.command == ManagementResultCommand::ChangeNew {
@@ -737,6 +739,7 @@ impl<E: Fn(CodecFailure) -> CodecError> ManagementResultCodec<'_, E> {
                     revision: revision.clone(),
                     scope_snapshots: scope_snapshots.clone(),
                     observed_identity: Nullable::Null,
+                    record_ref,
                 }),
                 revision: Nullable::Value(revision),
                 disposition,
