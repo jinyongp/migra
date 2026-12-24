@@ -194,6 +194,7 @@ jobs:
           test -x "$fresh_home/.local/bin/migra"
           if [[ "$RELEASE_VERSION" != *-* ]]; then
             python3 scripts/test-cli-update.py --candidate "$out"
+            python3 scripts/test-cli-update.py --candidate "$out" --from 0.3.0
             python3 scripts/test-cli-update.py --candidate "$out" --homebrew
           fi
       - id: archive

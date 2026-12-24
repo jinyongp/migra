@@ -337,6 +337,12 @@ GitHub Actions workflows ([.github/workflows](.github/workflows)) as configured:
   Homebrew publishes the tap formula. None triggers another.
 - `native-check.yml` is manual and runs native packaging and macOS PostgreSQL checks.
 
+A stable release build also updates from published releases with
+`scripts/test-cli-update.py`: from v0.2.1 through the installer, and from v0.3.0
+through its own `migra update`. After publishing a release, add its bundle descriptor
+and executable digests to `RELEASES` in that script and a `--from <version>` line to
+`release.yml`, so the next release is checked against the state it leaves.
+
 ## Evidence and open questions
 
 **Observed** facts in this document come from the cited source files. The crate

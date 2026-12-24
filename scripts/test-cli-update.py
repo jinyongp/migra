@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a packaged update from the published Linux v0.2.1 CLI."""
+"""Exercise a packaged update from a published Linux CLI."""
 import argparse
 from contextlib import closing
 from datetime import datetime
@@ -15,10 +15,16 @@ from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 
-BASE = "https://github.com/jinyongp/migra/releases/download/v0.2.1"
+DOWNLOADS = "https://github.com/jinyongp/migra/releases/download"
 TARGET = "x86_64-unknown-linux-gnu"
-BUNDLE_PIN = "sha256:c83b68df9010a5aebba070caf1fd4f91ebbe592d97d690e4cd4bbd2e89423942"
-RELEASED_IMAGE = "sha256:b028bb37e15c236a19fd5fdd3c4133b103f4b3dbcad9c31e4af5c3930addb3c7"
+# Each published release: the digest of its bundle descriptor and of its executable.
+RELEASES = {
+    "0.2.1": ("sha256:c83b68df9010a5aebba070caf1fd4f91ebbe592d97d690e4cd4bbd2e89423942",
+              "sha256:b028bb37e15c236a19fd5fdd3c4133b103f4b3dbcad9c31e4af5c3930addb3c7"),
+    "0.3.0": ("sha256:61548690afaa0f535d4b569241398d05e7de6da56965742b2781ac107c915b7f",
+              "sha256:c2b11c9f5ed367d29b77664a088afa4461589c4f0ad26ca4aa4d1986595d0f98"),
+}
+BUNDLE_PIN, RELEASED_IMAGE = RELEASES["0.2.1"]
 PROJECT, SCOPE, GRAPH = "upgrade-fixture", "database", "migration-graph"
 CHANGE = """kind = "migra.change"
 dsl_version = 1
@@ -66,19 +72,19 @@ def write(path, value):
     path.chmod(0o600)
 
 
-def stage_old(directory, source):
+def stage_old(directory, source, version="0.2.1"):
     def copy(public_name, name):
         path = directory / name
         if source:
             local = source / public_name
             shutil.copyfile(local if local.exists() else source / name, path)
         else:
-            with urlopen(f"{BASE}/{public_name}", timeout=60) as response, path.open("xb") as output:
+            with urlopen(f"{DOWNLOADS}/v{version}/{public_name}", timeout=60) as response, path.open("xb") as output:
                 shutil.copyfileobj(response, output)
         path.chmod(0o600)
     copy(f"{TARGET}-bundle.json", "bundle.json")
     descriptor = directory / "bundle.json"
-    assert digest(descriptor) == BUNDLE_PIN
+    assert digest(descriptor) == RELEASES[version][0]
     for asset in json.loads(descriptor.read_bytes())["assets"]:
         copy(asset["path"], asset["path"])
         assert digest(directory / asset["path"]) == asset["blob"]["digest"]
@@ -100,10 +106,10 @@ def file_key(path):
     return dict(kind="posix", device=stat.st_dev, inode=stat.st_ino, birthtime_ns=t * 10**9 + int(nanos))
 
 
-def legacy_lock(cli, project):
+def legacy_lock(cli, project, version="0.2.1"):
     cli("init", "--project-id", PROJECT)
     lock = cli("lock", "check", "--cli", expected=5)
-    cli("lock", "update", "--cli", "0.2.1", "--if-revision", lock["lock_revision"])
+    cli("lock", "update", "--cli", version, "--if-revision", lock["lock_revision"])
     return project / "migra.lock.json"
 
 
@@ -176,6 +182,28 @@ def forward(cli, project, selection, draft, request):
     candidate = cli("change", "build", draft, "--if-revision", revision,
                     "--request-id", f"{request}-build")["candidate"]
     return plan(cli, project, selection, request, dict(type="forward", to=dict(type="exact", artifact=candidate)))
+
+
+def add_column(cli, project, selection, draft, name):
+    (project / "payload.json").write_text(json.dumps(dict(
+        kind="add_nullable_column", table="legacy_table", column=dict(name=name, type="text"),
+    )), encoding="utf-8")
+    return forward(cli, project, selection, draft, f"{name}-plan")
+
+
+def move_lock(cli, project, selection, draft, assets):
+    # Moving the lock keeps every pin of the published release, adds the new
+    # profiles and leaves the project usable.
+    lock = project / "migra.lock.json"
+    published = json.loads(lock.read_bytes())
+    version = json.loads((assets / "update.json").read_bytes())["version"]
+    cli("lock", "update", "--cli", version, "--if-revision", cli("lock", "check", "--cli")["lock_revision"])
+    moved = json.loads(lock.read_bytes())
+    assert all(profile in moved["profiles"] for profile in published["profiles"])
+    assert all(document in moved["schemas"]["documents"] for document in published["schemas"]["documents"])
+    assert {profile["profile_id"] for profile in moved["profiles"]} >= {"sqlite-local-v2", "d1-rest-v2"}
+    after = add_column(cli, project, selection, draft, "after_lock")
+    assert cli("apply", "--plan", after, "--request-id", "moved-apply")["run"]["status"] == "succeeded"
 
 
 def interrupt_after_commit(gdb, binary, plan_id, env, project):
@@ -395,10 +423,7 @@ def journey(args, directory):
     assert recovered["receipt_ref"] == cli("apply", "--plan", old_plan, "--request-id", "legacy-apply")["receipt_ref"]
     assert target_commits(database) == commits
 
-    (project / "payload.json").write_text(json.dumps(dict(
-        kind="add_nullable_column", table="legacy_table", column=dict(name="after_update", type="text"),
-    )), encoding="utf-8")
-    new_plan = forward(cli, project, selection, draft, "upgraded-plan")
+    new_plan = add_column(cli, project, selection, draft, "after_update")
     applied = cli("apply", "--plan", new_plan, "--request-id", "upgraded-apply")
     assert applied["run"]["status"] == "succeeded" and len(target_commits(database)) == 2
     assert runtime_image(state, applied["run"]) == candidate_image
@@ -421,21 +446,8 @@ def journey(args, directory):
         assert not stable["changed"] and stable["executable_digest"] != candidate_image
         assert cli("version")["executable_digest"] == stable["executable_digest"]
         assert lock.read_bytes() == lock_bytes
-    # Moving the lock keeps every pin of the published release, adds the new
-    # profiles and leaves the project usable.
-    legacy = json.loads(lock_bytes)
-    version = json.loads(((args.next or candidate) / "update.json").read_bytes())["version"]
-    cli("lock", "update", "--cli", version, "--if-revision", cli("lock", "check", "--cli")["lock_revision"])
+    move_lock(cli, project, selection, draft, args.next or candidate)
     lock_bytes = lock.read_bytes()
-    moved = json.loads(lock_bytes)
-    assert all(profile in moved["profiles"] for profile in legacy["profiles"])
-    assert all(document in moved["schemas"]["documents"] for document in legacy["schemas"]["documents"])
-    assert {profile["profile_id"] for profile in moved["profiles"]} >= {"sqlite-local-v2", "d1-rest-v2"}
-    (project / "payload.json").write_text(json.dumps(dict(
-        kind="add_nullable_column", table="legacy_table", column=dict(name="after_lock", type="text"),
-    )), encoding="utf-8")
-    moved_plan = forward(cli, project, selection, draft, "moved-plan")
-    assert cli("apply", "--plan", moved_plan, "--request-id", "moved-apply")["run"]["status"] == "succeeded"
     installed_link = binary.readlink()
     with closing(sqlite3.connect(state / "runtime.sqlite")) as catalog:
         catalog.execute("PRAGMA user_version=99")
@@ -448,9 +460,71 @@ def journey(args, directory):
         interrupted_update(args, directory)
 
 
+def self_update_journey(args, directory):
+    version = args.release
+    bundle_pin, released_image = RELEASES[version]
+    user, project, data, old_assets = (directory / name for name in ("user", "project", "data", "old"))
+    for path in (user, project, data, old_assets):
+        path.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(user))
+    run([stage_old(old_assets, args.old_assets, version), "install", "--bundle", old_assets / "bundle.json",
+         "--bundle-sha256", bundle_pin, "--activate", "--no-input"], env, project)
+    binary = user / ".local/bin/migra"
+
+    def cli(*arguments, expected=0):
+        return json.loads(run([binary, *arguments, "--no-input", "--output", "json"],
+                              env, project, expected))["data"]
+
+    def shown(request):
+        return cli("request", "show", request) | dict(observed_at=None)
+
+    assert cli("version")["executable_digest"] == released_image
+    lock = legacy_lock(cli, project, version)
+    database, selection, draft = legacy_project(cli, project, user / ".migra", data, lock)
+    changes = {
+        "old-environment": ("env", "create", "staging"),
+        "old-change": ("change", "new", "--name", "Second", "--source-file", "change.toml"),
+        "old-target": ("target", "register", "Second", "--adapter", "migra.sqlite",
+                       "--connection-ref", "sqlite", "--scope-ref", SCOPE),
+    }
+    for request, arguments in changes.items():
+        cli(*arguments, "--request-id", request)
+    applied_plan = forward(cli, project, selection, draft, "old-plan")
+    applied = cli("apply", "--plan", applied_plan, "--request-id", "old-apply")
+    assert applied["run"]["status"] == "succeeded"
+    waiting_plan = add_column(cli, project, selection, draft, "before_update")
+    requests = {request: shown(request) for request in (*changes, "old-plan", "old-apply", "before_update-plan")}
+    lock_bytes = lock.read_bytes()
+
+    update = ("update", "--assets-dir", args.candidate, "--update-sha256", digest(args.candidate / "update.json"))
+    assert cli(*update)["changed"] and not cli(*update)["changed"]
+    candidate_image = cli("version")["executable_digest"]
+    assert candidate_image != released_image and lock.read_bytes() == lock_bytes
+    cli("lock", "check", "--cli")
+    for request, original in requests.items():
+        assert shown(request) == original, request
+    for request, arguments in changes.items():
+        cli(*arguments, "--request-id", request)
+        assert shown(request) == requests[request], request
+    assert cli("apply", "--plan", applied_plan, "--request-id", "old-apply")["receipt_ref"] == applied["receipt_ref"]
+    # A plan keeps the runtime that created it, so the new CLI refuses to start it.
+    cli("apply", "--plan", waiting_plan, "--request-id", "late-apply", expected=4)
+    assert len(target_commits(database)) == 1
+    new_plan = add_column(cli, project, selection, draft, "after_update")
+    assert cli("apply", "--plan", new_plan, "--request-id", "upgraded-apply")["run"]["status"] == "succeeded"
+    assert lock.read_bytes() == lock_bytes
+    move_lock(cli, project, selection, draft, args.candidate)
+    columns = [name for (name,) in sql(database, "SELECT name FROM pragma_table_info('legacy_table')")]
+    assert columns == ["id", "after_update", "after_lock"], columns
+    print(f"Published v{version} -> its own update command: original requests, run and lock, "
+          "new plan/apply, and the lock move passed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--from", dest="release", choices=RELEASES, default="0.2.1",
+                        help="published release to update from")
     parser.add_argument("--old-assets", type=Path)
     parser.add_argument("--next", type=Path)
     parser.add_argument("--gdb", default="gdb")
@@ -460,6 +534,8 @@ def main():
         directory = Path(temporary).resolve()
         if args.homebrew:
             homebrew_journey(args.candidate, directory)
+        elif args.release != "0.2.1":
+            self_update_journey(args, directory)
         else:
             journey(args, directory)
 
