@@ -113,10 +113,15 @@ where
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "apply.request-id"))?;
     crate::environment_mutation::link(publications, &request_key, None, None);
     let run_id = run_store::run_id(&request_id);
+    // An approval does not change what is asked for.
+    let body = ApplyInput {
+        allow_data_loss: None,
+        ..request.clone()
+    };
     let meaning = w::codec::canonical_json(
         crate::plan_publication::MEANING,
         &serde_json::json!({
-            "command": "apply", "project_id": stores.project_id().as_str(), "body": request,
+            "command": "apply", "project_id": stores.project_id().as_str(), "body": body,
         }),
     )
     .map_err(|_| invalid(publications))?
@@ -739,6 +744,10 @@ where
             publications,
         )
         .await?;
+        // A run that was reserved already had the approval.
+        if run.down && existing.is_none() && request.allow_data_loss != Some(true) {
+            return Err(publications.error(ErrorCode::Denied, "apply.allow-data-loss"));
+        }
         Some((effect, DispatchInput::SqlFile(Box::new(run))))
     } else if let Some(guard) = &observed.reverse_table {
         let Some(operation) = operation else {

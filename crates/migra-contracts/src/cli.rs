@@ -523,13 +523,15 @@ records! {
     PlanShowData { summary: Nullable<PlanSummary>, core: Nullable<crate::domain::BoundPlanCore>, execution_manifest: Nullable<ArtifactRef>, set: Nullable<Vec<PlanSetEntry>> } optional { adoption: AdoptionView, external_history: ExternalHistoryView, external_file: ExternalFileView, sql_files: SqlFilesView }
     /// The SQL files a PostgreSQL plan runs, with the text it sends.
     SqlFilesView { payload_ref: ArtifactRef, origin_ref: ArtifactRef, source_id: String, direction: crate::postgres::Direction, format: crate::sql_source::FileFormat, files: Vec<SqlFileView>, table: crate::execution::LedgerLocation, search_path: Vec<String>, schema_basis: crate::postgres::SchemaBasis, timeout_seconds: u32 } optional { lock: String }
-    SqlFileView { name: String, version: UInt64Decimal, sha256: String, line: UInt64Decimal, statement_count: UInt64Decimal, sql: String, checks: Vec<crate::postgres::MigrationCheck> } optional {}
+    SqlFileView { name: String, version: UInt64Decimal, sha256: String, line: UInt64Decimal, statement_count: UInt64Decimal, sql: String, checks: Vec<crate::postgres::MigrationCheck> } optional { reverts: crate::postgres::RevertedFile }
     ExternalFileView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: ExternalFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
     CascadeView { parent: String, child: String, action: CascadeAction, allowed: bool } optional {}
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
     WranglerBindingView { binding_ref: ArtifactRef, approval: WranglerApproval, schema_basis: WranglerSchemaBasis, applied_count: UInt64Decimal, pending_count: UInt64Decimal } optional { schema_ref: ArtifactRef }
     AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, normalization_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
-    ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId }
+    ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId,
+        /// Approval for a plan that undoes SQL files, which needs `true`.
+        allow_data_loss: bool }
     VerifyInput { selection: SelectionInput, contract_ref: ArtifactInput, #[cfg_attr(feature = "schema", schemars(length(min = 1)))] predicates: Vec<String> } optional {}
     VerifyData { selection: BoundSelectionView, gate: GateResult, observation_refs: Vec<ArtifactRef> } optional {}
     RunSummary { id: OpaqueId, plan_id: OpaqueId, status: RunStatus, revision: Revision, effect_status: EffectStatus, unresolved_effects: Vec<OpaqueId>, original_runtime: ArtifactRef, accepted_at: Timestamp, updated_at: Timestamp } optional {}
@@ -760,10 +762,11 @@ pub enum PlanIntentInput {
     /// Run `file_name`, the first pending SQL file of the PostgreSQL history
     /// that the `migra.sql_source` document names, and record it in that
     /// history table. With `baseline`, start an empty schema from the
-    /// document's baseline file instead. Stored as `ExternalFile`.
-    SqlForward {
+    /// document's baseline file instead. With `down_to`, undo the applied
+    /// files above that version. Exactly one of the three is given. Stored as
+    /// `ExternalFile`.
+    SqlFiles {
         source_path: PathInput,
-        /// Given exactly when `baseline` is not.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
             feature = "schema",
@@ -772,6 +775,10 @@ pub enum PlanIntentInput {
         file_name: Option<String>,
         #[serde(default)]
         baseline: bool,
+        /// A version the history has had since Migra continues it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+        down_to: Option<u32>,
         /// The last file to run. It and every file before it run in the same
         /// transaction; omission means only `file_name`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

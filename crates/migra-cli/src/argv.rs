@@ -814,7 +814,7 @@ mod tests {
         }
     }
     #[test]
-    fn sql_next_selects_the_forward_files_intent() {
+    fn sql_flags_select_the_files_intent() {
         let registry = registry();
         let spec = spec(&registry, &["plan", "create"]);
         let bound = |values: &[&str]| bind(spec, &args(values), None, &BTreeMap::new());
@@ -829,11 +829,19 @@ mod tests {
             .unwrap()
             .request
             .pointer("/body/intent"),
-            Some(&json!({"type":"sql_forward","source_path":"sql.json",
+            Some(&json!({"type":"sql_files","source_path":"sql.json",
                 "file_name":"007_labels.sql","through_name":"009_later.sql",
                 "timeout_seconds":60}))
         );
+        assert_eq!(
+            bound(&["--sql-source=sql.json", "--sql-down-to=0"])
+                .unwrap()
+                .request
+                .pointer("/body/intent"),
+            Some(&json!({"type":"sql_files","source_path":"sql.json","down_to":0}))
+        );
         for values in [
+            &["--sql-source=sql.json", "--sql-down-to=-1"][..],
             &["--sql-next=a.sql", "--adopt-existing"][..],
             &["--sql-through=a.sql", "--intent=forward"][..],
             &["--sql-source=sql.json", "--wrangler-next=a.sql"][..],

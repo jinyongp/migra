@@ -348,6 +348,20 @@
         "name": {
           "type": "string"
         },
+        "reverts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RevertedFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when `sql` undoes the file.",
+          "not": {
+            "type": "null"
+          }
+        },
         "sha256": {
           "description": "Digest of the original file.",
           "pattern": "^[0-9a-f]{64}$",
@@ -393,6 +407,11 @@
         "sql"
       ],
       "type": "object"
+    },
+    "OpaqueId": {
+      "description": "An opaque wire identifier. Meaning-specific core identity types are separate.",
+      "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$",
+      "type": "string"
     },
     "Record": {
       "description": "How an applied file is written to the earlier tool's history table.",
@@ -520,6 +539,26 @@
           "type": "object"
         }
       ]
+    },
+    "RevertedFile": {
+      "additionalProperties": false,
+      "description": "What undoing a file starts from and goes back to.",
+      "properties": {
+        "run_id": {
+          "$ref": "#/$defs/OpaqueId",
+          "description": "The run that applied the file."
+        },
+        "version": {
+          "description": "The version the history goes back to.",
+          "pattern": "^[0-9]{1,19}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "version"
+      ],
+      "type": "object"
     },
     "SchemaBasis": {
       "description": "What the catalog was compared with when the plan was made.",
@@ -706,7 +745,7 @@
       "$ref": "#/$defs/Direction"
     },
     "files": {
-      "description": "In the order they run, all in one transaction.",
+      "description": "In the order they run, all in one transaction. `down` undoes the file\napplied last first.",
       "items": {
         "$ref": "#/$defs/MigrationSql"
       },

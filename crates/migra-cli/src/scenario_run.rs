@@ -471,6 +471,7 @@ where
                     plan: PlanRefInput::Stored { plan_id: plan.id },
                     detach: false,
                     runner: None,
+                    allow_data_loss: None,
                 },
                 &mut apply_id,
                 publications,

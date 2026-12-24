@@ -341,6 +341,31 @@ Plan the next file the same way. After a plan was applied, planning compares the
 
 The earlier tool can go on after Migra's files at any time, and it finds the history the way it would have left it. This adoption then ends for SQL files: once that tool has applied a file, Migra plans no further one, because it did not see what the file did. Undo the difference, or keep to the earlier tool.
 
+### Go back to an earlier version
+
+This is for databases on which you test that an older release still works. In production, repair a mistake with a new file: going back deletes what the file added, along with the data written to it since.
+
+A `tern` file can hold the SQL that undoes it, below the `---- create above / drop below ----` line. Name the version to go back to, and the plan takes every applied file above it, from the last one down, at most 128:
+
+```sh
+migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --sql-source sql.json --sql-down-to 7
+migra plan show "$plan_id"
+migra apply --plan "$plan_id" --request-id down-to-7 --allow-data-loss
+```
+
+Read all of the SQL in `plan show`. Migra does not judge what it deletes, so every such plan needs `--allow-data-loss`. Without the option nothing starts (`apply.allow-data-loss`) and the plan can still be used. `plan show` also names the run that applied each file.
+
+The SQL runs under the same rules as going forward, in one transaction, and the version in the history table goes back in the same commit. Files with a `.checks.toml` are undone without asking their checks. Planning refuses everything when one of the files cannot be undone:
+
+- `down-beyond-origin`: Migra did not apply all of these files. It goes back no further than the version it adopted, or that of the baseline.
+- `down-target`: the version is not one the history had below its current one.
+- `file-missing`, `file-changed`: the file is gone or is not the one that was applied. Restore it.
+- `file-no-down`: there is no SQL below the line.
+- `down-format`: `plain` files have no such part.
+
+Migra keeps the earlier receipts and adds one for going back. The files are pending again, and may be changed before you plan and apply them as the next files.
+
 ### Start a new installation from one file
 
 A new database does not have to run every old file. Add a baseline to `sql.json`, one file that stands for every version up to its own. Existing installations keep using the same document and ignore it:

@@ -24,7 +24,10 @@ use migra_host::{
     local_authorization::LocalAuthorizationFault,
 };
 use migra_store::management::LocalManagementStore;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 struct Head {
     origin: ScopedEffectOrigin,
@@ -48,12 +51,17 @@ struct History {
     baseline: Option<ArtifactRef>,
     /// Something other than a baseline of Migra's own was committed.
     changed: bool,
-    /// The highest authority revision of a committed external file, and the
-    /// payload its plan fixed.
-    external_file: Option<(u64, ArtifactRef)>,
+    /// The committed runs of external files by authority revision, with the
+    /// payload each plan fixed.
+    external_files: BTreeMap<u64, (OpaqueId, ArtifactRef)>,
 }
 
 impl History {
+    /// The latest external file and its authority revision.
+    fn external_file(&self) -> Option<(u64, &ArtifactRef)> {
+        (self.external_files.last_key_value()).map(|(revision, (_, file))| (*revision, file))
+    }
+
     /// Where the external history comes from.
     fn origin(&self) -> Option<ArtifactRef> {
         self.adoption.clone().or_else(|| self.baseline.clone())
@@ -158,10 +166,9 @@ where
     // A committed external file at the head left the schema: a Wrangler plan
     // fixed it, and an SQL file marked it in the database.
     let file_head = matches!(
-        (history.head.as_ref(), history.external_file.as_ref()),
+        (history.head.as_ref(), history.external_file()),
         (Some(head), Some((revision, _)))
-            if head.frontier.is_none()
-                && u64::try_from(head.origin.revision).is_ok_and(|head| head == *revision)
+            if head.frontier.is_none() && u64::try_from(head.origin.revision) == Ok(revision)
     );
     let frontier = match history.head.take() {
         Some(head)
@@ -278,7 +285,7 @@ where
                         registry,
                         stores,
                         adoption,
-                        history.external_file.as_ref().map(|(_, file)| file),
+                        history.external_file().map(|(_, file)| file),
                         call,
                         publications,
                     )
@@ -290,9 +297,9 @@ where
                 .as_ref()
                 .filter(|_| file_head)
                 .map(|continued| continued.schema.clone());
-            let sql_file = match &history.external_file {
+            let sql_file = match history.external_file() {
                 Some((revision, file)) if !atomic => Some((
-                    *revision,
+                    revision,
                     crate::sql_file_plan::load(registry, stores, file, call, publications).await?,
                 )),
                 _ => None,
@@ -343,8 +350,7 @@ where
             };
             // After a committed file, its prefix is the fixed run.
             let wrangler_rows = history
-                .external_file
-                .as_ref()
+                .external_file()
                 .and(continued.as_ref())
                 .map(|continued| continued.rows.as_slice());
             let wrangler = |_: &serde_json::Value, rows: &[Vec<LedgerValue>]| {
@@ -525,10 +531,11 @@ pub(crate) struct FileHistory {
     pub origin: Option<ArtifactRef>,
     /// Nothing but a baseline of Migra's own was committed.
     pub fresh: bool,
-    /// The payload of the latest external file committed after the adoption,
-    /// or of the baseline.
-    pub file: Option<ArtifactRef>,
-    /// The authority revision of `file` when nothing was committed after it.
+    /// The runs of external files committed after the adoption, or since the
+    /// baseline and with it, and the payload of each. The latest is last.
+    pub files: Vec<(OpaqueId, ArtifactRef)>,
+    /// The authority revision of the latest of `files` when nothing was
+    /// committed after it.
     pub file_last: Option<i64>,
     /// Nothing was committed after the adoption.
     pub adopted_last: bool,
@@ -559,14 +566,12 @@ pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
             .as_ref()
             .map(|head| head.origin.revision)
             .filter(|head| {
-                history
-                    .external_file
-                    .as_ref()
-                    .is_some_and(|(revision, _)| u64::try_from(*head) == Ok(*revision))
+                (history.external_file())
+                    .is_some_and(|(revision, _)| u64::try_from(*head) == Ok(revision))
             }),
         origin: history.origin(),
         fresh: history.adoption.is_none() && !history.changed,
-        file: history.external_file.map(|(_, file)| file),
+        files: history.external_files.into_values().collect(),
         reserved: history.reserved,
         uncertain: history.uncertain,
     })
@@ -644,7 +649,7 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
             }
             result.changed |= matches!(run.state, RetainedRunState::Committed { .. })
                 && !matches!(plan.intent, w::domain::PlanIntent::Baseline { .. });
-            // The latest committed external file carries the external ledger on.
+            // Committed external files carry the external ledger on.
             if let (
                 RetainedRunState::Committed { receipt },
                 w::domain::PlanIntent::ExternalFile { binding, file },
@@ -667,21 +672,11 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                 else {
                     return Err(invalid());
                 };
-                if result
-                    .external_file
-                    .as_ref()
-                    .is_some_and(|(known, _)| *known == revision)
-                {
+                let committed = (run.run_id.clone(), file.clone());
+                if (result.external_files.insert(revision, committed)).is_some() {
                     return Err(
                         publications.error(ErrorCode::Conflict, "status.live-duplicate-revision")
                     );
-                }
-                if result
-                    .external_file
-                    .as_ref()
-                    .is_none_or(|(known, _)| *known < revision)
-                {
-                    result.external_file = Some((revision, file.clone()));
                 }
             }
             if run_store::uncertain(&run.state) {

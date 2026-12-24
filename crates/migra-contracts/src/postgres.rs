@@ -1,6 +1,6 @@
 //! Fixed PostgreSQL payloads that carry an operator's SQL files.
 use crate::{
-    ArtifactRef,
+    ArtifactRef, OpaqueId,
     sql_source::{CheckPhase, SqlSource},
 };
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,8 @@ pub struct MigrationFiles {
     pub origin: Option<ArtifactRef>,
     /// The operator's document, with the search path it resolved to.
     pub source: SqlSource,
-    /// In the order they run, all in one transaction.
+    /// In the order they run, all in one transaction. `down` undoes the file
+    /// applied last first.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     pub files: Vec<MigrationSql>,
     pub before: SchemaBefore,
@@ -93,6 +94,22 @@ pub struct MigrationSql {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
     pub checks: Vec<MigrationCheck>,
+    /// Present when `sql` undoes the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub reverts: Option<RevertedFile>,
+}
+
+/// What undoing a file starts from and goes back to.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RevertedFile {
+    /// The run that applied the file.
+    pub run_id: OpaqueId,
+    /// The version the history goes back to.
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9]{1,19}$")))]
+    pub version: String,
 }
 
 /// A query that has to return `true` before or after its file, in the same

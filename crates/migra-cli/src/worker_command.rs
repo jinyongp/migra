@@ -745,6 +745,7 @@ where
                 },
                 detach: true,
                 runner: Some(runner.clone()),
+                allow_data_loss: None,
             };
             let result = crate::apply_command::execute_owned(
                 &crate::local_project_session::ProjectCommand {

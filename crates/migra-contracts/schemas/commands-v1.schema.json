@@ -312,6 +312,16 @@
     "ApplyInput": {
       "additionalProperties": false,
       "properties": {
+        "allow_data_loss": {
+          "description": "Approval for a plan that undoes SQL files, which needs `true`.",
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "detach": {
           "default": false,
           "type": "boolean"
@@ -15352,14 +15362,25 @@
         },
         {
           "additionalProperties": false,
-          "description": "Run `file_name`, the first pending SQL file of the PostgreSQL history\nthat the `migra.sql_source` document names, and record it in that\nhistory table. With `baseline`, start an empty schema from the\ndocument's baseline file instead. Stored as `ExternalFile`.",
+          "description": "Run `file_name`, the first pending SQL file of the PostgreSQL history\nthat the `migra.sql_source` document names, and record it in that\nhistory table. With `baseline`, start an empty schema from the\ndocument's baseline file instead. With `down_to`, undo the applied\nfiles above that version. Exactly one of the three is given. Stored as\n`ExternalFile`.",
           "properties": {
             "baseline": {
               "default": false,
               "type": "boolean"
             },
+            "down_to": {
+              "description": "A version the history has had since Migra continues it.",
+              "format": "uint32",
+              "minimum": 0,
+              "not": {
+                "type": "null"
+              },
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "file_name": {
-              "description": "Given exactly when `baseline` is not.",
               "maxLength": 1024,
               "minLength": 1,
               "not": {
@@ -15399,7 +15420,7 @@
               ]
             },
             "type": {
-              "const": "sql_forward",
+              "const": "sql_files",
               "type": "string"
             }
           },

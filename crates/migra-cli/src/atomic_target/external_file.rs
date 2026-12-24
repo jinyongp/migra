@@ -132,7 +132,7 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
         registry,
         stores,
         &adoption,
-        history.file.as_ref(),
+        history.files.last().map(|(_, file)| file),
         call,
         publications,
     )

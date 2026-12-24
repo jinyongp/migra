@@ -1,5 +1,5 @@
-//! Fix the next SQL files of a PostgreSQL history in a plan, or the baseline
-//! file an empty schema starts from.
+//! Fix the next SQL files of a PostgreSQL history in a plan, the baseline file
+//! an empty schema starts from, or the applied files to undo.
 //!
 //! The operator's `migra.sql_source` document names the directory, the format
 //! and the history the files continue. A plan takes the first file that
@@ -48,8 +48,8 @@ use migra_contracts::{
     external_history::{EntryState, Layout, SQLX, TableMap, Violation},
     postgres::{
         self as p, CheckOutcome, DeferredReason, Direction, HistoryBefore, MIGRATION_FILES,
-        MigrationCheck, MigrationFiles, MigrationFilesKind, MigrationSql, SchemaBasis,
-        SchemaBefore,
+        MigrationCheck, MigrationFiles, MigrationFilesKind, MigrationSql, RevertedFile,
+        SchemaBasis, SchemaBefore,
     },
     registry::BuiltinRegistry,
     sql_source::{
@@ -73,6 +73,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const SOURCE: &str = "/body/intent/source_path";
 const FILE: &str = "/body/intent/file_name";
 const THROUGH: &str = "/body/intent/through_name";
+const DOWN_TO: &str = "/body/intent/down_to";
 /// Step of the plan's only unit.
 pub(crate) const STEP: &str = "sql";
 const DEFAULT_TIMEOUT_SECONDS: u32 = 300;
@@ -85,6 +86,8 @@ pub(crate) enum Start<'a> {
     },
     /// The baseline of the document, in an empty schema.
     Baseline,
+    /// The applied files above a version, which are undone.
+    Down { to: u32 },
 }
 
 pub(crate) struct Create<'a> {
@@ -404,12 +407,18 @@ fn script(
     at: &str,
     text: &str,
 ) -> Result<(sql_file::Rendered, usize), Refused> {
-    let rendered = sql_file::render(source, text).map_err(|broken| {
-        refused(
-            format!("{at}/lines/{}", broken.line),
-            broken_rule(broken.reason),
-        )
-    })?;
+    let rendered = sql_file::render(source, text).map_err(|broken| unrendered(at, &broken))?;
+    counted(at, rendered)
+}
+
+fn unrendered(at: &str, broken: &sql_file::Broken) -> Refused {
+    refused(
+        format!("{at}/lines/{}", broken.line),
+        broken_rule(broken.reason),
+    )
+}
+
+fn counted(at: &str, rendered: sql_file::Rendered) -> Result<(sql_file::Rendered, usize), Refused> {
     let count = script::statements(&rendered.sql)
         .map_err(|refusal| {
             refused(
@@ -505,6 +514,99 @@ fn prepared(
         statement_count: statement_count as u64,
         sql: p::pieces(&rendered.sql),
         template: rendered.template.as_deref().map(p::pieces),
+        reverts: None,
+    })
+}
+
+/// The applied files above a version, read back run by run from the last one.
+struct Undo {
+    target: i64,
+    /// Files that later runs have undone already.
+    undone: usize,
+    /// The last file first, each with the run that applied it.
+    files: Vec<(OpaqueId, MigrationSql)>,
+    /// The version of the last file that stays.
+    left: Option<i64>,
+}
+
+impl Undo {
+    fn new(target: u32) -> Self {
+        Self {
+            target: target.into(),
+            undone: 0,
+            files: vec![],
+            left: None,
+        }
+    }
+
+    /// Whether a run before this one can have files to undo too. `None` when a
+    /// file has no version.
+    fn read(&mut self, run: &OpaqueId, payload: MigrationFiles) -> Option<bool> {
+        match payload.direction {
+            // It stands for everything before the first file.
+            Direction::Baseline => return Some(false),
+            Direction::Down => self.undone += payload.files.len(),
+            Direction::Up => {
+                for file in payload.files.into_iter().rev() {
+                    if self.undone > 0 {
+                        self.undone -= 1;
+                        continue;
+                    }
+                    let version = file.version.parse().ok()?;
+                    if version <= self.target {
+                        self.left = Some(version);
+                        return Some(false);
+                    }
+                    self.files.push((run.clone(), file));
+                }
+            }
+        }
+        Some(true)
+    }
+
+    /// The files to undo, when that leaves the history at the version asked
+    /// for. The history Migra continues starts at `origin`.
+    fn files(self, origin: i64) -> Result<Vec<(OpaqueId, MigrationSql)>, Refused> {
+        if self.target < origin {
+            Err(refused(DOWN_TO, "down-beyond-origin"))
+        } else if self.files.is_empty() || self.left.unwrap_or(origin) != self.target {
+            Err(refused(DOWN_TO, "down-target"))
+        } else if self.files.len() > p::MIGRATION_FILES_MAX {
+            Err(refused(DOWN_TO, "file-range-limit"))
+        } else {
+            Ok(self.files)
+        }
+    }
+}
+
+/// The SQL that undoes `applied`, from `bytes`, the same file now. `at` names
+/// the file.
+fn reverted(
+    source: &SqlSource,
+    at: &str,
+    applied: &MigrationSql,
+    bytes: &[u8],
+    reverts: RevertedFile,
+) -> Result<MigrationSql, Refused> {
+    if history_wrangler::sha256(bytes) != applied.sha256 {
+        return Err(refused(at, "file-changed"));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| refused(at, "file-encoding"))?;
+    let rendered = sql_file::render_down(source, text)
+        .map_err(|broken| unrendered(at, &broken))?
+        .ok_or_else(|| refused(at, "file-no-down"))?;
+    let (rendered, statement_count) = counted(at, rendered)?;
+    Ok(MigrationSql {
+        name: applied.name.clone(),
+        version: applied.version.clone(),
+        sha256: applied.sha256.clone(),
+        checksum: applied.checksum.clone(),
+        line: rendered.line as u64,
+        statement_count: statement_count as u64,
+        sql: p::pieces(&rendered.sql),
+        template: rendered.template.as_deref().map(p::pieces),
+        checks: vec![],
+        reverts: Some(reverts),
     })
 }
 
@@ -783,6 +885,16 @@ fn occupied(catalog: &Value) -> Option<String> {
     })
 }
 
+/// The history a plan continues, as it is in the database.
+struct Standing {
+    origin: ArtifactRef,
+    continued: Continued,
+    definition: Value,
+    rows: Vec<Vec<LedgerValue>>,
+    /// What the last file left of the schema.
+    file_state: Option<Vec<u8>>,
+}
+
 /// What a plan of SQL files is made from.
 struct Ground<'a> {
     source: SqlSource,
@@ -1034,14 +1146,20 @@ impl Ground<'_> {
         })
     }
 
-    /// `requested`, the next file of the history, and those up to `last`.
-    async fn next<E, S, P>(
+    fn path(&self, name: &str) -> SourcePath {
+        let mut path = self.directory.clone();
+        path.segments.push(name.into());
+        path
+    }
+
+    /// The history a plan continues, checked against the one in the database.
+    /// A conflict names `file`.
+    async fn standing<E, S, P>(
         &self,
         project: &ProjectCommand<'_, E, S, P>,
-        requested: &str,
-        last: Option<&str>,
+        file: &str,
         publications: &Publications,
-    ) -> Result<MigrationFiles, PortError>
+    ) -> Result<Standing, PortError>
     where
         E: Fn(CodecFailure) -> CodecError,
         S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
@@ -1051,16 +1169,14 @@ impl Ground<'_> {
             registry, stores, ..
         } = *project;
         let call = &project.context.call;
-        let roots = project.host.roots();
         let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
         let error = |code, label| publications.error(code, label);
         let corrupt = || error(ErrorCode::IntegrityFailed, "plan.sql-files");
-        self.settled(requested, publications)?;
         let Some(origin) = &self.history.origin else {
-            return Err(self.conflict(requested, "not-adopted", publications));
+            return Err(self.conflict(file, "not-adopted", publications));
         };
-        let left = match &self.history.file {
-            Some(file) => Some((
+        let left = match self.history.files.last() {
+            Some((_, file)) => Some((
                 file,
                 load(registry, stores, file, call, publications).await?,
             )),
@@ -1103,7 +1219,7 @@ impl Ground<'_> {
             (None, None) => return Err(corrupt()),
         };
         if !unmoved {
-            return Err(self.conflict(requested, "history-drift", publications));
+            return Err(self.conflict(file, "history-drift", publications));
         }
         if !check.lockable {
             return Err(error(ErrorCode::Denied, "plan.sql-history-lock"));
@@ -1120,6 +1236,197 @@ impl Ground<'_> {
             };
             return Err(history_input::at(publications, SOURCE, &violation));
         }
+        Ok(Standing {
+            origin: origin.clone(),
+            continued,
+            definition,
+            rows,
+            file_state,
+        })
+    }
+
+    /// The schema the recorded files left, without the history tables. A
+    /// conflict names `file`.
+    async fn schema<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        file: &str,
+        standing: &Standing,
+        publications: &Publications,
+    ) -> Result<SchemaBefore, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.sql-files");
+        let continued = &standing.continued;
+        let before = catalog::exclude(
+            self.observed.catalog.as_ref().ok_or_else(corrupt)?,
+            &continued.tables,
+        );
+        if !before["unsupported"].as_array().is_some_and(Vec::is_empty) {
+            return Err(publications.error(ErrorCode::Unsupported, "adoption.unsupported-object"));
+        }
+        let schema_drift = || {
+            let scope = self.selected.selected.scope.0.clone();
+            sql_file_run::refused(file, "schema-drift", Some(scope), publications)
+        };
+        let basis = if self.history.adopted_last {
+            let schema = continued.schema.as_ref().ok_or_else(corrupt)?;
+            let (schema, _) = data_pages::read(
+                project.stores,
+                project.registry,
+                schema,
+                &project.context.call,
+                publications,
+            )
+            .await?;
+            let fixed = catalog::exclude(&schema["catalog"], &continued.tables);
+            if !catalog::same_schema(&before, &fixed) {
+                return Err(schema_drift());
+            }
+            if fixed["format_revision"] == before["format_revision"] {
+                SchemaBasis::Adopted
+            } else {
+                SchemaBasis::AdoptedWithoutPrivileges
+            }
+        } else if self.history.file_last.is_some() {
+            let state = (standing.file_state.as_deref())
+                .and_then(|state| sql_file_run::schema_state(state, &before))
+                .ok_or_else(corrupt)?;
+            if state != HistorySchemaState::Current {
+                return Err(schema_drift());
+            }
+            SchemaBasis::LastFile
+        } else {
+            SchemaBasis::Observed
+        };
+        Ok(SchemaBefore {
+            basis,
+            catalog: before,
+        })
+    }
+
+    /// What a plan of `files` fixes when it continues a history.
+    fn continuing(
+        &self,
+        direction: Direction,
+        standing: Standing,
+        files: Vec<MigrationSql>,
+        before: SchemaBefore,
+    ) -> MigrationFiles {
+        MigrationFiles {
+            kind: MigrationFilesKind::Files,
+            format_revision: 1,
+            direction,
+            origin: Some(standing.origin),
+            files,
+            before,
+            history: HistoryBefore {
+                spec: history_input::spec_value(&standing.continued.spec),
+                definition: Some(standing.definition),
+                rows: (standing.rows.iter())
+                    .map(|row| {
+                        let cells: Vec<_> = row.iter().map(history_input::cell).collect();
+                        json!({ "cells": cells })
+                    })
+                    .collect(),
+            },
+            timeout_seconds: self.timeout_seconds,
+            source: self.source.clone(),
+        }
+    }
+
+    /// The applied files above `target`, undone from the last one on.
+    async fn down<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        target: u32,
+        publications: &Publications,
+    ) -> Result<MigrationFiles, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let ProjectCommand {
+            registry, stores, ..
+        } = *project;
+        let call = &project.context.call;
+        let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
+        let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.sql-files");
+        let source = &self.source;
+        // Files of other tools have no part that undoes them.
+        if source.format != FileFormat::Tern {
+            return Err(refuse(in_source("/format", "down-format")));
+        }
+        let mut undo = Undo::new(target);
+        for (run, file) in self.history.files.iter().rev() {
+            let payload = load(registry, stores, file, call, publications).await?;
+            if !undo.read(run, payload).ok_or_else(corrupt)? {
+                break;
+            }
+        }
+        // Without a file, a conflict names the directory.
+        let last = (undo.files.first().map(|(_, file)| &file.name))
+            .or(self.directory.segments.last())
+            .cloned()
+            .unwrap_or_default();
+        self.settled(&last, publications)?;
+        let standing = self.standing(project, &last, publications).await?;
+        let Continued {
+            spec,
+            shape,
+            adopted,
+            baseline,
+            ..
+        } = &standing.continued;
+        let origin = match adopted {
+            Some((_, rows)) => applied(source, spec, shape, rows).map_err(refuse)?.last(),
+            None => *baseline,
+        };
+        let above = undo.files(origin.ok_or_else(corrupt)?).map_err(refuse)?;
+        let mut files = vec![];
+        for (index, (run, applied)) in above.iter().enumerate() {
+            let at = at_version(applied.version.parse().map_err(|_| corrupt())?);
+            let path = self.path(&applied.name);
+            let roots = project.host.roots();
+            let bytes = history_wrangler::read_present(roots, &path, &at, call, publications)?
+                .ok_or_else(|| refuse(refused(&at, "file-missing")))?;
+            let back = RevertedFile {
+                run_id: run.clone(),
+                version: (above.get(index + 1))
+                    .map_or_else(|| target.to_string(), |(_, file)| file.version.clone()),
+            };
+            files.push(reverted(source, &at, applied, &bytes, back).map_err(refuse)?);
+        }
+        let before = (self.schema(project, &last, &standing, publications)).await?;
+        Ok(self.continuing(Direction::Down, standing, files, before))
+    }
+
+    /// `requested`, the next file of the history, and those up to `last`.
+    async fn next<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        requested: &str,
+        last: Option<&str>,
+        publications: &Publications,
+    ) -> Result<MigrationFiles, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let call = &project.context.call;
+        let roots = project.host.roots();
+        let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
+        self.settled(requested, publications)?;
+        let standing = self.standing(project, requested, publications).await?;
+        let Standing {
+            continued, rows, ..
+        } = &standing;
+        let (source, spec) = (&self.source, &continued.spec);
 
         // The next files and the text they run.
         let listed = history_sqlx::list(roots, &self.directory, call).map_err(|code| {
@@ -1133,22 +1440,17 @@ impl Ground<'_> {
             ))
         })?;
         let found = files(source.format, listed).map_err(refuse)?;
-        let mut versions = applied(source, spec, &continued.shape, &rows).map_err(refuse)?;
+        let mut versions = applied(source, spec, &continued.shape, rows).map_err(refuse)?;
         versions.up_to = versions.up_to.max(continued.baseline);
         let first = next(&found, &versions, requested).map_err(refuse)?;
         let range = through(&found, first, last).map_err(refuse)?;
-        let path = |name: &str| {
-            let mut path = self.directory.clone();
-            path.segments.push(name.into());
-            path
-        };
         let read = |pointer: &str, name: &str| {
-            history_wrangler::read_input(roots, &path(name), pointer, call, publications)
+            history_wrangler::read_input(roots, &self.path(name), pointer, call, publications)
         };
         unchanged(
             source,
             spec,
-            &rows,
+            rows,
             (&found, continued.baseline),
             |version, name| read(&at_version(version), name),
             refuse,
@@ -1161,73 +1463,13 @@ impl Ground<'_> {
                 at_version(version)
             };
             let bytes = read(&at, name)?;
-            let checks = read_checks(roots, &path(name), &at, call, publications)?;
+            let checks = read_checks(roots, &self.path(name), &at, call, publications)?;
             let version = version.to_string();
             planned.push(prepared(source, &at, name, &version, &bytes, checks).map_err(refuse)?);
         }
-
-        // The schema the recorded files left, without the history tables.
-        let before = catalog::exclude(
-            self.observed.catalog.as_ref().ok_or_else(corrupt)?,
-            &continued.tables,
-        );
-        if !before["unsupported"].as_array().is_some_and(Vec::is_empty) {
-            return Err(error(ErrorCode::Unsupported, "adoption.unsupported-object"));
-        }
-        let schema_drift = || {
-            let scope = self.selected.selected.scope.0.clone();
-            sql_file_run::refused(requested, "schema-drift", Some(scope), publications)
-        };
-        let basis = if self.history.adopted_last {
-            let schema = continued.schema.as_ref().ok_or_else(corrupt)?;
-            let (schema, _) =
-                data_pages::read(stores, registry, schema, call, publications).await?;
-            let fixed = catalog::exclude(&schema["catalog"], &continued.tables);
-            if !catalog::same_schema(&before, &fixed) {
-                return Err(schema_drift());
-            }
-            if fixed["format_revision"] == before["format_revision"] {
-                SchemaBasis::Adopted
-            } else {
-                SchemaBasis::AdoptedWithoutPrivileges
-            }
-        } else if self.history.file_last.is_some() {
-            let state = file_state
-                .as_deref()
-                .and_then(|state| sql_file_run::schema_state(state, &before))
-                .ok_or_else(corrupt)?;
-            if state != HistorySchemaState::Current {
-                return Err(schema_drift());
-            }
-            SchemaBasis::LastFile
-        } else {
-            SchemaBasis::Observed
-        };
+        let before = (self.schema(project, requested, &standing, publications)).await?;
         self.ask(project, &mut planned, publications).await?;
-        Ok(MigrationFiles {
-            kind: MigrationFilesKind::Files,
-            format_revision: 1,
-            direction: Direction::Up,
-            origin: Some(origin.clone()),
-            files: planned,
-            before: SchemaBefore {
-                basis,
-                catalog: before,
-            },
-            history: HistoryBefore {
-                spec: history_input::spec_value(spec),
-                definition: Some(definition),
-                rows: rows
-                    .iter()
-                    .map(|row| {
-                        let cells: Vec<_> = row.iter().map(history_input::cell).collect();
-                        json!({ "cells": cells })
-                    })
-                    .collect(),
-            },
-            timeout_seconds: self.timeout_seconds,
-            source: self.source.clone(),
-        })
+        Ok(self.continuing(Direction::Up, standing, planned, before))
     }
 }
 
@@ -1377,6 +1619,7 @@ where
     let payload = match start {
         Start::Next { file, through } => ground.next(project, file, through, publications).await?,
         Start::Baseline => ground.baseline(project, publications).await?,
+        Start::Down { to } => ground.down(project, to, publications).await?,
     };
     let origin = payload.origin.clone();
     let mut arrays = vec!["/history/rows".to_owned()];
@@ -1451,12 +1694,16 @@ pub(crate) async fn load<E: Fn(CodecFailure) -> CodecError>(
         .ok()
         .filter(|payload: &MigrationFiles| {
             let files = payload.files.len();
-            let continues = payload.origin.is_some() && payload.history.definition.is_some();
+            let down = payload.direction == Direction::Down;
             payload.format_revision == 1
+                && (payload.files.iter()).all(|file| file.reverts.is_some() == down)
                 && match payload.direction {
-                    Direction::Up => continues && (1..=p::MIGRATION_FILES_MAX).contains(&files),
+                    Direction::Up | Direction::Down => {
+                        payload.origin.is_some()
+                            && payload.history.definition.is_some()
+                            && (1..=p::MIGRATION_FILES_MAX).contains(&files)
+                    }
                     Direction::Baseline => payload.origin.is_none() && files == 1,
-                    Direction::Down => false,
                 }
         })
         .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "plan.sql-files"))
@@ -1496,6 +1743,7 @@ pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> Option<S
                     statement_count: w::UInt64Decimal(file.statement_count.to_string()),
                     sql: file.sql.concat(),
                     checks: file.checks,
+                    reverts: file.reverts,
                 })
             })
             .collect::<Option<_>>()?,
@@ -1956,6 +2204,125 @@ mod tests {
             (format!("{FILE}/lines/2"), "file-value")
         );
         assert_eq!(rule(script(&tern, FILE, "\n-- nothing\n")).1, "file-empty");
+    }
+
+    #[test]
+    fn applied_files_are_undone_from_the_last_one() {
+        let payload = |direction: Direction, versions: &[u32]| -> MigrationFiles {
+            let files: Vec<_> = (versions.iter())
+                .map(|version| {
+                    json!({"name":format!("{version}_x.sql"),"version":version.to_string(),
+                        "sha256":"ab".repeat(32),"line":1,"statement_count":1,"sql":["select 1"]})
+                })
+                .collect();
+            serde_json::from_value(
+                json!({"kind":"postgresql.migration.files","format_revision":1,
+                "direction":direction,"source":source("tern", json!({"type":"advance"})),
+                "files":files,"before":{"basis":"last_file","catalog":{}},
+                "history":{"spec":{},"rows":[]},"timeout_seconds":9}),
+            )
+            .unwrap()
+        };
+        use Direction::{Baseline, Down, Up};
+        // The files undone for `target`, and the runs read for them.
+        let undo = |runs: &[(Direction, &[u32])], target, origin| {
+            let mut undo = Undo::new(target);
+            let read = (runs.iter().enumerate().rev())
+                .take_while(|(run, (direction, versions))| {
+                    let run = OpaqueId(run.to_string());
+                    undo.read(&run, payload(*direction, versions)).unwrap()
+                })
+                .count();
+            let files = undo.files(origin)?;
+            let files: Vec<_> = (files.into_iter())
+                .map(|(run, file)| (file.version, run.0))
+                .collect();
+            Ok((files, read))
+        };
+        let of = |files: &[(&str, &str)]| -> Vec<(String, String)> {
+            (files.iter())
+                .map(|(version, run)| ((*version).to_owned(), (*run).to_owned()))
+                .collect()
+        };
+        let runs: [(Direction, &[u32]); 3] = [(Baseline, &[7]), (Up, &[8, 9]), (Up, &[12])];
+        assert_eq!(undo(&runs, 9, 7), Ok((of(&[("12", "2")]), 1)));
+        // A part of a range stays.
+        assert_eq!(undo(&runs, 8, 7), Ok((of(&[("12", "2"), ("9", "1")]), 1)));
+        let all = of(&[("12", "2"), ("9", "1"), ("8", "1")]);
+        assert_eq!(undo(&runs, 7, 7), Ok((all.clone(), 2)));
+        assert_eq!(undo(&runs[1..], 3, 3).map(|(files, _)| files.len()), Ok(3));
+
+        // Files a later run undid are passed over, also when they ran again.
+        let runs: [(Direction, &[u32]); 8] = [
+            (Up, &[8, 9]),
+            (Up, &[12]),
+            (Down, &[12, 9]),
+            (Up, &[9]),
+            (Down, &[9]),
+            (Up, &[9, 12]),
+            (Down, &[12]),
+            (Down, &[9]),
+        ];
+        assert_eq!(undo(&runs, 7, 7).unwrap().0, of(&[("8", "0")]));
+        assert_eq!(
+            undo(&runs[..7], 7, 7).unwrap().0,
+            of(&[("9", "5"), ("8", "0")])
+        );
+
+        let many: Vec<u32> = (8..=136).collect();
+        for (runs, target, expected) in [
+            (&runs[..], 6, "down-beyond-origin"),
+            (&runs[..], 8, "down-target"),
+            (&runs[..], 9, "down-target"),
+            // No file was 10.
+            (&runs[..2], 10, "down-target"),
+            (&[], 7, "down-target"),
+            (&[(Up, many.as_slice())], 7, "file-range-limit"),
+        ] {
+            assert_eq!(
+                rule(undo(runs, target, 7)),
+                (DOWN_TO.to_owned(), expected),
+                "{target}"
+            );
+        }
+        assert_eq!(undo(&[(Up, &many)], 8, 7).unwrap().0.len(), 128);
+    }
+
+    #[test]
+    fn a_file_is_undone_by_what_it_said_when_applied() {
+        let tern = source("tern", json!({"type":"advance"}));
+        let file = |down: &str| {
+            format!("\nSELECT 1;\n---- create above / drop below ----\n\nSELECT 2;\n{down}")
+        };
+        let undone = |text: &str| {
+            let applied = prepared(&tern, FILE, "9_x.sql", "9", file("").as_bytes(), None);
+            let mut applied = applied.unwrap();
+            if text != "changed" {
+                applied.sha256 = history_wrangler::sha256(text.as_bytes());
+            }
+            let back = RevertedFile {
+                run_id: OpaqueId("run:1".into()),
+                version: "7".into(),
+            };
+            reverted(&tern, FILE, &applied, text.as_bytes(), back)
+        };
+        let found = undone(&file("SELECT 3;\n")).unwrap();
+        assert_eq!(found.sql.concat(), "SELECT 2;\nSELECT 3;");
+        assert_eq!((found.line, found.statement_count), (5, 2));
+        assert_eq!(found.reverts.unwrap().version, "7");
+        for (text, at, expected) in [
+            ("changed", "", "file-changed"),
+            ("SELECT 1;\n", "", "file-no-down"),
+            (&file("SELECT {{.u}};"), "/lines/6", "file-value"),
+            (
+                &file("COMMIT;"),
+                "/statements/2/lines/6",
+                "file-transaction-control",
+            ),
+        ] {
+            let expected = (format!("{FILE}{at}"), expected);
+            assert_eq!(rule(undone(text)), expected, "{text}");
+        }
     }
 
     #[test]

@@ -57,6 +57,7 @@ where
         },
         detach: false,
         runner: None,
+        allow_data_loss: None,
     };
     execute(
         command_project,

@@ -2923,6 +2923,48 @@ async fn fixture_run(
     session
 }
 
+/// Wait until `count` finds something while `child` runs.
+async fn until(
+    endpoint: &Endpoint,
+    credentials: (&[u8], &[u8], u16),
+    count: &str,
+    child: &mut std::process::Child,
+) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while fixture_count(endpoint, credentials, count).await == 0 {
+        assert!(child.try_wait().unwrap().is_none(), "ended before {count}");
+        assert!(Instant::now() < deadline, "never saw {count}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Run `command`, whose commit the server keeps but never answers: it ends the
+/// session while the commit waits for a standby that does not exist.
+async fn lose_answer(
+    cli: &FixtureCli<'_>,
+    endpoint: &Endpoint,
+    credentials: (&[u8], &[u8], u16),
+    command: &[&str],
+) {
+    let set = async |sql: &str| {
+        fixture_run(endpoint, credentials, sql).await;
+        let reload = "SELECT count(pg_catalog.pg_reload_conf())::int8";
+        assert_eq!(fixture_count(endpoint, credentials, reload).await, 1);
+    };
+    set("ALTER SYSTEM SET synchronous_standby_names = 'nobody'").await;
+    let mut child = cli.start(command);
+    let waiting = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
+         WHERE wait_event = 'SyncRep'";
+    until(endpoint, credentials, waiting, &mut child).await;
+    let ended = "SELECT count(pg_catalog.pg_terminate_backend(pid))::int8 \
+         FROM pg_catalog.pg_stat_activity WHERE wait_event = 'SyncRep'";
+    assert_eq!(fixture_count(endpoint, credentials, ended).await, 1);
+    let lost = child.wait_with_output().unwrap();
+    set("ALTER SYSTEM RESET synchronous_standby_names").await;
+    let lost: Value = serde_json::from_slice(&lost.stdout).unwrap();
+    assert_eq!(lost["effect_status"], "unknown", "{lost}");
+}
+
 async fn fixture_count(endpoint: &Endpoint, credentials: (&[u8], &[u8], u16), sql: &str) -> i64 {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut session = fixture_session(endpoint, credentials, deadline).await;
@@ -3749,8 +3791,7 @@ async fn initialize_authority(
             }
             assert_eq!(compared(), json!(["current", "current"]));
 
-            // The file commits, but the answer never arrives: the server ends the
-            // session while the commit waits for a standby that does not exist.
+            // The file commits, but the answer never arrives.
             alter("CREATE ROLE report_reader").await;
             let label_plan = planned(label, "journey-label-plan");
             let command = [
@@ -3760,29 +3801,7 @@ async fn initialize_authority(
                 "--request-id",
                 "journey-label",
             ];
-            let reload = "SELECT count(pg_catalog.pg_reload_conf())::int8";
-            let until = async |count: &str, child: &mut std::process::Child| {
-                let deadline = Instant::now() + Duration::from_secs(60);
-                while fixture_count(&endpoint, credentials, count).await == 0 {
-                    assert!(child.try_wait().unwrap().is_none(), "ended before {count}");
-                    assert!(Instant::now() < deadline, "never saw {count}");
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            };
-            alter("ALTER SYSTEM SET synchronous_standby_names = 'nobody'").await;
-            assert_eq!(fixture_count(&endpoint, credentials, reload).await, 1);
-            let mut child = cli.start(&command);
-            let waiting = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
-                 WHERE wait_event = 'SyncRep'";
-            until(waiting, &mut child).await;
-            let ended = "SELECT count(pg_catalog.pg_terminate_backend(pid))::int8 \
-                 FROM pg_catalog.pg_stat_activity WHERE wait_event = 'SyncRep'";
-            assert_eq!(fixture_count(&endpoint, credentials, ended).await, 1);
-            let lost = child.wait_with_output().unwrap();
-            alter("ALTER SYSTEM RESET synchronous_standby_names").await;
-            assert_eq!(fixture_count(&endpoint, credentials, reload).await, 1);
-            let lost: Value = serde_json::from_slice(&lost.stdout).unwrap();
-            assert_eq!(lost["effect_status"], "unknown", "{lost}");
+            lose_answer(cli, &endpoint, credentials, &command).await;
             // Nothing goes on before the original result is known.
             assert_eq!(compared(), json!(["unknown", "unknown"]));
             write("20240105000000_note.sql", "SELECT 1;\n");
@@ -3830,7 +3849,7 @@ async fn initialize_authority(
                 "journey-killed",
             ];
             let mut child = cli.start(&killed_command);
-            until(sleeping, &mut child).await;
+            until(&endpoint, credentials, sleeping, &mut child).await;
             child.kill().unwrap();
             child.wait().unwrap();
             let killed = run_of("journey-killed");
@@ -4267,16 +4286,123 @@ async fn check_sql_baseline(
         assert_ne!(changes.iter().any(in_catalog), same, "{compared}");
     };
     compare(true);
+    let start = observe(fresh);
     for (on, name, same) in [(adopted, "adopted", false), (fresh, "fresh", true)] {
         let planned = plan(on, next, &format!("next-plan-{name}"), 0);
         apply(&planned, &format!("next-{name}"));
         compare(same);
     }
-    let recorded = "SELECT sum(version)::int8 FROM public.schema_version";
-    for database in ["migra_fixture", "migra_second_fixture"] {
-        let endpoint = fixture_endpoint(address, database);
-        assert_eq!(fixture_count(&endpoint, credentials, recorded).await, 101);
+    let recorded = async |version| {
+        let count = "SELECT sum(version)::int8 FROM public.schema_version";
+        assert_eq!(fixture_count(&endpoint, credentials, count).await, version);
+    };
+    recorded(101).await;
+
+    // Down again with the SQL below each separator.
+    let labelled = "CREATE VIEW labelled AS SELECT label FROM orders;\n\
+         ---- create above / drop below ----\n\n\
+         DROP VIEW labelled;\n";
+    write("tool/102_labelled.sql", labelled);
+    write("tool/103_note.sql", "SELECT 'cannot be undone';\n");
+    let both = &["--sql-next", "102_labelled.sql"][..];
+    let through = [both, &["--sql-through", "103_note.sql"]].concat();
+    apply(
+        &plan(adopted, &through, "later-plan-adopted", 0),
+        "later-adopted",
+    );
+    apply(&plan(fresh, both, "later-plan-fresh", 0), "later-fresh");
+    let down = |to: &'static str| ["--sql-down-to", to];
+    for (on, to, reason) in [
+        (adopted, "101", "file-no-down"),
+        (adopted, "99", "down-beyond-origin"),
+        (adopted, "103", "down-target"),
+        (fresh, "103", "down-target"),
+    ] {
+        let request = format!("down-{reason}-{to}");
+        refuse(on, &down(to), &request, 2, reason);
     }
+    let mixed = [&down("100")[..], baseline].concat();
+    refuse(fresh, &mixed, "down-mixed", 2, "plan.sql-start");
+    write(
+        "tool-files.json",
+        &source.to_string().replace("\"tern\"", "\"plain\""),
+    );
+    refuse(fresh, &down("100"), "down-plain", 2, "down-format");
+    write("tool-files.json", &source.to_string());
+    write(
+        "tool/102_labelled.sql",
+        &labelled.replace("DROP VIEW", "DROP VIEW IF EXISTS"),
+    );
+    refuse(fresh, &down("100"), "down-changed", 2, "file-changed");
+    fs::remove_file(cli.source.join("tool/102_labelled.sql")).unwrap();
+    refuse(fresh, &down("100"), "down-missing", 2, "file-missing");
+    write("tool/102_labelled.sql", labelled);
+
+    let run_of = |request: &str| {
+        cli.invoke(&["request", "show", request])["data"]["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // The plan of going down, and the files it undoes.
+    let undoing = |to, request: &str, files: &[(&str, &str, &str)]| {
+        let planned = plan(fresh, &down(to), request, 0);
+        assert_eq!(planned["data"]["plan"]["intent"], "sql_down");
+        let id = planned["data"]["plan"]["id"].as_str().unwrap().to_owned();
+        let shown = cli.invoke(&["plan", "show", &id]);
+        let view = &shown["data"]["sql_files"];
+        assert_eq!(view["direction"], "down", "{shown}");
+        assert_eq!(view["schema_basis"], "last_file", "{shown}");
+        let undone: Vec<_> = (view["files"].as_array().unwrap().iter())
+            .map(|file| json!([file["version"], file["reverts"]]))
+            .collect();
+        let expected: Vec<_> = (files.iter())
+            .map(|(version, applied, back)| {
+                json!([version, {"run_id":run_of(applied),"version":back}])
+            })
+            .collect();
+        assert_eq!(undone, expected, "{shown}");
+        (id, view["files"][0].clone())
+    };
+    let (id, file) = undoing(
+        "100",
+        "down-plan",
+        &[("102", "later-fresh", "101"), ("101", "next-fresh", "100")],
+    );
+    assert_eq!(file["sql"], "DROP VIEW labelled;", "{file}");
+    assert_eq!(file["line"], "4", "{file}");
+    let command = ["apply", "--plan", &id, "--request-id", "down"];
+    let approved = [&command[..], &["--allow-data-loss"]].concat();
+    let denied = cli.invoke_status(&command, 3).to_string();
+    assert!(denied.contains("apply.allow-data-loss"), "{denied}");
+    recorded(102).await;
+    lose_answer(cli, &endpoint, credentials, &approved).await;
+    refuse(fresh, next, "down-unknown", 4, "run-unresolved");
+    refuse(fresh, &down("100"), "down-twice", 4, "102_labelled.sql");
+    let found = cli.invoke(&["run", "reconcile", &run_of("down")]);
+    assert_eq!(found["data"]["run"]["status"], "succeeded", "{found}");
+    // The approval belongs to the run that has started, not to the question.
+    let again = cli.invoke(&command);
+    assert_eq!(again["data"]["replayed"], true, "{again}");
+    recorded(100).await;
+    let history = inspect_live_status(cli, fresh)["external_history"].clone();
+    assert_eq!(history["schema_state"], "current", "{history}");
+    assert_eq!(history["sources"][0]["state"], "current", "{history}");
+    let changes = read("diff", json!({"left":start,"right":observe(fresh)}))["changes"].clone();
+    assert!(!changes.to_string().contains("\"/catalog"), "{changes}");
+    refuse(fresh, &down("100"), "down-done", 2, "down-target");
+
+    // The files are pending again, and undoing them names their latest run.
+    let again = [next, &["--sql-through", "102_labelled.sql"]].concat();
+    apply(&plan(fresh, &again, "up-plan", 0), "up");
+    let (id, _) = undoing("101", "down-one-plan", &[("102", "up", "101")]);
+    let one = ["apply", "--plan", &id, "--request-id", "down-one"];
+    cli.invoke(&[&one[..], &["--allow-data-loss"]].concat());
+    recorded(101).await;
+    undoing("100", "down-rest-plan", &[("101", "up", "100")]);
+    apply(&plan(fresh, both, "last-plan", 0), "last");
+    recorded(102).await;
+    compare(true);
 }
 
 async fn initialize_baseline(

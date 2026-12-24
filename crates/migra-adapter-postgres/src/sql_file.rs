@@ -66,14 +66,30 @@ fn lines(text: &str) -> usize {
 
 /// The applied part of `file` with its values filled in.
 pub fn render(source: &SqlSource, file: &str) -> Result<Rendered, Broken> {
-    let (part, line) = match source.format {
-        FileFormat::Plain => (file, 1),
+    match source.format {
+        FileFormat::Plain => rendered(source, file, 1),
         FileFormat::Tern => {
             let part = file.split_once(SEPARATOR).map_or(file, |(up, _)| up);
             let start = part.len() - part.trim_start().len();
-            (part.trim(), 1 + lines(&part[..start]))
+            rendered(source, part.trim(), 1 + lines(&part[..start]))
         }
-    };
+    }
+}
+
+/// The part of a tern `file` that undoes it. `None` when there is none.
+pub fn render_down(source: &SqlSource, file: &str) -> Result<Option<Rendered>, Broken> {
+    if source.format != FileFormat::Tern {
+        return Ok(None);
+    }
+    let part = file.split_once(SEPARATOR).map_or("", |(_, down)| down);
+    let start = file.len() - part.trim_start().len();
+    match part.trim() {
+        "" => Ok(None),
+        part => rendered(source, part, 1 + lines(&file[..start])).map(Some),
+    }
+}
+
+fn rendered(source: &SqlSource, part: &str, line: usize) -> Result<Rendered, Broken> {
     let sql = fill(source, part, line)?;
     if source.format == FileFormat::Tern
         && let Some(at) = sql
@@ -223,6 +239,37 @@ mod tests {
         // Only the applied part decides.
         let below = "SELECT 1;\n---- create above / drop below ----\n---- tern: disable-tx ----\n";
         assert_eq!(render(&source, below).unwrap().sql, "SELECT 1;");
+        assert_eq!(
+            render_down(&source, below),
+            Err(Broken {
+                reason: BrokenReason::OwnTransaction,
+                line: 3
+            })
+        );
+    }
+
+    #[test]
+    fn the_part_below_the_first_separator_undoes_a_tern_file() {
+        let values = json!({"t":{"type":"identifier","value":"items"}});
+        let tern = source("tern", values.clone());
+        let file = "CREATE TABLE {{.t}} ();\r\n---- create above / drop below ----\r\n\n\
+                    DROP TABLE {{.t}};\n---- create above / drop below ----\nSELECT 1;\n";
+        let down = render_down(&tern, file).unwrap().unwrap();
+        assert_eq!(
+            down.sql,
+            "DROP TABLE items;\n---- create above / drop below ----\nSELECT 1;"
+        );
+        assert_eq!((down.line, down.template.is_some()), (4, true));
+        for none in [
+            "SELECT 1;",
+            "SELECT 1;\n---- create above / drop below ----",
+            "SELECT 1;\n---- create above / drop below ----\n \n",
+        ] {
+            assert_eq!(render_down(&tern, none), Ok(None), "{none}");
+        }
+        let unknown = "SELECT 1;\n---- create above / drop below ----\n\nSELECT {{.u}};";
+        assert_eq!(render_down(&tern, unknown).unwrap_err().line, 4);
+        assert_eq!(render_down(&source("plain", values), file), Ok(None));
     }
 
     #[test]

@@ -469,10 +469,11 @@ where
         )
         .await;
     }
-    if let PlanIntentInput::SqlForward {
+    if let PlanIntentInput::SqlFiles {
         source_path,
         file_name,
         baseline,
+        down_to,
         through_name,
         timeout_seconds,
     } = &input.intent
@@ -481,12 +482,13 @@ where
         if route != crate::execution_profile::Route::Postgres || frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "plan.sql-profile"));
         }
-        let start = match (file_name, baseline, through_name) {
-            (Some(file), false, through) => Start::Next {
+        let start = match (file_name, baseline, down_to, through_name) {
+            (Some(file), false, None, through) => Start::Next {
                 file,
                 through: through.as_deref(),
             },
-            (None, true, None) => Start::Baseline,
+            (None, true, None, None) => Start::Baseline,
+            (None, false, Some(version), None) => Start::Down { to: *version },
             _ => return Err(publications.error(ErrorCode::InvalidInput, "plan.sql-start")),
         };
         return crate::sql_file_plan::create(
@@ -1106,8 +1108,9 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         id: record.id,
         r#ref: record.manifest.clone(),
         intent: match sql_files.as_ref().map(|files| files.direction) {
+            Some(w::postgres::Direction::Up) => "sql_forward".into(),
             Some(w::postgres::Direction::Baseline) => "sql_baseline".into(),
-            Some(_) => "sql_forward".into(),
+            Some(w::postgres::Direction::Down) => "sql_down".into(),
             None => intent(&manifest.intent).into(),
         },
         has_changes: matches!(
@@ -1376,8 +1379,22 @@ fn sql_file_lines(view: &w::cli::SqlFilesView, lines: &mut Vec<crate::text::Deta
         }
         .into(),
     ));
+    if view.direction == w::postgres::Direction::Down {
+        lines.push(Detail::Required(
+            "This plan undoes SQL files. Migra does not check what their SQL deletes, and \
+             deleted data does not come back. Applying it needs --allow-data-loss."
+                .into(),
+        ));
+    }
     for file in &view.files {
         lines.push(Detail::exact("SQL file", file.name.clone()));
+        if let Some(reverts) = &file.reverts {
+            lines.push(Detail::exact("Applied by run", reverts.run_id.0.clone()));
+            lines.push(Detail::exact(
+                "Version after undoing it",
+                reverts.version.clone(),
+            ));
+        }
         lines.push(Detail::exact("SHA-256", file.sha256.clone()));
         lines.push(Detail::exact("Statements", file.statement_count.0.clone()));
         lines.push(Detail::Required(format!(

@@ -58,6 +58,8 @@ pub(crate) struct Fixed<'a> {
 }
 
 pub(crate) struct FileRun {
+    /// The files are undone.
+    pub(crate) down: bool,
     before: SqlFileBefore,
     files: Vec<RunFile>,
     search_path: Vec<String>,
@@ -115,9 +117,10 @@ fn record(payload: &MigrationFiles, key: &[String], file: &MigrationSql) -> Opti
                     columns: vec![(column, RecordedValue::Text(version.into()))],
                 }
             } else {
+                let back = file.reverts.as_ref().map(|file| file.version.as_str());
                 FileRecord::Advance {
                     column,
-                    version: version.into(),
+                    version: back.unwrap_or(version).into(),
                 }
             }
         }
@@ -270,6 +273,7 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
         }
     };
     Some(FileRun {
+        down: payload.direction == Direction::Down,
         before: SqlFileBefore {
             adopted: AdoptionExpectation {
                 catalog: payload.before.catalog,
@@ -676,13 +680,18 @@ mod tests {
 
     #[test]
     fn one_row_moves_by_its_key() {
-        let run = run(|value| value["source"]["record"] = json!({"type":"advance"})).unwrap();
-        assert_eq!(
-            run.files[0].record,
-            FileRecord::Advance {
-                column: "id".into(),
-                version: "0004".into()
-            }
-        );
+        let to = |version: &str| FileRecord::Advance {
+            column: "id".into(),
+            version: version.into(),
+        };
+        let up = run(|value| value["source"]["record"] = json!({"type":"advance"})).unwrap();
+        assert_eq!((&up.files[0].record, up.down), (&to("0004"), false));
+        let down = run(|value| {
+            value["source"]["record"] = json!({"type":"advance"});
+            value["direction"] = json!("down");
+            value["files"][0]["reverts"] = json!({"run_id":"run:1","version":"3"});
+        })
+        .unwrap();
+        assert_eq!((&down.files[0].record, down.down), (&to("3"), true));
     }
 }
