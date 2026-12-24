@@ -13,6 +13,7 @@ pub const TERN_LOCK: &str = "9628173550095224";
 const MAX_VALUES: usize = 64;
 const MAX_SCHEMAS: usize = 16;
 const MAX_COLUMNS: usize = 32;
+const MAX_CHECKS: usize = 32;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -180,6 +181,54 @@ pub enum ChecksumEncoding {
     Bytes,
 }
 
+/// The TOML file next to an SQL file, `.checks.toml` in place of its `.sql`.
+/// The earlier tool does not read it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FileChecks {
+    pub checks: Vec<FileCheck>,
+}
+
+/// A query that has to return `true`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FileCheck {
+    pub name: String,
+    pub when: CheckPhase,
+    /// Takes the same values as the SQL file.
+    pub sql: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum CheckPhase {
+    /// Right before the first statement of the file.
+    Before,
+    /// After its last statement and what waited for the end.
+    After,
+}
+
+impl FileChecks {
+    pub fn validate(&self) -> Result<(), Violation> {
+        if self.checks.is_empty() || self.checks.len() > MAX_CHECKS {
+            return Err(violation("sql-checks.count", ""));
+        }
+        let mut names = BTreeSet::new();
+        for (at, check) in self.checks.iter().enumerate() {
+            let known = |b: u8| b.is_ascii_alphanumeric() || b"_.-".contains(&b);
+            if check.name.is_empty()
+                || check.name.len() > 64
+                || !check.name.bytes().all(known)
+                || !names.insert(&check.name)
+            {
+                return Err(violation("sql-checks.name", format!("/{at}/name")));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A name `{{.name}}` can use.
 pub fn value_name(value: &str) -> bool {
     value.len() <= 128
@@ -312,6 +361,36 @@ mod tests {
 
     fn baseline() -> serde_json::Value {
         json!({"file":"db/baseline.sql","version":"0100","history":{"type":"table_map","path":"map.json"}})
+    }
+
+    #[test]
+    fn checks_have_a_name_of_their_own() {
+        let checks = |names: &[&str]| {
+            let checks: Vec<_> = names
+                .iter()
+                .map(|name| json!({"name":name,"when":"before","sql":"SELECT true"}))
+                .collect();
+            serde_json::from_value::<FileChecks>(json!({ "checks": checks }))
+                .unwrap()
+                .validate()
+                .map_err(|violation| (violation.code, violation.pointer))
+        };
+        checks(&["no-duplicates", "A_1.b"]).unwrap();
+        let count = Err(("sql-checks.count", String::new()));
+        assert_eq!(checks(&[]), count);
+        assert_eq!(checks(&["a"; 33]), count);
+        for names in [["a", ""], ["a", "a"], ["a", "b c"], ["a", "검사"]] {
+            let broken = Err(("sql-checks.name", "/1/name".to_owned()));
+            assert_eq!(checks(&names), broken, "{names:?}");
+        }
+        for value in [
+            json!({}),
+            json!({"checks":[{"name":"a","when":"during","sql":"SELECT true"}]}),
+            json!({"checks":[{"name":"a","when":"before"}]}),
+            json!({"checks":[{"name":"a","when":"before","sql":"SELECT true","skip":true}]}),
+        ] {
+            assert!(serde_json::from_value::<FileChecks>(value).is_err());
+        }
     }
 
     #[test]

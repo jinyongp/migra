@@ -1390,7 +1390,47 @@ fn sql_file_lines(view: &w::cli::SqlFilesView, lines: &mut Vec<crate::text::Deta
                 .lines()
                 .map(|line| Detail::exact("", line.replace('\t', "    "))),
         );
+        for check in &file.checks {
+            sql_check_lines(check, lines);
+        }
     }
+}
+
+fn sql_check_lines(check: &w::postgres::MigrationCheck, lines: &mut Vec<crate::text::Detail>) {
+    use crate::text::Detail;
+    use w::{
+        postgres::{CheckOutcome, DeferredReason},
+        sql_source::CheckPhase,
+    };
+    let when = match check.when {
+        CheckPhase::Before => "before",
+        CheckPhase::After => "after",
+    };
+    let name = &check.name;
+    lines.push(Detail::exact(
+        "Check",
+        format!("{name}, {when} the file runs"),
+    ));
+    lines.push(Detail::Required(match &check.planned {
+        CheckOutcome::Passed {} => "It passed when planned. Applying asks it again.".into(),
+        CheckOutcome::Failed {} => {
+            "It failed when planned. The plan cannot be applied while it does.".into()
+        }
+        CheckOutcome::Error { reason } => {
+            format!("It gave no answer when planned: {reason}. Without one nothing is applied.")
+        }
+        CheckOutcome::Deferred { reason } => match reason {
+            DeferredReason::AfterEffect => "Not asked yet: it looks at what the file does.",
+            DeferredReason::LaterFile => {
+                "Not asked yet: it looks at what the files before this one do."
+            }
+            DeferredReason::TimeLimit => {
+                "Not answered when planned: there was not enough time. Applying asks it again."
+            }
+        }
+        .into(),
+    }));
+    lines.extend((check.sql.lines()).map(|line| Detail::exact("", line.replace('\t', "    "))));
 }
 
 pub(crate) fn summary_lines(summary: &PlanSummary) -> Vec<crate::text::Detail> {

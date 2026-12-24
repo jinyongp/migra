@@ -170,6 +170,7 @@ pub enum FailureObservation {
     HistoryEntryUnresolved,
     SqlFileStatementRejected,
     SqlFileStepRejected,
+    SqlFileCheckFailed,
     SqlFileRuleBroken,
 }
 

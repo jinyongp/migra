@@ -867,6 +867,13 @@ summary = "The server refused what follows the statements of a SQL file, and the
 template = "PostgreSQL refused the step {step} after the SQL file {file} with SQLSTATE {sqlstate}. Everything the plan did was rolled back."
 parameters = { file = "label", step = "label", sqlstate = "label" }
 
+[diagnostics."migra.execution.sql_check_failed"]
+group = "conflict"
+owner = "migra-cli"
+summary = "A check of a SQL file did not return true, and the whole plan was rolled back"
+template = "The check {check} {when} the SQL file {file} did not pass: {status} ({reason}). Everything the plan did was rolled back."
+parameters = { file = "label", check = "label", when = "label", status = "label", reason = "label" }
+
 [diagnostics."migra.execution.sql_file_refused"]
 group = "conflict"
 owner = "migra-cli"

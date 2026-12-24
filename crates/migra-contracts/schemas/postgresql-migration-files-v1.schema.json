@@ -88,6 +88,90 @@
         }
       ]
     },
+    "CheckOutcome": {
+      "description": "What a check found when the plan was made. Applying the plan asks again.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "It returned `true`.",
+          "properties": {
+            "status": {
+              "const": "passed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It returned `false`.",
+          "properties": {
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It gave no answer: an SQLSTATE, `null_result`, `result_shape` or\n`volatile_function`.",
+          "properties": {
+            "reason": {
+              "pattern": "^([0-9A-Z]{5}|[a-z_]+)$",
+              "type": "string"
+            },
+            "status": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It was not asked.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/DeferredReason"
+            },
+            "status": {
+              "const": "deferred",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CheckPhase": {
+      "oneOf": [
+        {
+          "const": "before",
+          "description": "Right before the first statement of the file.",
+          "type": "string"
+        },
+        {
+          "const": "after",
+          "description": "After its last statement and what waited for the end.",
+          "type": "string"
+        }
+      ]
+    },
     "ChecksumAlgorithm": {
       "enum": [
         "sha256",
@@ -120,6 +204,25 @@
         {
           "const": "rendered",
           "description": "The applied part after values are filled in.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeferredReason": {
+      "oneOf": [
+        {
+          "const": "after_effect",
+          "description": "It looks at what its file does.",
+          "type": "string"
+        },
+        {
+          "const": "later_file",
+          "description": "It looks at what the files before its own do.",
+          "type": "string"
+        },
+        {
+          "const": "time_limit",
+          "description": "It did not answer within the time a plan has.",
           "type": "string"
         }
       ]
@@ -175,6 +278,39 @@
       ],
       "type": "object"
     },
+    "MigrationCheck": {
+      "additionalProperties": false,
+      "description": "A query that has to return `true` before or after its file, in the same\ntransaction.",
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        "planned": {
+          "$ref": "#/$defs/CheckOutcome"
+        },
+        "sha256": {
+          "description": "Digest of `sql`.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sql": {
+          "description": "The query with its values filled in.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/CheckPhase"
+        }
+      },
+      "required": [
+        "name",
+        "when",
+        "sha256",
+        "sql",
+        "planned"
+      ],
+      "type": "object"
+    },
     "MigrationFilesKind": {
       "enum": [
         "postgresql.migration.files"
@@ -184,6 +320,14 @@
     "MigrationSql": {
       "additionalProperties": false,
       "properties": {
+        "checks": {
+          "description": "In the order they run within their phase.",
+          "items": {
+            "$ref": "#/$defs/MigrationCheck"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "checksum": {
           "description": "The checksum the history records for this file, in hexadecimal; absent\nwhen it records none.",
           "not": {

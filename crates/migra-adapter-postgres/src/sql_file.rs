@@ -74,12 +74,7 @@ pub fn render(source: &SqlSource, file: &str) -> Result<Rendered, Broken> {
             (part.trim(), 1 + lines(&part[..start]))
         }
     };
-    // A plain file is a template only when values are declared for it.
-    let sql = if source.format == FileFormat::Plain && source.values.is_empty() {
-        part.to_owned()
-    } else {
-        fill(source, part, line)?
-    };
+    let sql = fill(source, part, line)?;
     if source.format == FileFormat::Tern
         && let Some(at) = sql
             .split('\n')
@@ -98,7 +93,12 @@ pub fn render(source: &SqlSource, file: &str) -> Result<Rendered, Broken> {
     })
 }
 
-fn fill(source: &SqlSource, part: &str, line: usize) -> Result<String, Broken> {
+/// `part` with its values filled in. It starts at `line` of its file.
+pub fn fill(source: &SqlSource, part: &str, line: usize) -> Result<String, Broken> {
+    // A plain file is a template only when values are declared for it.
+    if source.format == FileFormat::Plain && source.values.is_empty() {
+        return Ok(part.to_owned());
+    }
     let mut sql = String::with_capacity(part.len());
     let mut rest = part;
     while let Some((before, action)) = rest.split_once("{{") {

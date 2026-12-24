@@ -16,7 +16,9 @@ use crate::{
     initialization_command::Publications,
     live_status::{self, FileHistory},
     local_project_session::ProjectCommand,
-    lock_command, plan_observation, plan_publication,
+    lock_command,
+    plan_observation::{self, FileFacts},
+    plan_publication,
     plan_selection::RegisteredSelection,
     sql_file_run,
 };
@@ -27,7 +29,10 @@ use migra_adapter_postgres::{
     sql_file::{self, BrokenReason},
 };
 use migra_app::{
-    execution::{LedgerObservationSpec, LedgerRecordCheck, LedgerValue, ObservedLedger},
+    execution::{
+        Checks, LedgerObservationReport, LedgerObservationSpec, LedgerRecordCheck, LedgerValue,
+        ObservedLedger,
+    },
     foundation::{CallContext, PortError},
 };
 use migra_contracts::{
@@ -42,13 +47,14 @@ use migra_contracts::{
     domain as d, execution as x,
     external_history::{EntryState, Layout, SQLX, TableMap, Violation},
     postgres::{
-        self as p, Direction, HistoryBefore, MIGRATION_FILES, MigrationFiles, MigrationFilesKind,
-        MigrationSql, SchemaBasis, SchemaBefore,
+        self as p, CheckOutcome, DeferredReason, Direction, HistoryBefore, MIGRATION_FILES,
+        MigrationCheck, MigrationFiles, MigrationFilesKind, MigrationSql, SchemaBasis,
+        SchemaBefore,
     },
     registry::BuiltinRegistry,
     sql_source::{
-        BaselineHistory, ChecksumAlgorithm, ChecksumEncoding, ChecksumOf, FileFormat, Record,
-        RecordValue, SqlSource,
+        BaselineHistory, CheckPhase, ChecksumAlgorithm, ChecksumEncoding, ChecksumOf, FileChecks,
+        FileFormat, Record, RecordValue, SqlSource,
     },
     storage::SourcePath,
 };
@@ -384,6 +390,14 @@ fn refusal_rule(reason: RefusalReason) -> &'static str {
     }
 }
 
+fn broken_rule(reason: BrokenReason) -> &'static str {
+    match reason {
+        BrokenReason::OwnTransaction => "file-own-transaction",
+        BrokenReason::Expression => "file-expression",
+        BrokenReason::UnknownValue => "file-value",
+    }
+}
+
 /// The text to run and the number of its statements. `at` names the file.
 fn script(
     source: &SqlSource,
@@ -393,11 +407,7 @@ fn script(
     let rendered = sql_file::render(source, text).map_err(|broken| {
         refused(
             format!("{at}/lines/{}", broken.line),
-            match broken.reason {
-                BrokenReason::OwnTransaction => "file-own-transaction",
-                BrokenReason::Expression => "file-expression",
-                BrokenReason::UnknownValue => "file-value",
-            },
+            broken_rule(broken.reason),
         )
     })?;
     let count = script::statements(&rendered.sql)
@@ -415,18 +425,72 @@ fn script(
     Ok((rendered, count))
 }
 
-/// `bytes` of the file `name` as a run sends and records them. `at` names the
-/// file.
+/// The checks in `bytes`, the TOML file next to the SQL file that `at` names.
+/// None has been asked yet.
+fn checks(source: &SqlSource, at: &str, bytes: &[u8]) -> Result<Vec<MigrationCheck>, Refused> {
+    let at = format!("{at}/checks");
+    let document = migra_authoring::toml::parse(bytes, Default::default()).map_err(|failure| {
+        let line = failure.range.map(|range| format!("/lines/{}", range.line));
+        refused(at.clone() + &line.unwrap_or_default(), "checks-toml")
+    })?;
+    let listed: FileChecks =
+        serde_json::from_value(document.value).map_err(|_| refused(&at, "checks-shape"))?;
+    listed
+        .validate()
+        .map_err(|broken| refused(at.clone() + &broken.pointer, broken.code))?;
+    (listed.checks.into_iter().enumerate())
+        .map(|(index, check)| {
+            let refuse = |rule| refused(format!("{at}/{index}/sql"), rule);
+            let sql = sql_file::fill(source, &check.sql, 1)
+                .map_err(|broken| refuse(broken_rule(broken.reason)))?;
+            let query = script::check(&sql).ok_or_else(|| refuse("check-query"))?;
+            Ok(MigrationCheck {
+                name: check.name,
+                sha256: history_wrangler::sha256(query.sql.as_bytes()),
+                sql: query.sql,
+                planned: CheckOutcome::Deferred {
+                    reason: match check.when {
+                        CheckPhase::Before => DeferredReason::LaterFile,
+                        CheckPhase::After => DeferredReason::AfterEffect,
+                    },
+                },
+                when: check.when,
+            })
+        })
+        .collect()
+}
+
+/// Read the checks of the SQL file at `path`, if there are any.
+fn read_checks(
+    roots: &RegisteredLocalRoots,
+    path: &SourcePath,
+    at: &str,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<Vec<u8>>, PortError> {
+    let mut path = path.clone();
+    if let Some(name) = path.segments.pop() {
+        let name = name.as_str();
+        let stem = name.strip_suffix(".sql").unwrap_or(name);
+        path.segments.push(format!("{stem}.checks.toml"));
+    }
+    history_wrangler::read_present(roots, &path, &format!("{at}/checks"), call, publications)
+}
+
+/// `bytes` of the file `name` as a run sends and records them, and its checks.
+/// `at` names the file.
 fn prepared(
     source: &SqlSource,
     at: &str,
     name: &str,
     version: &str,
     bytes: &[u8],
+    checked: Option<Vec<u8>>,
 ) -> Result<MigrationSql, Refused> {
     let text = std::str::from_utf8(bytes).map_err(|_| refused(at, "file-encoding"))?;
     let (rendered, statement_count) = script(source, at, text)?;
     Ok(MigrationSql {
+        checks: checked.map_or(Ok(vec![]), |bytes| checks(source, at, &bytes))?,
         name: name.into(),
         version: version.into(),
         sha256: history_wrangler::sha256(bytes),
@@ -758,6 +822,78 @@ impl Ground<'_> {
             && spec.table == self.ledger.table
     }
 
+    async fn observe<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        (ledger, allowed): (Option<LedgerObservationSpec>, Option<AllowedLedger>),
+        facts: FileFacts,
+        publications: &Publications,
+    ) -> Result<LedgerObservationReport, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        plan_observation::ledger_report(
+            self.admitted.policy.clone(),
+            project.host.shared_policy_source(),
+            plan_observation::TargetBoundary {
+                project: project.stores.project_id(),
+                registration: self.selected,
+                scope: self.admitted.scope.artifact(),
+                profile: &self.admitted.profile,
+            },
+            ledger.into_iter().collect(),
+            allowed.into_iter().collect(),
+            facts,
+            &project.context.call,
+            publications,
+        )
+        .await
+    }
+
+    /// Ask the checks before the first file, the only ones that can already
+    /// answer. What they find now is shown, not relied on.
+    async fn ask<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        files: &mut [MigrationSql],
+        publications: &Publications,
+    ) -> Result<(), PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.sql-files");
+        let mut asked: Vec<_> = (files.iter_mut().take(1))
+            .flat_map(|file| &mut file.checks)
+            .filter(|check| check.when == CheckPhase::Before)
+            .collect();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let queries = (asked.iter())
+            .map(|check| script::check(&check.sql))
+            .collect::<Option<_>>()
+            .ok_or_else(corrupt)?;
+        let facts = FileFacts {
+            checks: Some(Checks {
+                search_path: self.source.search_path.clone().ok_or_else(corrupt)?,
+                queries,
+            }),
+            ..FileFacts::default()
+        };
+        let report = (self.observe(project, (None, None), facts, publications)).await?;
+        if report.checks.len() != asked.len() {
+            return Err(corrupt());
+        }
+        for (check, answer) in asked.iter_mut().zip(report.checks) {
+            check.planned = sql_file_run::outcome(answer);
+        }
+        Ok(())
+    }
+
     /// Read the history with `spec`, and what this connection can do.
     async fn report<E, S, P>(
         &self,
@@ -778,23 +914,13 @@ impl Ground<'_> {
                 .map(|column| column.name.clone())
                 .collect(),
         });
-        let mut report = plan_observation::ledger_report(
-            self.admitted.policy.clone(),
-            project.host.shared_policy_source(),
-            plan_observation::TargetBoundary {
-                project: project.stores.project_id(),
-                registration: self.selected,
-                scope: self.admitted.scope.artifact(),
-                profile: &self.admitted.profile,
-            },
-            spec.cloned().into_iter().collect(),
-            allowed.into_iter().collect(),
-            true,
-            self.history.file_last,
-            &project.context.call,
-            publications,
-        )
-        .await?;
+        let facts = FileFacts {
+            record_check: true,
+            file_state: self.history.file_last,
+            checks: None,
+        };
+        let ledgers = (spec.cloned(), allowed);
+        let mut report = self.observe(project, ledgers, facts, publications).await?;
         let check = report.record_check.ok_or_else(corrupt)?;
         if !check.conforming_strings {
             return Err(publications.error(ErrorCode::Unsupported, "plan.sql-string-setting"));
@@ -883,13 +1009,17 @@ impl Ground<'_> {
         }
         self.report(project, None, publications).await?;
         let bytes = history_wrangler::read_input(roots, &path, &at, call, publications)?;
-        let file = prepared(&self.source, &at, name, &baseline.version, &bytes).map_err(refuse)?;
+        let checks = read_checks(roots, &path, &at, call, publications)?;
+        let version = &baseline.version;
+        let file = prepared(&self.source, &at, name, version, &bytes, checks).map_err(refuse)?;
+        let mut files = vec![file];
+        self.ask(project, &mut files, publications).await?;
         Ok(MigrationFiles {
             kind: MigrationFilesKind::Files,
             format_revision: 1,
             direction: Direction::Baseline,
             origin: None,
-            files: vec![file],
+            files,
             before: SchemaBefore {
                 basis: SchemaBasis::Empty,
                 catalog,
@@ -1007,10 +1137,13 @@ impl Ground<'_> {
         versions.up_to = versions.up_to.max(continued.baseline);
         let first = next(&found, &versions, requested).map_err(refuse)?;
         let range = through(&found, first, last).map_err(refuse)?;
-        let read = |pointer: &str, name: &str| {
+        let path = |name: &str| {
             let mut path = self.directory.clone();
             path.segments.push(name.into());
-            history_wrangler::read_input(roots, &path, pointer, call, publications)
+            path
+        };
+        let read = |pointer: &str, name: &str| {
+            history_wrangler::read_input(roots, &path(name), pointer, call, publications)
         };
         unchanged(
             source,
@@ -1028,8 +1161,9 @@ impl Ground<'_> {
                 at_version(version)
             };
             let bytes = read(&at, name)?;
-            planned
-                .push(prepared(source, &at, name, &version.to_string(), &bytes).map_err(refuse)?);
+            let checks = read_checks(roots, &path(name), &at, call, publications)?;
+            let version = version.to_string();
+            planned.push(prepared(source, &at, name, &version, &bytes, checks).map_err(refuse)?);
         }
 
         // The schema the recorded files left, without the history tables.
@@ -1069,6 +1203,7 @@ impl Ground<'_> {
         } else {
             SchemaBasis::Observed
         };
+        self.ask(project, &mut planned, publications).await?;
         Ok(MigrationFiles {
             kind: MigrationFilesKind::Files,
             format_revision: 1,
@@ -1246,7 +1381,8 @@ where
     let origin = payload.origin.clone();
     let mut arrays = vec!["/history/rows".to_owned()];
     for at in 0..payload.files.len() {
-        arrays.extend(["sql", "template"].map(|part| format!("/files/{at}/{part}")));
+        let parts = ["sql", "template", "checks"];
+        arrays.extend(parts.map(|part| format!("/files/{at}/{part}")));
     }
     arrays.extend(data_pages::postgres_catalog("/before/catalog"));
     let payload = data_pages::freeze(
@@ -1359,6 +1495,7 @@ pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> Option<S
                     line: w::UInt64Decimal(file.line.to_string()),
                     statement_count: w::UInt64Decimal(file.statement_count.to_string()),
                     sql: file.sql.concat(),
+                    checks: file.checks,
                 })
             })
             .collect::<Option<_>>()?,
@@ -1819,5 +1956,50 @@ mod tests {
             (format!("{FILE}/lines/2"), "file-value")
         );
         assert_eq!(rule(script(&tern, FILE, "\n-- nothing\n")).1, "file-empty");
+    }
+
+    #[test]
+    fn checks_are_fixed_with_the_values_of_their_file() {
+        let mut tern = source("tern", json!({"type":"advance"}));
+        tern.values = serde_json::from_value(json!({"t":{"type":"identifier","value":"items"}}))
+            .expect("a value");
+        let document = |sql: &str| {
+            format!(
+                "[[checks]]\nname = \"first\"\nwhen = \"before\"\nsql = \"SELECT true\"\n\
+                 [[checks]]\nname = \"second\"\nwhen = \"after\"\nsql = '''\n{sql}\n'''\n"
+            )
+        };
+        let read = |text: &str| checks(&tern, FILE, text.as_bytes());
+        let found = read(&document("SELECT count(*) > 0 FROM {{.t}}; -- any")).unwrap();
+        let sql = "SELECT count(*) > 0 FROM items";
+        let [first, second] = found.as_slice() else {
+            panic!("two checks");
+        };
+        let deferred = |reason| CheckOutcome::Deferred { reason };
+        assert_eq!(first.planned, deferred(DeferredReason::LaterFile));
+        assert_eq!(
+            second,
+            &MigrationCheck {
+                name: "second".into(),
+                when: CheckPhase::After,
+                sha256: hex(Sha256::digest(sql)),
+                sql: sql.into(),
+                planned: deferred(DeferredReason::AfterEffect),
+            }
+        );
+        for (text, at, expected) in [
+            ("a = 1\nb = \n".to_owned(), "/lines/2", "checks-toml"),
+            ("checks = 1\n".to_owned(), "", "checks-shape"),
+            (
+                document("SELECT true").replace("second", "first"),
+                "/1/name",
+                "sql-checks.name",
+            ),
+            (document("SELECT {{.u}}"), "/1/sql", "file-value"),
+            (document("DELETE FROM items"), "/1/sql", "check-query"),
+        ] {
+            let expected = (format!("{FILE}/checks{at}"), expected);
+            assert_eq!(rule(read(&text)), expected, "{text}");
+        }
     }
 }

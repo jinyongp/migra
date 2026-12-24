@@ -19,7 +19,7 @@ use migra_adapter_postgres::{
     script,
 };
 use migra_app::{
-    execution::{LedgerValue, ObservedLedger},
+    execution::{CheckAnswer, CheckQuery, LedgerValue, ObservedLedger},
     foundation::{CallContext, PortError},
 };
 use migra_contracts::{
@@ -28,9 +28,9 @@ use migra_contracts::{
     codec::CodecFailure,
     commands::CodecError,
     domain as d, execution as x,
-    postgres::{Direction, MigrationFiles, MigrationSql},
+    postgres::{CheckOutcome, DeferredReason, Direction, MigrationFiles, MigrationSql},
     registry::BuiltinRegistry,
-    sql_source::{ChecksumEncoding, FileFormat, Record, RecordValue},
+    sql_source::{CheckPhase, ChecksumEncoding, FileFormat, Record, RecordValue},
 };
 use migra_core::ErrorCode;
 use migra_host::connection_policy::RegisteredConnectionPolicy;
@@ -71,6 +71,27 @@ struct RunFile {
     statements: Vec<Range<usize>>,
     /// Line of the original file where `sql` starts.
     line: u64,
+    checks: Vec<(CheckPhase, CheckQuery)>,
+    check_names: Vec<String>,
+}
+
+/// How a plan reports what a check found.
+pub(crate) fn outcome(answer: CheckAnswer) -> CheckOutcome {
+    let error = |reason: &str| CheckOutcome::Error {
+        reason: reason.into(),
+    };
+    match answer {
+        CheckAnswer::True => CheckOutcome::Passed {},
+        CheckAnswer::False => CheckOutcome::Failed {},
+        CheckAnswer::Null => error("null_result"),
+        CheckAnswer::Shape => error("result_shape"),
+        CheckAnswer::VolatileFunction => error("volatile_function"),
+        CheckAnswer::Rejected(code) if code.is_empty() => error("unknown"),
+        CheckAnswer::Rejected(code) => error(&code),
+        CheckAnswer::TimeLimit => CheckOutcome::Deferred {
+            reason: DeferredReason::TimeLimit,
+        },
+    }
 }
 
 /// How the history records `file` of `payload`.
@@ -203,6 +224,10 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
                 sql,
                 statements,
                 line: file.line,
+                checks: (file.checks.iter())
+                    .map(|check| Some((check.when, script::check(&check.sql)?)))
+                    .collect::<Option<_>>()?,
+                check_names: file.checks.iter().map(|check| check.name.clone()).collect(),
             })
         })
         .collect::<Option<_>>()?;
@@ -369,6 +394,7 @@ impl FileRun {
                 statements,
                 search_path: &self.search_path,
                 record: &file.record,
+                checks: &file.checks,
             })
             .collect();
         match pending.apply_sql_files(&files, deadline).await {
@@ -423,6 +449,26 @@ impl RunFile {
                 return refuse(
                     "sql_step_failed",
                     &[("file", file), ("step", step), ("sqlstate", sqlstate)],
+                );
+            }
+            SqlFileFailure::Check { index, answer } => {
+                let (status, reason) = match outcome(answer) {
+                    CheckOutcome::Error { reason } => ("error", reason),
+                    _ => ("failed", "false_result".into()),
+                };
+                let when = match self.checks[index].0 {
+                    CheckPhase::Before => "before",
+                    CheckPhase::After => "after",
+                };
+                return refuse(
+                    "sql_check_failed",
+                    &[
+                        ("file", plain(&self.name)),
+                        ("check", plain(&self.check_names[index])),
+                        ("when", when),
+                        ("status", status),
+                        ("reason", &reason),
+                    ],
                 );
             }
             SqlFileFailure::Driver(failure) => return driver(failure, publications),

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+mod check;
 pub mod credentials;
 pub mod crypto;
 pub mod driver;

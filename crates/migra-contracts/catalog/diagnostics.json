@@ -1167,6 +1167,19 @@
       "parameters": {},
       "owner": "migra-adapter-postgres"
     },
+    "migra.execution.sql_check_failed": {
+      "group": "conflict",
+      "summary": "A check of a SQL file did not return true, and the whole plan was rolled back",
+      "template": "The check {check} {when} the SQL file {file} did not pass: {status} ({reason}). Everything the plan did was rolled back.",
+      "parameters": {
+        "check": "label",
+        "file": "label",
+        "reason": "label",
+        "status": "label",
+        "when": "label"
+      },
+      "owner": "migra-cli"
+    },
     "migra.execution.sql_file_refused": {
       "group": "conflict",
       "summary": "A SQL file cannot be planned or applied in the current state, or broke a rule of its plan and was rolled back",

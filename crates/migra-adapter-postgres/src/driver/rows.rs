@@ -2,6 +2,7 @@
 //! they are observations, never authority or receipt attestations.
 use super::*;
 use futures_core::Stream;
+use migra_app::execution::CheckAnswer;
 use std::future::poll_fn;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -268,10 +269,47 @@ impl PgTransaction<'_> {
     }
 
     /// Run one statement of a reviewed file and drop the rows it returns,
-    /// whatever their number and types. Only the session's response limits
-    /// apply. The extended protocol refuses text that holds more than one
-    /// statement.
+    /// whatever their number and types.
     pub(crate) async fn run(&mut self, sql: &str, deadline: Instant) -> Result<(), DriverFailure> {
+        self.each(sql, |_| true, |_| Ok(()), deadline).await?;
+        Ok(())
+    }
+
+    /// What one query of an operator returns. It does not run when its result
+    /// cannot be one boolean.
+    pub(crate) async fn ask(
+        &mut self,
+        sql: &str,
+        deadline: Instant,
+    ) -> Result<CheckAnswer, DriverFailure> {
+        let boolean = |columns: &[tokio_postgres::Column]| matches!(columns, [column] if *column.type_() == Type::BOOL);
+        let (mut rows, mut value) = (0usize, None);
+        let read = |row: &tokio_postgres::Row| {
+            rows += 1;
+            value = row
+                .try_get::<_, Option<bool>>(0)
+                .map_err(|_| fail(DriverFailureCode::InvalidReply, DriverStage::Executing))?;
+            Ok(())
+        };
+        let ran = self.each(sql, boolean, read, deadline).await?;
+        Ok(match (ran, rows, value) {
+            (true, 1, Some(true)) => CheckAnswer::True,
+            (true, 1, Some(false)) => CheckAnswer::False,
+            (true, 1, None) => CheckAnswer::Null,
+            _ => CheckAnswer::Shape,
+        })
+    }
+
+    /// Run one statement when it returns `wanted` columns, and hand over its
+    /// rows. Only the session's response limits apply. The extended protocol
+    /// refuses text that holds more than one statement.
+    async fn each(
+        &mut self,
+        sql: &str,
+        wanted: impl FnOnce(&[tokio_postgres::Column]) -> bool,
+        mut read: impl FnMut(&tokio_postgres::Row) -> Result<(), DriverFailure>,
+        deadline: Instant,
+    ) -> Result<bool, DriverFailure> {
         self.dispatchable()?;
         if sql.len() > self.limits.statement_bytes {
             return Err(fail(
@@ -291,6 +329,9 @@ impl PgTransaction<'_> {
                 // Nothing fills a `$1`; sent as plain text the server says so.
                 return Err(server_error("42P02", DriverStage::Executing));
             }
+            if !wanted(statement.columns()) {
+                return Ok(false);
+            }
             let parameters: [&(dyn ToSql + Sync); 0] = [];
             let stream = transaction
                 .query_raw(&statement, parameters)
@@ -298,16 +339,16 @@ impl PgTransaction<'_> {
                 .map_err(failed)?;
             let mut stream = std::pin::pin!(stream);
             while let Some(row) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-                row.map_err(failed)?;
+                read(&row.map_err(failed)?)?;
             }
-            Ok(())
+            Ok(true)
         })
         .await
         .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Executing))?;
         match result {
-            Ok(()) => {
+            Ok(ran) => {
                 fence.finish();
-                Ok(())
+                Ok(ran)
             }
             Err(error) => {
                 self.rejected(&error, fence);

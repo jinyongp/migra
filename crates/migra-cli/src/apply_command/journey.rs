@@ -3457,7 +3457,8 @@ async fn initialize_authority(
                 json!([{
                     "name":next,"version":"7","line":"1","statement_count":"2",
                     "sha256":"7f5202a7036da08dfea5ceabe0f5bb1e16f9bbf00f46d151ed3a0e919c1d39d7",
-                    "sql":"CREATE TABLE labels (id bigint);\n\nINSERT INTO labels VALUES (1);"
+                    "sql":"CREATE TABLE labels (id bigint);\n\nINSERT INTO labels VALUES (1);",
+                    "checks":[]
                 }])
             );
             // Planning leaves the database as it was.
@@ -3951,8 +3952,124 @@ async fn initialize_authority(
                 );
             }
             assert_eq!(compared(), json!(["current", "current"]));
+
+            // Checks guard the files after the range against the data they find
+            // and the data they leave.
+            let [fill, index] = ["20240109000000_fill", "20240110000000_index"];
+            let [filled, indexed] = [fill, index].map(|name| format!("{name}.sql"));
+            write(
+                &filled,
+                "ALTER TABLE file_note ADD COLUMN label text;\n\
+                 UPDATE file_note SET label = 'x' WHERE k = 'a';\n",
+            );
+            write(
+                &indexed,
+                "CREATE UNIQUE INDEX file_note_id ON file_note (id);\n",
+            );
+            let unique =
+                "SELECT NOT EXISTS (\n  SELECT FROM file_note GROUP BY id HAVING count(*) > 1\n)";
+            let checks = |unique: &str| {
+                format!(
+                    "[[checks]]\nname = \"ids-unique\"\nwhen = \"before\"\nsql = \"\"\"\n{unique};\n\"\"\"\n\n\
+                     [[checks]]\nname = \"labels-filled\"\nwhen = \"after\"\n\
+                     sql = \"SELECT count(*) = count(label) FROM file_note\"\n"
+                )
+            };
+            let guards = format!("{fill}.checks.toml");
+            write(
+                &format!("{index}.checks.toml"),
+                "[[checks]]\nname = \"labels-exist\"\nwhen = \"before\"\n\
+                 sql = \"SELECT count(label) > 0 FROM file_note\"\n",
+            );
+            let range = |request: &str| {
+                let mut args = sql_plan(&filled, request);
+                args.extend(["--sql-through".into(), indexed.clone()]);
+                args
+            };
+            for (text, reason) in [
+                ("[[checks]]\nname =\n", "file_name/checks/lines/2"),
+                ("[[checks]]\nname = \"a\"\n", "checks-shape"),
+                (
+                    &checks("WITH gone AS (DELETE FROM file_note RETURNING 1) SELECT true"),
+                    "file_name/checks/0/sql",
+                ),
+            ] {
+                write(&guards, text);
+                let output = cli.invoke_status(&strings(&range("journey-checks-bad")), 2);
+                assert!(output.to_string().contains(reason), "{reason}: {output}");
+            }
+            write(&guards, &checks(unique));
+            // The plan and what each check found when it was made.
+            let planned = |request: &str| {
+                let planned = cli.invoke(&strings(&range(request)));
+                let plan = planned["data"]["plan"]["id"].as_str().unwrap().to_owned();
+                let shown = cli.invoke(&["plan", "show", &plan]);
+                let files = shown["data"]["sql_files"]["files"].as_array().unwrap();
+                let checks = files
+                    .iter()
+                    .flat_map(|file| file["checks"].as_array().unwrap());
+                (plan, checks.cloned().collect::<Vec<_>>())
+            };
+            let blocked = |plan: &str, request: &str, check: &str, when: &str| {
+                let failed = run(plan, request, 4);
+                assert_eq!(failed["effect_status"], "none", "{failed}");
+                let diagnostic = &failed["diagnostics"][0];
+                assert_eq!(diagnostic["code"], "migra.execution.sql_check_failed");
+                for (parameter, expected) in [
+                    ("file", filled.as_str()),
+                    ("check", check),
+                    ("when", when),
+                    ("status", "failed"),
+                    ("reason", "false_result"),
+                ] {
+                    let given = &diagnostic["parameters"][parameter]["value"];
+                    assert_eq!(given, expected, "{failed}");
+                }
+            };
+            let (plan, found) = planned("journey-checks-plan");
+            assert_eq!(found[0]["name"], "ids-unique");
+            assert_eq!(found[0]["when"], "before");
+            assert_eq!(found[0]["sql"], unique);
+            let outcomes: Vec<_> = found.iter().map(|check| &check["planned"]).collect();
+            assert_eq!(
+                json!(outcomes),
+                json!([
+                    {"status":"passed"},
+                    {"status":"deferred","reason":"after_effect"},
+                    {"status":"deferred","reason":"later_file"}
+                ])
+            );
+            // Duplicates that came after the plan.
+            alter("INSERT INTO public.file_note (id, k) VALUES (1, 'a'), (1, 'a')").await;
+            blocked(&plan, "journey-checks-twice", "ids-unique", "before");
+            let (_, found) = planned("journey-checks-failed-plan");
+            assert_eq!(found[0]["planned"], json!({"status":"failed"}));
+            // A row the backfill does not reach.
+            alter(
+                "UPDATE public.file_note SET id = 2, k = NULL WHERE ctid = \
+                 (SELECT max(ctid) FROM public.file_note)",
+            )
+            .await;
+            let (plan, _) = planned("journey-checks-partial-plan");
+            blocked(&plan, "journey-checks-partial", "labels-filled", "after");
+            let label = "SELECT count(*)::int8 FROM pg_catalog.pg_attribute \
+                 WHERE attrelid = 'public.file_note'::pg_catalog.regclass AND attname = 'label'";
+            for (count, expected) in [(label, 0), (recorded, 8), (journal, receipts + 3)] {
+                let found = fixture_count(&endpoint, credentials, count).await;
+                assert_eq!(found, expected, "{count}");
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
+            alter("UPDATE public.file_note SET k = 'a' WHERE id = 2").await;
+            let (plan, _) = planned("journey-checks-good-plan");
+            let applied = run(&plan, "journey-checks-good", 0);
+            assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+            for (count, expected) in [(label, 1), (recorded, 10), (journal, receipts + 4)] {
+                let found = fixture_count(&endpoint, credentials, count).await;
+                assert_eq!(found, expected, "{count}");
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
             // The next file goes on after the last one of the range.
-            let next = "20240109000000_next.sql";
+            let next = "20240111000000_next.sql";
             write(next, "SELECT 1;\n");
             cli.invoke(&strings(&sql_plan(next, "journey-range-next")));
         }

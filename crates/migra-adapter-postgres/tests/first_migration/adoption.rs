@@ -226,6 +226,7 @@ async fn scenario(fixture: Fixture) {
                 ledgers: $ledgers,
                 record_check: true,
                 file_state: None,
+                checks: None,
                 credential: lease(),
             })
         };

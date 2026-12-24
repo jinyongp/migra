@@ -9,10 +9,12 @@
 //! instead of running. The refused kinds are reported before any request; one
 //! this list misses is still refused by the server and rolls everything back.
 
-use std::ops::Range;
+use migra_app::execution::CheckQuery;
+use std::{collections::BTreeSet, ops::Range};
 
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_STATEMENTS: usize = 4096;
+pub const MAX_CHECK_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefusalReason {
@@ -116,6 +118,76 @@ pub fn statements(sql: &str) -> Result<Vec<Range<usize>>, Refusal> {
         return Err(refuse(&found, RefusalReason::Empty, 0));
     }
     Ok(found)
+}
+
+/// The query of a check: one `SELECT`, `WITH` clauses included, that changes
+/// nothing itself. The functions it calls and the server decide the rest.
+pub fn check(sql: &str) -> Option<CheckQuery> {
+    if sql.len() > MAX_CHECK_BYTES {
+        return None;
+    }
+    let ranges = statements(sql).ok()?;
+    let [range] = ranges.as_slice() else {
+        return None;
+    };
+    let sql = &sql[range.clone()];
+    let mut lexer = Lexer { text: sql, at: 0 };
+    let mut statement = Statement::default();
+    while let Some(token) = lexer.next().ok()? {
+        statement.push(token, sql);
+    }
+    let tokens = statement.tokens;
+    let symbol = |at: Option<usize>, symbol| {
+        at.and_then(|at| tokens.get(at))
+            .is_some_and(|token| token.kind == Kind::Symbol(symbol))
+    };
+    let word = |at: usize| match tokens[at].kind {
+        Kind::Word => sql[tokens[at].span.clone()].to_ascii_uppercase(),
+        _ => String::new(),
+    };
+    let changes = |word: &str| matches!(word, "INSERT" | "UPDATE" | "DELETE" | "MERGE");
+    match word(0).as_str() {
+        "SELECT" => {}
+        "WITH" => {
+            // The statement behind the last clause.
+            let main = (1..tokens.len())
+                .filter(|at| tokens[*at].top && symbol(at.checked_sub(1), b')'))
+                .map(word)
+                .find(|word| {
+                    changes(word) || matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE")
+                })?;
+            let clause = |at: &usize| {
+                symbol(at.checked_sub(1), b'(')
+                    && matches!(word(at.saturating_sub(2)).as_str(), "AS" | "MATERIALIZED")
+            };
+            if main != "SELECT"
+                || (3..tokens.len())
+                    .filter(clause)
+                    .any(|at| changes(&word(at)))
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let functions: BTreeSet<_> = (0..tokens.len())
+        .filter(|at| symbol(Some(at + 1), b'('))
+        .filter_map(|at| {
+            let text = &sql[tokens[at].span.clone()];
+            match tokens[at].kind {
+                Kind::Word => Some(text.to_ascii_lowercase()),
+                Kind::Name => {
+                    let (_, name) = text.split_once('"')?;
+                    Some(name.strip_suffix('"')?.replace("\"\"", "\""))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    Some(CheckQuery {
+        sql: sql.to_owned(),
+        functions: functions.into_iter().collect(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -723,6 +795,53 @@ mod tests {
         }
         for sql in ["", " ; -- nothing\n;"] {
             assert_eq!(statements(sql).unwrap_err().reason, Empty);
+        }
+    }
+
+    #[test]
+    fn a_check_is_one_query_that_only_reads() {
+        // A keyword before a parenthesis counts as a name. No function has it.
+        for (sql, functions) in [
+            ("SELECT true", &[][..]),
+            (
+                "-- none twice\nselect NOT EXISTS (SELECT FROM app.items GROUP BY key \
+                 HAVING count(*) > 1);\n",
+                &["count", "exists"],
+            ),
+            (
+                "WITH RECURSIVE a (n) AS MATERIALIZED (SELECT 1), b AS (SELECT 2) \
+                 SELECT app.\"Total\"(n) = \"a\"\"\" (2) FROM a, b",
+                &["Total", "a", "a\"", "as", "materialized"],
+            ),
+            // Names and text that only look like a change.
+            (
+                "WITH delete AS (SELECT 'INSERT' AS update) \
+                 SELECT count(delete.update) = 1 FROM delete",
+                &["as", "count"],
+            ),
+        ] {
+            let found = check(sql).unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!(found.functions, functions, "{sql}");
+            assert!(!found.sql.ends_with([';', '\n']) && !found.sql.starts_with('-'));
+        }
+        let long = format!("SELECT '{}' = ''", "a".repeat(MAX_CHECK_BYTES));
+        for sql in [
+            "",
+            "SELECT true; SELECT true",
+            "SELECT $1",
+            "SELECT 'a",
+            "VALUES (true)",
+            "TABLE t",
+            "(SELECT true)",
+            "UPDATE t SET a = 1 RETURNING true",
+            "EXPLAIN SELECT true",
+            "WITH a AS (SELECT 1) DELETE FROM t RETURNING true",
+            "WITH a AS (SELECT 1) VALUES (true)",
+            "WITH a AS (DELETE FROM t RETURNING 1) SELECT true FROM a",
+            "WITH a AS NOT MATERIALIZED (insert INTO t VALUES (1) RETURNING 1) SELECT true",
+            &long,
+        ] {
+            assert_eq!(check(sql), None, "{sql}");
         }
     }
 

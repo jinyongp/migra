@@ -400,8 +400,10 @@ where
         },
         vec![],
         vec![],
-        false,
-        Some(revision),
+        plan_observation::FileFacts {
+            file_state: Some(revision),
+            ..Default::default()
+        },
         &project.context.call,
         publications,
     )

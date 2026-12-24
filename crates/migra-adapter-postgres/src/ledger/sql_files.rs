@@ -7,12 +7,12 @@
 //! have gained exactly the new record.
 use super::*;
 use crate::{
-    catalog,
+    catalog, check,
     history::{self, AdoptionExpectation, LedgerReadFailure, quoted},
     ledger::outside::{self, Histories},
 };
-use migra_app::execution::{LedgerObservationSpec, LedgerValue};
-use migra_contracts::cli::HistorySourceState;
+use migra_app::execution::{CheckAnswer, CheckQuery, LedgerObservationSpec, LedgerValue};
+use migra_contracts::{cli::HistorySourceState, sql_source::CheckPhase};
 use serde::{Deserialize, Serialize};
 
 /// Marks the schema a file left, under the authority revision of its receipt.
@@ -43,6 +43,27 @@ pub struct SqlFile<'a> {
     pub statements: &'a [&'a str],
     pub search_path: &'a [String],
     pub record: &'a FileRecord,
+    /// Queries that have to return `true`, with the same search path.
+    pub checks: &'a [(CheckPhase, CheckQuery)],
+}
+
+impl SqlFile<'_> {
+    async fn check(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        phase: CheckPhase,
+        deadline: Instant,
+    ) -> Result<(), SqlFileFailure> {
+        for (index, (_, query)) in
+            (self.checks.iter().enumerate()).filter(|(_, (when, _))| *when == phase)
+        {
+            match check::within(transaction, query, self.search_path, deadline).await? {
+                CheckAnswer::True => {}
+                answer => return Err(SqlFileFailure::Check { index, answer }),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How the earlier tool records an applied file.
@@ -118,6 +139,11 @@ pub enum SqlFileFailure {
     Rejected {
         step: FileStep,
         failure: DriverFailure,
+    },
+    /// The check at `index`, from 0, did not return `true`.
+    Check {
+        index: usize,
+        answer: CheckAnswer,
     },
     Refused(FileRefusal),
     Driver(DriverFailure),
@@ -287,7 +313,6 @@ const TOOL_LOCK: &str = "SELECT pg_catalog.pg_try_advisory_xact_lock($1)";
 const STRINGS: &str = "SELECT pg_catalog.current_setting('standard_conforming_strings') = 'on'";
 const READ_STATE: &str = r#"SELECT record FROM "_migra"."records"
  WHERE namespace = 'admission' AND id_left = $1 AND id_right = $2"#;
-const SEARCH_PATH: &str = "SELECT pg_catalog.set_config('search_path', $1, true)";
 
 async fn holds(
     transaction: &mut PgTransaction<'_>,
@@ -666,13 +691,9 @@ impl FileGuard {
         if self.writes.is_some() {
             self.defer(transaction, deadline).await?;
         }
-        let path: Vec<_> = file.search_path.iter().map(|name| quoted(name)).collect();
-        let statement = transaction
-            .prepare(SEARCH_PATH, &[Type::TEXT], deadline)
+        file.check(transaction, CheckPhase::Before, deadline)
             .await?;
-        transaction
-            .query(&statement, &[&path.join(", ")], READ_LIMITS, deadline)
-            .await?;
+        check::look_in(transaction, file.search_path, deadline).await?;
         for (index, statement) in file.statements.iter().enumerate() {
             transaction
                 .run(statement, deadline)
@@ -695,6 +716,7 @@ impl FileGuard {
         ] {
             transaction.run(sql, deadline).await?;
         }
+        file.check(transaction, CheckPhase::After, deadline).await?;
         if !guarded.holds(deadline).await? {
             return refuse(FileRefusal::Lock);
         }

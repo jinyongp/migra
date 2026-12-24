@@ -1,5 +1,8 @@
 //! Fixed PostgreSQL payloads that carry an operator's SQL files.
-use crate::{ArtifactRef, sql_source::SqlSource};
+use crate::{
+    ArtifactRef,
+    sql_source::{CheckPhase, SqlSource},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -86,6 +89,64 @@ pub struct MigrationSql {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub template: Option<Vec<String>>,
+    /// In the order they run within their phase.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
+    pub checks: Vec<MigrationCheck>,
+}
+
+/// A query that has to return `true` before or after its file, in the same
+/// transaction.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MigrationCheck {
+    #[cfg_attr(
+        feature = "schema",
+        schemars(regex(pattern = r"^[A-Za-z0-9_.-]{1,64}$"))
+    )]
+    pub name: String,
+    pub when: CheckPhase,
+    /// Digest of `sql`.
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9a-f]{64}$")))]
+    pub sha256: String,
+    /// The query with its values filled in.
+    pub sql: String,
+    pub planned: CheckOutcome,
+}
+
+/// What a check found when the plan was made. Applying the plan asks again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum CheckOutcome {
+    /// It returned `true`.
+    Passed {},
+    /// It returned `false`.
+    Failed {},
+    /// It gave no answer: an SQLSTATE, `null_result`, `result_shape` or
+    /// `volatile_function`.
+    Error {
+        #[cfg_attr(
+            feature = "schema",
+            schemars(regex(pattern = r"^([0-9A-Z]{5}|[a-z_]+)$"))
+        )]
+        reason: String,
+    },
+    /// It was not asked.
+    Deferred { reason: DeferredReason },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DeferredReason {
+    /// It looks at what its file does.
+    AfterEffect,
+    /// It looks at what the files before its own do.
+    LaterFile,
+    /// It did not answer within the time a plan has.
+    TimeLimit,
 }
 
 /// The catalog of the registered schemas the files start from.

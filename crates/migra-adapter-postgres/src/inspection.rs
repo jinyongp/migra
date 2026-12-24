@@ -766,11 +766,18 @@ impl PostgresInspector<'_> {
             .rollback(deadline)
             .await
             .map_err(|error| driver(observation::finalize(error)))?;
+        let checks = match &request.checks {
+            Some(checks) => crate::check::observe(&mut session, checks, deadline)
+                .await
+                .map_err(driver)?,
+            None => vec![],
+        };
         authorize().await?;
         Ok(LedgerObservationReport {
             ledgers,
             record_check,
             file_state,
+            checks,
             stamp: self.stamp(&call)?,
         })
     }

@@ -594,12 +594,25 @@ pub(crate) fn read_input(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<u8>, PortError> {
+    read_present(roots, path, pointer, call, publications)?
+        .ok_or_else(|| publications.history_input(pointer, "file-missing"))
+}
+
+/// [`read_input`] for a file that may be missing.
+pub(crate) fn read_present(
+    roots: &migra_host::local_roots::RegisteredLocalRoots,
+    path: &SourcePath,
+    pointer: &str,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<Vec<u8>>, PortError> {
+    use migra_platform::PlatformErrorCode::{BudgetExceeded, Missing};
     let fail = |cause: migra_platform::PlatformError| {
         publications.history_input(
             pointer,
             match cause.code {
-                migra_platform::PlatformErrorCode::Missing => "file-missing",
-                migra_platform::PlatformErrorCode::BudgetExceeded => "file-limit",
+                Missing => "file-missing",
+                BudgetExceeded => "file-limit",
                 _ => "file-read",
             },
         )
@@ -607,10 +620,11 @@ pub(crate) fn read_input(
     let mut context = crate::local_initialization::native(call);
     context.max_write_bytes = 0;
     context.max_read_bytes = CONFIG_LIMIT;
-    let file = roots
-        .source()
-        .read(native(path), CONFIG_LIMIT, context)
-        .map_err(fail)?;
+    let read = roots.source().read(native(path), CONFIG_LIMIT, context);
+    let file = match read {
+        Err(cause) if cause.code == Missing => return Ok(None),
+        read => read.map_err(fail)?,
+    };
     let mut bytes = Vec::new();
     loop {
         let chunk = file
@@ -630,7 +644,7 @@ pub(crate) fn read_input(
             return Err(publications.history_input(pointer, "file-limit"));
         }
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 /// What a Wrangler plan captures: the configuration, the optional manifest

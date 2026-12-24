@@ -196,6 +196,7 @@
         "history_entry_unresolved",
         "sql_file_statement_rejected",
         "sql_file_step_rejected",
+        "sql_file_check_failed",
         "sql_file_rule_broken"
       ],
       "type": "string"

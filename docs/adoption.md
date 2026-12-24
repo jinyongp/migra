@@ -255,6 +255,7 @@ Planning refuses statements that cannot run inside one transaction, or that no s
 Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The file runs with the rights of the connection's role, which also needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
 
 - a statement fails (`migra.execution.sql_statement_failed` with the file, its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
+- a [check of your own](#check-the-data-around-a-file) does not return `true`
 - the file changes a definition or writes a table or sequence outside the registered schemas, also through a function or a trigger
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
@@ -279,6 +280,41 @@ All of them run in one transaction and either all are recorded or none. Each fil
 - Planning refuses the whole range when one file cannot run inside a transaction. The refusal names that file by its version, as in `/directory/8`. Migra cannot run such a file on its own either: end the range before it and [go on with the earlier tool](#continue-with-the-next-file).
 - A file cannot use an enum value that an earlier file of the range adds. PostgreSQL refuses it with SQLSTATE 55P04 and nothing is applied. End the range before that file.
 - Locks last until the last file is done, and `--sql-timeout-seconds` covers all files together. For large tables or a busy database, apply one file at a time.
+
+### Check the data around a file
+
+Queries of your own can stop a file that meets or leaves the wrong data. Put them beside the SQL file or the baseline, with `.checks.toml` in place of `.sql`, as in `007_labels.checks.toml`. The earlier tool leaves that file alone.
+
+```toml
+[[checks]]
+name = "keys-unique"
+when = "before"
+sql = """
+SELECT NOT EXISTS (
+  SELECT FROM orders GROUP BY external_key HAVING count(*) > 1
+)
+"""
+
+[[checks]]
+name = "labels-filled"
+when = "after"
+sql = "SELECT NOT EXISTS (SELECT FROM orders WHERE label IS NULL)"
+```
+
+- `name` has up to 64 letters, digits, `_`, `.` and `-`, and is used once in the file. A file has at most 32 checks.
+- `when` is `before` the first statement of the file or `after` its last one, both in the transaction that runs the file.
+- `sql` is one `SELECT` of up to 16 KiB, with or without `WITH`, that returns one row with one boolean. It uses the same `values` and `search_path` as the SQL file.
+
+Only `true` lets the file through. Anything else rolls the whole plan back with `migra.execution.sql_check_failed`, which names the file, the check, `before` or `after`, and the reason: `false_result`, `null_result`, `result_shape` for another number of rows, columns or another type, `volatile_function`, or the SQLSTATE of a query the server refused.
+
+A check cannot change anything. It runs read-only and is undone afterwards, so a query that writes or locks rows stops with SQLSTATE 25006. One that calls a volatile function such as `random()`, or a function that shares its name with one, is not run at all.
+
+`plan show` prints every check with what it found under `planned`. Planning asks only the `before` checks of the first file, for a few seconds in all, and calls the others `deferred`. A plan is created even when a check `failed`. That result is only a preview: applying the plan asks every check again, and the time they take counts toward `--sql-timeout-seconds`.
+
+- Checks take no locks. Another session can still add a wrong row after a check, so keep constraints for rules that always hold.
+- An `after` check sees the data the file left, but not its temporary tables or settings.
+- Migra looks for the exact file name. If a check is missing from `plan show`, look for a typing error in the name of its file.
+- A volatile function behind a view, an operator or a cast is run. It cannot write to the database, but it can take a session lock or act outside the database.
 
 ### When the result is unknown
 

@@ -204,7 +204,38 @@ pub struct LedgerObservationRequest<'a> {
     /// Also report what the SQL file committed under this authority revision
     /// left behind.
     pub file_state: Option<i64>,
+    /// Also ask these checks.
+    pub checks: Option<Checks>,
     pub credential: Option<CredentialLease<'a>>,
+}
+/// An operator's queries that have to return `true`, asked one at a time
+/// without changing anything.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Checks {
+    /// Where unqualified names are looked up.
+    pub search_path: Vec<String>,
+    pub queries: Vec<CheckQuery>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckQuery {
+    pub sql: String,
+    /// Names of the functions it calls, without their schema.
+    pub functions: Vec<String>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckAnswer {
+    True,
+    False,
+    Null,
+    /// Anything but one row with one boolean.
+    Shape,
+    /// It calls a function that may change something, or one that shares its
+    /// name with such a function. It was not asked.
+    VolatileFunction,
+    /// The server refused it with this code.
+    Rejected(String),
+    /// There was no time left for it.
+    TimeLimit,
 }
 /// Whether this connection could run an operator's SQL files and record them.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -259,6 +290,8 @@ pub struct LedgerObservationReport {
     pub record_check: Option<LedgerRecordCheck>,
     /// The state the requested file left, as its adapter wrote it.
     pub file_state: Option<Vec<u8>>,
+    /// One for each requested check.
+    pub checks: Vec<CheckAnswer>,
     pub stamp: ObservationStamp,
 }
 pub enum BootstrapReport {

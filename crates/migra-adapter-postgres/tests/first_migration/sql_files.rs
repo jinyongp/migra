@@ -13,7 +13,9 @@ use migra_adapter_postgres::{
         AuthorityBootstrapOutcome, BootstrapDestination, FailedSqlFile, FileRecord, FileRefusal,
         FileState, FileStep, NewHistory, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
     },
+    script,
 };
+use migra_contracts::sql_source::CheckPhase;
 
 const TOOL_LOCK: i64 = 42;
 
@@ -54,8 +56,12 @@ struct Harness<'a> {
     context: BootstrapContext,
     authority: AuthorityIdentity,
     schemas: Vec<String>,
+    /// Asked around every file.
+    checks: Vec<(CheckPhase, CheckQuery)>,
     deadline: Instant,
 }
+
+const SEARCH_PATH: [&str; 2] = ["public", "app"];
 
 impl Harness<'_> {
     async fn attempt(
@@ -155,13 +161,14 @@ impl Harness<'_> {
             }
             LedgerPreparation::Ready(pending) => pending,
         };
-        let search_path = ["public".into(), "app".into()];
+        let search_path = SEARCH_PATH.map(str::to_owned);
         let files: Vec<_> = files
             .iter()
             .map(|(record, statements)| SqlFile {
                 statements,
                 search_path: &search_path,
                 record,
+                checks: &self.checks,
             })
             .collect();
         if let Err(failed) = pending
@@ -191,6 +198,34 @@ impl Harness<'_> {
         spec: Option<&LedgerObservationSpec>,
         revision: i64,
     ) -> (serde_json::Value, Option<ObservedLedger>, Option<FileState>) {
+        let (snapshot, report) = self.report(spec, revision, None).await;
+        (
+            snapshot,
+            report.ledgers.into_iter().next(),
+            report
+                .file_state
+                .map(|bytes| serde_json::from_slice(&bytes).unwrap()),
+        )
+    }
+
+    /// What the checks `queries` find before any file runs.
+    async fn answers(&self, queries: &[&str]) -> Vec<CheckAnswer> {
+        let checks = Checks {
+            search_path: SEARCH_PATH.map(str::to_owned).to_vec(),
+            queries: queries
+                .iter()
+                .map(|sql| script::check(sql).unwrap())
+                .collect(),
+        };
+        self.report(None, 1, Some(checks)).await.1.checks
+    }
+
+    async fn report(
+        &self,
+        spec: Option<&LedgerObservationSpec>,
+        revision: i64,
+        checks: Option<Checks>,
+    ) -> (serde_json::Value, LedgerObservationReport) {
         let authority = TestAuthority::new(None);
         let auth = authority.issuer.issue_authorization(true);
         let secrets = Arc::new(HandleIssuer::create());
@@ -257,17 +292,12 @@ impl Harness<'_> {
                 ledgers: spec.cloned().into_iter().collect(),
                 record_check: false,
                 file_state: Some(revision),
+                checks,
                 credential: lease(),
             })
             .await
             .unwrap();
-        (
-            snapshot,
-            report.ledgers.into_iter().next(),
-            report
-                .file_state
-                .map(|bytes| serde_json::from_slice(&bytes).unwrap()),
-        )
+        (snapshot, report)
     }
 
     async fn before(
@@ -379,7 +409,7 @@ async fn scenario(fixture: Fixture) {
             created_at: stamp().observed_at,
         })
         .unwrap();
-    let harness = Harness {
+    let mut harness = Harness {
         fixture: &fixture,
         codec,
         context,
@@ -388,6 +418,7 @@ async fn scenario(fixture: Fixture) {
             target_incarnation: id("initial-incarnation"),
         },
         schemas: vec!["public".into(), "app".into()],
+        checks: vec![],
         deadline,
     };
     let mut guard = fixture.guard(deadline).await;
@@ -800,6 +831,147 @@ async fn scenario(fixture: Fixture) {
     assert_ne!(second.expect("a kept state").catalog, first);
     ranges(&harness, &mut admin, &history).await;
     baselines(&harness, &mut admin).await;
+    checks(&mut harness, &mut admin).await;
+}
+
+/// Checks decide whether a file stays, and change nothing themselves.
+async fn checks(harness: &mut Harness<'_>, admin: &mut PgSession) {
+    let deadline = harness.deadline;
+    let limit = Duration::from_secs(20);
+    empty(admin, deadline).await;
+    for sql in [
+        "CREATE TABLE app.versions (version integer PRIMARY KEY)",
+        "INSERT INTO app.versions VALUES (1)",
+        "CREATE TABLE app.items (key text, label text)",
+        "INSERT INTO app.items VALUES ('a'), ('a'), ('b')",
+        "CREATE FUNCTION app.hidden() RETURNS boolean LANGUAGE plpgsql \
+         AS $$BEGIN DELETE FROM app.items; RETURN true; END$$",
+        "CREATE VIEW app.behind AS SELECT app.hidden() AS ok",
+    ] {
+        run(admin, sql, deadline).await;
+    }
+    let history = ledger(
+        "app",
+        "versions",
+        &[("version", LedgerScalar::Integer)],
+        &["version"],
+    );
+    let before = harness.before(&history, &[], None).await;
+    let record = |version: &str| FileRecord::Insert {
+        columns: vec![("version".into(), RecordedValue::Text(version.into()))],
+    };
+    let two = record("2");
+
+    let distinct = "SELECT NOT EXISTS (SELECT FROM items GROUP BY key HAVING count(*) > 1)";
+    let filled = "SELECT bool_and(label IS NOT NULL) FROM items";
+    let rejected = |code: &str| CheckAnswer::Rejected(code.into());
+    let found = [
+        ("SELECT count(*) = 3 FROM items", CheckAnswer::True),
+        (distinct, CheckAnswer::False),
+        ("SELECT NULL::boolean", CheckAnswer::Null),
+        ("SELECT 1", CheckAnswer::Shape),
+        ("SELECT true, true", CheckAnswer::Shape),
+        ("SELECT true FROM items", CheckAnswer::Shape),
+        ("SELECT true FROM items WHERE key = 'c'", CheckAnswer::Shape),
+        ("SELECT true INTO made", CheckAnswer::Shape),
+        ("SELECT \"hidden\"()", CheckAnswer::VolatileFunction),
+        ("SELECT missing FROM items", rejected("42703")),
+        ("SELECT ok FROM behind", rejected("25006")),
+        (
+            "SELECT count(*) = 3 FROM (SELECT FROM items FOR UPDATE) i",
+            rejected("25006"),
+        ),
+    ];
+    // One that fails does not keep the next from being asked.
+    assert_eq!(
+        harness
+            .answers(&found.each_ref().map(|(sql, _)| *sql))
+            .await,
+        found.each_ref().map(|(_, answer)| answer.clone())
+    );
+    let endless = "SELECT count(*) = 0 FROM generate_series(1, 1000000000000)";
+    assert_eq!(
+        harness.answers(&[endless, distinct]).await,
+        [CheckAnswer::TimeLimit, CheckAnswer::TimeLimit]
+    );
+
+    let label = "UPDATE items SET label = key WHERE key = 'a'";
+    let asked = found[1..]
+        .iter()
+        .map(|(sql, answer)| (*sql, answer.clone()));
+    for (number, (sql, answer)) in asked.enumerate() {
+        for phase in [CheckPhase::Before, CheckPhase::After] {
+            harness.checks = vec![
+                (phase, script::check("SELECT true").unwrap()),
+                (phase, script::check(sql).unwrap()),
+            ];
+            let request = format!("check-{number}-{phase:?}");
+            let attempt = harness
+                .attempt(&request, 6, &before, &two, &[label], limit)
+                .await;
+            assert!(
+                matches!(&attempt, Attempt::Failed(SqlFileFailure::Check { index: 1, answer: given })
+                    if *given == answer),
+                "{request}: {sql}"
+            );
+        }
+    }
+    // A backfill that forgot a row.
+    harness.checks = vec![(CheckPhase::After, script::check(filled).unwrap())];
+    let attempt = harness
+        .attempt("backfill", 6, &before, &two, &[label], limit)
+        .await;
+    assert!(matches!(
+        attempt,
+        Attempt::Failed(SqlFileFailure::Check {
+            index: 0,
+            answer: CheckAnswer::False
+        })
+    ));
+    assert!(
+        truth(
+            admin,
+            "SELECT count(*) = 3 AND count(label) = 0 \
+             AND (SELECT count(*) = 1 FROM app.versions) \
+             AND (SELECT revision FROM _migra.authority) = 6 FROM app.items",
+            deadline
+        )
+        .await
+    );
+
+    // Around each file: the second one's checks see what the first one did.
+    harness.checks = vec![
+        (
+            CheckPhase::Before,
+            script::check(
+                "SELECT count(label) = 3 * (SELECT max(version) - 1 FROM versions) \
+                 AND current_setting('search_path') = '\"public\", \"app\"' FROM items",
+            )
+            .unwrap(),
+        ),
+        (CheckPhase::After, script::check(filled).unwrap()),
+    ];
+    let label = "UPDATE items SET label = key";
+    let settings = "SELECT 1 / (current_setting('transaction_read_only') = 'off' \
+                    AND current_setting('statement_timeout') = '0')::integer";
+    let three = record("3");
+    let files = [
+        (&two, &[settings, label][..]),
+        (&three, &["INSERT INTO items VALUES ('c', 'c')"][..]),
+    ];
+    let attempt = harness
+        .attempt_files("checked", 6, &before, &files, limit)
+        .await;
+    assert!(matches!(attempt, Ok(Attempt::Committed(7))));
+    assert!(
+        truth(
+            admin,
+            "SELECT count(label) = 4 AND (SELECT max(version) = 3 FROM app.versions) \
+             FROM app.items",
+            deadline
+        )
+        .await
+    );
 }
 
 /// The registered schemas with nothing in them.
