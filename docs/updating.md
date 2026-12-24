@@ -10,7 +10,7 @@ If an update was interrupted, run `migra update` again. Migra checks for an inte
 
 ## Update from v0.2.1
 
-Once the stable distribution includes the updater, use the official installation script in update mode to transition from v0.2.1.
+Updates are supported from v0.2.1 onward. v0.2.1 has no `migra update` command, so run the official installation script in update mode once.
 
 **Linux and macOS**
 
@@ -25,6 +25,43 @@ curl -fsSL https://jinyongp.dev/migra/install.sh | sh -s -- --update
 ```
 
 Then use `migra update` for subsequent releases.
+
+## Replace v0.1.0 or v0.2.0
+
+These two versions cannot be updated. A newer installer stops with `compatible-installation-catalog` and leaves the installation as it was. They also could not pin their own CLI, so their projects contain drafts but no plans or runs to carry over.
+
+Move the old state and command aside, then install the current release.
+
+```sh
+mv ~/.migra ~/.migra-old
+mv ~/.local/bin/migra ~/.local/bin/migra-old
+curl -fsSL https://jinyongp.dev/migra/install.sh | sh
+```
+
+On Windows, move `.migra` and `.local\bin\migra.exe` in your user profile, then run the PowerShell installation command.
+
+Next, initialize each project again with its original `project_id` and restore your configuration.
+
+```sh
+mv migra.toml migra.toml.old
+mv migra.lock.json migra.lock.json.old
+migra init --project-id "$project_id"
+mv migra.toml.old migra.toml
+```
+
+Pin the new CLI. `migra lock check --cli --output json` exits with status 5 before the first pin and still returns `data.lock_revision`.
+
+```sh
+migra lock update --cli "$version" --if-revision "$lock_revision"
+```
+
+Draft records stay in the old state. Your change files are still in the project, so register each one again.
+
+```sh
+migra change new --name 'Add order labels' --source-file changes/order-labels.toml
+```
+
+After the project works, you can delete `~/.migra-old`, `~/.local/bin/migra-old` and `migra.lock.json.old`.
 
 ## Update from verified local assets
 

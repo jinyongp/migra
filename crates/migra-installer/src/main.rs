@@ -435,6 +435,20 @@ fn show(
         _ if exit == 2 => "Installer request rejected",
         _ => "Installer operation failed",
     };
+    let unsupported_catalog = DiagnosticParameterValue::TextSafe {
+        value: "compatible-installation-catalog".into(),
+    };
+    if out
+        .diagnostics
+        .iter()
+        .any(|issue| issue.parameters.get("dependency") == Some(&unsupported_catalog))
+    {
+        details.push(Detail::Required(
+            "This release cannot open the existing ~/.migra state. See \
+             https://github.com/jinyongp/migra/blob/main/docs/updating.md"
+                .into(),
+        ));
+    }
     let diagnostics = text::diagnostic_messages(&out.diagnostics);
     let action = if exit == 2 {
         Some(Action {
