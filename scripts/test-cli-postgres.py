@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
 """Adopt and change a PostgreSQL database with an installed release package.
 
-The steps are the operator steps of docs/postgresql.md. Everything the policy
-file needs comes from the CLI, the locked project files or the database.
+The steps are the operator steps of docs/postgresql.md, and of "Apply
+PostgreSQL SQL files" in docs/adoption.md with the published tern. Everything
+the policy file needs comes from the CLI, the locked project files or the
+database.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from difflib import unified_diff
 from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path
 import runpy
 import secrets
+import subprocess
+import tarfile
 import tempfile
+import time
+from urllib.request import urlopen
 
 SCRIPTS = Path(__file__).resolve().parent
 FIXTURE = runpy.run_path(str(SCRIPTS / "test-postgres-first-migration.py"))
@@ -30,6 +39,39 @@ FROM pg_control_system(), pg_database AS d
 WHERE d.datname = current_database()
 """
 CHANGE = UPDATE["CHANGE"].replace("sqlite.schema.transactional", "postgresql.schema.transactional")
+
+TERN = "https://github.com/jackc/tern/releases/download/v2.4.3/tern_2.4.3_linux_amd64.tar.gz"
+TERN_DIGEST = "2d31445173deaf7c0b7d6afbe405168187a914717a0b8db60d1381b43b9bd999"
+TERN_LOCK = 9628173550095224
+LABEL = "Größe"
+FILES = {
+    "001_seen.sql": """CREATE TABLE seen (id int PRIMARY KEY, at timestamp);
+CREATE TYPE mood AS ENUM ('a');
+""",
+    "002_two.sql": """INSERT INTO seen VALUES (1);
+---- create above / drop below ----
+DELETE FROM seen;
+""",
+    "003_notes.sql": """
+-- adds {{.label}}; not a split
+CREATE TABLE {{.schema}}.notes (id bigserial, note text DEFAULT 'a;b', m mood);
+CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN NEW.note := '{{.label}}' || TG_OP; RETURN NEW; END $$;
+CREATE TRIGGER t BEFORE INSERT ON notes FOR EACH ROW EXECUTE FUNCTION f();
+SET LOCAL TimeZone = 'Asia/Seoul';
+/* c1 /* nested; */ */\tINSERT INTO notes (m) SELECT 'a' FROM generate_series(1, 3);
+SELECT setval('notes_id_seq', 40);
+ALTER TABLE seen ADD CONSTRAINT late CHECK (id > 0) NOT VALID; ALTER TABLE seen VALIDATE CONSTRAINT late;
+UPDATE seen SET at = timestamptz '2024-01-01 00:00+00';
+GRANT SELECT ON notes TO PUBLIC;
+ALTER TABLE orders ADD COLUMN priority int DEFAULT 5;
+---- create above / drop below ----
+DROP TABLE {{.schema}}.notes;
+""",
+    "004_slow.sql": "INSERT INTO notes (m) VALUES ('a');\nSELECT pg_sleep(5);\n",
+    "005_later.sql": "UPDATE orders SET note = 'after';\nCREATE INDEX later ON notes (note);\n",
+    "006_never.sql": "SELECT 1;\n",
+}
 
 
 def reference(domain, kind, value):
@@ -56,11 +98,46 @@ def journey(candidate, directory, address, execute):
     def sql(statement):
         return execute("psql", *DATABASE, "-XAt", "-c", statement).strip()
 
-    sql("CREATE TABLE public.orders (id bigint PRIMARY KEY, note text NOT NULL)")
-    sql("INSERT INTO public.orders VALUES (1, 'before adoption')")
-    # What tern keeps: one row with the last version it applied.
-    sql("CREATE TABLE public.schema_version (version int4 NOT NULL)")
-    sql("INSERT INTO public.schema_version VALUES (1)")
+    program = tern_program(directory)
+
+    def tern(database, last, files=project / "tern", expected=0):
+        config = directory / f"{database}.conf"
+        config.write_text(f"""[database]
+host = localhost
+port = {port}
+database = {database}
+user = migra_fixture
+password = {(directory / "password").read_text()}
+version_table = public.schema_version
+sslmode = verify-full
+sslrootcert = {directory / "ca.pem"}
+[data]
+schema = public
+label = {LABEL}
+""", encoding="utf-8")
+        completed = subprocess.run([program, "migrate", "-c", config, "-m", files, "-d", str(last)],
+                                   capture_output=True, text=True, timeout=60)
+        assert completed.returncode == expected, completed.stdout + completed.stderr
+
+    def lock_taken():
+        """Wait until one of the two tools is at work."""
+        for _ in range(100):
+            if sql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted"
+                   f" AND (classid::bigint << 32) | objid::bigint = {TERN_LOCK}") == "1":
+                return
+            time.sleep(0.1)
+        raise AssertionError("no tool took tern's lock")
+
+    (project / "tern").mkdir()
+    for name, body in FILES.items():
+        (project / "tern" / name).write_text(body, encoding="utf-8")
+    # A second database that tern alone brings to the same version.
+    sql("CREATE DATABASE only_tern")
+    for database in ("migra_fixture", "only_tern"):
+        execute("psql", "-U", "migra_fixture", "-d", database, "-v", "ON_ERROR_STOP=1", "-c",
+                "CREATE TABLE public.orders (id bigint PRIMARY KEY, note text NOT NULL);"
+                "INSERT INTO public.orders VALUES (1, 'before adoption')")
+    tern("migra_fixture", 2)
 
     cli("init", "--project-id", PROJECT)
     cli("lock", "update", "--cli", version, "--if-revision", cli("lock", "check", "--cli", expected=5)["lock_revision"])
@@ -145,21 +222,70 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
     assert live["authority_state"] == "initialized" and live["adoption_ref"]
     assert all(entry["status"] == "satisfied" for entry in live["coverage"]), live["coverage"]
 
-    # The earlier tool's next file, recorded where that tool looks.
-    (project / "tern").mkdir()
-    (project / "tern/002_priority.sql").write_text(
-        "ALTER TABLE orders ADD COLUMN priority int DEFAULT 5;\nUPDATE orders SET note = 'after';\n"
-        "---- create above / drop below ----\nALTER TABLE orders DROP COLUMN priority;\n", encoding="utf-8")
-    write(project / "files.json", dict(kind="migra.sql_source", format_revision=1, source_id="tern",
-                                      directory="tern", format="tern", record=dict(type="advance")))
+    # tern's next files, recorded where tern looks.
+    write(project / "files.json", dict(
+        kind="migra.sql_source", format_revision=1, source_id="tern", directory="tern", format="tern",
+        record=dict(type="advance"),
+        values=dict(schema=dict(type="identifier", value="public"), label=dict(type="text", value=LABEL))))
     write(policy / "sql-file-policy.json", dict(
         format_revision=1, target_binding=target["record_ref"], target_revision=target["revision"], graph_id=GRAPH,
         valid_until="2099-01-01T00:00:00Z", ledger=dict(schema="public", table="schema_version")))
-    file = cli("plan", "create", "--sql-source", "files.json", "--sql-next", "002_priority.sql", *select,
-               "--request-id", "plan-priority")["plan"]["id"]
-    assert cli("apply", "--plan", file, "--request-id", "apply-priority")["run"]["status"] == "succeeded"
+
+    def plan(name, request, expected=0):
+        planned = cli("plan", "create", "--sql-source", "files.json", "--sql-next", name, *select,
+                      "--request-id", request, expected=expected)
+        return planned and planned["plan"]["id"]
+
+    def version():
+        return sql("SELECT version FROM public.schema_version")
+
+    # Migra leaves the history alone while tern works on a file, here one that
+    # fails in the end.
+    failing = directory / "failing"
+    failing.mkdir()
+    for name in ("001_seen.sql", "002_two.sql"):
+        (failing / name).write_text(FILES[name], encoding="utf-8")
+    (failing / "003_notes.sql").write_text("SELECT pg_sleep(5);\nSELECT 1 / 0;\n", encoding="utf-8")
+    first, second = plan("003_notes.sql", "plan-busy"), plan("003_notes.sql", "plan-notes")
+    with ThreadPoolExecutor(1) as tools:
+        working = tools.submit(tern, "migra_fixture", 3, failing, 1)
+        lock_taken()
+        busy = run([binary, "apply", "--plan", first, "--request-id", "apply-busy", "--no-input",
+                    "--output", "json"], env, project, 4)
+        assert b"history-in-use (object: public.schema_version)" in busy, busy
+        working.result()
+        assert version() == "2"
+        assert cli("apply", "--plan", second, "--request-id", "apply-notes")["run"]["status"] == "succeeded"
+        assert version() == "3"
+        # tern waits while Migra works on a file, and goes on after it.
+        slow = plan("004_slow.sql", "plan-slow")
+        working = tools.submit(cli, "apply", "--plan", slow, "--request-id", "apply-slow")
+        lock_taken()
+        tern("migra_fixture", 5)
+        assert working.result()["run"]["status"] == "succeeded"
+    assert version() == "5"
     assert sql("SELECT id, note, priority FROM public.orders") == "1|after|5"
-    assert sql("SELECT version FROM public.schema_version") == "2"
+    tern("only_tern", 5)
+    shared, alone = (
+        [line for line in execute("pg_dump", "-U", "migra_fixture", "-d", database, "--schema=public",
+                                  "--exclude-table=public.labels").splitlines()
+         if not line.startswith(("\\restrict", "\\unrestrict"))]
+        for database in ("migra_fixture", "only_tern"))
+    assert shared == alone, "\n".join(unified_diff(alone, shared, lineterm=""))
+    # What tern wrote since is not Migra's to continue.
+    plan("006_never.sql", "plan-never", expected=4)
+
+
+def tern_program(directory):
+    """The published tern, checked against its digest."""
+    with urlopen(TERN, timeout=60) as response:
+        archive = response.read()
+    assert sha256(archive).hexdigest() == TERN_DIGEST
+    program = directory / "tern"
+    with tarfile.open(fileobj=io.BytesIO(archive)) as members, members.extractfile("tern") as source:
+        program.write_bytes(source.read())
+    program.chmod(0o700)
+    return program
 
 
 def main():
