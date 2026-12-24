@@ -224,14 +224,34 @@ where
                 effect,
                 publications,
             )?;
-            if !observe((prepared, lease), &mutation, publications).await? {
-                let latest = run_store::read(registry, stores, run_id, call, publications)
-                    .await?
-                    .ok_or_else(invalid)?;
-                return run_store::project(registry, stores, &latest, false, call, publications)
+            match observe((prepared, lease), &mutation, publications).await? {
+                Outcome::Committed => receipt,
+                Outcome::NeverCommits => {
+                    return without_effect(
+                        registry,
+                        stores,
+                        &original,
+                        call,
+                        publications,
+                        progress,
+                    )
                     .await;
+                }
+                Outcome::Unconfirmed => {
+                    let latest = run_store::read(registry, stores, run_id, call, publications)
+                        .await?
+                        .ok_or_else(invalid)?;
+                    return run_store::project(
+                        registry,
+                        stores,
+                        &latest,
+                        false,
+                        call,
+                        publications,
+                    )
+                    .await;
+                }
             }
-            receipt
         }
         _ => return Err(invalid()),
     };
@@ -289,11 +309,65 @@ where
     run_store::project(registry, stores, &stored, false, call, publications).await
 }
 
+/// Keep that `original` left nothing in the database.
+async fn without_effect<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    original: &run_store::StoredRun,
+    call: &CallContext,
+    publications: &Publications,
+    progress: &mut Progress,
+) -> Result<RunData, PortError> {
+    let error = publications.error(ErrorCode::Conflict, "run.superseded");
+    let mut settled = original.run.clone();
+    settled.updated_at = clock(publications)?;
+    settled.state = if matches!(settled.state, x::RetainedRunState::CancelRequested {}) {
+        x::RetainedRunState::Cancelled {}
+    } else {
+        x::RetainedRunState::Rejected {
+            error: Box::new(migra_app::project_requests::retain_port_error(
+                &error,
+                publications.wire(&error),
+            )),
+        }
+    };
+    let stored = run_store::store(
+        registry,
+        stores,
+        &settled,
+        Some(original),
+        vec![],
+        progress.reporting(call, publications),
+    )
+    .await;
+    let stored = match stored {
+        Err(error) if error.code == ErrorCode::Conflict => {
+            // The attempt itself may have kept its result meanwhile.
+            run_store::read(registry, stores, &settled.run_id, call, publications)
+                .await?
+                .filter(|winner| !run_store::uncertain(&winner.run.state))
+                .ok_or(error)?
+        }
+        stored => stored?,
+    };
+    progress.completed = true;
+    progress.effect = Some(EffectStatus::None);
+    run_store::project(registry, stores, &stored, false, call, publications).await
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Outcome {
+    Committed,
+    /// The database moved on without the original, which can only fail now.
+    NeverCommits,
+    Unconfirmed,
+}
+
 pub(super) async fn observe(
     (prepared, lease): (plan_observation::PreparedPostgres, Box<dyn SecretLease>),
     original: &LedgerMutation,
     publications: &Publications,
-) -> Result<bool, PortError> {
+) -> Result<Outcome, PortError> {
     let error = |failure, _: &CallContext| postgres_error(publications, failure, "run.postgresql");
     let (mut session, deadline) = connect(&prepared, lease, &error).await?;
     prepared.revalidate_observation(publications).await?;
@@ -314,9 +388,10 @@ pub(super) async fn observe(
                 && receipt.record == original.record
                 && receipt.authority_revision == original.expected_authority_revision + 1 =>
         {
-            Ok(true)
+            Ok(Outcome::Committed)
         }
-        OriginalLedgerObservation::Unconfirmed => Ok(false),
+        OriginalLedgerObservation::Superseded => Ok(Outcome::NeverCommits),
+        OriginalLedgerObservation::Unconfirmed => Ok(Outcome::Unconfirmed),
         OriginalLedgerObservation::DifferentAuthority => {
             Err(publications.error(ErrorCode::Conflict, "run.original-authority"))
         }

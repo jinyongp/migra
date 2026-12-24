@@ -375,6 +375,40 @@ where
     Ok((observed, digest))
 }
 
+/// What the SQL file committed under authority revision `revision` left, if one
+/// was committed there.
+pub(crate) async fn observe_file_state<E, S, P>(
+    project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
+    registration: &plan_selection::RegisteredSelection,
+    revision: i64,
+    publications: &Publications,
+) -> Result<Option<Vec<u8>>, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let (policy, profile, scope) = admitted_postgres(project, registration, publications).await?;
+    plan_observation::ledger_report(
+        Arc::new(policy),
+        project.host.shared_policy_source(),
+        plan_observation::TargetBoundary {
+            project: project.stores.project_id(),
+            registration,
+            scope: scope.artifact(),
+            profile: &profile,
+        },
+        vec![],
+        vec![],
+        false,
+        Some(revision),
+        &project.context.call,
+        publications,
+    )
+    .await
+    .map(|report| report.file_state)
+}
+
 /// The registered connection policy, profile and scope artifact of a
 /// PostgreSQL selection whose locked reader profile is installed.
 async fn admitted_postgres<E, S, P>(

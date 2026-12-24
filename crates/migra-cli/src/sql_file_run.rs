@@ -8,11 +8,12 @@ use crate::{
     initialization_command::Publications, sql_file_plan,
 };
 use migra_adapter_postgres::{
+    catalog,
     driver::{DriverFailure, DriverFailureCode, DriverLimits, PgControl},
     history::{AdoptionExpectation, AllowedLedger},
     ledger::{
-        FileRecord, FileRefusal, FileStep, PreparedLedgerMutation, RecordedValue, SqlFile,
-        SqlFileBefore, SqlFileFailure,
+        FileRecord, FileRefusal, FileState, FileStep, PreparedLedgerMutation, RecordedValue,
+        SqlFile, SqlFileBefore, SqlFileFailure,
     },
     script,
 };
@@ -22,6 +23,7 @@ use migra_app::{
 };
 use migra_contracts::{
     self as w, OpaqueId,
+    cli::{HistorySchemaState, HistorySourceState},
     codec::CodecFailure,
     commands::CodecError,
     domain as d, execution as x,
@@ -108,14 +110,41 @@ fn record(source: &SqlSource, key: &[String], file: &MigrationSql) -> Option<Fil
     })
 }
 
-/// Whether `rows` is the history as the file of `payload` left it.
-pub(crate) fn left(payload: &MigrationFiles, rows: &[Vec<LedgerValue>]) -> Option<bool> {
+/// What `rows` are to the history the file of `payload` left: `current`, with
+/// later files of the earlier tool `external_advance`, else drift.
+pub(crate) fn history_state(
+    payload: &MigrationFiles,
+    rows: &[Vec<LedgerValue>],
+) -> Option<HistorySourceState> {
     let [file] = payload.files.as_slice() else {
         return None;
     };
     let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
     let before = history_input::cells(&payload.history.rows)?;
-    Some(record(&payload.source, &spec.key, file)?.explains(&spec, &before, rows))
+    let record = record(&payload.source, &spec.key, file)?;
+    Some(if record.explains(&spec, &before, rows) {
+        HistorySourceState::Current
+    } else if record.precedes(&spec, &before, rows) {
+        HistorySourceState::ExternalAdvance
+    } else {
+        HistorySourceState::LedgerDrift
+    })
+}
+
+/// What `business`, a catalog without the adopted histories, is to the schema
+/// a file left. `unknown` when another Migra version described that one.
+pub(crate) fn schema_state(
+    state: &[u8],
+    business: &serde_json::Value,
+) -> Option<HistorySchemaState> {
+    let left: FileState = serde_json::from_slice(state).ok()?;
+    Some(if left.catalog_format != catalog::CATALOG_FORMAT {
+        HistorySchemaState::Unknown
+    } else if left.catalog == catalog::digest(business).ok()? {
+        HistorySchemaState::Current
+    } else {
+        HistorySchemaState::Drift
+    })
 }
 
 /// The run `payload` fixes, with the other adopted histories in `ledgers`.

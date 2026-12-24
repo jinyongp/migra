@@ -820,13 +820,20 @@ impl FixtureCli<'_> {
     }
 
     pub(crate) fn output(&self, args: &[&str]) -> std::process::Output {
+        self.start(args).wait_with_output().unwrap()
+    }
+
+    pub(crate) fn start(&self, args: &[&str]) -> std::process::Child {
         Command::new(self.executable)
             .args(args)
             .args(["--output", "json"])
             .current_dir(self.source)
             .env("HOME", self.home)
             .env("USERPROFILE", self.home)
-            .output()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap()
     }
 }

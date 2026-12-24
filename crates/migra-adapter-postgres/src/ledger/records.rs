@@ -256,7 +256,8 @@ impl PgSession {
     }
 
     /// Observe the original journal entry in a read-only transaction. A missing
-    /// entry only establishes what was visible in this snapshot.
+    /// entry only establishes what was visible in this snapshot, unless the
+    /// authority has left the revision the original must start from.
     pub async fn read_scoped_original(
         &mut self,
         original: &LedgerMutation,
@@ -290,6 +291,10 @@ impl PgSession {
                         OriginalLedgerObservation::Committed(journal.receipt(original.key.clone()))
                     }
                     Some(_) => OriginalLedgerObservation::DifferentRequest,
+                    // Read before the journal, whose entries are never removed.
+                    None if metadata.revision > original.expected_authority_revision => {
+                        OriginalLedgerObservation::Superseded
+                    }
                     None => OriginalLedgerObservation::Unconfirmed,
                 }
             };
@@ -412,6 +417,8 @@ pub enum OriginalLedgerObservation {
     Committed(LedgerRecordReceipt),
     DifferentAuthority,
     DifferentRequest,
+    /// Another writer committed instead. The original did not, and never can.
+    Superseded,
     Unconfirmed,
 }
 

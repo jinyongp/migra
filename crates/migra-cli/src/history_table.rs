@@ -446,6 +446,11 @@ fn sqlite_definition(definition: &migra_sqlite_schema::ledger::Definition) -> se
     })
 }
 
+/// The state of live rows after a file Migra applied, or `None` when the plan
+/// of that file does not hold together.
+pub(crate) type Continuation<'a> =
+    &'a (dyn Fn(&[Vec<LedgerValue>]) -> Option<migra_contracts::cli::HistorySourceState> + Sync);
+
 /// The state of each live ledger an adoption fixed, keyed by source ID:
 /// `current` while the table and rows are unchanged, `external_advance` when
 /// rows were only added, `ledger_drift` when a fixed row or the table
@@ -456,8 +461,9 @@ pub(crate) async fn source_states<E, S, P>(
     selected: &crate::plan_selection::RegisteredSelection,
     adoption: &migra_contracts::ArtifactRef,
     atomic: bool,
-    // A source whose fixed run is `(id, name)` rows a later file left.
-    continued: Option<(&str, &[(i64, String)])>,
+    // A source that a later file recorded itself in, and how its rows compare
+    // with what that file left.
+    continued: Option<(&str, Continuation<'_>)>,
     publications: &crate::initialization_command::Publications,
 ) -> Result<
     std::collections::BTreeMap<String, migra_contracts::cli::HistorySourceState>,
@@ -575,9 +581,10 @@ where
             Err(state) => state,
             Ok((live_definition, _)) if &live_definition != definition => State::LedgerDrift,
             // Rows Migra recorded for later files extend the adopted run.
-            Ok((_, live_rows)) if continued.is_some_and(|(id, _)| id == source) => {
-                let fixed = continued.map(|(_, rows)| rows).unwrap_or_default();
-                continuation_state(fixed, &live_rows)
+            Ok((_, live_rows))
+                if let Some((_, state)) = continued.filter(|(id, _)| *id == source) =>
+            {
+                state(&live_rows).ok_or_else(invalid)?
             }
             Ok((_, live_rows)) if &live_rows == rows => State::Current,
             Ok((_, live_rows)) => {
@@ -613,7 +620,7 @@ where
 /// A Wrangler ledger after a file Migra applied: `current` with exactly the
 /// fixed rows, `external_advance` with only rows after them, else drift.
 /// Rows are `(id, name, applied_at)`; the fixed run is compared by id and name.
-fn continuation_state(
+pub(crate) fn continuation_state(
     fixed: &[(i64, String)],
     live: &[Vec<LedgerValue>],
 ) -> migra_contracts::cli::HistorySourceState {

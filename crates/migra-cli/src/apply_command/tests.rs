@@ -507,10 +507,13 @@ async fn foreground(case: ForegroundCase) {
     )
     .unwrap_or_else(|_| panic!("original mutation"));
     let observer = must(prepare(false).await, &publications);
-    assert!(!must(
-        reconcile::observe(observer, &original, &publications).await,
-        &publications
-    ));
+    assert_eq!(
+        must(
+            reconcile::observe(observer, &original, &publications).await,
+            &publications
+        ),
+        reconcile::Outcome::Unconfirmed
+    );
     for _ in 0..2 {
         let admitted = must(prepare(true).await, &publications);
         let statement = PayloadCodec.decode(PayloadClass::Transactional,
@@ -594,10 +597,24 @@ async fn foreground(case: ForegroundCase) {
     fs::write(&policy_path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert!(matches!(prepare(true).await, Err(error) if error.code == ErrorCode::Denied));
     let observer = must(prepare(false).await, &publications);
-    assert!(must(
-        reconcile::observe(observer, &original, &publications).await,
-        &publications
-    ));
+    assert_eq!(
+        must(
+            reconcile::observe(observer, &original, &publications).await,
+            &publications
+        ),
+        reconcile::Outcome::Committed
+    );
+    // Another request planned at the same revision can no longer commit.
+    let mut late = original.clone();
+    late.request_id = id("late-request");
+    let observer = must(prepare(false).await, &publications);
+    assert_eq!(
+        must(
+            reconcile::observe(observer, &late, &publications).await,
+            &publications
+        ),
+        reconcile::Outcome::NeverCommits
+    );
     let mut mismatched = original;
     mismatched.expected_authority_revision += 1;
     let observer = must(prepare(false).await, &publications);

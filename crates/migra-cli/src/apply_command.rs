@@ -1279,6 +1279,17 @@ where
                         _ => Err(error),
                     }
                 }
+                // It can also find that this attempt never committed.
+                Some(winner)
+                    if !matches!(run.state, x::RetainedRunState::Committed { .. })
+                        && matches!(
+                            winner.run.state,
+                            x::RetainedRunState::Rejected { .. }
+                                | x::RetainedRunState::Cancelled {}
+                        ) =>
+                {
+                    Ok(winner)
+                }
                 _ => Err(error),
             }
         }
@@ -1431,7 +1442,10 @@ async fn dispatch(
         .await
         .map_err(|failure| error(failure, &prepared.call))?
     else {
-        return Err(publications.error(ErrorCode::Conflict, "apply.guard-busy"));
+        return Err(match &statement {
+            DispatchStatement::SqlFile(run) => run.not_started("history-in-use", publications),
+            _ => publications.error(ErrorCode::Conflict, "apply.guard-busy"),
+        });
     };
     let mutation = original_mutation(
         &binding,

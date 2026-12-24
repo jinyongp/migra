@@ -1,10 +1,14 @@
 //! Observe one explicit authority without publishing artifacts or mutating its ledger.
 use crate::{
-    build_artifacts as objects, history_query, initialization_command::Publications,
-    local_project_session::ProjectCommand, plan_observation, run_store, state_query,
+    build_artifacts as objects, history_query, history_table::Continuation,
+    initialization_command::Publications, local_project_session::ProjectCommand, plan_observation,
+    run_store, state_query,
 };
 use migra_adapter_postgres::ledger::ScopedEffectOrigin;
-use migra_app::foundation::{CallContext, PortError};
+use migra_app::{
+    execution::LedgerValue,
+    foundation::{CallContext, PortError},
+};
 use migra_contracts::{
     self as w, ArtifactRef, ConditionStatus, HistoryKey, Nullable, OpaqueId, Revision,
     cli::{AuthorityState, CheckResult, FilterInput, Page, ReadConsistency, ReadScope, StatusRow},
@@ -32,8 +36,11 @@ struct Head {
 struct History {
     head: Option<Head>,
     active: Vec<OpaqueId>,
+    reserved: bool,
     unresolved: BTreeSet<String>,
-    uncertain: bool,
+    /// For each run whose outcome is unknown, the PostgreSQL authority revision
+    /// its plan starts from.
+    uncertain: Vec<Option<i64>>,
     failed: Vec<CheckResult>,
     adoption: Option<ArtifactRef>,
     adoption_run: Option<OpaqueId>,
@@ -132,12 +139,13 @@ where
     // A complete observation with a settled head either proves the recorded
     // schema (current) or shows it changed (drift). An adoption baseline
     // records no frontier; its fixed schema is compared directly.
-    let settled = !history.uncertain
+    let settled = history.uncertain.is_empty()
         && checks
             .iter()
             .all(|(_, status)| *status == ConditionStatus::Satisfied);
     let head_frontier = history.head.as_ref().map(|head| head.frontier.is_some());
-    // A committed Wrangler file at the head left the schema its plan fixed.
+    // A committed external file at the head left the schema: a Wrangler plan
+    // fixed it, and an SQL file marked it in the database.
     let file_head = matches!(
         (history.head.as_ref(), history.external_file.as_ref()),
         (Some(head), Some((revision, _)))
@@ -147,7 +155,7 @@ where
     let frontier = match history.head.take() {
         Some(head)
             if atomic
-                && !history.uncertain
+                && history.uncertain.is_empty()
                 && head.frontier.is_some()
                 && checks
                     .iter()
@@ -164,7 +172,7 @@ where
             proven.then(|| (head.frontier.expect("checked frontier"), head.receipt))
         }
         Some(head)
-            if !history.uncertain
+            if history.uncertain.is_empty()
                 && head.frontier.is_some()
                 && checks
                     .iter()
@@ -265,9 +273,34 @@ where
                 .as_ref()
                 .filter(|_| file_head)
                 .map(|continued| continued.schema.clone());
+            let sql_file = match &history.external_file {
+                Some((revision, file)) if !atomic => Some((
+                    *revision,
+                    crate::sql_file_plan::load(registry, stores, file, call, publications).await?,
+                )),
+                _ => None,
+            };
             let schema_state = match (settled, head_frontier, frontier.is_some()) {
                 (true, Some(true), true) => Schema::Current,
                 (true, Some(true), false) => Schema::Drift,
+                (true, Some(false), _) if let Some((revision, _)) = &sql_file => {
+                    match live_catalog.filter(|_| file_head) {
+                        Some(live) => {
+                            sql_file_schema(
+                                project,
+                                &registered,
+                                adoption,
+                                *revision,
+                                &live,
+                                publications,
+                            )
+                            .await?
+                        }
+                        // Another kind of change after the file says nothing
+                        // about the schema.
+                        None => Schema::Unknown,
+                    }
+                }
                 (true, Some(false), _) => match live_catalog {
                     Some(live) => {
                         if crate::history_input::schema_unchanged(
@@ -291,6 +324,21 @@ where
                 },
                 _ => Schema::Unknown,
             };
+            // After a committed file, its prefix is the fixed run.
+            let wrangler_rows = history
+                .external_file
+                .as_ref()
+                .and(continued.as_ref())
+                .map(|continued| continued.rows.as_slice());
+            let wrangler = |rows: &[Vec<LedgerValue>]| {
+                Some(crate::history_table::continuation_state(
+                    wrangler_rows?,
+                    rows,
+                ))
+            };
+            let recorded = |rows: &[Vec<LedgerValue>]| {
+                crate::sql_file_run::history_state(&sql_file.as_ref()?.1, rows)
+            };
             // Live ledgers are read again only from a complete observation.
             let ledgers = if settled {
                 crate::history_table::source_states(
@@ -298,17 +346,16 @@ where
                     &registered,
                     adoption,
                     atomic,
-                    // After a committed file, its prefix is the fixed run.
-                    history
-                        .external_file
-                        .as_ref()
-                        .and(continued.as_ref())
-                        .map(|continued| {
-                            (
-                                crate::history_wrangler::SOURCE_ID,
-                                continued.rows.as_slice(),
-                            )
-                        }),
+                    match (&sql_file, wrangler_rows) {
+                        (Some((_, file)), _) => {
+                            Some((file.source.source_id.as_str(), &recorded as Continuation))
+                        }
+                        (None, Some(_)) => Some((
+                            crate::history_wrangler::SOURCE_ID,
+                            &wrangler as Continuation,
+                        )),
+                        (None, None) => None,
+                    },
                     publications,
                 )
                 .await?
@@ -385,6 +432,45 @@ where
     })
 }
 
+/// Whether `live` is still the schema that the SQL file committed under
+/// authority revision `revision` left.
+async fn sql_file_schema<E, S, P>(
+    project: &ProjectCommand<'_, E, S, P>,
+    registered: &crate::plan_selection::RegisteredSelection,
+    adoption: &ArtifactRef,
+    revision: u64,
+    live: &serde_json::Value,
+    publications: &Publications,
+) -> Result<w::cli::HistorySchemaState, PortError>
+where
+    E: Fn(CodecFailure) -> CodecError,
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+{
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "status.sql-file");
+    let histories: Vec<_> = crate::history_input::ledger_locations(
+        project.registry,
+        project.stores,
+        adoption,
+        &project.context.call,
+        publications,
+    )
+    .await?
+    .into_iter()
+    .filter_map(|location| Some((location.schema?, location.table)))
+    .collect();
+    let state = state_query::observe_file_state(
+        project,
+        registered,
+        i64::try_from(revision).map_err(|_| invalid())?,
+        publications,
+    )
+    .await?
+    .ok_or_else(invalid)?;
+    let business = migra_adapter_postgres::catalog::exclude(live, &histories);
+    crate::sql_file_run::schema_state(&state, &business).ok_or_else(invalid)
+}
+
 pub(crate) async fn last_committed_authority<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -425,8 +511,11 @@ pub(crate) struct FileHistory {
     pub file_last: Option<i64>,
     /// Nothing was committed after the adoption.
     pub adopted_last: bool,
-    /// A run is active or its outcome is unknown.
-    pub unsettled: bool,
+    /// A run waits to start.
+    pub reserved: bool,
+    /// For each run whose outcome is unknown, the PostgreSQL authority revision
+    /// its plan starts from. It can only commit from there.
+    pub uncertain: Vec<Option<i64>>,
 }
 
 pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
@@ -456,7 +545,8 @@ pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
             }),
         adoption: history.adoption,
         file: history.external_file.map(|(_, file)| file),
-        unsettled: history.uncertain || !history.active.is_empty(),
+        reserved: history.reserved,
+        uncertain: history.uncertain,
     })
 }
 
@@ -567,11 +657,19 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                 }
             }
             if run_store::uncertain(&run.state) {
-                result.uncertain = true;
+                let observed =
+                    objects::document(stores, registry, &plan.policy, call, publications).await?;
+                result.uncertain.push(match observed {
+                    ArtifactDocument::PostgresPlanObservation(observed) => {
+                        observed.authority_revision.0.parse().ok()
+                    }
+                    _ => None,
+                });
                 result
                     .unresolved
                     .extend(run.effect_id.iter().map(|id| id.0.clone()));
             }
+            result.reserved |= matches!(run.state, RetainedRunState::Reserved {});
             match &run.state {
                 RetainedRunState::Reserved {} | RetainedRunState::CancelRequested {} => {
                     result.active.push(run.run_id.clone());

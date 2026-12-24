@@ -19,7 +19,7 @@ Keep the same request ID across retries of the same operation. Retrieve the reta
 migra request show "$request_id" --output json
 ```
 
-If you already have the original run ID and its effect is uncertain, use `migra run reconcile "$run_id"` to observe the existing run before deciding what to do next.
+If you already have the original run ID and its effect is uncertain, use `migra run reconcile "$run_id"` to observe the existing run before deciding what to do next. On PostgreSQL, a run that did not commit is recorded as failed without effect once another Migra change has committed, because it can no longer commit after that. Until then it stays unknown.
 
 ## Verify a migration in an isolated fixture
 

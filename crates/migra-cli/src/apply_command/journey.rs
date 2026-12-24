@@ -3638,6 +3638,12 @@ async fn initialize_authority(
              true, decode(repeat('00', 48), 'hex'), -1)",
             )
             .await;
+            // The state of the schema and of the history the files go on in.
+            let compared = || {
+                let history = inspect_live_status(cli, selection)["external_history"].clone();
+                json!([history["schema_state"], history["sources"][0]["state"]])
+            };
+            assert_eq!(compared(), json!(["current", "external_advance"]));
             refuse(last, "journey-sqlx-rows", 4, "history-drift");
             alter("DELETE FROM public._sqlx_migrations WHERE version = 20240103000000").await;
             for (change, undo) in [
@@ -3650,6 +3656,7 @@ async fn initialize_authority(
                 let request = format!("journey-sqlx-{}", change.len());
                 let planned = cli.invoke(&strings(&sql_plan(last, &format!("{request}-before"))));
                 alter(change).await;
+                assert_eq!(compared(), json!(["drift", "current"]));
                 refuse(last, &request, 4, "schema-drift");
                 let changed = run(planned["data"]["plan"]["id"].as_str().unwrap(), &request, 4);
                 assert!(
@@ -3695,6 +3702,173 @@ async fn initialize_authority(
                     "{count}"
                 );
             }
+
+            // A column and a grant on it, first without the role it is for.
+            let write = |name: &str, text: &str| {
+                fs::write(cli.source.join("sqlx").join(name), text).unwrap();
+            };
+            let planned = |name: &str, request: &str| {
+                cli.invoke(&strings(&sql_plan(name, request)))["data"]["plan"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let label = "20240104000000_label.sql";
+            write(
+                label,
+                "SET LOCAL lock_timeout = '5s';\n\
+                 ALTER TABLE public.adopted_orders ADD COLUMN label text;\n\
+                 GRANT SELECT (label) ON public.adopted_orders TO report_reader;\n",
+            );
+            let labelled = "SELECT count(*)::int8 FROM pg_catalog.pg_attribute \
+                 WHERE attrelid = 'public.adopted_orders'::pg_catalog.regclass \
+                 AND attname = 'label' AND attacl::pg_catalog.text LIKE '%report_reader=r%'";
+            let column = "SELECT count(*)::int8 FROM pg_catalog.pg_attribute \
+                 WHERE attrelid = 'public.adopted_orders'::pg_catalog.regclass \
+                 AND attname = 'label'";
+            let recorded = "SELECT count(*)::int8 FROM public._sqlx_migrations";
+            let journal = "SELECT count(*)::int8 FROM _migra.journal";
+            let receipts = fixture_count(&endpoint, credentials, journal).await;
+            let failed = run(&planned(label, "journey-grant-plan"), "journey-grant", 4);
+            assert_eq!(failed["effect_status"], "none", "{failed}");
+            let parameters = &failed["diagnostics"][0]["parameters"];
+            assert_eq!(parameters["statement"]["value"], "3", "{failed}");
+            assert_eq!(parameters["sqlstate"]["value"], "42704", "{failed}");
+            for (count, expected) in [(column, 0), (recorded, 3), (journal, receipts)] {
+                assert_eq!(
+                    fixture_count(&endpoint, credentials, count).await,
+                    expected,
+                    "{count}"
+                );
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
+
+            // The file commits, but the answer never arrives: the server ends the
+            // session while the commit waits for a standby that does not exist.
+            alter("CREATE ROLE report_reader").await;
+            let label_plan = planned(label, "journey-label-plan");
+            let command = [
+                "apply",
+                "--plan",
+                &label_plan,
+                "--request-id",
+                "journey-label",
+            ];
+            let reload = "SELECT count(pg_catalog.pg_reload_conf())::int8";
+            let until = async |count: &str, child: &mut std::process::Child| {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while fixture_count(&endpoint, credentials, count).await == 0 {
+                    assert!(child.try_wait().unwrap().is_none(), "ended before {count}");
+                    assert!(Instant::now() < deadline, "never saw {count}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            };
+            alter("ALTER SYSTEM SET synchronous_standby_names = 'nobody'").await;
+            assert_eq!(fixture_count(&endpoint, credentials, reload).await, 1);
+            let mut child = cli.start(&command);
+            let waiting = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
+                 WHERE wait_event = 'SyncRep'";
+            until(waiting, &mut child).await;
+            let ended = "SELECT count(pg_catalog.pg_terminate_backend(pid))::int8 \
+                 FROM pg_catalog.pg_stat_activity WHERE wait_event = 'SyncRep'";
+            assert_eq!(fixture_count(&endpoint, credentials, ended).await, 1);
+            let lost = child.wait_with_output().unwrap();
+            alter("ALTER SYSTEM RESET synchronous_standby_names").await;
+            assert_eq!(fixture_count(&endpoint, credentials, reload).await, 1);
+            let lost: Value = serde_json::from_slice(&lost.stdout).unwrap();
+            assert_eq!(lost["effect_status"], "unknown", "{lost}");
+            // Nothing goes on before the original result is known.
+            assert_eq!(compared(), json!(["unknown", "unknown"]));
+            write("20240105000000_note.sql", "SELECT 1;\n");
+            refuse(
+                "20240105000000_note.sql",
+                "journey-label-early",
+                4,
+                "run-unresolved",
+            );
+            let run_of = |request: &str| {
+                cli.invoke(&["request", "show", request])["data"]["run_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let found = cli.invoke(&["run", "reconcile", &run_of("journey-label")]);
+            assert_eq!(found["data"]["run"]["status"], "succeeded", "{found}");
+            let again = cli.invoke(&command);
+            assert_eq!(again["data"]["replayed"], true, "{again}");
+            assert_eq!(
+                again["data"]["receipt_ref"], found["data"]["receipt_ref"],
+                "{again}"
+            );
+            for (count, expected) in [(labelled, 1), (recorded, 4), (journal, receipts + 1)] {
+                assert_eq!(
+                    fixture_count(&endpoint, credentials, count).await,
+                    expected,
+                    "{count}"
+                );
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
+
+            // The process dies while the file runs. Nobody knows the outcome yet.
+            let note = "20240105000000_note.sql";
+            write(
+                note,
+                "CREATE TABLE file_note (id bigint);\nSELECT pg_sleep(600);\n",
+            );
+            let killed_plan = planned(note, "journey-killed-plan");
+            let killed_command = [
+                "apply",
+                "--plan",
+                &killed_plan,
+                "--request-id",
+                "journey-killed",
+            ];
+            let mut child = cli.start(&killed_command);
+            until(sleeping, &mut child).await;
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let killed = run_of("journey-killed");
+            let open = cli.output(&["run", "reconcile", &killed]);
+            let open: Value = serde_json::from_slice(&open.stdout).unwrap();
+            assert_eq!(open["data"]["run"]["status"], "unknown", "{open}");
+            // The server still runs the statement, so the file cannot run twice.
+            write(note, "CREATE TABLE file_note (id bigint);\n");
+            let busy = run(
+                &planned(note, "journey-note-busy-plan"),
+                "journey-note-busy",
+                4,
+            );
+            assert!(busy.to_string().contains("history-in-use"), "{busy}");
+            let ended = "SELECT count(pg_catalog.pg_terminate_backend(pid))::int8 \
+                 FROM pg_catalog.pg_stat_activity WHERE query LIKE '%pg_sleep(600)%' \
+                 AND pid <> pg_catalog.pg_backend_pid()";
+            assert_eq!(fixture_count(&endpoint, credentials, ended).await, 1);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while fixture_count(&endpoint, credentials, sleeping).await != 0 {
+                assert!(Instant::now() < deadline, "the session did not end");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Only one of the two can commit. Once it has, the other is settled.
+            let applied = run(&planned(note, "journey-note-plan"), "journey-note", 0);
+            assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+            let settled = cli.output(&["run", "reconcile", &killed]);
+            let settled: Value = serde_json::from_slice(&settled.stdout).unwrap();
+            assert_eq!(settled["data"]["run"]["status"], "failed", "{settled}");
+            assert_eq!(settled["data"]["run"]["effect_status"], "none", "{settled}");
+            assert_eq!(
+                cli.invoke_status(&killed_command, 4)["effect_status"],
+                "none"
+            );
+            let notes =
+                "SELECT count(*)::int8 FROM pg_catalog.pg_class WHERE relname = 'file_note'";
+            for (count, expected) in [(notes, 1), (recorded, 5), (journal, receipts + 2)] {
+                assert_eq!(
+                    fixture_count(&endpoint, credentials, count).await,
+                    expected,
+                    "{count}"
+                );
+            }
+            assert_eq!(compared(), json!(["current", "current"]));
         }
         assert_eq!(
             cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4)["effect_status"],

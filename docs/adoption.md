@@ -252,16 +252,33 @@ migra apply --plan "$plan_id" --request-id labels-007
 
 Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `CREATE` or `DROP SCHEMA`, and changes to roles, databases, extensions and servers. The refusal names the statement and its line.
 
-Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The role needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
+Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The file runs with the rights of the connection's role, which also needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
 
 - a statement fails (`migra.execution.sql_statement_failed` with its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - the file changes a definition or writes a table or sequence outside the registered schemas, also through a function or a trigger
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
-- the earlier tool holds its lock, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
+- the earlier tool holds its lock, another Migra run is at work in the database, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
 - the file runs longer than its time, 300 seconds unless `--sql-timeout-seconds` says otherwise, up to 3600 (`apply.sql-timeout`)
 
 The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
+
+A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. `migra run wait` waits up to 59 seconds, so repeat it for a longer file.
+
+### When the result is unknown
+
+A lost connection or a process that ended early can leave a run without a result. Find the run by its request ID and look up what the database has:
+
+```sh
+migra request show labels-007 --output json
+migra run reconcile "$run_id"
+```
+
+- `succeeded`: the file committed. The run now has its receipt, and the same `apply` command returns that receipt without running the file again.
+- `unknown`: the database has no record of the file, but the server may still be running it. Plan the file again and apply the new plan. Only one of the two can commit, and while the server is still at work on the first, the second stops with `history-in-use`.
+- `failed`, or `cancelled` after `migra run cancel`: the file did not commit and never will, because Migra changed the database since then.
+
+Until the run is settled, `migra status --live` reports the schema and the history as `unknown`. If Migra has already changed the database again, planning stops with `run-unresolved`; reconcile the run first. A run that still waits to start stops planning in the same way.
 
 ### Continue with the next file
 
@@ -306,6 +323,7 @@ A mapped table leaves the business schema, together with the objects attached to
 - Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table or a SQLx or Wrangler ledger. Sources are listed in input order: the SQLx ledger, the Wrangler ledger, table maps, then manifests.
 - A Wrangler source also reports `wrangler`: the `binding_ref`, `trust` (`observed_only`, or `matched` once a deploy manifest approved the applied run), and `last_applied`, the `id` and `name` of the last row of the fixed run, or `null` before any. In a plan that runs a pending file it adds `next` with the file's `name`, `sha256` and `mode`. After Migra applies a file, its row belongs to the fixed run, and later rows Wrangler adds are `external_advance`.
 - A manifest source is `archived`. A mapped table is `current` while its definition and rows are unchanged, `external_advance` when the old tool only added rows, `ledger_drift` when a fixed row or the table definition changed or the table is gone, and `unknown` when it could not be read.
+- After Migra applies an SQL file, both states compare with what the last file left, while `entry_count` and `heads` stay those of the adoption. If the table has one row with the version, a higher version than the file's is `external_advance` and a lower one `ledger_drift`.
 
 ## Protection after adoption
 

@@ -218,6 +218,50 @@ impl FileRecord {
             }
         }
     }
+
+    /// Whether `after` still has what this record made of `before`, and only
+    /// later files of the earlier tool on top of it.
+    pub fn precedes(
+        &self,
+        spec: &LedgerObservationSpec,
+        before: &[Vec<LedgerValue>],
+        after: &[Vec<LedgerValue>],
+    ) -> bool {
+        let position = |name: &str| spec.columns.iter().position(|column| column.name == name);
+        match self {
+            Self::Advance { column, version } => {
+                let number = |text: &str| text.trim().parse::<i64>().ok();
+                match (before, after, position(column)) {
+                    ([before], [after], Some(moved)) => {
+                        before.len() == after.len()
+                            && after.iter().enumerate().all(|(at, cell)| match cell {
+                                LedgerValue::Integer(now) | LedgerValue::Text(now)
+                                    if at == moved =>
+                                {
+                                    number(now) > number(version)
+                                }
+                                _ => at != moved && *cell == before[at],
+                            })
+                    }
+                    _ => false,
+                }
+            }
+            Self::Insert { columns } => {
+                let mut kept = before.iter().peekable();
+                let added: Vec<_> = after
+                    .iter()
+                    .filter(|row| kept.next_if_eq(row).is_none())
+                    .collect();
+                kept.peek().is_none()
+                    && added.len() > 1
+                    && added.iter().any(|row| {
+                        columns.iter().all(|(name, value)| {
+                            position(name).is_none_or(|at| value.stored(&row[at]))
+                        })
+                    })
+            }
+        }
+    }
 }
 
 const RELATION: &str = "SELECT c.oid::pg_catalog.int8 FROM pg_catalog.pg_class c \
@@ -736,5 +780,51 @@ mod tests {
         assert!(insert.explains(&at, &[], &[text("002")]));
         assert!(!insert.explains(&at, &[], &[text("2")]));
         assert!(!RecordedValue::AppliedAt.stored(&LedgerValue::Null));
+    }
+
+    #[test]
+    fn the_earlier_tool_goes_on_after_a_record() {
+        let advance = FileRecord::Advance {
+            column: "version".into(),
+            version: "007".into(),
+        };
+        let at = spec(&["version", "dirty"]);
+        let row = |version: &str, dirty| vec![integer(version), LedgerValue::Boolean(dirty)];
+        let before = [row("3", false)];
+        assert!(advance.precedes(&at, &before, &[row("8", false)]));
+        for after in [
+            // What the record itself left, an older version, another change.
+            vec![row("7", false)],
+            vec![row("3", false)],
+            vec![row("8", true)],
+            vec![row("7", false), row("8", false)],
+            vec![],
+        ] {
+            assert!(!advance.precedes(&at, &before, &after), "{after:?}");
+        }
+
+        let insert = FileRecord::Insert {
+            columns: vec![
+                ("version".into(), RecordedValue::Text("2".into())),
+                ("sum".into(), RecordedValue::Bytes(vec![171])),
+            ],
+        };
+        let at = spec(&["version", "sum"]);
+        let row = |version: &str, sum: &str| vec![integer(version), LedgerValue::Blob(sum.into())];
+        let before = [row("1", "00")];
+        assert!(insert.precedes(
+            &at,
+            &before,
+            &[row("1", "00"), row("2", "ab"), row("3", "cd")]
+        ));
+        for after in [
+            vec![row("1", "00"), row("2", "ab")],
+            // The record or an earlier row is gone or changed.
+            vec![row("1", "00"), row("3", "cd"), row("4", "ef")],
+            vec![row("1", "01"), row("2", "ab"), row("3", "cd")],
+            vec![row("2", "ab"), row("3", "cd")],
+        ] {
+            assert!(!insert.precedes(&at, &before, &after), "{after:?}");
+        }
     }
 }

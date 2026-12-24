@@ -20,7 +20,6 @@ use crate::{
 use migra_adapter_postgres::{
     catalog,
     history::AllowedLedger,
-    ledger::FileState,
     script::{self, RefusalReason},
     sql_file::{self, BrokenReason},
 };
@@ -30,7 +29,10 @@ use migra_app::{
 };
 use migra_contracts::{
     self as w, ArtifactRef, OpaqueId,
-    cli::{PathInput, PlanCreateData, SelectionInput, SqlFileView, SqlFilesView},
+    cli::{
+        HistorySchemaState, HistorySourceState, PathInput, PlanCreateData, SelectionInput,
+        SqlFileView, SqlFilesView,
+    },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     documents::SourceSelector,
@@ -639,7 +641,15 @@ where
             .await?;
     let table = format!("{}.{}", allowance.ledger.schema, allowance.ledger.table);
     let conflict = |rule| sql_file_run::refused(rule, Some(table.clone()), publications);
-    if history.unsettled {
+    // A run whose outcome is unknown commits only from the revision it was
+    // planned at. While the database is still there it has not committed, and
+    // of it and this plan only one ever will.
+    if history.reserved
+        || history
+            .uncertain
+            .iter()
+            .any(|planned| planned.is_none() || *planned != observed.authority_revision)
+    {
         return Err(conflict("run-unresolved"));
     }
     let adoption = history.adoption.ok_or_else(|| conflict("not-adopted"))?;
@@ -705,7 +715,10 @@ where
     };
     let rows = &live.rows;
     let unmoved = match &last {
-        Some(last) => sql_file_run::left(last, rows).ok_or_else(corrupt)?,
+        Some(last) => {
+            sql_file_run::history_state(last, rows).ok_or_else(corrupt)?
+                == HistorySourceState::Current
+        }
         None => *rows == history_input::cells(&ledger.rows).ok_or_else(corrupt)?,
     };
     if !unmoved || history_table::postgres_definition(&live.definition) != ledger.definition {
@@ -787,16 +800,12 @@ where
             SchemaBasis::AdoptedWithoutPrivileges
         }
     } else if history.file_last.is_some() {
-        let left: FileState = report
+        let state = report
             .file_state
             .as_deref()
-            .and_then(|state| serde_json::from_slice(state).ok())
+            .and_then(|state| sql_file_run::schema_state(state, &before))
             .ok_or_else(corrupt)?;
-        let now = FileState {
-            catalog_format: catalog::CATALOG_FORMAT,
-            catalog: catalog::digest(&before).map_err(|_| corrupt())?,
-        };
-        if left != now {
+        if state != HistorySchemaState::Current {
             return Err(schema_drift());
         }
         SchemaBasis::LastFile

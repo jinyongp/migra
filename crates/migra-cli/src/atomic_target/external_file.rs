@@ -122,7 +122,7 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
     let history =
         crate::live_status::external_file_history(registry, stores, call, key, publications)
             .await?;
-    if history.unsettled {
+    if history.reserved || !history.uncertain.is_empty() {
         return Err(conflict(publications, "wrangler.run-unresolved"));
     }
     let adoption = history
