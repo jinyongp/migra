@@ -377,6 +377,7 @@ where
             profile: &admitted.profile,
             scope: &admitted.scope,
             observed: plan_publication::PlanObservation::Postgres(Box::new(observed)),
+            pages: vec![],
             alias: None,
         },
         call,

@@ -1,6 +1,6 @@
 //! Large `migra.data` documents saved as a small parent and ordered pages.
 //!
-//! A whole SQLite schema can exceed the 1 MiB / 10,000 item limit of one
+//! A whole database schema can exceed the 1 MiB / 10,000 item limit of one
 //! artifact. The parent keeps every field of the document except the paged
 //! arrays, which it leaves empty, and names its pages and the digest of the
 //! whole document under `pages`. Reading joins the pages back in order and
@@ -58,6 +58,12 @@ pub(crate) fn catalog(at: &str) -> [String; 5] {
         "unsupported",
     ]
     .map(|field| format!("{at}/{field}"))
+}
+
+/// The arrays of a PostgreSQL catalog stored at `at`. `unsupported` stays in
+/// the parent, where the documentation tells users to look for it.
+pub(crate) fn postgres_catalog(at: &str) -> [String; 2] {
+    ["objects", "external_dependencies"].map(|field| format!("{at}/{field}"))
 }
 
 fn invalid(publications: &Publications) -> PortError {

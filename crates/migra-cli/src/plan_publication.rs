@@ -64,6 +64,8 @@ pub(crate) struct ReadyPlan<'a> {
     pub profile: &'a d::FixedRuntimeProfileRef,
     pub scope: &'a FrozenProtocolArtifact,
     pub observed: PlanObservation,
+    /// Pages of the observation a PostgreSQL baseline names as its candidate.
+    pub pages: Vec<FrozenProtocolArtifact>,
     pub alias: Option<ProjectReadCondition>,
 }
 
@@ -297,6 +299,7 @@ pub(crate) async fn publish<E: Fn(CodecFailure) -> CodecError>(
     };
     // The payload's artifacts go before the plan that names them.
     let mut bootstrap_material = payload_material;
+    bootstrap_material.extend(plan.pages);
     let mut guard_contracts: Vec<_> = plan.bootstrap.cloned().into_iter().collect();
     if initialization {
         let schema_ref = registry

@@ -227,6 +227,7 @@ where
             profile: &runtime.profile,
             scope: &runtime.scope,
             observed: plan_publication::PlanObservation::Postgres(Box::new(observed)),
+            pages: vec![],
             alias: None,
         },
         call,

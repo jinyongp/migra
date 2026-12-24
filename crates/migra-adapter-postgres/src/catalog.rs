@@ -1,17 +1,19 @@
 //! Business schema evidence read from `pg_catalog` for adoption.
 //!
 //! The snapshot lists every object of the registered schemas by kind and
-//! logical name. Business rows and sequence counters are never read. Objects
-//! outside the scope appear only as dependency targets, and objects this
-//! profile cannot represent are returned in `unsupported` so planning can
-//! report them instead of adopting a partial schema.
+//! logical name, with its owner and the privileges granted on it. Business rows
+//! and sequence counters are never read. Objects outside the scope appear only
+//! as dependency targets, and objects this profile cannot represent are
+//! returned in `unsupported` so planning can report them instead of adopting a
+//! partial schema.
 use crate::driver::*;
 use serde_json::{Map, Value, json};
 use std::time::Instant;
 use tokio_postgres::types::Type;
 
-/// Revision of the snapshot shape; plans pin it with the evidence.
-pub const CATALOG_FORMAT: u32 = 1;
+/// Revision of the snapshot shape; plans pin it with the evidence. Revision 1
+/// had no owners and privileges.
+pub const CATALOG_FORMAT: u32 = 2;
 
 fn member(catalog: &str, oid: &str) -> String {
     format!(
@@ -21,6 +23,70 @@ fn member(catalog: &str, oid: &str) -> String {
 }
 
 const IN_SCOPE: &str = "n.nspname::pg_catalog.text = ANY($1::pg_catalog.text[])";
+
+/// Privileges of an access list by grantee. Who granted them is left out.
+fn grants(acl: &str) -> String {
+    format!(
+        "COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(\
+             'grantee', g.grantee, 'privileges', g.privileges, 'grantable', g.grantable) \
+             ORDER BY g.grantee COLLATE pg_catalog.\"C\") \
+           FROM (SELECT CASE WHEN e.grantee = 0 THEN 'public' \
+               ELSE pg_catalog.pg_get_userbyid(e.grantee)::pg_catalog.text END AS grantee, \
+               pg_catalog.jsonb_agg(DISTINCT e.privilege_type) AS privileges, \
+               pg_catalog.jsonb_agg(DISTINCT e.privilege_type) FILTER (WHERE e.is_grantable) AS grantable \
+             FROM pg_catalog.aclexplode({acl}) e GROUP BY e.grantee) g), '[]'::pg_catalog.jsonb)"
+    )
+}
+
+/// The owner, and the privileges unless they are what this kind of object has
+/// before any `GRANT` or `REVOKE`.
+fn access(kind: char, owner: &str, acl: &str) -> String {
+    let default = format!("pg_catalog.acldefault('{kind}', {owner})");
+    format!(
+        "'owner', pg_catalog.pg_get_userbyid({owner})::pg_catalog.text, 'privileges', NULLIF({}, {})",
+        grants(&format!("COALESCE({acl}, {default})")),
+        grants(&default)
+    )
+}
+
+/// `access` of a table or view, with the privileges granted on its columns.
+fn relation_access() -> String {
+    format!(
+        "{}, 'column_privileges', (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(\
+             'column', a.attname::pg_catalog.text, 'privileges', {}) ORDER BY a.attnum) \
+           FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND NOT a.attisdropped \
+             AND pg_catalog.cardinality(a.attacl) > 0)",
+        access('r', "c.relowner", "c.relacl"),
+        grants("a.attacl")
+    )
+}
+
+fn namespaces() -> String {
+    format!(
+        "SELECT 'schema', n.nspname::pg_catalog.text, n.nspname::pg_catalog.text, \
+         pg_catalog.jsonb_build_object({})::pg_catalog.text \
+         FROM pg_catalog.pg_namespace n WHERE {IN_SCOPE}",
+        access('n', "n.nspowner", "n.nspacl")
+    )
+}
+
+/// `ALTER DEFAULT PRIVILEGES` of the registered schemas, and of the whole
+/// database with an empty schema name, because both decide the privileges of
+/// objects created here later.
+fn default_privileges() -> String {
+    format!(
+        "SELECT 'default_privileges', COALESCE(n.nspname::pg_catalog.text, ''), \
+         pg_catalog.pg_get_userbyid(d.defaclrole)::pg_catalog.text || '.' || \
+           CASE d.defaclobjtype WHEN 'r' THEN 'tables' WHEN 'S' THEN 'sequences' \
+             WHEN 'f' THEN 'functions' WHEN 'T' THEN 'types' WHEN 'n' THEN 'schemas' \
+             ELSE d.defaclobjtype::pg_catalog.text END, \
+         pg_catalog.jsonb_build_object('privileges', {})::pg_catalog.text \
+         FROM pg_catalog.pg_default_acl d \
+         LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
+         WHERE d.defaclnamespace = 0 OR {IN_SCOPE}",
+        grants("d.defaclacl")
+    )
+}
 
 fn tables() -> String {
     format!(
@@ -48,11 +114,12 @@ fn tables() -> String {
                  THEN a.attcollation::pg_catalog.regcollation::pg_catalog.text END) ORDER BY a.attnum) \
              FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)\
+             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), {}\
          )::pg_catalog.text \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam \
          WHERE {IN_SCOPE} AND c.relkind IN ('r', 'p') AND {}",
+        relation_access(),
         member("pg_class", "c.oid")
     )
 }
@@ -98,9 +165,10 @@ fn views() -> String {
                'name', a.attname::pg_catalog.text, \
                'type', pg_catalog.format_type(a.atttypid, a.atttypmod)) ORDER BY a.attnum) \
              FROM pg_catalog.pg_attribute a \
-             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped))::pg_catalog.text \
+             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), {})::pg_catalog.text \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE {IN_SCOPE} AND c.relkind IN ('v', 'm') AND {}",
+        relation_access(),
         member("pg_class", "c.oid")
     )
 }
@@ -124,9 +192,10 @@ fn routines() -> String {
         "SELECT CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, \
          n.nspname::pg_catalog.text, \
          p.proname::pg_catalog.text || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', \
-         pg_catalog.jsonb_build_object('definition', pg_catalog.pg_get_functiondef(p.oid))::pg_catalog.text \
+         pg_catalog.jsonb_build_object('definition', pg_catalog.pg_get_functiondef(p.oid), {})::pg_catalog.text \
          FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
          WHERE {IN_SCOPE} AND p.prokind IN ('f', 'p', 'w') AND {}",
+        access('f', "p.proowner", "p.proacl"),
         member("pg_proc", "p.oid")
     )
 }
@@ -148,10 +217,11 @@ fn sequences() -> String {
              JOIN pg_catalog.pg_attribute ta ON ta.attrelid = d.refobjid AND ta.attnum = d.refobjsubid \
              WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid \
                AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass \
-               AND d.deptype IN ('a', 'i') LIMIT 1))::pg_catalog.text \
+               AND d.deptype IN ('a', 'i') LIMIT 1), {})::pg_catalog.text \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE {IN_SCOPE} AND {}",
+        access('s', "c.relowner", "c.relacl"),
         member("pg_class", "c.oid")
     )
 }
@@ -190,11 +260,12 @@ fn types() -> String {
                  'type', pg_catalog.format_type(a.atttypid, a.atttypmod)) ORDER BY a.attnum) \
               FROM pg_catalog.pg_attribute a \
               WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped)) \
-         END)::pg_catalog.text \
+         END || pg_catalog.jsonb_build_object({}))::pg_catalog.text \
          FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
          WHERE {IN_SCOPE} AND {} AND (t.typtype IN ('e', 'd', 'r') OR (t.typtype = 'c' \
            AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc \
              WHERE rc.oid = t.typrelid AND rc.relkind = 'c')))",
+        access('T', "t.typowner", "t.typacl"),
         member("pg_type", "t.oid")
     )
 }
@@ -429,6 +500,8 @@ pub(crate) async fn snapshot(
     let mut objects = Vec::new();
     let mut unsupported_objects = Vec::new();
     for sql in [
+        namespaces(),
+        default_privileges(),
         tables(),
         constraints(),
         indexes(),
@@ -557,12 +630,39 @@ pub fn exclude(snapshot: &Value, ledgers: &[(String, String)]) -> Value {
     value
 }
 
-/// The part of a snapshot that must not change between plan and apply. A
-/// patch release keeps the evidence; a different major version is drift.
-pub fn comparable(snapshot: &Value) -> Value {
+/// Whether two snapshots have the same business schema. A patch release keeps
+/// it; a different major version is drift. Owners and privileges count unless
+/// one side was recorded before revision 2 read them.
+pub fn same_schema(left: &Value, right: &Value) -> bool {
+    let first = [left, right]
+        .iter()
+        .any(|snapshot| snapshot["format_revision"] == 1);
+    comparable(left, first) == comparable(right, first)
+}
+
+fn comparable(snapshot: &Value, first_revision: bool) -> Value {
     let mut value = snapshot.clone();
     if let Some(object) = value.as_object_mut() {
         object.remove("server_version_num");
+    }
+    if !first_revision || value["format_revision"] != CATALOG_FORMAT {
+        return value;
+    }
+    value["format_revision"] = json!(1);
+    if let Some(objects) = value["objects"].as_array_mut() {
+        objects.retain(|object| {
+            !matches!(
+                object["kind"].as_str(),
+                Some("schema" | "default_privileges")
+            )
+        });
+        for object in objects {
+            if let Some(definition) = object["definition"].as_object_mut() {
+                for key in ["owner", "privileges", "column_privileges"] {
+                    definition.remove(key);
+                }
+            }
+        }
     }
     value
 }
@@ -607,7 +707,7 @@ mod tests {
             vec![],
             vec![],
         );
-        assert_eq!(comparable(&first), comparable(&patched));
+        assert!(same_schema(&first, &patched));
         let major = normalize(
             180_001,
             vec![
@@ -618,7 +718,38 @@ mod tests {
             vec![],
             vec![],
         );
-        assert_ne!(comparable(&first), comparable(&major));
+        assert!(!same_schema(&first, &major));
+    }
+
+    #[test]
+    fn the_first_revision_is_compared_without_owners_and_privileges() {
+        let snapshot = |owner: &str, grantee: &str, column: &str| {
+            let mut table = object("table", "a");
+            table["definition"] = json!({"columns":[{"name":column}],"owner":owner,
+                "privileges":[{"grantee":grantee,"privileges":["SELECT"]}],
+                "column_privileges":[]});
+            normalize(
+                180_000,
+                vec![object("schema", "public"), table],
+                vec![],
+                vec![],
+            )
+        };
+        let first = json!({"format_revision":1,"server_version_num":180_001,"server_major":18,
+            "objects":[{"kind":"table","schema":"public","name":"a",
+                "definition":{"columns":[{"name":"id"}]}}],
+            "external_dependencies":[],"unsupported":[]});
+        let current = snapshot("app", "reader", "id");
+        assert!(same_schema(&current, &first) && same_schema(&first, &current));
+        assert!(!same_schema(&snapshot("app", "reader", "other"), &first));
+        // Two current snapshots differ by owner and by privilege.
+        assert!(same_schema(&current, &current));
+        assert!(!same_schema(&current, &snapshot("other", "reader", "id")));
+        assert!(!same_schema(&current, &snapshot("app", "writer", "id")));
+        // An unknown revision never equals a known one.
+        let mut later = current.clone();
+        later["format_revision"] = json!(3);
+        assert!(!same_schema(&later, &current) && !same_schema(&later, &first));
     }
 
     #[test]
@@ -661,6 +792,8 @@ mod tests {
     #[test]
     fn catalog_queries_fit_the_driver_statement_budget() {
         for sql in [
+            namespaces(),
+            default_privileges(),
             tables(),
             constraints(),
             indexes(),

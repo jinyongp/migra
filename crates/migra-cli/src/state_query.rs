@@ -754,9 +754,8 @@ where
         }).collect::<Result<_, PortError>>()?));
         Value::Object(state)
     };
-    let artifact = objects::freeze(
+    let artifact = crate::data_pages::freeze(
         registry,
-        "migra.data",
         serde_json::json!({
             "kind": OBSERVATION, "version": 1, "project_id": stores.project_id().as_str(), "observed_at": observation_time,
             "target_id": registration.selected.target, "target_revision": registration.target.revision,
@@ -764,13 +763,18 @@ where
             "graph_id": registration.selected.graph, "profile": profile,
             "policy": observation.policy, "checks": covered, "state": state,
         }),
+        &crate::data_pages::postgres_catalog(&format!("/state/{CATALOG}")),
         publications,
     )?;
     let operation = StandardScalars
         .identity(format!("inspect:{}", call.correlation_id.as_str()))
         .map_err(|_| invalid())?;
     let mut progress = Progress::default();
-    for item in [&scope, &artifact] {
+    // Pages go before the document naming them.
+    for item in std::iter::once(&scope)
+        .chain(&artifact.pages)
+        .chain([&artifact.parent])
+    {
         objects::publish(
             stores,
             registry,
@@ -952,6 +956,14 @@ where
         {
             return Err(publications.error(ErrorCode::Conflict, "diff.observation-scope"));
         }
+        // The catalog is in pages; without them two observations look alike.
+        let document = if observation {
+            crate::data_pages::join(stores, registry, document, &context.call, publications)
+                .await?
+                .0
+        } else {
+            document
+        };
         Ok(State {
             reference,
             document,

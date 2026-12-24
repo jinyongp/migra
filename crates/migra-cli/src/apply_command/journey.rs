@@ -3276,6 +3276,30 @@ async fn initialize_authority(
             status["external_history"]["schema_state"], "current",
             "{status}"
         );
+        // Privileges are part of the adopted schema, and `diff` compares the
+        // paged catalog that records them.
+        let read = |command: &str, body: Value| {
+            let input = cli.source.join(format!("adopted-{command}.json"));
+            let document = json!({"api_version":1,"command":[command],"body":body});
+            fs::write(&input, serde_json::to_vec(&document).unwrap()).unwrap();
+            cli.invoke(&[command, "--input", input.to_str().unwrap()])["data"].clone()
+        };
+        let observe = || {
+            let body = json!({"selection":selection,"coverage":["relations_and_columns"]});
+            json!({"type":"observation","ref":read("inspect", body)["observation_ref"]})
+        };
+        let schema_state =
+            || inspect_live_status(cli, selection)["external_history"]["schema_state"].clone();
+        let adopted = observe();
+        alter("GRANT SELECT ON public.adopted_orders TO PUBLIC").await;
+        assert_eq!(schema_state(), "drift");
+        let changed = read("diff", json!({"left":adopted,"right":observe()}));
+        assert_eq!(changed["changes"].as_array().unwrap().len(), 1, "{changed}");
+        assert_eq!(changed["changes"][0]["path"], "/catalog/objects");
+        alter("REVOKE SELECT ON public.adopted_orders FROM PUBLIC").await;
+        assert_eq!(schema_state(), "current");
+        let restored = read("diff", json!({"left":adopted,"right":observe()}));
+        assert_eq!(restored["has_changes"], false, "{restored}");
         // The live ledger is read again: rows only added by the earlier tool
         // are an external advance; a changed fixed row is drift.
         let ledger_state = || {

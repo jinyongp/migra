@@ -224,7 +224,7 @@ where
     // its transaction; the early check below only avoids starting a run.
     let adoption_schema = match &adopted {
         Some(adopted) => {
-            // A SQLite schema keeps its catalog in pages.
+            // The schema keeps its catalog in pages.
             let (schema, _) =
                 crate::data_pages::read(stores, registry, &adopted.schema, call, publications)
                     .await?;
@@ -358,8 +358,10 @@ where
                 }
             )
         ) && (observed.relation_columns.as_ref() != Some(&schema["schemas"])
-            || observed.catalog.as_ref().map(catalog::comparable)
-                != Some(catalog::comparable(&schema["catalog"])))
+            || !observed
+                .catalog
+                .as_ref()
+                .is_some_and(|live| catalog::same_schema(live, &schema["catalog"])))
         {
             return Err(publications.error(ErrorCode::Conflict, "adoption.schema-drift"));
         }
@@ -980,7 +982,7 @@ where
     let Nullable::Value(extent) = &view.resolved_extent else {
         return Err(invalid());
     };
-    // A SQLite observation keeps its catalog in pages.
+    // The observation keeps its catalog in pages.
     let (snapshot, _) = crate::data_pages::read(
         stores,
         registry,
@@ -1328,7 +1330,15 @@ where
     else {
         return Err(publications.error(ErrorCode::InvalidInput, "baseline.state-format"));
     };
-    let snapshot = serde_json::to_value(snapshot).map_err(|_| invalid())?;
+    // The plan keeps the observation's pages with the observation.
+    let (snapshot, pages) = crate::data_pages::join(
+        stores,
+        registry,
+        serde_json::to_value(snapshot).map_err(|_| invalid())?,
+        call,
+        publications,
+    )
+    .await?;
     let observed = plan_observation::observe(
         admitted.policy.clone(),
         host.shared_policy_source(),
@@ -1470,6 +1480,7 @@ where
                 profile: &admitted.profile,
                 scope: &admitted.scope,
                 observed: plan_publication::PlanObservation::Postgres(Box::new(observed)),
+                pages,
                 alias: None,
             },
             call,
@@ -1562,18 +1573,21 @@ where
         graph_id: Some(selection.graph.clone()),
     };
     let now = d::Timestamp(observed.inspection.stamp.observed_at.as_str().into());
-    // Adoption artifacts: baseline schema, optional external history, evidence.
-    let mut adopted = vec![];
+    // The observation's pages, then the adoption artifacts: baseline schema,
+    // optional external history, evidence.
+    let mut adopted = pages;
     let premise = match adoption {
         Some(sources) => {
-            let schema = freeze(
-                "migra.data",
+            let schema = crate::data_pages::freeze(
+                registry,
                 json!({
                     "kind": "migra.adoption_schema", "version": 1,
                     "layer": crate::state_query::RELATION_COLUMNS,
                     "schemas": snapshot["state"][crate::state_query::RELATION_COLUMNS],
                     "catalog": snapshot["state"][crate::state_query::CATALOG],
                 }),
+                &crate::data_pages::postgres_catalog(&format!("/{}", crate::state_query::CATALOG)),
+                publications,
             )?;
             let (sources, pages) = crate::history_input::split(sources);
             // Pages first: the history evidence names them.
@@ -1622,11 +1636,7 @@ where
                 schema: schema.artifact().clone(),
                 ledgers,
             };
-            adopted.extend(
-                [Some(schema), history, Some(evidence)]
-                    .into_iter()
-                    .flatten(),
-            );
+            adopted.extend(schema.into_material().chain(history).chain([evidence]));
             Some(premise)
         }
         None => None,

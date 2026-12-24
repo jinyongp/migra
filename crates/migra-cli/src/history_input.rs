@@ -769,7 +769,7 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(invalid());
     };
-    // A SQLite schema keeps its catalog in pages.
+    // The schema keeps its catalog in pages.
     let (schema, _) = crate::data_pages::read(
         stores,
         registry,
@@ -808,8 +808,11 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
         .into_iter()
         .filter_map(|(schema, table)| Some((schema?, table)))
         .collect();
-    use migra_adapter_postgres::catalog::{comparable, exclude};
-    Ok(comparable(&exclude(live, &ledgers)) == comparable(&exclude(&fixed, &ledgers)))
+    use migra_adapter_postgres::catalog::{exclude, same_schema};
+    Ok(same_schema(
+        &exclude(live, &ledgers),
+        &exclude(&fixed, &ledgers),
+    ))
 }
 
 /// The optional `external_history` summary of an adoption baseline; `None`

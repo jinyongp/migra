@@ -1036,6 +1036,7 @@ where
             profile,
             scope: &scope,
             observed: plan_publication::PlanObservation::Postgres(Box::new(observed)),
+            pages: vec![],
             alias,
         },
         call,

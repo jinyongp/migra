@@ -370,10 +370,10 @@ pub(crate) async fn unchanged(
         return Ok(false);
     }
     let locations = expected.locations();
-    Ok(
-        catalog::comparable(&catalog::exclude(&snapshot, &locations))
-            == catalog::comparable(&catalog::exclude(&expected.catalog, &locations)),
-    )
+    Ok(catalog::same_schema(
+        &catalog::exclude(&snapshot, &locations),
+        &catalog::exclude(&expected.catalog, &locations),
+    ))
 }
 
 #[cfg(test)]

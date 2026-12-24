@@ -742,6 +742,7 @@ where
             profile,
             scope: &scope,
             observed: plan_publication::PlanObservation::Sqlite(Box::new(observed)),
+            pages: vec![],
             alias,
         },
         call,

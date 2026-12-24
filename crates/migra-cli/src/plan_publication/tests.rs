@@ -465,6 +465,7 @@ async fn scenario(cli: Option<&Path>) {
                 profile: &profile,
                 scope: &scope,
                 observed: PlanObservation::Postgres(Box::new(observed())),
+                pages: vec![],
                 alias: None,
             }
         };

@@ -167,6 +167,11 @@ async fn scenario(fixture: Fixture) {
         "GRANT SELECT (version, name, checksum, applied, applied_at) ON public.history TO migra_reader",
         "GRANT SELECT ON public.guarded TO migra_reader, migra_bypass",
         "ALTER TABLE public.guarded OWNER TO migra_owner",
+        "GRANT SELECT (email), UPDATE (note) ON public.accounts TO migra_reader WITH GRANT OPTION",
+        "REVOKE ALL ON public.base_log FROM migra_fixture",
+        "REVOKE ALL ON FUNCTION public.touch() FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO migra_reader",
     ] {
         run(&mut admin, sql, deadline).await;
     }
@@ -286,6 +291,46 @@ async fn scenario(fixture: Fixture) {
     assert!(!constraints.iter().any(|name| name.ends_with("_not_null")));
     assert!(!snapshot.to_string().contains("ops-one"));
     assert!(!snapshot.to_string().contains("\"secret\""));
+    // Owners by role name, and privileges only where they are not the default.
+    let definition = |kind: &str, name: &str| {
+        let found = |object: &&serde_json::Value| object["kind"] == kind && object["name"] == name;
+        let object = snapshot["objects"].as_array().unwrap().iter().find(found);
+        object.expect(name)["definition"].clone()
+    };
+    let granted = |grantee: &str, privilege: &str| serde_json::json!({"grantee":grantee,"privileges":[privilege]});
+    let grantable = |privilege: &str| serde_json::json!([{"grantee":"migra_reader","privileges":[privilege],"grantable":[privilege]}]);
+    let accounts = definition("table", "accounts");
+    assert_eq!(accounts["owner"], "migra_fixture");
+    assert!(accounts.get("privileges").is_none());
+    assert_eq!(
+        accounts["column_privileges"],
+        serde_json::json!([{"column":"email","privileges":grantable("SELECT")},
+            {"column":"note","privileges":grantable("UPDATE")}])
+    );
+    let guarded = definition("table", "guarded");
+    assert_eq!(guarded["owner"], "migra_owner");
+    assert_eq!(guarded["privileges"][0], granted("migra_bypass", "SELECT"));
+    assert_eq!(guarded["privileges"][1]["grantee"], "migra_owner");
+    assert_eq!(guarded["privileges"][2], granted("migra_reader", "SELECT"));
+    // Everything revoked is not the same as nothing granted.
+    assert_eq!(
+        definition("table", "base_log")["privileges"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        definition("function", "touch()")["privileges"],
+        serde_json::json!([granted("migra_fixture", "EXECUTE")])
+    );
+    let public = definition("schema", "public")["privileges"].to_string();
+    assert!(ROLES.iter().all(|role| public.contains(role)), "{public}");
+    assert_eq!(
+        kinds(&snapshot, "default_privileges"),
+        ["migra_fixture.functions", "migra_fixture.tables"]
+    );
+    assert_eq!(
+        definition("default_privileges", "migra_fixture.tables")["privileges"],
+        serde_json::json!([granted("migra_reader", "SELECT")])
+    );
 
     // Raw ledger rows with portable spellings, in key order.
     let report = observe!(&admin_reader, vec![history()]).await.unwrap();
@@ -517,10 +562,23 @@ async fn scenario(fixture: Fixture) {
     drift(bootstrap(other_major).await);
     let mut patch = expected.clone();
     patch.catalog["server_version_num"] = serde_json::json!(1);
-    assert_eq!(
-        catalog::comparable(&patch.catalog),
-        catalog::comparable(&snapshot)
-    );
+    assert!(catalog::same_schema(&patch.catalog, &snapshot));
+    // Granting and revoking again leaves an explicit list of the default
+    // privileges, which is the same schema.
+    for (change, undo) in [
+        (
+            "GRANT DELETE ON public.accounts TO migra_reader",
+            "REVOKE DELETE ON public.accounts FROM migra_reader",
+        ),
+        (
+            "ALTER TABLE public.parted OWNER TO migra_owner",
+            "ALTER TABLE public.parted OWNER TO migra_fixture",
+        ),
+    ] {
+        run(&mut admin, change, deadline).await;
+        drift(bootstrap(expected.clone()).await);
+        run(&mut admin, undo, deadline).await;
+    }
     run(
         &mut admin,
         "CREATE OR REPLACE FUNCTION public.touch() RETURNS trigger LANGUAGE plpgsql \

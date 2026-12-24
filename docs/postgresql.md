@@ -96,6 +96,10 @@ The plan reads the definitions of the selected schemas from `pg_catalog`. It nev
 - sequences and the columns that own them
 - enum, domain, composite and range types
 - row security policies and extensions installed in the selected schemas
+- the owner of each schema, table, view, sequence, function and type, and the privileges granted on it or its columns
+- default privileges (`ALTER DEFAULT PRIVILEGES`) for the selected schemas and for the whole database
+
+Owners and privileges are compared like the other definitions, so a `GRANT` after planning is drift. A database adopted by an earlier version of Migra has no recorded privileges, and `migra status --live` compares the rest.
 
 It also records which of these objects depend on objects in other user schemas. Column `NOT NULL` is part of the column on both PostgreSQL 17 and 18, so PostgreSQL 18 `NOT NULL` constraints do not change the baseline.
 
@@ -114,7 +118,7 @@ The Migra guard does not stop other tools. Keep the database stable from plannin
 
 If apply reports `adoption.schema-drift`, something changed in between. Find the change, decide whether it belongs in the baseline, and create a new plan.
 
-The observed definitions are stored as one local artifact of at most 1 MiB and 10,000 items. Planning fails for a larger scope; split it into smaller scopes.
+The tables, views and materialized views of the selected schemas can have at most 512 columns together, where each sequence counts as three. Planning fails for a larger scope; split it into smaller scopes.
 
 To import another tool's migration history with the adoption, see [Import existing migration history](adoption.md).
 
