@@ -3442,13 +3442,15 @@ async fn initialize_authority(
                 "sql":"CREATE TABLE labels (id bigint);\n\nINSERT INTO labels VALUES (1);"
             }])
         );
-        // Planning and a refused apply leave the database as it was.
-        let apply = ["apply", "--plan", sql_id, "--request-id", "journey-sql-run"];
-        assert_eq!(cli.invoke_status(&apply, 2)["effect_status"], "none");
+        // Planning leaves the database as it was.
         let labels = "SELECT count(*)::int8 FROM pg_catalog.pg_class WHERE relname = 'labels'";
         assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
         assert_eq!(ledger_state(), "current");
+        let run = |plan: &str, request: &str, exit: i32| {
+            cli.invoke_status(&["apply", "--plan", plan, "--request-id", request], exit)
+        };
         // SQLx adds a row for every file and keeps the checksums of old ones.
+        let tern = fs::read(cli.source.join("legacy-files.json")).unwrap();
         fs::write(
             cli.source.join("legacy-files.json"),
             serde_json::to_vec(&json!({
@@ -3473,14 +3475,115 @@ async fn initialize_authority(
         refuse(next, "journey-sqlx-changed", 2, "file-changed");
         fs::write(&first, original).unwrap();
         let planned = cli.invoke(&strings(&sql_plan(next, "journey-sqlx-plan")));
-        let sql_id = planned["data"]["plan"]["id"].as_str().unwrap();
-        let shown = cli.invoke(&["plan", "show", sql_id]);
+        let sqlx_id = planned["data"]["plan"]["id"].as_str().unwrap();
+        let shown = cli.invoke(&["plan", "show", sqlx_id]);
         let files = &shown["data"]["sql_files"];
         assert_eq!(files["files"][0]["version"], "20240102000000", "{shown}");
         assert!(files.get("lock").is_none(), "{shown}");
         // Only Migra metadata was written; business rows are unchanged.
         assert_eq!(fixture_count(&endpoint, credentials, authority).await, 1);
         assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);
+        // A file that fails half way leaves nothing, and its plan is used up.
+        fs::write(cli.source.join("legacy-files.json"), tern).unwrap();
+        allow("legacy", "schema_migrations");
+        let next = "007_labels.sql";
+        let file = cli.source.join("legacy-files").join(next);
+        let original = fs::read(&file).unwrap();
+        for (broken, code, parameters) in [
+            (
+                "SELECT 1 / 0;",
+                "sql_statement_failed",
+                &[("statement", "2"), ("line", "5"), ("sqlstate", "22012")][..],
+            ),
+            (
+                "UPDATE legacy.schema_migrations SET version = 7;",
+                "sql_file_refused",
+                &[
+                    ("rule", "history-written-by-file"),
+                    ("object", "legacy.schema_migrations"),
+                ],
+            ),
+        ] {
+            let text = format!("\nCREATE TABLE {{{{.name}}}} (id bigint);\n\n\n{broken}\n");
+            fs::write(&file, text).unwrap();
+            let request = format!("journey-{code}");
+            let planned = cli.invoke(&strings(&sql_plan(next, &format!("{request}-plan"))));
+            let failed = run(planned["data"]["plan"]["id"].as_str().unwrap(), &request, 4);
+            assert_eq!(failed["effect_status"], "none", "{failed}");
+            let diagnostic = &failed["diagnostics"][0];
+            assert_eq!(
+                diagnostic["code"],
+                format!("migra.execution.{code}"),
+                "{failed}"
+            );
+            for (parameter, expected) in parameters {
+                assert_eq!(
+                    diagnostic["parameters"][parameter]["value"], *expected,
+                    "{failed}"
+                );
+            }
+            assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
+        }
+        // A file that outlives its time is stopped on the server as well.
+        fs::write(
+            &file,
+            "CREATE TABLE {{.name}} (id bigint);\nSELECT pg_sleep(600);\n",
+        )
+        .unwrap();
+        let mut args = sql_plan(next, "journey-sql-slow-plan");
+        args.extend(["--sql-timeout-seconds".into(), "1".into()]);
+        let planned = cli.invoke(&strings(&args));
+        let slow = planned["data"]["plan"]["id"].as_str().unwrap();
+        let stopped = run(slow, "journey-sql-slow", 8);
+        assert_eq!(stopped["effect_status"], "none", "{stopped}");
+        assert!(
+            stopped.to_string().contains("apply.sql-timeout"),
+            "{stopped}"
+        );
+        let sleeping = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
+             WHERE state = 'active' AND query LIKE '%pg_sleep(600)%' \
+             AND pid <> pg_catalog.pg_backend_pid()";
+        assert_eq!(fixture_count(&endpoint, credentials, sleeping).await, 0);
+        assert_eq!(fixture_count(&endpoint, credentials, labels).await, 0);
+        assert_eq!(ledger_state(), "current");
+        fs::write(&file, original).unwrap();
+        // The operator's permission is read again when the plan runs.
+        allow("public", "_sqlx_migrations");
+        let denied = run(sql_id, "journey-sql-run", 3);
+        assert!(
+            denied.to_string().contains("apply.sql-file-policy"),
+            "{denied}"
+        );
+        allow("legacy", "schema_migrations");
+        let applied = run(sql_id, "journey-sql-run", 0);
+        assert_eq!(applied["effect_status"], "complete", "{applied}");
+        assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+        assert_eq!(
+            run(sql_id, "journey-sql-run", 0)["data"]["receipt_ref"],
+            applied["data"]["receipt_ref"]
+        );
+        for (count, expected) in [
+            ("SELECT count(*)::int8 FROM public.labels", 1),
+            (
+                "SELECT count(*)::int8 FROM legacy.schema_migrations WHERE version = 7 AND NOT dirty",
+                1,
+            ),
+            ("SELECT count(*)::int8 FROM legacy.schema_migrations", 1),
+            (
+                "SELECT count(*)::int8 FROM _migra.records WHERE id_right = 'migra.file-state/1'",
+                1,
+            ),
+            (business, 1),
+        ] {
+            assert_eq!(
+                fixture_count(&endpoint, credentials, count).await,
+                expected,
+                "{count}"
+            );
+        }
+        // The other plan was made for the history before this file.
+        allow("public", "_sqlx_migrations");
+        assert_eq!(run(sqlx_id, "journey-sqlx-run", 4)["effect_status"], "none");
         assert_eq!(
             cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4)["effect_status"],
             "none"

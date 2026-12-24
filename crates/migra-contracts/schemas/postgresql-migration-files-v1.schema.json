@@ -119,6 +119,17 @@
     "MigrationSql": {
       "additionalProperties": false,
       "properties": {
+        "checksum": {
+          "description": "The checksum the history records for this file, in hexadecimal; absent\nwhen it records none.",
+          "not": {
+            "type": "null"
+          },
+          "pattern": "^([0-9a-f]{64}|[0-9a-f]{96})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "line": {
           "description": "Line of the original file where `sql` starts, from 1.",
           "format": "uint64",

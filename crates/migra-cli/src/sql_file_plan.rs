@@ -58,6 +58,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The document, then positions inside it.
 const SOURCE: &str = "/body/intent/source_path";
 const FILE: &str = "/body/intent/file_name";
+/// Step of the plan's only unit.
+pub(crate) const STEP: &str = "sql";
 const DEFAULT_TIMEOUT_SECONDS: u32 = 300;
 
 pub(crate) struct Create<'a> {
@@ -236,6 +238,30 @@ fn hex(bytes: impl AsRef<[u8]>) -> String {
     bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The checksum column the history keeps, and how its value is made.
+fn checksum(
+    source: &SqlSource,
+) -> Option<(&String, ChecksumOf, ChecksumAlgorithm, ChecksumEncoding)> {
+    let Record::Insert { columns } = &source.record else {
+        return None;
+    };
+    columns.iter().find_map(|(name, value)| match value {
+        RecordValue::Checksum {
+            of,
+            algorithm,
+            encoding,
+        } => Some((name, *of, *algorithm, *encoding)),
+        _ => None,
+    })
+}
+
+fn digest(algorithm: ChecksumAlgorithm, bytes: &[u8]) -> String {
+    match algorithm {
+        ChecksumAlgorithm::Sha256 => hex(Sha256::digest(bytes)),
+        ChecksumAlgorithm::Sha384 => hex(Sha384::digest(bytes)),
+    }
+}
+
 /// Compare files that are still there with the checksums the history kept.
 fn unchanged(
     source: &SqlSource,
@@ -245,19 +271,9 @@ fn unchanged(
     read: impl Fn(i64, &str) -> Result<Vec<u8>, PortError>,
     refuse: impl Fn(Refused) -> PortError,
 ) -> Result<(), PortError> {
-    let Record::Insert { columns } = &source.record else {
-        return Ok(());
-    };
     let column = |name: &String| spec.columns.iter().position(|column| &column.name == name);
-    let Some((at, of, algorithm, encoding)) =
-        columns.iter().find_map(|(name, value)| match value {
-            RecordValue::Checksum {
-                of,
-                algorithm,
-                encoding,
-            } => Some((column(name)?, *of, *algorithm, *encoding)),
-            _ => None,
-        })
+    let Some((at, of, algorithm, encoding)) = checksum(source)
+        .and_then(|(name, of, algorithm, encoding)| Some((column(name)?, of, algorithm, encoding)))
     else {
         return Ok(());
     };
@@ -296,11 +312,7 @@ fn unchanged(
                 .sql
                 .into_bytes();
         }
-        let actual = match algorithm {
-            ChecksumAlgorithm::Sha256 => hex(Sha256::digest(&bytes)),
-            ChecksumAlgorithm::Sha384 => hex(Sha384::digest(&bytes)),
-        };
-        if &actual != known {
+        if &digest(algorithm, &bytes) != known {
             return Err(changed());
         }
     }
@@ -384,8 +396,35 @@ fn read_source(
     Ok((source, directory))
 }
 
+/// The operation of a plan whose payload is `candidate`.
+pub(crate) fn authored(
+    (registered, receipt_schema): (&d::OperationRegistration, &w::SchemaRef),
+    resource: &str,
+    candidate: &ArtifactRef,
+) -> d::Operation {
+    d::Operation {
+        r#type: d::Name(MIGRATION_FILES.into()),
+        version: d::PositiveInt(1),
+        schema: registered.schema.clone(),
+        resource: d::Name(resource.into()),
+        payload: d::SchemaBoundPayload {
+            schema: registered.payload_schema.clone(),
+            template: candidate.clone(),
+            bindings: Default::default(),
+        },
+        effects: vec![],
+        transaction: d::TransactionRequirement::Required,
+        completion: d::CompletionRequirement::EffectReceipt,
+        recovery: d::RecoveryContract::TransactionReceipt {
+            receipt_schema: receipt_schema.clone(),
+        },
+        output: None,
+        required_capabilities: vec![],
+    }
+}
+
 /// The locked operation and its payload schema.
-fn operation<'a>(
+pub(crate) fn operation<'a>(
     lock: &'a w::commands::LockDocument,
     descriptor: &'a x::AdapterDescriptor,
     profile: &d::FixedRuntimeProfileRef,
@@ -541,9 +580,8 @@ where
     else {
         return Err(corrupt());
     };
-    let (registered, receipt_schema) =
-        operation(&admitted.lock.document, &descriptor, &admitted.profile)
-            .ok_or_else(|| error(ErrorCode::Unsupported, "plan.sql-profile"))?;
+    let operation = operation(&admitted.lock.document, &descriptor, &admitted.profile)
+        .ok_or_else(|| error(ErrorCode::Unsupported, "plan.sql-profile"))?;
     let allowance = admitted
         .policy
         .sql_files(&selected.selected.graph, call)
@@ -705,6 +743,15 @@ where
         SchemaBasis::Observed
     };
 
+    let recorded = checksum(&source).map(|(_, of, algorithm, _)| {
+        digest(
+            algorithm,
+            match of {
+                ChecksumOf::File => &bytes,
+                ChecksumOf::Rendered => rendered.sql.as_bytes(),
+            },
+        )
+    });
     let payload = MigrationFiles {
         kind: MigrationFilesKind::Files,
         format_revision: 1,
@@ -715,6 +762,7 @@ where
             name: file_name.into(),
             version: version.to_string(),
             sha256: history_wrangler::sha256(&bytes),
+            checksum: recorded,
             line: rendered.line as u64,
             statement_count: statement_count as u64,
             sql: p::pieces(&rendered.sql),
@@ -742,25 +790,7 @@ where
         publications,
     )?;
     let candidate = payload.artifact().clone();
-    let authored = d::Operation {
-        r#type: d::Name(MIGRATION_FILES.into()),
-        version: d::PositiveInt(1),
-        schema: registered.schema.clone(),
-        resource: d::Name(selected.selected.resource.clone()),
-        payload: d::SchemaBoundPayload {
-            schema: registered.payload_schema.clone(),
-            template: candidate.clone(),
-            bindings: Default::default(),
-        },
-        effects: vec![],
-        transaction: d::TransactionRequirement::Required,
-        completion: d::CompletionRequirement::EffectReceipt,
-        recovery: d::RecoveryContract::TransactionReceipt {
-            receipt_schema: receipt_schema.clone(),
-        },
-        output: None,
-        required_capabilities: vec![],
-    };
+    let authored = authored(operation, &selected.selected.resource, &candidate);
     plan_publication::publish(
         registry,
         stores,
@@ -777,7 +807,7 @@ where
                 request,
             ),
             operation: None,
-            files: Some(Lowered::fixed(authored, "sql", publications)?),
+            files: Some(Lowered::fixed(authored, STEP, publications)?),
             absent_column: None,
             reverse: None,
             adoption: None,

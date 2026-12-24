@@ -58,6 +58,9 @@ def journey(candidate, directory, address, execute):
 
     sql("CREATE TABLE public.orders (id bigint PRIMARY KEY, note text NOT NULL)")
     sql("INSERT INTO public.orders VALUES (1, 'before adoption')")
+    # What tern keeps: one row with the last version it applied.
+    sql("CREATE TABLE public.schema_version (version int4 NOT NULL)")
+    sql("INSERT INTO public.schema_version VALUES (1)")
 
     cli("init", "--project-id", PROJECT)
     cli("lock", "update", "--cli", version, "--if-revision", cli("lock", "check", "--cli", expected=5)["lock_revision"])
@@ -114,7 +117,11 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
 
     select = ("--target", target_id, "--scope", SCOPE, "--graph", GRAPH)
     connect(dict(authority_presence="absent"), bootstrap=dict(graph_id=GRAPH, incarnation="orders-1"))
-    adoption = cli("plan", "create", "--adopt-existing", *select, "--request-id", "adopt-orders")["plan"]["id"]
+    write(project / "history.json", dict(
+        kind="migra.external_history_table_map", format_revision=1, source_id="tern",
+        table=dict(schema="public", name="schema_version"), layout="checkpoint", columns=dict(key=["version"])))
+    adoption = cli("plan", "create", "--adopt-existing", "--history-table-map", "history.json", *select,
+                   "--request-id", "adopt-orders")["plan"]["id"]
     cli("plan", "show", adoption)
     assert cli("apply", "--plan", adoption, "--request-id", "apply-adopt")["run"]["status"] == "succeeded"
 
@@ -137,6 +144,22 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
     [live] = cli("status", "--live", *select)["items"]
     assert live["authority_state"] == "initialized" and live["adoption_ref"]
     assert all(entry["status"] == "satisfied" for entry in live["coverage"]), live["coverage"]
+
+    # The earlier tool's next file, recorded where that tool looks.
+    (project / "tern").mkdir()
+    (project / "tern/002_priority.sql").write_text(
+        "ALTER TABLE orders ADD COLUMN priority int DEFAULT 5;\nUPDATE orders SET note = 'after';\n"
+        "---- create above / drop below ----\nALTER TABLE orders DROP COLUMN priority;\n", encoding="utf-8")
+    write(project / "files.json", dict(kind="migra.sql_source", format_revision=1, source_id="tern",
+                                      directory="tern", format="tern", record=dict(type="advance")))
+    write(policy / "sql-file-policy.json", dict(
+        format_revision=1, target_binding=target["record_ref"], target_revision=target["revision"], graph_id=GRAPH,
+        valid_until="2099-01-01T00:00:00Z", ledger=dict(schema="public", table="schema_version")))
+    file = cli("plan", "create", "--sql-source", "files.json", "--sql-next", "002_priority.sql", *select,
+               "--request-id", "plan-priority")["plan"]["id"]
+    assert cli("apply", "--plan", file, "--request-id", "apply-priority")["run"]["status"] == "succeeded"
+    assert sql("SELECT id, note, priority FROM public.orders") == "1|after|5"
+    assert sql("SELECT version FROM public.schema_version") == "2"
 
 
 def main():

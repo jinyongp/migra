@@ -294,7 +294,8 @@ impl Publications {
             &[("source", source), ("entry", entry), ("state", state)],
         )
     }
-    fn issue_text(
+    /// Issue a cataloged diagnostic whose parameters are all text.
+    pub(crate) fn issue_text(
         &self,
         diagnostic: &str,
         code: c::ErrorCode,
@@ -472,10 +473,22 @@ pub(crate) fn home() -> Option<PathBuf> {
 pub(crate) fn native(path: &Path) -> NativePath {
     native_path(path.as_os_str())
 }
+/// How long local work of one command may take.
+const LOCAL_WORK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The same call with its time counted from now. What a long run did must be
+/// recorded even when the run used up the command's own time.
+pub(crate) fn renewed(call: &CallContext) -> CallContext {
+    CallContext {
+        deadline: Some(std::time::Instant::now() + LOCAL_WORK),
+        ..call.clone()
+    }
+}
+
 pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
     Ok(CallContext {
         correlation_id: w::raw_core::identity(invocation)?,
-        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+        deadline: Some(std::time::Instant::now() + LOCAL_WORK),
         budget: c::Budget {
             limits: [
                 ("catalog.bytes", 16 * 1024 * 1024),

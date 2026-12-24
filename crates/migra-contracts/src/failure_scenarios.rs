@@ -168,6 +168,9 @@ pub enum FailureObservation {
     SquashPublicationRevisionChanged,
     HistoryInputRejected,
     HistoryEntryUnresolved,
+    SqlFileStatementRejected,
+    SqlFileStepRejected,
+    SqlFileRuleBroken,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]

@@ -760,6 +760,7 @@ where
                 &mut current_progress,
             )
             .await;
+            let call = crate::initialization_command::renewed(&call);
             if let Err(error) = result {
                 if matches!(
                     error.code,

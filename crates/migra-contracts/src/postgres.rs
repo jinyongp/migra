@@ -64,6 +64,12 @@ pub struct MigrationSql {
     /// Digest of the original file.
     #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9a-f]{64}$")))]
     pub sha256: String,
+    /// The checksum the history records for this file, in hexadecimal; absent
+    /// when it records none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^([0-9a-f]{64}|[0-9a-f]{96})$"),
+        extend("not" = {"type":"null"})))]
+    pub checksum: Option<String>,
     /// Line of the original file where `sql` starts, from 1.
     pub line: u64,
     pub statement_count: u64,

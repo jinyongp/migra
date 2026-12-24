@@ -403,6 +403,38 @@ pub(crate) fn postgres_definition(
     })
 }
 
+/// The definition behind [`postgres_definition`].
+pub(crate) fn from_postgres_definition(
+    value: &serde_json::Value,
+) -> Option<migra_app::execution::LedgerDefinition> {
+    if value["engine"] != "postgresql" {
+        return None;
+    }
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let definition = migra_app::execution::LedgerDefinition {
+        schema: Some(text(&value["schema"])?),
+        table: text(&value["table"])?,
+        columns: value["columns"]
+            .as_array()?
+            .iter()
+            .map(|column| {
+                Some(migra_app::execution::ObservedLedgerColumn {
+                    name: text(&column["name"])?,
+                    declared_type: text(&column["declared_type"])?,
+                    not_null: column["not_null"].as_bool()?,
+                })
+            })
+            .collect::<Option<_>>()?,
+        key: value["key"]
+            .as_array()?
+            .iter()
+            .map(text)
+            .collect::<Option<_>>()?,
+        attributes: serde_json::from_value(value["attributes"].clone()).ok()?,
+    };
+    (&postgres_definition(&definition) == value).then_some(definition)
+}
+
 fn sqlite_definition(definition: &migra_sqlite_schema::ledger::Definition) -> serde_json::Value {
     serde_json::json!({
         "engine": "sqlite", "table": definition.table, "sql": definition.sql,

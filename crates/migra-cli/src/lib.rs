@@ -122,6 +122,8 @@ mod source_command;
 #[cfg(migra_native_local)]
 mod sql_file_plan;
 #[cfg(migra_native_local)]
+mod sql_file_run;
+#[cfg(migra_native_local)]
 mod squash_adoption;
 #[cfg(migra_native_local)]
 mod squash_bootstrap;

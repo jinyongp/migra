@@ -2,11 +2,11 @@
 use crate::{
     build_artifacts as objects, environment_outcome::Progress,
     initialization_command::Publications, local_project::LocalProjectOwner, lock_command,
-    plan_command, plan_lowering, plan_observation, plan_selection, run_store,
+    plan_command, plan_lowering, plan_observation, plan_selection, run_store, sql_file_run,
 };
 use migra_adapter_postgres::{
     credentials::{CredentialConnect, connect_with_credential},
-    driver::{DriverFailure, PgSession},
+    driver::{DriverFailure, DriverFailureCode, PgSession},
     guard::DatabaseGuard,
     ledger::{
         AbsentColumnWitness, AuthorityIdentity, BootstrapFailure, LedgerMutation,
@@ -344,16 +344,14 @@ where
             ..
         }
     );
-    // This version plans SQL files and does not run them yet.
-    if matches!(core.intent, d::PlanIntent::ExternalFile { .. }) {
-        return Err(publications.error(ErrorCode::Unsupported, "apply.sql-files"));
-    }
+    let filing = matches!(core.intent, d::PlanIntent::ExternalFile { .. });
     if !summary.ready
         || !(reversing
             || adopting
             || baselining
             || scoping
             || restoring
+            || filing
             || matches!(core.intent, d::PlanIntent::Forward { .. }))
     {
         return Err(publications.error(ErrorCode::Conflict, "apply.plan-not-ready"));
@@ -386,7 +384,7 @@ where
         return Err(invalid(publications));
     }
     if reversing != observed.reverse_table.is_some()
-        || (adopting || reversing || baselining || scoping || restoring)
+        || (adopting || reversing || baselining || scoping || restoring || filing)
             && observed.absent_column.is_some()
     {
         return Err(invalid(publications));
@@ -721,6 +719,27 @@ where
         ))
     } else if adopting {
         return Err(invalid(publications));
+    } else if filing {
+        if operation.is_some() || observed.absent_relation.is_some() {
+            return Err(invalid(publications));
+        }
+        let (effect, run) = sql_file_run::admit(
+            registry,
+            stores,
+            sql_file_run::Fixed {
+                plan_id,
+                core: &core,
+                units: &execution.units,
+                target: &observed.target,
+                lock: &lock.document,
+                adapter: &descriptor,
+                resource: &current.selected.resource,
+            },
+            call,
+            publications,
+        )
+        .await?;
+        Some((effect, DispatchInput::SqlFile(Box::new(run))))
     } else if let Some(guard) = &observed.reverse_table {
         let Some(operation) = operation else {
             return Err(invalid(publications));
@@ -913,6 +932,7 @@ where
             DispatchInput::Baseline(columns) => DispatchStatement::Baseline(columns),
             DispatchInput::Restore(restore) => DispatchStatement::Restore(restore),
             DispatchInput::Scope { previous, next } => DispatchStatement::Scope { previous, next },
+            DispatchInput::SqlFile(run) => DispatchStatement::SqlFile(run),
         };
         let target =
             w::raw_core::identity(&current.selected.target).map_err(|_| invalid(publications))?;
@@ -926,6 +946,9 @@ where
             call,
         )
         .map_err(|code| publications.error(code, "apply.connection-policy"))?;
+        if let DispatchStatement::SqlFile(run) = &statement {
+            run.allowed(&policy, &current.selected.graph, call, publications)?;
+        }
         let binding = target_binding(&observed.target, publications)?;
         let (mut prepared, lease) = plan_observation::prepare(
             Arc::new(policy),
@@ -951,6 +974,10 @@ where
             && let Some(context) = scope.authority_context.as_mut()
         {
             context.graph_id = None;
+        }
+        if filing {
+            let limits = &mut prepared.registration.limits;
+            *limits = sql_file_run::FileRun::limits(*limits);
         }
         Some((statement, (prepared, lease), binding, id))
     } else {
@@ -1160,6 +1187,7 @@ where
     } else {
         Ok(())
     };
+    let call = &crate::initialization_command::renewed(call);
     let may_have_committed = run.effect_id.is_some()
         && result
             .as_ref()
@@ -1339,6 +1367,7 @@ enum DispatchInput {
         witness: migra_adapter_postgres::ledger::ReverseWitness,
         origin: ScopedEffectOrigin,
     },
+    SqlFile(Box<sql_file_run::FileRun>),
 }
 
 enum DispatchStatement {
@@ -1360,6 +1389,7 @@ enum DispatchStatement {
         witness: migra_adapter_postgres::ledger::ReverseWitness,
         origin: ScopedEffectOrigin,
     },
+    SqlFile(Box<sql_file_run::FileRun>),
 }
 
 type BootstrapStatements = (
@@ -1392,7 +1422,11 @@ async fn dispatch(
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "apply.fixed-execution");
     let error =
         |failure, _: &CallContext| postgres_error(publications, failure, "apply.postgresql");
-    let (session, deadline) = connect(&prepared, lease, &error).await?;
+    let (session, mut deadline) = connect(&prepared, lease, &error).await?;
+    let control = session.control();
+    if let DispatchStatement::SqlFile(run) = &statement {
+        deadline = Instant::now() + run.timeout();
+    }
     let Some(mut guarded) = DatabaseGuard::acquire(session, deadline)
         .await
         .map_err(|failure| error(failure, &prepared.call))?
@@ -1471,9 +1505,22 @@ async fn dispatch(
                     )
                     .await
             }
+            DispatchStatement::SqlFile(run) => {
+                let admission = guarded
+                    .prepare_scoped_sql_file(mutation, scope, run.before(), deadline)
+                    .await;
+                if admission.is_err() {
+                    sql_file_run::stop(&control).await;
+                }
+                admission
+            }
         }
         .map_err(|failure| {
-            if matches!(
+            if matches!(statement, DispatchStatement::SqlFile(_))
+                && failure.code == DriverFailureCode::Deadline
+            {
+                sql_file_run::driver(failure, publications)
+            } else if matches!(
                 failure.sqlstate.as_deref(),
                 Some("42P01" | "42703" | "40001" | "40P01")
             ) {
@@ -1543,6 +1590,18 @@ async fn dispatch(
                             .reverse_schema(&witness, &origin.run, &origin.effect, deadline)
                             .await;
                     }
+                    DispatchStatement::SqlFile(run) => {
+                        match run
+                            .apply(&mut transaction, &control, deadline, publications)
+                            .await
+                        {
+                            Ok(commit) => deadline = commit,
+                            Err(error) => {
+                                let _ = transaction.rollback(deadline).await;
+                                return Err(error);
+                            }
+                        }
+                    }
                 }
                 match transaction.commit(deadline).await {
                     LedgerWriteOutcome::Committed(receipt) => receipt,
@@ -1588,7 +1647,7 @@ async fn dispatch(
     Ok(())
 }
 
-fn postgres_error(
+pub(crate) fn postgres_error(
     publications: &Publications,
     failure: DriverFailure,
     site: &'static str,

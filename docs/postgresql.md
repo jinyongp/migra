@@ -232,7 +232,7 @@ If apply reports `adoption.schema-drift`, something changed in between. Find the
 
 The tables, views and materialized views of the selected schemas can have at most 512 columns together, where each sequence counts as three. Planning fails for a larger scope; split it into smaller scopes.
 
-To import another tool's migration history with the adoption, see [Import existing migration history](adoption.md).
+To import another tool's migration history with the adoption, see [Import existing migration history](adoption.md). To run that tool's next SQL file afterwards, see [Apply PostgreSQL SQL files](adoption.md#apply-postgresql-sql-files).
 
 ### Read history tables outside the scope
 

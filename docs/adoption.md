@@ -200,6 +200,76 @@ Apply sends one D1 batch, never split. It checks the Migra fence, the business s
 
 D1 reports a failed statement other than a constraint violation without a definite result, so such a run stays unknown. `migra run reconcile` records it as no effect when nothing was committed; it needs the write grant for that. Keep Wrangler from applying migrations to the database while Migra runs them.
 
+## Apply PostgreSQL SQL files
+
+After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL file of the earlier tool and record it in that tool's history table, so the tool can continue from there. Only PostgreSQL supports this, and this version runs one file per adoption: a second one stops planning with `plan.sql-continued-history`.
+
+### Describe the files
+
+```json
+{
+  "kind": "migra.sql_source",
+  "format_revision": 1,
+  "source_id": "app",
+  "directory": "db/migrations",
+  "format": "tern",
+  "record": {"type": "advance"},
+  "values": {"schema": {"type": "identifier", "value": "app"}}
+}
+```
+
+- `source_id` is the adopted history the files continue.
+- `directory` is relative to the project root. A file name starts with its version, as in `007_labels.sql`.
+- `format` is `plain` for files that are run whole, or `tern` for the part above tern's `---- create above / drop below ----` line.
+- `values` fills `{{.name}}`. An `identifier` is a name that needs no quotes, and `text` cannot hold quotes, backslashes, `$` or control characters.
+- `record` is `{"type": "advance"}` for a table with one row that holds the version. For a table with a row per file it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, and at most one checksum.
+- `lock` is the session advisory lock the earlier tool takes. `tern` files use tern's own.
+- `search_path` is where names without a schema are looked up. It starts with a registered schema and defaults to the registered schemas.
+
+The operator allows the history table in `sql-file-policy.json`, beside the connection's `policy.json`. The first four fields are those of [`external-history-policy.json`](postgresql.md#read-history-tables-outside-the-scope):
+
+```json
+{
+  "format_revision": 1,
+  "target_binding": {"kind": "…", "format_revision": 1, "digest": "…", "byte_length": "…"},
+  "target_revision": "…",
+  "graph_id": "orders",
+  "valid_until": "2027-01-01T00:00:00Z",
+  "ledger": {"schema": "public", "table": "schema_version"}
+}
+```
+
+### Plan and apply one file
+
+```sh
+migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --sql-source sql.json --sql-next 007_labels.sql [--sql-timeout-seconds 900]
+migra plan show "$plan_id"
+migra apply --plan "$plan_id" --request-id labels-007
+```
+
+`plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`).
+
+Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `CREATE` or `DROP SCHEMA`, and changes to roles, databases, extensions and servers. The refusal names the statement and its line.
+
+Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The role needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
+
+- a statement fails (`migra.execution.sql_statement_failed` with its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
+- the file changes a definition or writes a table or sequence outside the registered schemas, also through a function or a trigger
+- the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
+- the schema or the history changed after planning, or the earlier tool holds its lock
+- the file runs longer than its time, 300 seconds unless `--sql-timeout-seconds` says otherwise, up to 3600 (`apply.sql-timeout`)
+
+The error never repeats the server's message, because that can contain row values.
+
+### What Migra cannot check
+
+- Work outside the database is not rolled back or seen, such as `dblink` or a foreign server.
+- `setval` and `nextval` are not undone by a rollback.
+- A function in SQL that writes a table counts as a write even when the file only declares a cursor over it.
+- If another session changes definitions outside the registered schemas while the file runs, Migra cannot tell them from the file's and may refuse it. Create a new plan.
+- A tool that takes no advisory lock can read the history before the file and record the same version after it. Do not run both at once, or name the lock in `lock`.
+
 ## What the plan fixes and apply checks
 
 A mapped table leaves the business schema, together with the objects attached to it: indexes and triggers, and on PostgreSQL also constraints, row security policies and owned sequences. Its definition and rows are fixed in the history evidence instead. On PostgreSQL the definition is the mapped columns with their types and `NOT NULL`, and the row security settings; attached objects are not compared. On SQLite and D1 it is the stored `CREATE TABLE` text with the attached indexes and triggers. Apply compares the business schema, each mapped table's definition and its rows again, first before a run starts and then inside the transaction that creates Migra's authority. Any change, such as a row the old tool wrote after planning, stops apply with `adoption.schema-drift` and writes nothing; create a new plan. Keep the old tool stopped until apply returns, as described for [PostgreSQL](postgresql.md#stop-schema-changes-while-adopting) and [SQLite and D1](sqlite-d1.md).
@@ -228,4 +298,4 @@ A mapped table leaves the business schema, together with the objects attached to
 
 ## Protection after adoption
 
-A mapped table belongs to the tool that wrote it. A forward plan whose operation creates or changes that table stops with `plan.ledger-protected`. Migra never writes compatible records into it, except the row of a pending Wrangler file it applies (see [Apply pending Wrangler files](#apply-pending-wrangler-files)).
+A mapped table belongs to the tool that wrote it. A forward plan whose operation creates or changes that table stops with `plan.ledger-protected`. Migra never writes compatible records into it, except for a file it applies itself (see [Apply pending Wrangler files](#apply-pending-wrangler-files) and [Apply PostgreSQL SQL files](#apply-postgresql-sql-files)).

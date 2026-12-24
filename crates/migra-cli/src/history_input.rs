@@ -436,6 +436,30 @@ pub(crate) fn spec_value(spec: &LedgerObservationSpec) -> serde_json::Value {
     value
 }
 
+/// The request behind [`spec_value`].
+pub(crate) fn spec(source_id: &str, value: &serde_json::Value) -> Option<LedgerObservationSpec> {
+    Some(LedgerObservationSpec {
+        source_id: StandardScalars.name(source_id.into()).ok()?,
+        schema: value["schema"].as_str().map(str::to_owned),
+        table: value["table"].as_str()?.to_owned(),
+        columns: value["columns"]
+            .as_array()?
+            .iter()
+            .map(|column| {
+                Some(migra_app::execution::LedgerColumn {
+                    name: column["name"].as_str()?.to_owned(),
+                    scalar: scalar(column["scalar"].as_str()?)?,
+                })
+            })
+            .collect::<Option<_>>()?,
+        key: value["key"]
+            .as_array()?
+            .iter()
+            .map(|name| name.as_str().map(str::to_owned))
+            .collect::<Option<_>>()?,
+    })
+}
+
 /// One frozen live ledger: the request, the engine definition and the rows,
 /// each row an object with `cells` and any engine extras.
 pub(crate) struct FrozenLedger {
@@ -477,34 +501,7 @@ pub(crate) async fn frozen_ledgers<E: Fn(CodecFailure) -> CodecError>(
         if head["kind"] != LEDGER || head["source_id"] != source.source_id.0.as_str() {
             return Err(invalid());
         }
-        let requested = &head["spec"];
-        let names = |value: &serde_json::Value| -> Option<Vec<String>> {
-            value
-                .as_array()?
-                .iter()
-                .map(|name| name.as_str().map(str::to_owned))
-                .collect()
-        };
-        let spec = LedgerObservationSpec {
-            source_id: StandardScalars
-                .name(source.source_id.0.clone())
-                .map_err(|_| invalid())?,
-            schema: requested["schema"].as_str().map(str::to_owned),
-            table: requested["table"].as_str().ok_or_else(invalid)?.to_owned(),
-            columns: requested["columns"]
-                .as_array()
-                .ok_or_else(invalid)?
-                .iter()
-                .map(|column| {
-                    Some(migra_app::execution::LedgerColumn {
-                        name: column["name"].as_str()?.to_owned(),
-                        scalar: scalar(column["scalar"].as_str()?)?,
-                    })
-                })
-                .collect::<Option<_>>()
-                .ok_or_else(invalid)?,
-            key: names(&requested["key"]).ok_or_else(invalid)?,
-        };
+        let spec = spec(&source.source_id.0, &head["spec"]).ok_or_else(invalid)?;
         if spec.table != ledger.location.table || spec.schema != ledger.location.schema {
             return Err(invalid());
         }
@@ -546,14 +543,23 @@ pub(crate) async fn adopted_ledgers<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<x::LedgerLocation>, PortError> {
+    match crate::live_status::adoption_ref(registry, stores, call, key, publications).await? {
+        Some(adoption) => ledger_locations(registry, stores, &adoption, call, publications).await,
+        None => Ok(vec![]),
+    }
+}
+
+/// The live ledgers one adoption fixed.
+pub(crate) async fn ledger_locations<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    adoption: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Vec<x::LedgerLocation>, PortError> {
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "adoption.evidence");
-    let Some(adoption) =
-        crate::live_status::adoption_ref(registry, stores, call, key, publications).await?
-    else {
-        return Ok(vec![]);
-    };
     let ArtifactDocument::AdoptionEvidence(adopted) =
-        objects::document(stores, registry, &adoption, call, publications).await?
+        objects::document(stores, registry, adoption, call, publications).await?
     else {
         return Err(invalid());
     };

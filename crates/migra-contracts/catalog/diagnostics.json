@@ -1167,6 +1167,37 @@
       "parameters": {},
       "owner": "migra-adapter-postgres"
     },
+    "migra.execution.sql_file_refused": {
+      "group": "conflict",
+      "summary": "A SQL file did something a plan must not do, and the file was rolled back",
+      "template": "The SQL file broke the rule {rule} (object: {object}). Everything the file did was rolled back.",
+      "parameters": {
+        "object": "label",
+        "rule": "label"
+      },
+      "owner": "migra-cli"
+    },
+    "migra.execution.sql_statement_failed": {
+      "group": "conflict",
+      "summary": "The server refused a statement of a reviewed SQL file, and the file was rolled back",
+      "template": "PostgreSQL refused statement {statement} on line {line} of the SQL file with SQLSTATE {sqlstate}. Everything the file did was rolled back.",
+      "parameters": {
+        "line": "label",
+        "sqlstate": "label",
+        "statement": "label"
+      },
+      "owner": "migra-cli"
+    },
+    "migra.execution.sql_step_failed": {
+      "group": "conflict",
+      "summary": "The server refused what follows the statements of a SQL file, and the file was rolled back",
+      "template": "PostgreSQL refused the step {step} after the SQL file with SQLSTATE {sqlstate}. Everything the file did was rolled back.",
+      "parameters": {
+        "sqlstate": "label",
+        "step": "label"
+      },
+      "owner": "migra-cli"
+    },
     "migra.execution.unsupported_atomic_group": {
       "group": "unsupported",
       "summary": "The requested group cannot provide its declared atomic transaction guarantee",

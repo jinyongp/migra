@@ -206,7 +206,12 @@ impl SqlSource {
                 let named = columns.values().any(|value| {
                     matches!(value, RecordValue::Version {} | RecordValue::FileName {})
                 });
-                if !valid || !named {
+                // A plan fixes one checksum for each file.
+                let checksums = columns
+                    .values()
+                    .filter(|value| matches!(value, RecordValue::Checksum { .. }))
+                    .count();
+                if !valid || !named || checksums > 1 {
                     return Err(violation("sql-source.record-columns", "/record/columns"));
                 }
             }
@@ -267,7 +272,7 @@ mod tests {
         .unwrap();
         assert_eq!(tern.advisory_lock(), Some(TERN_LOCK));
         type Change = fn(&mut serde_json::Value);
-        let broken: [(&str, Change); 16] = [
+        let broken: [(&str, Change); 17] = [
             ("sql-source.kind", |v| v["kind"] = json!("other")),
             ("sql-source.format-revision", |v| {
                 v["format_revision"] = json!(2)
@@ -287,6 +292,13 @@ mod tests {
             ("sql-source.record-columns", |v| {
                 v["record"]["columns"] = json!({"at":{"type":"applied_at"}})
             }),
+            (
+                "sql-source.record-columns",
+                |v| {
+                    v["record"]["columns"]["sum"] =
+                        json!({"type":"checksum","of":"file","algorithm":"sha256","encoding":"hex"})
+                },
+            ),
             ("sql-source.lock", |v| v["lock"] = json!("0x1")),
             ("sql-source.search-path", |v| v["search_path"] = json!([])),
             ("sql-source.search-path", |v| {

@@ -502,7 +502,10 @@
         "squash_reverse_assets_absent",
         "squash_publication_revision_changed",
         "history_input_rejected",
-        "history_entry_unresolved"
+        "history_entry_unresolved",
+        "sql_file_statement_rejected",
+        "sql_file_step_rejected",
+        "sql_file_rule_broken"
       ],
       "type": "string"
     },

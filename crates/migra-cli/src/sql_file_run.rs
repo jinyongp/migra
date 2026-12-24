@@ -1,0 +1,441 @@
+//! Run the SQL file a plan fixed and record it in the adopted history.
+//!
+//! Everything the run needs comes from the plan. The operator's policy must
+//! still allow the history table, and the database must still be what the plan
+//! was made from.
+use crate::{
+    atomic_target::plan::Lowered, history_input, history_table,
+    initialization_command::Publications, sql_file_plan,
+};
+use migra_adapter_postgres::{
+    driver::{DriverFailure, DriverFailureCode, DriverLimits, PgControl},
+    history::{AdoptionExpectation, AllowedLedger},
+    ledger::{
+        FileRecord, FileRefusal, FileStep, PreparedLedgerMutation, RecordedValue, SqlFile,
+        SqlFileBefore, SqlFileFailure,
+    },
+    script,
+};
+use migra_app::{
+    execution::ObservedLedger,
+    foundation::{CallContext, PortError},
+};
+use migra_contracts::{
+    self as w, OpaqueId,
+    codec::CodecFailure,
+    commands::CodecError,
+    domain as d, execution as x,
+    postgres::{MigrationFiles, MigrationSql},
+    registry::BuiltinRegistry,
+    sql_source::{ChecksumEncoding, Record, RecordValue, SqlSource},
+};
+use migra_core::ErrorCode;
+use migra_host::connection_policy::RegisteredConnectionPolicy;
+use migra_store::management::LocalManagementStore;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+/// Time a commit gets when the file used up its own. Once it is sent, giving
+/// up early only turns a known result into an unknown one.
+const COMMIT: Duration = Duration::from_secs(30);
+/// Time to tell the server to stop a statement nobody waits for any more.
+const CANCEL: Duration = Duration::from_secs(5);
+
+/// What the plan and the project say about the run.
+pub(crate) struct Fixed<'a> {
+    pub plan_id: &'a OpaqueId,
+    pub core: &'a d::BoundPlanCore,
+    pub units: &'a [x::PlannedUnit],
+    pub target: &'a x::TargetBinding,
+    pub lock: &'a w::commands::LockDocument,
+    pub adapter: &'a x::AdapterDescriptor,
+    pub resource: &'a str,
+}
+
+pub(crate) struct FileRun {
+    before: SqlFileBefore,
+    record: FileRecord,
+    sql: String,
+    statements: Vec<Range<usize>>,
+    /// Line of the original file where `sql` starts.
+    line: u64,
+    search_path: Vec<String>,
+    timeout: Duration,
+}
+
+/// How `source` records `file`.
+fn record(source: &SqlSource, key: &[String], file: &MigrationSql) -> Option<FileRecord> {
+    // The digits of the file name: a text column keeps leading zeros.
+    let version = file.name.split_once('_')?.0;
+    Some(match &source.record {
+        Record::Advance {} => {
+            let [column] = key else {
+                return None;
+            };
+            FileRecord::Advance {
+                column: column.clone(),
+                version: version.into(),
+            }
+        }
+        Record::Insert { columns } => FileRecord::Insert {
+            columns: columns
+                .iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        RecordValue::Version {} => RecordedValue::Text(version.into()),
+                        RecordValue::FileName {} => RecordedValue::Text(file.name.clone()),
+                        RecordValue::Constant { value } => RecordedValue::Text(value.clone()),
+                        RecordValue::AppliedAt {} => RecordedValue::AppliedAt,
+                        RecordValue::Checksum { encoding, .. } => {
+                            let hex = file.checksum.as_ref()?;
+                            match encoding {
+                                ChecksumEncoding::Hex => RecordedValue::Text(hex.clone()),
+                                ChecksumEncoding::Bytes => RecordedValue::Bytes(
+                                    (0..hex.len())
+                                        .step_by(2)
+                                        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+                                        .collect::<Option<_>>()?,
+                                ),
+                            }
+                        }
+                    };
+                    Some((name.clone(), value))
+                })
+                .collect::<Option<_>>()?,
+        },
+    })
+}
+
+/// The run `payload` fixes, with the other adopted histories in `ledgers`.
+fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<FileRun> {
+    let [file] = payload.files.as_slice() else {
+        return None;
+    };
+    let sql = file.sql.concat();
+    let statements = script::statements(&sql).ok()?;
+    if statements.len() as u64 != file.statement_count {
+        return None;
+    }
+    let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
+    let schema = spec.schema.clone()?;
+    let ledger = ObservedLedger {
+        source_id: spec.source_id.clone(),
+        definition: history_table::from_postgres_definition(&payload.history.definition)?,
+        rows: history_input::cells(&payload.history.rows)?,
+    };
+    let mut others: Vec<_> = ledgers
+        .into_iter()
+        .map(|location| Some((location.schema?, location.table)))
+        .collect::<Option<_>>()?;
+    let adopted = others.len();
+    others.retain(|(other, table)| (other, table) != (&schema, &spec.table));
+    if others.len() + 1 != adopted {
+        return None;
+    }
+    let lock = match payload.source.advisory_lock() {
+        Some(lock) => Some(lock.parse().ok()?),
+        None => None,
+    };
+    let record = record(&payload.source, &spec.key, file)?;
+    let line = file.line;
+    Some(FileRun {
+        before: SqlFileBefore {
+            adopted: AdoptionExpectation {
+                catalog: payload.before.catalog,
+                allowed: vec![AllowedLedger {
+                    schema,
+                    table: spec.table.clone(),
+                    columns: spec
+                        .columns
+                        .iter()
+                        .map(|column| column.name.clone())
+                        .collect(),
+                }],
+                ledgers: vec![(spec, ledger)],
+                others,
+            },
+            lock,
+        },
+        record,
+        sql,
+        statements,
+        line,
+        search_path: payload.source.search_path?,
+        timeout: Duration::from_secs(payload.timeout_seconds.into()),
+    })
+}
+
+/// Read what a plan fixed and check that its only unit is that.
+pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    plan: Fixed<'_>,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<(OpaqueId, FileRun), PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "apply.fixed-plan");
+    let d::PlanIntent::ExternalFile { binding, file } = &plan.core.intent else {
+        return Err(invalid());
+    };
+    let [unit] = plan.units else {
+        return Err(invalid());
+    };
+    let x::UnitTemplate::Fixed { effect_id, .. } = &unit.template else {
+        return Err(invalid());
+    };
+    let operation = sql_file_plan::operation(plan.lock, plan.adapter, &plan.target.profile)
+        .ok_or_else(|| publications.error(ErrorCode::Unsupported, "plan.sql-profile"))?;
+    let expected = Lowered::fixed(
+        sql_file_plan::authored(operation, plan.resource, file),
+        sql_file_plan::STEP,
+        publications,
+    )?
+    .bind(
+        plan.target.clone(),
+        plan.core.policy.clone(),
+        plan.plan_id,
+        publications,
+    )?;
+    let payload = sql_file_plan::load(registry, stores, file, call, publications).await?;
+    if file != &plan.core.candidate || &payload.origin != binding || &expected != unit {
+        return Err(invalid());
+    }
+    let ledgers =
+        history_input::ledger_locations(registry, stores, binding, call, publications).await?;
+    Ok((
+        effect_id.clone(),
+        fixed(payload, ledgers).ok_or_else(invalid)?,
+    ))
+}
+
+impl FileRun {
+    /// The operator still allows running files that this history records.
+    pub(crate) fn allowed(
+        &self,
+        policy: &RegisteredConnectionPolicy,
+        graph: &OpaqueId,
+        call: &CallContext,
+        publications: &Publications,
+    ) -> Result<(), PortError> {
+        let allowance = policy
+            .sql_files(graph, call)
+            .map_err(|code| publications.error(code, "apply.sql-file-policy"))?;
+        let history = &self.before.adopted.allowed[0];
+        if allowance.is_some_and(|allowance| {
+            allowance.ledger.schema == history.schema && allowance.ledger.table == history.table
+        }) {
+            Ok(())
+        } else {
+            Err(publications.error(ErrorCode::Denied, "apply.sql-file-policy"))
+        }
+    }
+
+    /// Room for the longest statement and the schema read before and after.
+    pub(crate) fn limits(limits: DriverLimits) -> DriverLimits {
+        DriverLimits {
+            statement_bytes: 1024 * 1024,
+            response_bytes: 128 * 1024 * 1024,
+            ..limits
+        }
+    }
+
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub(crate) fn before(&self) -> SqlFileBefore {
+        self.before.clone()
+    }
+
+    /// Run the statements and the record. Returns the commit's deadline.
+    pub(crate) async fn apply(
+        &self,
+        pending: &mut PreparedLedgerMutation<'_>,
+        control: &PgControl,
+        deadline: Instant,
+        publications: &Publications,
+    ) -> Result<Instant, PortError> {
+        let statements: Vec<_> = self
+            .statements
+            .iter()
+            .map(|range| &self.sql[range.clone()])
+            .collect();
+        let file = SqlFile {
+            statements: &statements,
+            search_path: &self.search_path,
+            record: &self.record,
+        };
+        match pending.apply_sql_file(&file, deadline).await {
+            Ok(()) => Ok(deadline.max(Instant::now() + COMMIT)),
+            Err(failure) => {
+                if matches!(failure, SqlFileFailure::Driver(_)) {
+                    stop(control).await;
+                }
+                Err(self.error(failure, publications))
+            }
+        }
+    }
+
+    fn error(&self, failure: SqlFileFailure, publications: &Publications) -> PortError {
+        let refuse = |diagnostic: &str, parameters: &[(&str, &str)]| {
+            publications.issue_text(
+                &format!("migra.execution.{diagnostic}"),
+                ErrorCode::Conflict,
+                parameters,
+            )
+        };
+        let (rule, object) = match failure {
+            SqlFileFailure::Rejected { step, failure } => {
+                let sqlstate = failure.sqlstate.as_deref().unwrap_or("unknown");
+                let step = match step {
+                    FileStep::Statement(index) => {
+                        let start = self.statements[index].start;
+                        let line = self.line + self.sql[..start].matches('\n').count() as u64;
+                        return refuse(
+                            "sql_statement_failed",
+                            &[
+                                ("statement", &(index + 1).to_string()),
+                                ("line", &line.to_string()),
+                                ("sqlstate", sqlstate),
+                            ],
+                        );
+                    }
+                    FileStep::Deferred => "deferred-constraints",
+                    FileStep::Record => "history-record",
+                };
+                return refuse("sql_step_failed", &[("step", step), ("sqlstate", sqlstate)]);
+            }
+            SqlFileFailure::Driver(failure) => return driver(failure, publications),
+            SqlFileFailure::Refused(refusal) => match refusal {
+                FileRefusal::OutsideDefinition => ("definition-outside-scope", None),
+                FileRefusal::OutsideRelation(name) => ("write-outside-scope", Some(name)),
+                FileRefusal::History(name) => ("history-written-by-file", Some(name)),
+                FileRefusal::Schema => ("registered-schema-missing", None),
+                FileRefusal::UnsupportedObject(name) => ("unsupported-object", Some(name)),
+                FileRefusal::Record => ("history-record-changed", None),
+                FileRefusal::Lock => ("guard-lock-released", None),
+            },
+        };
+        // A diagnostic carries plain names only.
+        let object = object.filter(|name| {
+            name.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+        });
+        let object = object.as_deref().unwrap_or("unnamed");
+        refuse("sql_file_refused", &[("rule", rule), ("object", object)])
+    }
+}
+
+/// A failure of the connection while the run was prepared or under way.
+pub(crate) fn driver(failure: DriverFailure, publications: &Publications) -> PortError {
+    if failure.code == DriverFailureCode::Deadline {
+        return publications.error(ErrorCode::BudgetExceeded, "apply.sql-timeout");
+    }
+    crate::apply_command::postgres_error(publications, failure, "apply.postgresql")
+}
+
+/// Leave no statement running for a connection that was given up. The commit
+/// was not sent, so the server rolls back either way.
+pub(crate) async fn stop(control: &PgControl) {
+    let _ = control.cancel(Instant::now() + CANCEL).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn payload() -> serde_json::Value {
+        json!({"kind":"postgresql.migration.files","format_revision":1,"direction":"up",
+            "origin":{"kind":"migra.data","format_revision":1,"digest":format!("sha256:{}", "0".repeat(64)),"byte_length":"1"},
+            "source":{"kind":"migra.sql_source","format_revision":1,"source_id":"app","directory":"sql",
+                "format":"plain","lock":"-7","search_path":["public"],
+                "record":{"type":"insert","columns":{
+                    "id":{"type":"version"},"name":{"type":"file_name"},"at":{"type":"applied_at"},
+                    "ok":{"type":"constant","value":"t"},
+                    "sum":{"type":"checksum","of":"file","algorithm":"sha256","encoding":"bytes"}}}},
+            "files":[{"name":"0004_b.sql","version":"4","sha256":"ab".repeat(32),"checksum":"ab".repeat(32),
+                "line":3,"statement_count":2,"sql":["select 1;\n", "\nselect 2;\n"]}],
+            "before":{"basis":"adopted","catalog":{"objects":[]}},
+            "history":{"spec":{"schema":"ops","table":"applied","key":["id"],
+                    "columns":[{"name":"id","scalar":"integer"}]},
+                "definition":{"engine":"postgresql","schema":"ops","table":"applied","key":["id"],
+                    "columns":[{"name":"id","declared_type":"integer","not_null":true}],
+                    "attributes":[["row_security","false"]]},
+                "rows":[{"cells":[["integer","3"]]}]},
+            "timeout_seconds":9})
+    }
+
+    fn run(change: impl FnOnce(&mut serde_json::Value)) -> Option<FileRun> {
+        let mut value = payload();
+        change(&mut value);
+        let location = |schema: &str| x::LedgerLocation {
+            table: "applied".into(),
+            schema: Some(schema.into()),
+        };
+        fixed(
+            serde_json::from_value(value).unwrap(),
+            vec![location("ops"), location("old")],
+        )
+    }
+
+    #[test]
+    fn a_payload_fixes_the_whole_run() {
+        let run = run(|_| {}).unwrap();
+        let [first, second] = run.statements.as_slice() else {
+            panic!("two statements");
+        };
+        assert_eq!(&run.sql[first.clone()], "select 1");
+        assert_eq!(&run.sql[second.clone()], "select 2");
+        assert_eq!(run.before.lock, Some(-7));
+        assert_eq!(
+            run.before.adopted.others,
+            [("old".to_owned(), "applied".to_owned())]
+        );
+        assert_eq!(run.timeout(), Duration::from_secs(9));
+        let text = |value: &str| RecordedValue::Text(value.into());
+        assert_eq!(
+            run.record,
+            FileRecord::Insert {
+                columns: vec![
+                    ("at".into(), RecordedValue::AppliedAt),
+                    ("id".into(), text("0004")),
+                    ("name".into(), text("0004_b.sql")),
+                    ("ok".into(), text("t")),
+                    ("sum".into(), RecordedValue::Bytes(vec![0xab; 32])),
+                ]
+            }
+        );
+    }
+
+    #[test]
+    fn a_payload_that_does_not_hold_together_never_runs() {
+        assert!(run(|value| value["files"][0]["statement_count"] = json!(3)).is_none());
+        assert!(run(|value| value["files"][0]["sql"] = json!(["commit"])).is_none());
+        assert!(run(|value| value["history"]["spec"]["schema"] = json!("other")).is_none());
+        assert!(run(|value| value["history"]["definition"]["engine"] = json!("sqlite")).is_none());
+        assert!(
+            run(|value| {
+                value["files"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("checksum");
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn one_row_moves_by_its_key() {
+        let run = run(|value| value["source"]["record"] = json!({"type":"advance"})).unwrap();
+        assert_eq!(
+            run.record,
+            FileRecord::Advance {
+                column: "id".into(),
+                version: "0004".into()
+            }
+        );
+    }
+}

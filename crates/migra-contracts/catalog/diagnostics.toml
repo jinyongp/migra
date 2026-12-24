@@ -853,6 +853,27 @@ summary = "Execution failure is confirmed for the original operation"
 template = "The original operation has a confirmed execution failure."
 parameters = {}
 
+[diagnostics."migra.execution.sql_statement_failed"]
+group = "conflict"
+owner = "migra-cli"
+summary = "The server refused a statement of a reviewed SQL file, and the file was rolled back"
+template = "PostgreSQL refused statement {statement} on line {line} of the SQL file with SQLSTATE {sqlstate}. Everything the file did was rolled back."
+parameters = { statement = "label", line = "label", sqlstate = "label" }
+
+[diagnostics."migra.execution.sql_step_failed"]
+group = "conflict"
+owner = "migra-cli"
+summary = "The server refused what follows the statements of a SQL file, and the file was rolled back"
+template = "PostgreSQL refused the step {step} after the SQL file with SQLSTATE {sqlstate}. Everything the file did was rolled back."
+parameters = { step = "label", sqlstate = "label" }
+
+[diagnostics."migra.execution.sql_file_refused"]
+group = "conflict"
+owner = "migra-cli"
+summary = "A SQL file did something a plan must not do, and the file was rolled back"
+template = "The SQL file broke the rule {rule} (object: {object}). Everything the file did was rolled back."
+parameters = { rule = "label", object = "label" }
+
 [diagnostics."migra.execution.constraint_violated"]
 group = "execution"
 owner = "migra-adapter-postgres"
