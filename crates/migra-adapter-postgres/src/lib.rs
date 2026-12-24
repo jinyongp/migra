@@ -100,6 +100,8 @@ pub enum AtomicGroupPolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeScriptPolicy {
     SeparateOpaqueCapabilityWithoutSplittingFallbackOrAtomicPromotion,
+    /// A file fixed in a plan, never a script that arrives any other way.
+    ReviewedFileOneStatementAtATimeInsideTheGuardedAtomicGroup,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,6 +178,7 @@ pub struct PlannedPostgresProfile {
     pub bound_operations: BoundOperationPolicy,
     pub atomic_groups: AtomicGroupPolicy,
     pub native_scripts: NativeScriptPolicy,
+    pub reviewed_files: NativeScriptPolicy,
     pub cancellation: CancellationPolicy,
     pub connection_loss: ConnectionLossPolicy,
     pub runtime_retention: RuntimeRetentionPolicy,
@@ -225,6 +228,7 @@ pub const PLANNED_POSTGRES_PROFILE: PlannedPostgresProfile = PlannedPostgresProf
     atomic_groups: AtomicGroupPolicy::SameTransactionResourceWithEffectAndReceiptCommittedTogether,
     native_scripts:
         NativeScriptPolicy::SeparateOpaqueCapabilityWithoutSplittingFallbackOrAtomicPromotion,
+    reviewed_files: NativeScriptPolicy::ReviewedFileOneStatementAtATimeInsideTheGuardedAtomicGroup,
     cancellation:
         CancellationPolicy::PoisonOriginalSessionBeforeCancelAttemptAndRequireReconciledResumeOnNewSession,
     connection_loss: ConnectionLossPolicy::InvalidateOriginalHandleAndReconcileBeforeExplicitResume,

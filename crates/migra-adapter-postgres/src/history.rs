@@ -56,13 +56,18 @@ pub struct AdoptionExpectation {
     pub catalog: Value,
     pub ledgers: Vec<(LedgerObservationSpec, ObservedLedger)>,
     pub allowed: Vec<AllowedLedger>,
+    /// Further adopted ledgers, by schema and table. Their tables are no part
+    /// of the schema, and their rows are not compared.
+    pub others: Vec<(String, String)>,
 }
 
 impl AdoptionExpectation {
-    fn locations(&self) -> Vec<(String, String)> {
+    /// Every adopted ledger, the compared ones first.
+    pub(crate) fn locations(&self) -> Vec<(String, String)> {
         self.ledgers
             .iter()
             .filter_map(|(spec, _)| Some((spec.schema.clone()?, spec.table.clone())))
+            .chain(self.others.iter().cloned())
             .collect()
     }
 }
@@ -97,7 +102,7 @@ fn invalid() -> DriverFailure {
     }
 }
 
-fn quoted(value: &str) -> String {
+pub(crate) fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 

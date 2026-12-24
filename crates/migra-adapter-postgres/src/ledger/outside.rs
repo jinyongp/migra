@@ -1,0 +1,268 @@
+//! What a transaction did outside the registered schemas.
+//!
+//! A catalog row a transaction changed has another `xmin`, and the relation
+//! locks it took stay until it ends. The first shows definitions, the second
+//! shows rows, also when a function or a trigger wrote them.
+//!
+//! Not seen: roles, databases and other objects of the whole server, comments
+//! on anything but relations, a sequence moved inside a savepoint that was
+//! rolled back, and work done over another connection. A definition another
+//! session commits in the meantime looks like a change of this transaction.
+use super::*;
+
+/// Schemas a file may change: the registered ones, and the ones the server
+/// fills itself.
+const INSIDE: &str = "SELECT n.oid FROM pg_catalog.pg_namespace n \
+     WHERE n.nspname::pg_catalog.text = ANY($1) \
+       OR n.nspname IN ('pg_catalog', 'information_schema', 'pg_toast') \
+       OR n.nspname ~ '^pg_(toast_)?temp_[0-9]+$'";
+
+/// Catalog, what identifies a row, and which rows count as outside.
+const ROWS: &[(&str, &str, &str)] = &[
+    ("pg_namespace", "x.oid", "x.oid NOT IN (TABLE inside)"),
+    ("pg_class", "x.oid", "x.relnamespace NOT IN (TABLE inside)"),
+    (
+        "pg_attribute",
+        "x.attrelid, x.attnum",
+        "x.attrelid IN (TABLE relation)",
+    ),
+    ("pg_attrdef", "x.oid", "x.adrelid IN (TABLE relation)"),
+    (
+        "pg_index",
+        "x.indexrelid",
+        "x.indexrelid IN (TABLE relation)",
+    ),
+    (
+        "pg_inherits",
+        "x.inhrelid, x.inhseqno",
+        "x.inhrelid IN (TABLE relation)",
+    ),
+    (
+        "pg_partitioned_table",
+        "x.partrelid",
+        "x.partrelid IN (TABLE relation)",
+    ),
+    (
+        "pg_sequence",
+        "x.seqrelid",
+        "x.seqrelid IN (TABLE relation)",
+    ),
+    (
+        "pg_foreign_table",
+        "x.ftrelid",
+        "x.ftrelid IN (TABLE relation)",
+    ),
+    ("pg_trigger", "x.oid", "x.tgrelid IN (TABLE relation)"),
+    ("pg_rewrite", "x.oid", "x.ev_class IN (TABLE relation)"),
+    ("pg_policy", "x.oid", "x.polrelid IN (TABLE relation)"),
+    (
+        "pg_publication_rel",
+        "x.oid",
+        "x.prrelid IN (TABLE relation)",
+    ),
+    (
+        "pg_constraint",
+        "x.oid",
+        "CASE WHEN x.conrelid <> 0 THEN x.conrelid IN (TABLE relation) \
+         WHEN x.contypid <> 0 THEN x.contypid IN (TABLE type) \
+         ELSE x.connamespace NOT IN (TABLE inside) END",
+    ),
+    ("pg_type", "x.oid", "x.oid IN (TABLE type)"),
+    ("pg_enum", "x.oid", "x.enumtypid IN (TABLE type)"),
+    ("pg_range", "x.rngtypid", "x.rngtypid IN (TABLE type)"),
+    ("pg_proc", "x.oid", "x.oid IN (TABLE routine)"),
+    (
+        "pg_aggregate",
+        "x.aggfnoid::pg_catalog.oid",
+        "x.aggfnoid::pg_catalog.oid IN (TABLE routine)",
+    ),
+    (
+        "pg_operator",
+        "x.oid",
+        "x.oprnamespace NOT IN (TABLE inside)",
+    ),
+    (
+        "pg_opclass",
+        "x.oid",
+        "x.opcnamespace NOT IN (TABLE inside)",
+    ),
+    ("pg_opfamily", "x.oid", "x.oid IN (TABLE family)"),
+    ("pg_amop", "x.oid", "x.amopfamily IN (TABLE family)"),
+    ("pg_amproc", "x.oid", "x.amprocfamily IN (TABLE family)"),
+    (
+        "pg_collation",
+        "x.oid",
+        "x.collnamespace NOT IN (TABLE inside)",
+    ),
+    (
+        "pg_conversion",
+        "x.oid",
+        "x.connamespace NOT IN (TABLE inside)",
+    ),
+    ("pg_ts_config", "x.oid", "x.oid IN (TABLE configuration)"),
+    (
+        "pg_ts_config_map",
+        "x.mapcfg, x.maptokentype, x.mapseqno",
+        "x.mapcfg IN (TABLE configuration)",
+    ),
+    (
+        "pg_ts_dict",
+        "x.oid",
+        "x.dictnamespace NOT IN (TABLE inside)",
+    ),
+    (
+        "pg_ts_parser",
+        "x.oid",
+        "x.prsnamespace NOT IN (TABLE inside)",
+    ),
+    (
+        "pg_ts_template",
+        "x.oid",
+        "x.tmplnamespace NOT IN (TABLE inside)",
+    ),
+    (
+        "pg_statistic_ext",
+        "x.oid",
+        "x.stxnamespace NOT IN (TABLE inside)",
+    ),
+    (
+        "pg_default_acl",
+        "x.oid",
+        "x.defaclnamespace NOT IN (TABLE inside)",
+    ),
+    // These belong to no schema.
+    ("pg_extension", "x.oid", "true"),
+    ("pg_cast", "x.oid", "true"),
+    ("pg_transform", "x.oid", "true"),
+    ("pg_language", "x.oid", "true"),
+    ("pg_am", "x.oid", "true"),
+    ("pg_event_trigger", "x.oid", "true"),
+    ("pg_publication", "x.oid", "true"),
+    ("pg_publication_namespace", "x.oid", "true"),
+    ("pg_foreign_data_wrapper", "x.oid", "true"),
+    ("pg_foreign_server", "x.oid", "true"),
+    ("pg_largeobject_metadata", "x.oid", "true"),
+];
+
+fn fingerprint_sql() -> String {
+    let members = [
+        ("relation", "pg_class", "relnamespace"),
+        ("type", "pg_type", "typnamespace"),
+        ("routine", "pg_proc", "pronamespace"),
+        ("family", "pg_opfamily", "opfnamespace"),
+        ("configuration", "pg_ts_config", "cfgnamespace"),
+    ]
+    .map(|(name, catalog, namespace)| {
+        format!(
+            "{name} AS MATERIALIZED (SELECT x.oid FROM pg_catalog.{catalog} x \
+             WHERE x.{namespace} NOT IN (TABLE inside))"
+        )
+    });
+    let rows: Vec<_> = ROWS
+        .iter()
+        .map(|(catalog, identity, outside)| {
+            format!(
+                "SELECT pg_catalog.concat_ws(' ', '{catalog}', {identity}, x.xmin) \
+                 FROM pg_catalog.{catalog} x WHERE {outside}"
+            )
+        })
+        .collect();
+    format!(
+        "WITH inside AS MATERIALIZED ({INSIDE}), {}, seen(entry) AS ({}) \
+         SELECT pg_catalog.count(*)::pg_catalog.text || ':' || COALESCE(pg_catalog.sum(\
+         pg_catalog.hashtextextended(entry, 0)), 0)::pg_catalog.text FROM seen",
+        members.join(", "),
+        rows.join(" UNION ALL ")
+    )
+}
+
+/// Two equal values mean no definition outside `schemas` changed between them.
+pub(super) async fn fingerprint(
+    transaction: &mut PgTransaction<'_>,
+    schemas: &[String],
+    deadline: Instant,
+) -> Result<String, DriverFailure> {
+    let statement = transaction
+        .prepare(&fingerprint_sql(), &[Type::TEXT_ARRAY], deadline)
+        .await?;
+    let reply = transaction
+        .query(&statement, &[&schemas], READ_LIMITS, deadline)
+        .await?;
+    match reply.into_rows().pop().map(|mut row| row.pop()) {
+        Some(Some(QueryValue::Text(value))) => Ok(value),
+        _ => Err(invalid()),
+    }
+}
+
+/// `$2` may be written, `$3` are the adopted history tables, and `$4` is the
+/// one this transaction holds in SHARE ROW EXCLUSIVE mode itself.
+fn written_sql() -> String {
+    format!(
+        "WITH inside AS MATERIALIZED ({INSIDE}) \
+         SELECT l.relation = ANY($3), \
+           COALESCE(pg_catalog.format('%I.%I', n.nspname, c.relname), l.relation::pg_catalog.text) \
+         FROM pg_catalog.pg_locks l \
+         LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation \
+         LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE l.locktype = 'relation' AND l.pid = pg_catalog.pg_backend_pid() \
+           AND l.database = (SELECT d.oid FROM pg_catalog.pg_database d \
+             WHERE d.datname = pg_catalog.current_database()) \
+           AND l.mode NOT IN ('AccessShareLock', 'RowShareLock') \
+           AND l.relation <> ALL($2) \
+           AND CASE WHEN l.relation = ANY($3) \
+             THEN l.relation <> $4 OR l.mode <> 'ShareRowExclusiveLock' \
+             ELSE c.relkind IN ('r', 'p', 'm', 'S', 'f', 'v') \
+               AND c.relnamespace NOT IN (TABLE inside) END \
+         ORDER BY 1 DESC, 2 LIMIT 1"
+    )
+}
+
+pub(super) struct Histories<'a> {
+    /// Relations the record of a file may write.
+    pub writable: &'a [u32],
+    /// Every adopted history table.
+    pub tables: &'a [u32],
+    pub locked: u32,
+}
+
+/// The first relation this transaction may have written and should not have,
+/// and whether it is an adopted history table.
+pub(super) async fn written(
+    transaction: &mut PgTransaction<'_>,
+    schemas: &[String],
+    histories: Histories<'_>,
+    deadline: Instant,
+) -> Result<Option<(bool, String)>, DriverFailure> {
+    let statement = transaction
+        .prepare(
+            &written_sql(),
+            &[
+                Type::TEXT_ARRAY,
+                Type::OID_ARRAY,
+                Type::OID_ARRAY,
+                Type::OID,
+            ],
+            deadline,
+        )
+        .await?;
+    let reply = transaction
+        .query(
+            &statement,
+            &[
+                &schemas,
+                &histories.writable,
+                &histories.tables,
+                &histories.locked,
+            ],
+            READ_LIMITS,
+            deadline,
+        )
+        .await?;
+    match reply.into_rows().pop().map(<[_; 2]>::try_from) {
+        None => Ok(None),
+        Some(Ok([QueryValue::Boolean(history), QueryValue::Text(name)])) => {
+            Ok(Some((history, name)))
+        }
+        _ => Err(invalid()),
+    }
+}

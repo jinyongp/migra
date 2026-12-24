@@ -72,6 +72,10 @@ fn driver_defaults_and_opaque_scripts_cannot_expand_atomic_support() {
         profile.native_scripts,
         NativeScriptPolicy::SeparateOpaqueCapabilityWithoutSplittingFallbackOrAtomicPromotion
     );
+    assert_eq!(
+        profile.reviewed_files,
+        NativeScriptPolicy::ReviewedFileOneStatementAtATimeInsideTheGuardedAtomicGroup
+    );
 }
 
 #[test]

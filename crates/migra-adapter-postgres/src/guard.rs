@@ -170,6 +170,15 @@ pub struct GuardedTransaction<'a> {
     backend_pid: i32,
 }
 impl GuardedTransaction<'_> {
+    /// Whether the session still keeps other Migra writers out.
+    pub(crate) async fn holds(&mut self, deadline: Instant) -> Result<bool, DriverFailure> {
+        let statement = self.transaction.prepare(CHECK, &[], deadline).await?;
+        let reply = self
+            .transaction
+            .query(&statement, &[], LIMITS, deadline)
+            .await?;
+        lock_reply(reply.rows(), self.backend_pid)
+    }
     pub async fn execute_schema(
         &mut self,
         statement: &GeneratedStatement,

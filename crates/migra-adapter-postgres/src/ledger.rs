@@ -13,6 +13,7 @@ use migra_app::execution::{
 use migra_app::foundation::PortError;
 use std::{future::Future, time::Instant};
 use tokio_postgres::types::{ToSql, Type};
+mod outside;
 mod records;
 pub(crate) mod scope_admission;
 mod scope_history;

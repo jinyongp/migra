@@ -66,7 +66,7 @@ pub struct PgTransaction<'a> {
     // can queue its best-effort rollback. No queued cleanup is an acknowledgement.
     lifetime: Option<AttemptFence>,
     pub(super) transaction: Option<tokio_postgres::Transaction<'a>>,
-    limits: DriverLimits,
+    pub(super) limits: DriverLimits,
     first_failure: Option<DriverFailure>,
 }
 impl PgSession {

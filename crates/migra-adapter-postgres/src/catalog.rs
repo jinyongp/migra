@@ -640,6 +640,18 @@ pub fn same_schema(left: &Value, right: &Value) -> bool {
     comparable(left, first) == comparable(right, first)
 }
 
+/// The same for two snapshots exactly when `same_schema` holds between them
+/// and both have the present revision.
+pub fn digest(
+    snapshot: &Value,
+) -> Result<migra_contracts::Digest, migra_contracts::codec::JsonBoundaryError> {
+    migra_contracts::codec::canonical_json(
+        "migra/postgresql-catalog/1",
+        &comparable(snapshot, false),
+    )
+    .map(|document| document.digest)
+}
+
 fn comparable(snapshot: &Value, first_revision: bool) -> Value {
     let mut value = snapshot.clone();
     if let Some(object) = value.as_object_mut() {

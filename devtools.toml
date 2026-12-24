@@ -107,6 +107,9 @@ exec = ["python3", "scripts/test-postgres-first-migration.py", "--adopt-existing
 [commands."test:postgres-script"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--script"]
 
+[commands."test:postgres-sql-files"]
+exec = ["python3", "scripts/test-postgres-first-migration.py", "--sql-files"]
+
 [commands."test:postgres-cli-journey"]
 exec = ["python3", "scripts/test-postgres-first-migration.py", "--cli-journey"]
 

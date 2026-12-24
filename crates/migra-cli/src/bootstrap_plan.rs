@@ -523,6 +523,7 @@ where
                 catalog: schema["catalog"].clone(),
                 ledgers,
                 allowed,
+                others: vec![],
             }),
         },
         &protocol,

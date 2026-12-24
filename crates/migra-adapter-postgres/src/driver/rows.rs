@@ -266,6 +266,55 @@ impl PgTransaction<'_> {
             }
         }
     }
+
+    /// Run one statement of a reviewed file and drop the rows it returns,
+    /// whatever their number and types. Only the session's response limits
+    /// apply. The extended protocol refuses text that holds more than one
+    /// statement.
+    pub(crate) async fn run(&mut self, sql: &str, deadline: Instant) -> Result<(), DriverFailure> {
+        self.dispatchable()?;
+        if sql.len() > self.limits.statement_bytes {
+            return Err(fail(
+                DriverFailureCode::BudgetExceeded,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        let fence = self.fence(deadline)?;
+        let transaction = self
+            .transaction
+            .as_ref()
+            .expect("admitted live transaction");
+        let result = timeout_at(deadline.into(), async {
+            let failed = |error| response_error(&fence.state, error, DriverStage::Executing);
+            let statement = transaction.prepare_typed(sql, &[]).await.map_err(failed)?;
+            if !statement.params().is_empty() {
+                // Nothing fills a `$1`; sent as plain text the server says so.
+                return Err(server_error("42P02", DriverStage::Executing));
+            }
+            let parameters: [&(dyn ToSql + Sync); 0] = [];
+            let stream = transaction
+                .query_raw(&statement, parameters)
+                .await
+                .map_err(failed)?;
+            let mut stream = std::pin::pin!(stream);
+            while let Some(row) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                row.map_err(failed)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Executing))?;
+        match result {
+            Ok(()) => {
+                fence.finish();
+                Ok(())
+            }
+            Err(error) => {
+                self.rejected(&error, fence);
+                Err(error)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -73,23 +73,35 @@ impl Footprint {
             return Err(invalid());
         }
         let bytes = serde_json::to_vec(schemas).map_err(|_| invalid())?;
-        // Older writers can issue admission records only with an empty right key.
-        let key = revision.to_string();
-        let statement = transaction
-            .prepare(
-                records::INSERT_RECORD,
-                &[Type::TEXT, Type::TEXT, Type::TEXT, Type::BYTEA],
-                deadline,
-            )
-            .await?;
-        let result = transaction
-            .execute(&statement, &[&"admission", &key, &MARKER, &bytes], deadline)
-            .await?;
-        if result.affected_rows != 1 {
-            return Err(invalid());
-        }
-        Ok(())
+        mark(transaction, revision, MARKER, &bytes, deadline).await
     }
+}
+
+/// Keep `bytes` under `marker` beside the receipt of an authority revision.
+/// Older writers can issue admission records only with an empty right key, and
+/// readers select the marker they know.
+pub(super) async fn mark(
+    transaction: &mut PgTransaction<'_>,
+    revision: i64,
+    marker: &str,
+    bytes: &[u8],
+    deadline: Instant,
+) -> Result<(), DriverFailure> {
+    let key = revision.to_string();
+    let statement = transaction
+        .prepare(
+            records::INSERT_RECORD,
+            &[Type::TEXT, Type::TEXT, Type::TEXT, Type::BYTEA],
+            deadline,
+        )
+        .await?;
+    let result = transaction
+        .execute(&statement, &[&"admission", &key, &marker, &bytes], deadline)
+        .await?;
+    if result.affected_rows != 1 {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 const NO_EVENT_TRIGGERS: &str = "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)";

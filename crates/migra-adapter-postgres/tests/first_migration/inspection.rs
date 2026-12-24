@@ -40,6 +40,9 @@ use zeroize::Zeroizing;
 #[path = "adoption.rs"]
 mod adoption;
 
+#[path = "sql_files.rs"]
+mod sql_files;
+
 fn name(value: &str) -> Name {
     StandardScalars.name(value.into()).unwrap()
 }

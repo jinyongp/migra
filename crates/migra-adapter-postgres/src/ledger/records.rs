@@ -12,6 +12,12 @@ mod reverse_table;
 pub use reverse_table::{
     AbsentColumnWitness, AddedColumnWitness, CreatedTableWitness, OriginalTable, ReverseWitness,
 };
+#[path = "sql_files.rs"]
+mod sql_files;
+pub use sql_files::{
+    FileRecord, FileRefusal, FileState, FileStep, RecordedValue, SqlFile, SqlFileBefore,
+    SqlFileFailure,
+};
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";
 const OBSERVE_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3";
@@ -138,6 +144,7 @@ pub struct PreparedLedgerMutation<'a> {
     column_guard: Option<(AbsentColumnWitness, bool)>,
     bootstrap_table: Option<(String, bool)>,
     table_restore: Option<(migra_contracts::Digest, bool)>,
+    sql_file: Option<sql_files::FileGuard>,
     footprint: Footprint,
 }
 pub enum LedgerWriteOutcome {
@@ -1057,6 +1064,7 @@ impl DatabaseGuard {
             column_guard: None,
             bootstrap_table: None,
             table_restore: None,
+            sql_file: None,
             footprint,
         })))
     }
@@ -1098,6 +1106,7 @@ impl PreparedLedgerMutation<'_> {
             if self.schema_reverse.is_some()
                 || self.metadata_only
                 || self.table_restore.is_some()
+                || self.sql_file.is_some()
                 || self.column_guard.is_some()
                 || self.bootstrap_table.is_some()
                 || !matches!(self.original.key, LedgerRecordKey::Effect { .. })
@@ -1139,6 +1148,7 @@ impl PreparedLedgerMutation<'_> {
             return Err(failure.clone());
         }
         if self.schema_reverse.is_some() || self.metadata_only || self.table_restore.is_some()
+            || self.sql_file.is_some()
             || self.bootstrap_table.as_ref().is_some_and(|(sql, executed)| *executed || sql != statement.sql())
             || self.column_guard.as_ref().is_some_and(|(proof, executed)| *executed ||
                 !matches!(statement.command(), crate::sql::SchemaCommand::AddNullableColumn(change)
@@ -1346,7 +1356,16 @@ impl PreparedLedgerMutation<'_> {
                 result_authority,
                 deadline,
             )
-            .await
+            .await?;
+        if let Some(file) = &self.sql_file {
+            file.write(
+                &mut self.transaction.transaction,
+                result_authority,
+                deadline,
+            )
+            .await?;
+        }
+        Ok(())
     }
     pub async fn commit(mut self: Box<Self>, deadline: Instant) -> LedgerWriteOutcome {
         let failure = match self.execution_failure.take() {
@@ -1354,7 +1373,8 @@ impl PreparedLedgerMutation<'_> {
             None if matches!(self.schema_reverse, Some((_, false)))
                 || matches!(self.column_guard, Some((_, false)))
                 || matches!(self.bootstrap_table, Some((_, false)))
-                || matches!(self.table_restore, Some((_, false))) =>
+                || matches!(self.table_restore, Some((_, false)))
+                || self.sql_file.as_ref().is_some_and(|file| !file.finished()) =>
             {
                 Some(failure(
                     DriverFailureCode::InvalidConfiguration,

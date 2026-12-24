@@ -12,7 +12,7 @@ use migra_adapter_postgres::{
 
 const ROLES: [&str; 3] = ["migra_reader", "migra_bypass", "migra_owner"];
 
-async fn run(session: &mut PgSession, sql: &str, deadline: Instant) {
+pub(super) async fn run(session: &mut PgSession, sql: &str, deadline: Instant) {
     let statement = session
         .prepare(sql, &[], deadline)
         .await
@@ -48,7 +48,7 @@ async fn migra_absent(session: &mut PgSession, deadline: Instant) -> bool {
     matches!(rows.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)]))
 }
 
-fn ledger(
+pub(super) fn ledger(
     schema: &str,
     table: &str,
     columns: &[(&str, LedgerScalar)],
@@ -558,6 +558,7 @@ async fn scenario(fixture: Fixture) {
         catalog: snapshot.clone(),
         ledgers: vec![(history(), observed.clone())],
         allowed: vec![],
+        others: vec![],
     };
     let schemas = ["public".to_owned()];
     let endpoint = fixture.endpoint();
@@ -673,6 +674,7 @@ async fn scenario(fixture: Fixture) {
             catalog: serde_json::json!({}),
             ledgers: vec![],
             allowed: vec![],
+            others: vec![],
         })
         .await,
         AuthorityBootstrapOutcome::Existing(_)
