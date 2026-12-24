@@ -19,9 +19,13 @@ use migra_contracts::{
     codec::{CodecFailure, parse_json},
     commands::{ArtifactDocument, CodecError, CodecLimits},
     domain as d, execution as x,
-    external_history::{ExternalHistoryManifest, History, NORMALIZATION_REVISION, TableMap},
+    external_history::{
+        ExternalHistoryManifest, History, MAPPED_TABLE, NORMALIZATION_REVISION, SQLX, TableMap,
+    },
+    postgres::{Direction, MigrationFiles},
     protocol::FrozenProtocolArtifact,
     registry::BuiltinRegistry,
+    sql_source::Record,
     storage::SourceRole,
 };
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
@@ -534,8 +538,8 @@ pub(crate) async fn frozen_ledgers<E: Fn(CodecFailure) -> CodecError>(
     Ok((out, history.history_policy_digest))
 }
 
-/// The live ledgers adopted for a history key. Forward plans never write to
-/// them; compatible records go through the external history writers.
+/// The external histories of a history key. Forward plans never write to them;
+/// compatible records go through the external history writers.
 pub(crate) async fn adopted_ledgers<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -543,25 +547,58 @@ pub(crate) async fn adopted_ledgers<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<x::LedgerLocation>, PortError> {
-    match crate::live_status::adoption_ref(registry, stores, call, key, publications).await? {
-        Some(adoption) => ledger_locations(registry, stores, &adoption, call, publications).await,
+    match crate::live_status::origin_ref(registry, stores, call, key, publications).await? {
+        Some(origin) => ledger_locations(registry, stores, &origin, call, publications).await,
         None => Ok(vec![]),
     }
 }
 
-/// The live ledgers one adoption fixed.
+/// Where the history of a database comes from.
+pub(crate) enum Origin {
+    Adoption(Box<x::AdoptionEvidence>),
+    /// The SQL files payload of the baseline an empty schema started from.
+    Baseline(Box<MigrationFiles>),
+}
+
+pub(crate) async fn origin<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    reference: &w::ArtifactRef,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Origin, PortError> {
+    let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "adoption.evidence");
+    if reference.kind != crate::bootstrap_plan::ADOPTION {
+        let payload =
+            crate::sql_file_plan::load(registry, stores, reference, call, publications).await?;
+        return if payload.direction == Direction::Baseline {
+            Ok(Origin::Baseline(Box::new(payload)))
+        } else {
+            Err(invalid())
+        };
+    }
+    match objects::document(stores, registry, reference, call, publications).await? {
+        ArtifactDocument::AdoptionEvidence(adopted) => Ok(Origin::Adoption(adopted)),
+        _ => Err(invalid()),
+    }
+}
+
+/// The live ledgers one adoption fixed, or the table a baseline made.
 pub(crate) async fn ledger_locations<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    adoption: &w::ArtifactRef,
+    reference: &w::ArtifactRef,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<x::LedgerLocation>, PortError> {
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "adoption.evidence");
-    let ArtifactDocument::AdoptionEvidence(adopted) =
-        objects::document(stores, registry, adoption, call, publications).await?
-    else {
-        return Err(invalid());
+    let adopted = match origin(registry, stores, reference, call, publications).await? {
+        Origin::Adoption(adopted) => adopted,
+        Origin::Baseline(payload) => {
+            return Ok(vec![
+                crate::sql_file_plan::table(&payload).ok_or_else(invalid)?,
+            ]);
+        }
     };
     let Some(history) = &adopted.external_history_ref else {
         return Ok(vec![]);
@@ -821,25 +858,72 @@ pub(crate) async fn schema_unchanged<E: Fn(CodecFailure) -> CodecError>(
     ))
 }
 
-/// The optional `external_history` summary of an adoption baseline; `None`
-/// when the adoption fixed no history source. `state` reports each source;
-/// `wrangler` summarizes the Wrangler source.
+/// The history a baseline started, as its one record.
+fn baseline_source(
+    reference: &w::ArtifactRef,
+    payload: MigrationFiles,
+    provenance: x::ExternalHistoryProvenance,
+    state: w::cli::HistorySourceState,
+) -> Option<w::cli::ExternalHistorySourceView> {
+    let table = crate::sql_file_plan::table(&payload)?;
+    let version = payload.files.into_iter().next()?.version;
+    let (layout, entry_count, heads) = match payload.source.record {
+        Record::Advance {} => (
+            w::cli::HistoryLayout::Checkpoint,
+            None,
+            Some(vec![vec![version]]),
+        ),
+        Record::Insert { .. } => (
+            w::cli::HistoryLayout::Entries,
+            Some(w::UInt64Decimal("1".into())),
+            None,
+        ),
+    };
+    let sqlx = payload.source.source_id == SQLX;
+    Some(w::cli::ExternalHistorySourceView {
+        source_id: payload.source.source_id,
+        source_type: if sqlx { SQLX } else { MAPPED_TABLE }.into(),
+        source_format_revision: 1,
+        evidence_ref: reference.clone(),
+        provenance,
+        layout,
+        state,
+        entry_count,
+        heads,
+        table: Some(table),
+        checksum_matched: None,
+        wrangler: None,
+    })
+}
+
+/// The optional `external_history` summary of an adoption or a SQL baseline;
+/// `None` when the adoption fixed no history source. `state` reports each
+/// source by its ID; `wrangler` summarizes the Wrangler source.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    adoption: &w::ArtifactRef,
+    reference: &w::ArtifactRef,
     schema_state: w::cli::HistorySchemaState,
-    state: impl Fn(&x::ExternalHistorySource) -> w::cli::HistorySourceState,
+    state: impl Fn(&str, &x::ExternalHistoryProvenance) -> w::cli::HistorySourceState,
     mut wrangler: Option<w::cli::WranglerSourceView>,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<w::cli::ExternalHistoryView>, PortError> {
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "adoption.evidence");
-    let ArtifactDocument::AdoptionEvidence(adopted) =
-        objects::document(stores, registry, adoption, call, publications).await?
-    else {
-        return Err(invalid());
+    let adopted = match origin(registry, stores, reference, call, publications).await? {
+        Origin::Adoption(adopted) => adopted,
+        Origin::Baseline(payload) => {
+            let provenance = x::ExternalHistoryProvenance::LiveLedger;
+            let state = state(&payload.source.source_id, &provenance);
+            let source =
+                baseline_source(reference, *payload, provenance, state).ok_or_else(invalid)?;
+            return Ok(Some(w::cli::ExternalHistoryView {
+                format_revision: 1,
+                schema_state,
+                sources: vec![source],
+            }));
+        }
     };
     let Some(history) = &adopted.external_history_ref else {
         return Ok(None);
@@ -879,7 +963,7 @@ pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
             .flatten();
         sources.push(w::cli::ExternalHistorySourceView {
             wrangler: binding,
-            state: state(&source),
+            state: state(&source.source_id.0, &source.provenance),
             source_id: source.source_id.0,
             source_type: source.source_type.0,
             source_format_revision: source.source_format_revision.0,

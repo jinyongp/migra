@@ -101,6 +101,16 @@ fn pinned_cli_continues_the_files_of_an_earlier_tool() {
         .block_on(journey(Journey::SqlFiles));
 }
 
+#[test]
+#[ignore = "devtools run test:postgres-sql-baseline-cli provisions a pinned disposable database"]
+fn pinned_cli_starts_an_empty_schema_from_a_dump() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(journey(Journey::SqlBaseline));
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Journey {
     LocalStore,
@@ -111,6 +121,7 @@ enum Journey {
     Squash,
     Scenario,
     SqlFiles,
+    SqlBaseline,
     Complete,
 }
 
@@ -644,6 +655,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         // The complete journey adopts its second database with business data.
         let authority = match mode {
             Journey::SqlFiles => Authority::AdoptForFiles,
+            Journey::SqlBaseline if database == "migra_fixture" => Authority::AdoptTool,
             Journey::Complete if database == "migra_second_fixture" => Authority::Adopt,
             _ => Authority::Initialize,
         };
@@ -658,6 +670,20 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         .await;
     }
     if mode == Journey::SqlFiles {
+        return;
+    }
+    if mode == Journey::SqlBaseline {
+        let fresh = SelectionInput {
+            target: Some(OpaqueId(second_target.into())),
+            ..selection.clone()
+        };
+        check_sql_baseline(
+            &cli,
+            (&files, &state),
+            (address, major),
+            [&selection, &fresh],
+        )
+        .await;
         return;
     }
     if mode == Journey::AtomicPair {
@@ -2841,15 +2867,29 @@ enum Authority {
     Adopt,
     /// The same, and the SQL files of its earlier tools continued.
     AdoptForFiles,
+    /// Database the runner filled the way an earlier tool would, adopted with
+    /// that tool's history.
+    AdoptTool,
 }
 
-async fn fixture_count(
+fn fixture_endpoint(address: SocketAddrV4, database: &str) -> Endpoint {
+    Endpoint {
+        address: (*address.ip()).into(),
+        port: address.port(),
+        server_name: "localhost".into(),
+        database: database.into(),
+        user: "migra_fixture".into(),
+        application_name: "migra isolated journey bootstrap".into(),
+        connect_timeout: Duration::from_secs(5),
+    }
+}
+
+async fn fixture_session(
     endpoint: &Endpoint,
     (password, ca, major): (&[u8], &[u8], u16),
-    sql: &str,
-) -> i64 {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut session = PgSession::connect(
+    deadline: Instant,
+) -> PgSession {
+    PgSession::connect(
         endpoint.clone(),
         Password::new(password.to_vec()).unwrap(),
         TlsTrust::new(vec![ca.to_vec()], builtin_provider()).unwrap(),
@@ -2867,7 +2907,25 @@ async fn fixture_count(
         deadline,
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// Run one statement and give back the session it ran in.
+async fn fixture_run(
+    endpoint: &Endpoint,
+    credentials: (&[u8], &[u8], u16),
+    sql: &str,
+) -> PgSession {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut session = fixture_session(endpoint, credentials, deadline).await;
+    let command = session.prepare(sql, &[], deadline).await.unwrap();
+    session.execute(&command, &[], deadline).await.unwrap();
+    session
+}
+
+async fn fixture_count(endpoint: &Endpoint, credentials: (&[u8], &[u8], u16), sql: &str) -> i64 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut session = fixture_session(endpoint, credentials, deadline).await;
     let statement = session.prepare(sql, &[], deadline).await.unwrap();
     let rows = session
         .query(
@@ -2908,36 +2966,12 @@ async fn initialize_authority(
     let ProjectRecordKey::Target { id: target_id } = &row.key else {
         panic!("fixture target record")
     };
-    let endpoint = Endpoint {
-        address: (*address.ip()).into(),
-        port: address.port(),
-        server_name: "localhost".into(),
-        database: database.into(),
-        user: "migra_fixture".into(),
-        application_name: "migra isolated journey bootstrap".into(),
-        connect_timeout: Duration::from_secs(5),
-    };
+    let endpoint = fixture_endpoint(address, database);
     let ca = fs::read(files.join("ca.der")).unwrap();
     let password = fs::read(files.join("password")).unwrap();
-    let mut session = PgSession::connect(
-        endpoint.clone(),
-        Password::new(password.clone()).unwrap(),
-        TlsTrust::new(vec![ca.clone()], builtin_provider()).unwrap(),
-        ServerRequirement {
-            major,
-            minimum_version_num: u32::from(major) * 10_000,
-        },
-        DriverLimits {
-            statement_bytes: 65_536,
-            parameters: 16,
-            columns: 16,
-            response_frame_bytes: 1_048_576,
-            response_bytes: 4_194_304,
-        },
-        Instant::now() + Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let credentials = (password.as_slice(), ca.as_slice(), major);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut session = fixture_session(&endpoint, credentials, deadline).await;
     let deadline = Instant::now() + Duration::from_secs(15);
     let identity = session.prepare(
         "SELECT system_identifier, d.oid::pg_catalog.int8 FROM pg_catalog.pg_control_system(), pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()",
@@ -3030,21 +3064,13 @@ async fn initialize_authority(
         }),
     };
     drop(session);
-    let key = w::codec::canonical_json(
-        "migra/connection-policy-path/1/jcs-rfc8785-v1",
-        &json!({
-            "project":"journey-project","target":target_id,"scope":scope_id
-        }),
-    )
-    .unwrap()
-    .digest;
-    let policies = state.join("connection-policies");
-    let policy = policies.join(&key.0[7..]);
-    let credentials = policy.join("credentials");
+    let policy = policy_directory(state, selection);
+    let policies = policy.parent().unwrap();
+    let secrets = policy.join("credentials");
     if !policies.exists() {
-        private_dir(&policies);
+        private_dir(policies);
     }
-    for directory in [&policy, &credentials] {
+    for directory in [&policy, &secrets] {
         private_dir(directory);
     }
     let mut payload = json!({
@@ -3065,7 +3091,7 @@ async fn initialize_authority(
         &serde_json::to_vec(&payload).unwrap(),
     );
     private_file(&policy.join("ca.der"), &ca);
-    private_file(&credentials.join("password"), &password);
+    private_file(&secrets.join("password"), &password);
     if !initialize {
         return;
     }
@@ -3088,8 +3114,22 @@ async fn initialize_authority(
     fn strings(values: &[String]) -> Vec<&str> {
         values.iter().map(String::as_str).collect()
     }
-    if adopts {
-        let credentials = (password.as_slice(), ca.as_slice(), major);
+    if mode == Authority::AdoptTool {
+        fs::write(cli.source.join("tool-map.json"), TOOL_MAP).unwrap();
+        let mut args = adopt("journey-adopt-tool-plan").to_vec();
+        args.extend(["--history-table-map".into(), "tool-map.json".into()]);
+        let plan = cli.invoke(&strings(&args));
+        let plan = plan["data"]["plan"]["id"].as_str().unwrap();
+        let command = [
+            "apply",
+            "--plan",
+            plan,
+            "--request-id",
+            "journey-adopt-tool",
+        ];
+        let adopted = cli.invoke(&command);
+        assert_eq!(adopted["data"]["run"]["status"], "succeeded", "{adopted}");
+    } else if adopts {
         let business =
             "SELECT count(*)::int8 FROM public.adopted_orders WHERE note = 'before adoption'";
         let authority =
@@ -3205,35 +3245,7 @@ async fn initialize_authority(
             "CREATE OR REPLACE FUNCTION public.adopted_touch() RETURNS trigger \
              LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$",
         ];
-        let alter = |sql: &'static str| {
-            let endpoint = endpoint.clone();
-            let (password, ca) = (password.clone(), ca.clone());
-            async move {
-                let deadline = Instant::now() + Duration::from_secs(15);
-                let mut session = PgSession::connect(
-                    endpoint,
-                    Password::new(password).unwrap(),
-                    TlsTrust::new(vec![ca], builtin_provider()).unwrap(),
-                    ServerRequirement {
-                        major,
-                        minimum_version_num: u32::from(major) * 10_000,
-                    },
-                    DriverLimits {
-                        statement_bytes: 65_536,
-                        parameters: 16,
-                        columns: 16,
-                        response_frame_bytes: 1_048_576,
-                        response_bytes: 4_194_304,
-                    },
-                    deadline,
-                )
-                .await
-                .unwrap();
-                let command = session.prepare(sql, &[], deadline).await.unwrap();
-                session.execute(&command, &[], deadline).await.unwrap();
-                session
-            }
-        };
+        let alter = |sql: &'static str| fixture_run(&endpoint, credentials, sql);
         alter(drift[0]).await;
         let drifted = cli.invoke_status(
             &[
@@ -3410,20 +3422,7 @@ async fn initialize_authority(
             };
             let next = "007_labels.sql";
             refuse(next, "journey-sql-unallowed", 3, "plan.sql-file-policy");
-            let allow = |schema: &str, table: &str| {
-                let file = policy.join("sql-file-policy.json");
-                let _ = fs::remove_file(&file);
-                private_file(
-                    &file,
-                    &serde_json::to_vec(&json!({
-                        "format_revision":1,"target_binding":payload["target"]["binding"],
-                        "target_revision":payload["target"]["binding_revision"],
-                        "graph_id":"fixture-graph","valid_until":"2099-01-01T00:00:00Z",
-                        "ledger":{"schema":schema,"table":table}
-                    }))
-                    .unwrap(),
-                );
-            };
+            let allow = |schema: &str, table: &str| allow_history(&policy, schema, table);
             allow("legacy", "schema_migrations");
             refuse("003_applied.sql", "journey-sql-old", 2, "file-applied");
             refuse("009_later.sql", "journey-sql-later", 2, "file-not-next");
@@ -3993,6 +3992,174 @@ async fn initialize_authority(
         serde_json::to_vec(&payload).unwrap(),
     )
     .unwrap();
+}
+
+fn policy_directory(state: &Path, selection: &SelectionInput) -> PathBuf {
+    let key = w::codec::canonical_json(
+        "migra/connection-policy-path/1/jcs-rfc8785-v1",
+        &json!({
+            "project":"journey-project","target":selection.target,"scope":selection.scope
+        }),
+    )
+    .unwrap()
+    .digest;
+    state.join("connection-policies").join(&key.0[7..])
+}
+
+/// Let SQL files of this connection write one history.
+fn allow_history(policy: &Path, schema: &str, table: &str) {
+    let connection = fs::read(policy.join("policy.json")).unwrap();
+    let connection: Value = serde_json::from_slice(&connection).unwrap();
+    let file = policy.join("sql-file-policy.json");
+    let _ = fs::remove_file(&file);
+    private_file(
+        &file,
+        &serde_json::to_vec(&json!({
+            "format_revision":1,"target_binding":connection["target"]["binding"],
+            "target_revision":connection["target"]["binding_revision"],
+            "graph_id":"fixture-graph","valid_until":"2099-01-01T00:00:00Z",
+            "ledger":{"schema":schema,"table":table}
+        }))
+        .unwrap(),
+    );
+}
+
+const TOOL_MAP: &str = r#"{
+    "kind":"migra.external_history_table_map","format_revision":1,"source_id":"tool",
+    "table":{"schema":"public","name":"schema_version"},
+    "layout":"checkpoint","columns":{"key":["version"]}
+}"#;
+
+/// A database that starts from the dump of one an earlier tool migrated ends up
+/// like that one after the same next file.
+async fn check_sql_baseline(
+    cli: &FixtureCli<'_>,
+    (files, state): (&Path, &Path),
+    (address, major): (SocketAddrV4, u16),
+    [adopted, fresh]: [&SelectionInput; 2],
+) {
+    let ca = fs::read(files.join("ca.der")).unwrap();
+    let password = fs::read(files.join("password")).unwrap();
+    let credentials = (password.as_slice(), ca.as_slice(), major);
+    let endpoint = fixture_endpoint(address, "migra_second_fixture");
+    let write = |name: &str, text: &str| fs::write(cli.source.join(name), text).unwrap();
+    fs::create_dir(cli.source.join("tool")).unwrap();
+    write("tool/100_orders.sql", "SELECT 'in the dump';\n");
+    write(
+        "tool/101_labels.sql",
+        "ALTER TABLE orders ADD COLUMN label mood NOT NULL DEFAULT 'calm';\n\
+         CREATE INDEX orders_label ON orders (label);\n\
+         GRANT SELECT (label) ON orders TO report_reader;\n\
+         ---- create above / drop below ----\n\
+         ALTER TABLE orders DROP COLUMN label;\n",
+    );
+    let source = json!({
+        "kind":"migra.sql_source","format_revision":1,"source_id":"tool",
+        "directory":"tool","format":"tern","record":{"type":"advance"},
+        "baseline":{"file":"baseline.sql","version":"100",
+            "history":{"type":"table_map","path":"tool-map.json"}}
+    });
+    write("tool-files.json", &source.to_string());
+    let plan = |on: &SelectionInput, how: &[&str], request: &str, exit: i32| {
+        let mut args = vec!["plan", "create", "--sql-source", "tool-files.json"];
+        args.extend(how);
+        args.extend(["--target", &on.target.as_ref().unwrap().0]);
+        args.extend(["--scope", "fixture-scope", "--graph", "fixture-graph"]);
+        args.extend(["--request-id", request]);
+        cli.invoke_status(&args, exit)
+    };
+    let refuse = |on, how: &[&str], request: &str, exit, reason: &str| {
+        let output = plan(on, how, request, exit);
+        assert!(output.to_string().contains(reason), "{reason}: {output}");
+    };
+    let apply = |planned: &Value, request: &str| {
+        let plan = planned["data"]["plan"]["id"].as_str().unwrap();
+        let command = ["apply", "--plan", plan, "--request-id", request];
+        let applied = cli.invoke(&command);
+        assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+        // The same request never runs the file again.
+        assert_eq!(
+            cli.invoke(&command)["data"]["receipt_ref"],
+            applied["data"]["receipt_ref"]
+        );
+    };
+    let next = &["--sql-next", "101_labels.sql"][..];
+    let baseline = &["--sql-baseline"][..];
+
+    // pg_dump creates the schema too, which an operator makes beforehand.
+    let dump = fs::read_to_string(files.join("dump.sql")).unwrap();
+    write("baseline.sql", &dump);
+    refuse(fresh, baseline, "unallowed", 3, "plan.sql-file-policy");
+    for on in [adopted, fresh] {
+        allow_history(&policy_directory(state, on), "public", "schema_version");
+    }
+    refuse(fresh, baseline, "dumped", 2, "baseline/file/statements/");
+    let creates = "CREATE SCHEMA public;\n";
+    assert_eq!(dump.matches(creates).count(), 1);
+    write("baseline.sql", &dump.replace(creates, ""));
+    fixture_run(&endpoint, credentials, "CREATE TABLE public.early ()").await;
+    refuse(fresh, baseline, "occupied", 4, "schema-not-empty");
+    fixture_run(&endpoint, credentials, "DROP TABLE public.early").await;
+    refuse(adopted, baseline, "adopted", 4, "already-started");
+
+    let planned = plan(fresh, baseline, "baseline-plan", 0);
+    assert_eq!(planned["data"]["plan"]["intent"], "sql_baseline");
+    let shown = cli.invoke(&[
+        "plan",
+        "show",
+        planned["data"]["plan"]["id"].as_str().unwrap(),
+    ]);
+    let view = &shown["data"]["sql_files"];
+    assert_eq!(view["schema_basis"], "empty", "{shown}");
+    assert_eq!(view["files"][0]["version"], "100", "{shown}");
+    apply(&planned, "baseline");
+    refuse(fresh, baseline, "again", 4, "already-started");
+    refuse(
+        fresh,
+        &["--sql-next", "100_orders.sql"],
+        "covered",
+        2,
+        "file-applied",
+    );
+
+    let read = |command: &str, body: Value| {
+        let input = cli.source.join(format!("tool-{command}.json"));
+        let document = json!({"api_version":1,"command":[command],"body":body});
+        fs::write(&input, serde_json::to_vec(&document).unwrap()).unwrap();
+        cli.invoke(&[command, "--input", input.to_str().unwrap()])["data"].clone()
+    };
+    let observe = |on: &SelectionInput| {
+        let body = json!({"selection":on,"coverage":["relations_and_columns"]});
+        json!({"type":"observation","ref":read("inspect", body)["observation_ref"]})
+    };
+    let compare = |same: bool| {
+        for on in [adopted, fresh] {
+            let history = inspect_live_status(cli, on)["external_history"].clone();
+            assert_eq!(history["schema_state"], "current", "{history}");
+            let source = &history["sources"][0];
+            assert_eq!(source["state"], "current", "{history}");
+            assert_eq!(source["source_id"], "tool", "{history}");
+            assert_eq!(source["heads"], json!([["100"]]), "{history}");
+        }
+        let compared = read(
+            "diff",
+            json!({"left":observe(adopted),"right":observe(fresh)}),
+        );
+        let changes = compared["changes"].as_array().unwrap();
+        let in_catalog = |change: &Value| change["path"].as_str().unwrap().starts_with("/catalog");
+        assert_ne!(changes.iter().any(in_catalog), same, "{compared}");
+    };
+    compare(true);
+    for (on, name, same) in [(adopted, "adopted", false), (fresh, "fresh", true)] {
+        let planned = plan(on, next, &format!("next-plan-{name}"), 0);
+        apply(&planned, &format!("next-{name}"));
+        compare(same);
+    }
+    let recorded = "SELECT sum(version)::int8 FROM public.schema_version";
+    for database in ["migra_fixture", "migra_second_fixture"] {
+        let endpoint = fixture_endpoint(address, database);
+        assert_eq!(fixture_count(&endpoint, credentials, recorded).await, 101);
+    }
 }
 
 async fn initialize_baseline(

@@ -26,8 +26,11 @@ pub struct MigrationFiles {
     pub format_revision: u32,
     pub direction: Direction,
     /// Where the history these files continue comes from: the adoption
-    /// evidence of the database.
-    pub origin: ArtifactRef,
+    /// evidence of the database, or this document of the baseline it started
+    /// from. Absent in a baseline itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub origin: Option<ArtifactRef>,
     /// The operator's document, with the search path it resolved to.
     pub source: SqlSource,
     /// In the order they run, all in one transaction.
@@ -61,7 +64,7 @@ pub enum Direction {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MigrationSql {
     pub name: String,
-    /// The number the file name starts with.
+    /// The number the file name starts with, or the version of the baseline.
     #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9]{1,19}$")))]
     pub version: String,
     /// Digest of the original file.
@@ -109,6 +112,8 @@ pub enum SchemaBasis {
     /// Another change ran last, so nothing records the expected schema. This
     /// plan fixes the present one.
     Observed,
+    /// Nothing but extensions and their objects.
+    Empty,
 }
 
 /// The earlier tool's history table as the files find it, in the same form as
@@ -117,9 +122,12 @@ pub enum SchemaBasis {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct HistoryBefore {
-    /// The columns and key that were read.
+    /// The columns and key that were read, or that a baseline has to leave.
     pub spec: Value,
-    pub definition: Value,
+    /// Absent before a baseline, which makes the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub definition: Option<Value>,
     pub rows: Vec<Value>,
 }
 

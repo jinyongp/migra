@@ -757,13 +757,21 @@ pub enum PlanIntentInput {
         #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
         allow_cascade: Vec<String>,
     },
-    /// Run `file_name`, the first pending SQL file of the adopted PostgreSQL
-    /// history that the `migra.sql_source` document names, and record it in
-    /// that history table. Stored as `ExternalFile`.
+    /// Run `file_name`, the first pending SQL file of the PostgreSQL history
+    /// that the `migra.sql_source` document names, and record it in that
+    /// history table. With `baseline`, start an empty schema from the
+    /// document's baseline file instead. Stored as `ExternalFile`.
     SqlForward {
         source_path: PathInput,
-        #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
-        file_name: String,
+        /// Given exactly when `baseline` is not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(length(min = 1, max = 1024), extend("not" = {"type":"null"}))
+        )]
+        file_name: Option<String>,
+        #[serde(default)]
+        baseline: bool,
         /// The last file to run. It and every file before it run in the same
         /// transaction; omission means only `file_name`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -21,10 +21,21 @@ const STATE: &str = "migra.file-state/1";
 /// What must still hold when the first file starts.
 #[derive(Clone)]
 pub struct SqlFileBefore {
-    /// The schema, and the one history the files are recorded in.
+    /// The schema, and the one history the files are recorded in. A baseline
+    /// finds no history yet.
     pub adopted: AdoptionExpectation,
+    pub baseline: Option<NewHistory>,
     /// Advisory lock the earlier tool takes while it runs.
     pub lock: Option<i64>,
+}
+
+/// The history table a baseline leaves in a registered schema, without rows or
+/// with the one that records the baseline.
+#[derive(Clone)]
+pub struct NewHistory {
+    pub spec: LedgerObservationSpec,
+    /// Make the table tern would make when the file has none.
+    pub tern: bool,
 }
 
 pub struct SqlFile<'a> {
@@ -80,6 +91,8 @@ pub enum FileRefusal {
     OutsideRelation(String),
     /// The file wrote an adopted history table itself.
     History(String),
+    /// A baseline left no history table with the planned columns.
+    NoHistory(String),
     /// A registered schema is gone.
     Schema,
     /// The file left an object the next plan could not compare.
@@ -327,6 +340,17 @@ async fn oids(
         .collect()
 }
 
+async fn relation(
+    transaction: &mut PgTransaction<'_>,
+    schema: &str,
+    table: &str,
+    deadline: Instant,
+) -> Result<Option<u32>, DriverFailure> {
+    let types = [Type::TEXT, Type::TEXT];
+    let found = oids(transaction, RELATION, &types, &[&schema, &table], deadline).await?;
+    Ok(found.first().copied())
+}
+
 /// The one text or null a query returns.
 async fn text(
     transaction: &mut PgTransaction<'_>,
@@ -383,6 +407,8 @@ pub(super) struct FileGuard {
     schemas: Vec<String>,
     /// With the rows of the history as the last record left them.
     adopted: AdoptionExpectation,
+    /// What the only file still has to make.
+    baseline: Option<NewHistory>,
     /// The history the files are recorded in, then the other adopted ones.
     tables: Vec<u32>,
     /// That history and the sequences of its columns.
@@ -405,11 +431,12 @@ impl FileGuard {
         before: SqlFileBefore,
         deadline: Instant,
     ) -> Result<Taken, DriverFailure> {
-        let SqlFileBefore { adopted, lock } = before;
+        let SqlFileBefore {
+            adopted,
+            baseline,
+            lock,
+        } = before;
         let locations = adopted.locations();
-        let Some((schema, table)) = locations.first() else {
-            return Err(invalid());
-        };
         if let Some(lock) = lock
             && !holds(transaction, TOOL_LOCK, Some(lock), deadline).await?
         {
@@ -420,16 +447,18 @@ impl FileGuard {
         transaction
             .run("SET LOCAL lock_timeout = '5s'", deadline)
             .await?;
-        let lock = format!(
-            "LOCK TABLE ONLY {}.{} IN SHARE ROW EXCLUSIVE MODE",
-            quoted(schema),
-            quoted(table)
-        );
-        match transaction.run(&lock, deadline).await {
-            Err(failure) if failure.sqlstate.as_deref() == Some("55P03") => {
-                return Ok(Taken::Busy);
+        if let Some((schema, table)) = locations.first() {
+            let lock = format!(
+                "LOCK TABLE ONLY {}.{} IN SHARE ROW EXCLUSIVE MODE",
+                quoted(schema),
+                quoted(table)
+            );
+            match transaction.run(&lock, deadline).await {
+                Err(failure) if failure.sqlstate.as_deref() == Some("55P03") => {
+                    return Ok(Taken::Busy);
+                }
+                result => result?,
             }
-            result => result?,
         }
         if !history::unchanged(transaction, schemas, &adopted, deadline).await? {
             return Ok(Taken::Changed);
@@ -441,34 +470,22 @@ impl FileGuard {
         }
         let mut tables = vec![];
         for (schema, table) in &locations {
-            let found = oids(
-                transaction,
-                RELATION,
-                &[Type::TEXT, Type::TEXT],
-                &[schema, table],
-                deadline,
-            )
-            .await?;
-            let [oid] = found.as_slice() else {
+            let Some(oid) = relation(transaction, schema, table, deadline).await? else {
                 return Ok(Taken::Changed);
             };
-            tables.push(*oid);
+            tables.push(oid);
         }
-        let mut writable = vec![tables[0]];
-        writable.extend(
-            oids(
-                transaction,
-                SEQUENCES,
-                &[Type::OID],
-                &[&tables[0]],
-                deadline,
-            )
-            .await?,
-        );
+        let mut writable = vec![];
+        if let Some(history) = tables.first() {
+            writable.push(*history);
+            writable
+                .extend(oids(transaction, SEQUENCES, &[Type::OID], &[history], deadline).await?);
+        }
         Ok(Taken::Ready(Box::new(Self {
             schemas: schemas.to_vec(),
             outside: outside::fingerprint(transaction, schemas, deadline).await?,
             adopted,
+            baseline,
             tables,
             writable,
             writes: None,
@@ -489,7 +506,7 @@ impl FileGuard {
             writable: when(recorded),
             inserted: when(self.writes.is_some()),
             tables: &self.tables,
-            locked: self.tables[0],
+            locked: self.tables.first().copied().unwrap_or_default(),
         };
         let refusal =
             match outside::written(transaction, &self.schemas, histories, deadline).await? {
@@ -518,6 +535,59 @@ impl FileGuard {
         deadline: Instant,
     ) -> Result<Option<String>, DriverFailure> {
         text(transaction, WRITES, (Type::OID, &self.tables[0]), deadline).await
+    }
+
+    /// Take over the history table the baseline left, or tern's own. Returns
+    /// whether the baseline has recorded itself in it.
+    async fn found(
+        &mut self,
+        transaction: &mut PgTransaction<'_>,
+        NewHistory { spec, tern }: NewHistory,
+        record: &FileRecord,
+        deadline: Instant,
+    ) -> Result<bool, SqlFileFailure> {
+        let schema = spec.schema.clone().unwrap_or_default();
+        let name = format!("{schema}.{}", spec.table);
+        let refuse = |refusal: fn(String) -> FileRefusal| {
+            Err(SqlFileFailure::Refused(refusal(name.clone())))
+        };
+        if tern {
+            let table = format!("{}.{}", quoted(&schema), quoted(&spec.table));
+            let sql = format!("CREATE TABLE IF NOT EXISTS {table} (version int4 NOT NULL)");
+            transaction
+                .run(&sql, deadline)
+                .await
+                .map_err(at(FileStep::Record))?;
+        }
+        let read = history::read(
+            transaction,
+            std::slice::from_ref(&spec),
+            &self.schemas,
+            &self.adopted.allowed,
+            deadline,
+        )
+        .await;
+        let left = match read.map(|mut read| read.pop()) {
+            Ok(Some(left)) => left,
+            Ok(None) | Err(LedgerReadFailure::Refused(_)) => {
+                return refuse(FileRefusal::NoHistory);
+            }
+            Err(LedgerReadFailure::Driver(failure)) => return Err(failure.into()),
+        };
+        let recorded = match left.rows.as_slice() {
+            [] => false,
+            [row] if record.added(&spec, row) => true,
+            _ => return refuse(FileRefusal::History),
+        };
+        let Some(oid) = relation(transaction, &schema, &spec.table, deadline).await? else {
+            return refuse(FileRefusal::NoHistory);
+        };
+        self.tables = vec![oid];
+        self.writable = vec![oid];
+        self.adopted.ledgers.push((spec, left));
+        // The record must not see the settings the rows were read with.
+        transaction.run("RESET ALL", deadline).await?;
+        Ok(recorded)
     }
 
     async fn record(
@@ -633,8 +703,17 @@ impl FileGuard {
             return refuse(FileRefusal::Schema);
         }
         self.contained(transaction, false, deadline).await?;
-        self.record(transaction, file.record, deadline).await?;
-        transaction.run("RESET ALL", deadline).await?;
+        let recorded = match self.baseline.take() {
+            Some(history) => {
+                self.found(transaction, history, file.record, deadline)
+                    .await?
+            }
+            None => false,
+        };
+        if !recorded {
+            self.record(transaction, file.record, deadline).await?;
+            transaction.run("RESET ALL", deadline).await?;
+        }
         // A trigger on the history can write elsewhere too.
         self.contained(transaction, true, deadline).await
     }
@@ -691,7 +770,7 @@ impl DatabaseGuard {
         if expected.schemas.is_empty()
             || expected.schemas.len() > 128
             || !expected.absent_relations.is_empty()
-            || before.adopted.ledgers.len() != 1
+            || before.adopted.ledgers.len() + usize::from(before.baseline.is_some()) != 1
             || !matches!(original.key, LedgerRecordKey::Effect { .. })
         {
             return Err(failure(

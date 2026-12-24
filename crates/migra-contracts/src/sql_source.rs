@@ -3,7 +3,7 @@
 //! It is parsed with [`crate::codec::parse_json`], which rejects duplicate
 //! keys, and decoded into these types, which reject unknown fields.
 //! [`SqlSource::validate`] checks the rules that types alone cannot express.
-use crate::external_history::{Violation, identifier, name, ordinal, text, violation};
+use crate::external_history::{SQLX, Violation, identifier, name, ordinal, text, violation};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +41,34 @@ pub struct SqlSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub search_path: Option<Vec<String>>,
+    /// What an empty database starts from instead of the earlier files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
+    pub baseline: Option<Baseline>,
+}
+
+/// A SQL file that stands for every version up to its own.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Baseline {
+    /// Relative to the project root.
+    pub file: String,
+    /// Recorded as it is written here.
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9]{1,19}$")))]
+    pub version: String,
+    pub history: BaselineHistory,
+}
+
+/// The history table the file leaves. An adoption would read it the same way.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum BaselineHistory {
+    /// `path` is a `migra.external_history_table_map` for `source_id`.
+    TableMap { path: String },
+    /// SQLx's own table.
+    Sqlx {},
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -232,6 +260,28 @@ impl SqlSource {
                 return Err(violation("sql-source.search-path", "/search_path"));
             }
         }
+        if let Some(baseline) = &self.baseline {
+            if !text(&baseline.file) {
+                return Err(violation("sql-source.baseline-file", "/baseline/file"));
+            }
+            let digits = baseline.version.bytes().all(|b| b.is_ascii_digit());
+            if !digits || baseline.version.parse::<i64>().is_err() {
+                return Err(violation(
+                    "sql-source.baseline-version",
+                    "/baseline/version",
+                ));
+            }
+            let known = match &baseline.history {
+                BaselineHistory::TableMap { path } => text(path) && self.source_id != SQLX,
+                BaselineHistory::Sqlx {} => self.source_id == SQLX,
+            };
+            if !known {
+                return Err(violation(
+                    "sql-source.baseline-history",
+                    "/baseline/history",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -260,6 +310,10 @@ mod tests {
         Ok(source)
     }
 
+    fn baseline() -> serde_json::Value {
+        json!({"file":"db/baseline.sql","version":"0100","history":{"type":"table_map","path":"map.json"}})
+    }
+
     #[test]
     fn documents_and_their_broken_rules() {
         assert_eq!(source(|_| {}).unwrap().advisory_lock(), None);
@@ -271,8 +325,36 @@ mod tests {
         })
         .unwrap();
         assert_eq!(tern.advisory_lock(), Some(TERN_LOCK));
+        source(|v| v["baseline"] = baseline()).unwrap();
+        source(|v| {
+            v["source_id"] = json!("sqlx");
+            v["baseline"] = baseline();
+            v["baseline"]["history"] = json!({"type":"sqlx"});
+        })
+        .unwrap();
         type Change = fn(&mut serde_json::Value);
-        let broken: [(&str, Change); 17] = [
+        let broken: [(&str, Change); 23] = [
+            ("sql-source.baseline-file", |v| {
+                v["baseline"] = baseline();
+                v["baseline"]["file"] = json!("");
+            }),
+            ("sql-source.baseline-version", |v| {
+                v["baseline"] = baseline();
+                v["baseline"]["version"] = json!("+1");
+            }),
+            ("sql-source.baseline-version", |v| {
+                v["baseline"] = baseline();
+                v["baseline"]["version"] = json!("9223372036854775808");
+            }),
+            ("sql-source.baseline-history", |v| {
+                v["baseline"] = baseline();
+                v["baseline"]["history"] = json!({"type":"sqlx"});
+            }),
+            ("sql-source.baseline-history", |v| {
+                v["source_id"] = json!("sqlx");
+                v["baseline"] = baseline();
+            }),
+            ("shape", |v| v["baseline"] = json!({"file":"b.sql"})),
             ("sql-source.kind", |v| v["kind"] = json!("other")),
             ("sql-source.format-revision", |v| {
                 v["format_revision"] = json!(2)

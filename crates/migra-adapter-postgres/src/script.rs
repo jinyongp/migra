@@ -80,6 +80,17 @@ pub fn statements(sql: &str) -> Result<Vec<Range<usize>>, Refusal> {
             Ok(None) | Err((RefusalReason::Unterminated, _)) if end < sql.len() => {
                 return Err(refuse(&found, RefusalReason::Nul, end));
             }
+            // pg_dump puts its output between these two, which change nothing
+            // about the statements.
+            Err((RefusalReason::PsqlCommand, at))
+                if current.tokens.is_empty()
+                    && ["\\restrict ", "\\unrestrict "]
+                        .iter()
+                        .any(|command| sql[at..].starts_with(command)) =>
+            {
+                lexer.skip(|b| b != b'\n' && b != b'\r');
+                continue;
+            }
             Err((reason, at)) => return Err(refuse(&found, reason, at)),
             Ok(None) => true,
         };
@@ -570,6 +581,11 @@ mod tests {
                     "SELECT 3",
                 ],
             ),
+            // The lines pg_dump puts around its output.
+            (
+                "-- dump\n\\restrict aB1;\n\nSELECT 1;\n\\unrestrict aB1;\n",
+                vec!["SELECT 1"],
+            ),
         ] {
             assert_eq!(split(sql), expected, "{sql}");
         }
@@ -615,7 +631,15 @@ mod tests {
                     "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1;",
                 ],
             ),
-            (PsqlCommand, &["\\connect other", "SELECT 1 \\gexec"]),
+            (
+                PsqlCommand,
+                &[
+                    "\\connect other",
+                    "\\restricted a",
+                    "SELECT 1 \\gexec",
+                    "SELECT 1 \\restrict a",
+                ],
+            ),
             (Parameter, &["SELECT $1"]),
             (Copy, &["COPY t FROM STDIN", "copy t to '/tmp/t'"]),
             (

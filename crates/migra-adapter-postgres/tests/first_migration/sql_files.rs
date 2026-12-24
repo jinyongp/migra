@@ -11,7 +11,7 @@ use migra_adapter_postgres::{
     history::{AdoptionExpectation, AllowedLedger},
     ledger::{
         AuthorityBootstrapOutcome, BootstrapDestination, FailedSqlFile, FileRecord, FileRefusal,
-        FileState, FileStep, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
+        FileState, FileStep, NewHistory, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
     },
 };
 
@@ -188,9 +188,9 @@ impl Harness<'_> {
     /// under `revision`.
     async fn observe(
         &self,
-        spec: &LedgerObservationSpec,
+        spec: Option<&LedgerObservationSpec>,
         revision: i64,
-    ) -> (serde_json::Value, ObservedLedger, Option<FileState>) {
+    ) -> (serde_json::Value, Option<ObservedLedger>, Option<FileState>) {
         let authority = TestAuthority::new(None);
         let auth = authority.issuer.issue_authorization(true);
         let secrets = Arc::new(HandleIssuer::create());
@@ -254,7 +254,7 @@ impl Harness<'_> {
                 auth: &auth,
                 actor: &authority.actor,
                 target: target.clone(),
-                ledgers: vec![spec.clone()],
+                ledgers: spec.cloned().into_iter().collect(),
                 record_check: false,
                 file_state: Some(revision),
                 credential: lease(),
@@ -263,7 +263,7 @@ impl Harness<'_> {
             .unwrap();
         (
             snapshot,
-            report.ledgers.into_iter().next().unwrap(),
+            report.ledgers.into_iter().next(),
             report
                 .file_state
                 .map(|bytes| serde_json::from_slice(&bytes).unwrap()),
@@ -277,7 +277,7 @@ impl Harness<'_> {
         lock: Option<i64>,
     ) -> SqlFileBefore {
         // No file was committed under the first revision.
-        let (snapshot, observed, None) = self.observe(spec, 1).await else {
+        let (snapshot, Some(observed), None) = self.observe(Some(spec), 1).await else {
             panic!("a file left a state before it ran");
         };
         SqlFileBefore {
@@ -290,7 +290,25 @@ impl Harness<'_> {
                     .map(|(schema, table)| ((*schema).into(), (*table).into()))
                     .collect(),
             },
+            baseline: None,
             lock,
+        }
+    }
+
+    /// The schemas as they are now, and the history a baseline has to leave.
+    async fn unfounded(&self, spec: &LedgerObservationSpec, tern: bool) -> SqlFileBefore {
+        SqlFileBefore {
+            adopted: AdoptionExpectation {
+                catalog: self.observe(None, 1).await.0,
+                ledgers: vec![],
+                allowed: vec![],
+                others: vec![],
+            },
+            baseline: Some(NewHistory {
+                spec: spec.clone(),
+                tern,
+            }),
+            lock: Some(TOOL_LOCK),
         }
     }
 }
@@ -712,7 +730,7 @@ async fn scenario(fixture: Fixture) {
         ("ops".to_owned(), "schema_version".to_owned()),
         ("public".to_owned(), "applied".to_owned()),
     ];
-    let (snapshot, _, kept) = harness.observe(&history, 2).await;
+    let (snapshot, _, kept) = harness.observe(None, 2).await;
     let kept = kept.expect("a kept state");
     assert_eq!(kept.catalog_format, catalog::CATALOG_FORMAT);
     assert_eq!(
@@ -778,9 +796,168 @@ async fn scenario(fixture: Fixture) {
         )
         .await
     );
-    let (_, _, second) = harness.observe(&history, 3).await;
+    let (_, _, second) = harness.observe(None, 3).await;
     assert_ne!(second.expect("a kept state").catalog, first);
     ranges(&harness, &mut admin, &history).await;
+    baselines(&harness, &mut admin).await;
+}
+
+/// The registered schemas with nothing in them.
+async fn empty(admin: &mut PgSession, deadline: Instant) {
+    for sql in [
+        "DROP SCHEMA public, app CASCADE",
+        "CREATE SCHEMA public",
+        "CREATE SCHEMA app",
+    ] {
+        run(admin, sql, deadline).await;
+    }
+}
+
+/// Schemas that start from one file, which makes the history it is recorded in.
+async fn baselines(harness: &Harness<'_>, admin: &mut PgSession) {
+    let deadline = harness.deadline;
+    let limit = Duration::from_secs(20);
+    empty(admin, deadline).await;
+    let versions = |schema: &str, table: &str| {
+        let columns = [("version", LedgerScalar::IntegerOrText)];
+        ledger(schema, table, &columns, &["version"])
+    };
+    let history = versions("app", "schema_version");
+    let record = |version: &str| FileRecord::Insert {
+        columns: vec![("version".into(), RecordedValue::Text(version.into()))],
+    };
+    let hundred = record("0100");
+    let before = harness.unfounded(&history, true).await;
+    let other = harness.unfounded(&history, false).await;
+
+    let missing = SqlFileFailure::Refused(FileRefusal::NoHistory("app.schema_version".into()));
+    let outside = SqlFileFailure::Refused(FileRefusal::OutsideRelation("other.t".into()));
+    let made = "CREATE TABLE app.schema_version (version integer NOT NULL)";
+    for (request, before, statements, expected) in [
+        ("no-table", &other, &["SELECT 1"][..], missing.clone()),
+        (
+            "wrong-table",
+            &before,
+            &["CREATE TABLE app.schema_version (version boolean)"],
+            missing,
+        ),
+        (
+            "rows",
+            &before,
+            &[made, "INSERT INTO app.schema_version VALUES (99)"],
+            SqlFileFailure::Refused(FileRefusal::History("app.schema_version".into())),
+        ),
+        (
+            "outside",
+            &before,
+            &["INSERT INTO other.t VALUES (1)"],
+            outside.clone(),
+        ),
+        // Runs with the record, after the file was checked.
+        (
+            "outside-later",
+            &before,
+            &[
+                made,
+                "CREATE TRIGGER added AFTER INSERT ON app.schema_version \
+                 FOR EACH ROW EXECUTE FUNCTION other.log()",
+            ],
+            outside,
+        ),
+    ] {
+        let attempt = harness
+            .attempt(request, 4, before, &hundred, statements, limit)
+            .await;
+        assert!(
+            matches!(&attempt, Attempt::Failed(failure) if *failure == expected),
+            "{request}"
+        );
+    }
+    let items = "CREATE TABLE app.items (id integer PRIMARY KEY)";
+    let grant = "GRANT SELECT ON app.items TO nobody_here";
+    let attempt = harness
+        .attempt("grant", 4, &before, &hundred, &[items, grant], limit)
+        .await;
+    assert!(
+        matches!(&attempt, Attempt::Failed(SqlFileFailure::Rejected { step, failure })
+            if *step == FileStep::Statement(1) && failure.sqlstate.as_deref() == Some("42704"))
+    );
+    for (change, undo, busy) in [
+        ("CREATE TABLE app.early ()", "DROP TABLE app.early", false),
+        (
+            "DO $$BEGIN PERFORM pg_advisory_lock(42); END$$",
+            "DO $$BEGIN PERFORM pg_advisory_unlock(42); END$$",
+            true,
+        ),
+    ] {
+        run(admin, change, deadline).await;
+        let attempt = harness
+            .attempt("not-started", 4, &before, &hundred, &[items], limit)
+            .await;
+        assert!(matches!(
+            (attempt, busy),
+            (Attempt::Busy, true) | (Attempt::Conflict, false)
+        ));
+        run(admin, undo, deadline).await;
+    }
+    assert!(
+        truth(
+            admin,
+            "SELECT NOT EXISTS (SELECT FROM pg_class \
+                 WHERE relnamespace IN ('app'::regnamespace, 'public'::regnamespace)) \
+             AND NOT EXISTS (SELECT FROM other.t) \
+             AND (SELECT revision FROM _migra.authority) = 4",
+            deadline
+        )
+        .await
+    );
+
+    // The settings pg_dump starts with, and tern's own table.
+    let statements = [
+        "SELECT pg_catalog.set_config('search_path', '', false)",
+        "SET row_security = off",
+        items,
+    ];
+    let attempt = harness
+        .attempt("baseline", 4, &before, &hundred, &statements, limit)
+        .await;
+    assert!(matches!(attempt, Attempt::Committed(5)));
+    let (snapshot, left, kept) = harness.observe(Some(&history), 5).await;
+    let version = LedgerValue::Integer("100".into());
+    assert_eq!(left.unwrap().rows, [[version.clone()]]);
+    let locations = [("app".to_owned(), "schema_version".to_owned())];
+    assert_eq!(
+        kept.expect("a kept state").catalog,
+        catalog::digest(&catalog::exclude(&snapshot, &locations)).unwrap()
+    );
+    let again = harness
+        .attempt("again", 5, &before, &hundred, &[items], limit)
+        .await;
+    assert!(matches!(again, Attempt::Conflict));
+
+    // A table with more columns than the record fills, so the file has to
+    // record itself.
+    empty(admin, deadline).await;
+    let history = versions("app", "schema_migrations");
+    let before = harness.unfounded(&history, false).await;
+    let statements = [
+        "CREATE TABLE app.schema_migrations \
+         (version bigint PRIMARY KEY, dirty boolean NOT NULL)",
+        "INSERT INTO app.schema_migrations VALUES (100, false)",
+    ];
+    let attempt = harness
+        .attempt("unfilled", 5, &before, &hundred, &statements[..1], limit)
+        .await;
+    assert!(
+        matches!(&attempt, Attempt::Failed(SqlFileFailure::Rejected { step, failure })
+            if *step == FileStep::Record && failure.sqlstate.as_deref() == Some("23502"))
+    );
+    let attempt = harness
+        .attempt("own-record", 5, &before, &hundred, &statements, limit)
+        .await;
+    assert!(matches!(attempt, Attempt::Committed(6)));
+    let (_, left, _) = harness.observe(Some(&history), 6).await;
+    assert_eq!(left.unwrap().rows, [[version]]);
 }
 
 /// Several files in one transaction, each run and recorded as if it were alone.

@@ -12,7 +12,7 @@ use migra_app::execution::{
 };
 use serde_json::{Map, Value};
 use std::time::Instant;
-use tokio_postgres::types::Type;
+use tokio_postgres::types::{ToSql, Type};
 
 /// A ledger location outside the registered schemas that the operator's
 /// external history policy allows, with the columns it allows there.
@@ -346,9 +346,9 @@ pub(crate) async fn read(
     Ok(observed)
 }
 
+const CONFORMING: &str = "SELECT pg_catalog.current_setting('standard_conforming_strings') = 'on'";
 /// Any of these privileges allows `SHARE ROW EXCLUSIVE`; `INSERT` does not.
-const RECORD_CHECK: &str = "SELECT \
-     pg_catalog.current_setting('standard_conforming_strings') = 'on', \
+const LOCKABLE: &str = "SELECT \
      pg_catalog.has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE, MAINTAIN') \
      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname::pg_catalog.text = $1 AND c.relname::pg_catalog.text = $2";
@@ -361,6 +361,14 @@ const REQUIRED: &str = "SELECT a.attname::pg_catalog.text FROM pg_catalog.pg_att
        AND a.attnum > 0 AND NOT a.attisdropped AND a.attnotnull AND NOT a.atthasdef \
        AND a.attidentity = '' AND t.typdefault IS NULL ORDER BY a.attnum";
 
+/// The one boolean `reply` holds.
+fn yes(reply: QueryReply) -> Result<bool, DriverFailure> {
+    match reply.rows() {
+        [row] if let [QueryValue::Boolean(value)] = row.as_slice() => Ok(*value),
+        _ => Err(invalid()),
+    }
+}
+
 /// What running SQL files that record in `specs` needs from this connection.
 /// The ledgers were read before in the same transaction.
 pub(crate) async fn record_check(
@@ -368,42 +376,26 @@ pub(crate) async fn record_check(
     specs: &[LedgerObservationSpec],
     deadline: Instant,
 ) -> Result<LedgerRecordCheck, DriverFailure> {
-    let statement = transaction
-        .prepare(RECORD_CHECK, &[Type::TEXT, Type::TEXT], deadline)
+    const ONE: QueryLimits = QueryLimits {
+        rows: 1,
+        cell_bytes: 16,
+        total_bytes: 512,
+    };
+    let conforming = transaction.prepare(CONFORMING, &[], deadline).await?;
+    let lockable = transaction
+        .prepare(LOCKABLE, &[Type::TEXT, Type::TEXT], deadline)
         .await?;
     let columns = transaction
         .prepare(REQUIRED, &[Type::TEXT, Type::TEXT], deadline)
         .await?;
     let mut check = LedgerRecordCheck {
-        conforming_strings: true,
+        conforming_strings: yes(transaction.query(&conforming, &[], ONE, deadline).await?)?,
         lockable: true,
         required: vec![],
     };
     for spec in specs {
-        let reply = transaction
-            .query(
-                &statement,
-                &[&spec.schema, &spec.table],
-                QueryLimits {
-                    rows: 1,
-                    cell_bytes: 16,
-                    total_bytes: 512,
-                },
-                deadline,
-            )
-            .await?;
-        let [row] = reply.rows() else {
-            return Err(invalid());
-        };
-        let [
-            QueryValue::Boolean(conforming),
-            QueryValue::Boolean(lockable),
-        ] = row.as_slice()
-        else {
-            return Err(invalid());
-        };
-        check.conforming_strings &= conforming;
-        check.lockable &= lockable;
+        let table: [&(dyn ToSql + Sync); 2] = [&spec.schema, &spec.table];
+        check.lockable &= yes(transaction.query(&lockable, &table, ONE, deadline).await?)?;
         let limits = QueryLimits {
             rows: 1600,
             cell_bytes: 64,

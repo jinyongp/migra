@@ -21,6 +21,35 @@ PINNED_JOURNEY_TIMEOUT = 900
 # Optimized builds can use most of the former eight-minute cap on hosted Intel Macs.
 FIXTURE_BUILD_TIMEOUT = 900
 
+# What an earlier tool left at version 100. A new database starts from its dump.
+DUMPED_SCHEMA = """
+CREATE ROLE report_reader;
+CREATE TYPE mood AS ENUM ('calm', 'busy');
+CREATE TABLE customers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text NOT NULL UNIQUE, state mood DEFAULT 'calm');
+CREATE TABLE orders (id serial PRIMARY KEY, dropped integer,
+  customer bigint NOT NULL REFERENCES customers ON DELETE CASCADE,
+  total numeric(12, 2) CHECK (total >= 0), placed timestamptz DEFAULT now());
+ALTER TABLE orders DROP COLUMN dropped;
+CREATE INDEX customers_email ON customers USING gin (email gin_trgm_ops);
+CREATE INDEX orders_placed ON orders (placed DESC) WHERE total > 0;
+CREATE VIEW totals AS SELECT customer, sum(total) AS total FROM orders GROUP BY customer;
+CREATE FUNCTION spent(who bigint) RETURNS numeric LANGUAGE sql STABLE
+  BEGIN ATOMIC SELECT total FROM totals WHERE customer = who; END;
+CREATE FUNCTION place() RETURNS trigger LANGUAGE plpgsql
+  AS $$BEGIN NEW.placed := now(); -- the time; of the update
+  RETURN NEW; END$$;
+CREATE TRIGGER orders_place BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION place();
+ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY visible ON customers FOR SELECT TO report_reader USING (state <> 'busy');
+COMMENT ON TABLE orders IS 'one line; it''s
+and another';
+GRANT SELECT (id, placed) ON orders TO report_reader;
+REVOKE ALL ON FUNCTION place() FROM PUBLIC;
+CREATE TABLE schema_version (version integer NOT NULL);
+INSERT INTO schema_version VALUES (100);
+"""
+
 
 def run(args, **kwargs):
     return subprocess.run(args, check=True, timeout=30, **kwargs)
@@ -208,6 +237,7 @@ def main():
     cases.add_argument("--script", action="store_true")
     cases.add_argument("--sql-files", action="store_true")
     cases.add_argument("--sql-files-cli", action="store_true")
+    cases.add_argument("--sql-baseline-cli", action="store_true")
     cases.add_argument("--cli-journey", action="store_true")
     cases.add_argument("--scope-cli", action="store_true")
     cases.add_argument("--scope-removal", action="store_true")
@@ -237,13 +267,15 @@ def main():
         "cargo", "test", "--locked", "-p", "migra-adapter-postgres",
         "--features", "native-crypto", "--test", "first_migration",
     ]
-    pinned = options.cli_journey or options.sql_files_cli or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
+    pinned = options.cli_journey or options.sql_files_cli or options.sql_baseline_cli or options.adapter_cli or options.scope_cli or options.scope_removal_cli or options.atomic_cli or options.squash_cli or options.scenario_cli
     if options.apply_cli or options.adoption or options.scope_removal or pinned:
         test = (
             "apply_command::tests::journey::pinned_cli_retains_first_plan_and_run"
             if options.cli_journey
             else "apply_command::tests::journey::pinned_cli_continues_the_files_of_an_earlier_tool"
             if options.sql_files_cli
+            else "apply_command::tests::journey::pinned_cli_starts_an_empty_schema_from_a_dump"
+            if options.sql_baseline_cli
             else "apply_command::tests::journey::pinned_cli_registers_a_disjoint_scope"
             if options.scope_cli
             else "apply_command::tests::journey::pinned_cli_releases_an_unused_scope_member"
@@ -313,8 +345,18 @@ def main():
             if options.scope_removal_cli:
                 execute("psql", "-U", "migra_fixture", "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
                         "CREATE SCHEMA unused_fixture_scope")
-            if options.cli_journey or options.squash_cli or options.scenario_cli or options.atomic_cli:
+            if options.cli_journey or options.sql_baseline_cli or options.squash_cli or options.scenario_cli or options.atomic_cli:
                 execute("createdb", "-U", "migra_fixture", "migra_second_fixture")
+            if options.sql_baseline_cli:
+                # A dump of one schema leaves its extensions to the operator.
+                for database, schema in (("migra_fixture", DUMPED_SCHEMA), ("migra_second_fixture", "")):
+                    execute("psql", "-U", "migra_fixture", "-d", database, "-v", "ON_ERROR_STOP=1", "-c",
+                            "CREATE EXTENSION pg_trgm;" + schema)
+                (directory / "dump.sql").write_text(
+                    execute("pg_dump", "-U", "migra_fixture", "-d", "migra_fixture", "--schema-only",
+                            "--schema=public"),
+                    encoding="utf-8", newline="\n",
+                )
             if options.scenario_cli or options.atomic_cli:
                 execute("psql", "-U", "migra_fixture", "-d", "migra_second_fixture", "-v", "ON_ERROR_STOP=1", "-c",
                         "REVOKE CONNECT ON DATABASE migra_second_fixture FROM PUBLIC")

@@ -15352,12 +15352,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "Run `file_name`, the first pending SQL file of the adopted PostgreSQL\nhistory that the `migra.sql_source` document names, and record it in\nthat history table. Stored as `ExternalFile`.",
+          "description": "Run `file_name`, the first pending SQL file of the PostgreSQL history\nthat the `migra.sql_source` document names, and record it in that\nhistory table. With `baseline`, start an empty schema from the\ndocument's baseline file instead. Stored as `ExternalFile`.",
           "properties": {
+            "baseline": {
+              "default": false,
+              "type": "boolean"
+            },
             "file_name": {
+              "description": "Given exactly when `baseline` is not.",
               "maxLength": 1024,
               "minLength": 1,
-              "type": "string"
+              "not": {
+                "type": "null"
+              },
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "source_path": {
               "$ref": "#/$defs/PathInput"
@@ -15394,8 +15405,7 @@
           },
           "required": [
             "type",
-            "source_path",
-            "file_name"
+            "source_path"
           ],
           "type": "object"
         },

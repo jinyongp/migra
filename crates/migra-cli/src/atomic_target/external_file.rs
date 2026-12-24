@@ -126,7 +126,7 @@ async fn fixed<E: Fn(CodecFailure) -> CodecError>(
         return Err(conflict(publications, "wrangler.run-unresolved"));
     }
     let adoption = history
-        .adoption
+        .origin
         .ok_or_else(|| conflict(publications, "wrangler.not-adopted"))?;
     fixed_from(
         registry,

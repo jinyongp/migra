@@ -1,4 +1,5 @@
-//! Run the SQL files a plan fixed and record each in the adopted history.
+//! Run the SQL files a plan fixed and record each in the history of the tool
+//! that wrote them.
 //!
 //! Everything the run needs comes from the plan. The operator's policy must
 //! still allow the history table, and the database must still be what the plan
@@ -12,8 +13,8 @@ use migra_adapter_postgres::{
     driver::{DriverFailure, DriverFailureCode, DriverLimits, PgControl},
     history::{AdoptionExpectation, AllowedLedger},
     ledger::{
-        FailedSqlFile, FileRecord, FileRefusal, FileState, FileStep, PreparedLedgerMutation,
-        RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
+        FailedSqlFile, FileRecord, FileRefusal, FileState, FileStep, NewHistory,
+        PreparedLedgerMutation, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
     },
     script,
 };
@@ -27,9 +28,9 @@ use migra_contracts::{
     codec::CodecFailure,
     commands::CodecError,
     domain as d, execution as x,
-    postgres::{MigrationFiles, MigrationSql},
+    postgres::{Direction, MigrationFiles, MigrationSql},
     registry::BuiltinRegistry,
-    sql_source::{ChecksumEncoding, Record, RecordValue, SqlSource},
+    sql_source::{ChecksumEncoding, FileFormat, Record, RecordValue},
 };
 use migra_core::ErrorCode;
 use migra_host::connection_policy::RegisteredConnectionPolicy;
@@ -72,18 +73,31 @@ struct RunFile {
     line: u64,
 }
 
-/// How `source` records `file`.
-fn record(source: &SqlSource, key: &[String], file: &MigrationSql) -> Option<FileRecord> {
+/// How the history records `file` of `payload`.
+fn record(payload: &MigrationFiles, key: &[String], file: &MigrationSql) -> Option<FileRecord> {
+    let baseline = payload.direction == Direction::Baseline;
     // The digits of the file name: a text column keeps leading zeros.
-    let version = file.name.split_once('_')?.0;
-    Some(match &source.record {
+    let version = if baseline {
+        &file.version
+    } else {
+        file.name.split_once('_')?.0
+    };
+    Some(match &payload.source.record {
         Record::Advance {} => {
             let [column] = key else {
                 return None;
             };
-            FileRecord::Advance {
-                column: column.clone(),
-                version: version.into(),
+            let column = column.clone();
+            if baseline {
+                // The table has no row yet.
+                FileRecord::Insert {
+                    columns: vec![(column, RecordedValue::Text(version.into()))],
+                }
+            } else {
+                FileRecord::Advance {
+                    column,
+                    version: version.into(),
+                }
             }
         }
         Record::Insert { columns } => FileRecord::Insert {
@@ -115,19 +129,46 @@ fn record(source: &SqlSource, key: &[String], file: &MigrationSql) -> Option<Fil
     })
 }
 
-/// What `rows` are to the history the files of `payload` left: `current`, with
-/// later files of the earlier tool `external_advance`, else drift.
+/// What `rows` of the table `definition` are to the history the files of
+/// `payload` left: `current`, with later files of the earlier tool
+/// `external_advance`, else drift.
 pub(crate) fn history_state(
     payload: &MigrationFiles,
+    definition: &serde_json::Value,
     rows: &[Vec<LedgerValue>],
 ) -> Option<HistorySourceState> {
+    // Nothing fixed the table a baseline left. The first plan after it does.
+    if (payload.history.definition.as_ref()).is_some_and(|fixed| fixed != definition) {
+        return Some(HistorySourceState::LedgerDrift);
+    }
     let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
-    let before = history_input::cells(&payload.history.rows)?;
-    let records: Vec<_> = payload
+    let mut before = history_input::cells(&payload.history.rows)?;
+    let mut records: Vec<_> = payload
         .files
         .iter()
-        .map(|file| record(&payload.source, &spec.key, file))
+        .map(|file| record(payload, &spec.key, file))
         .collect::<Option<_>>()?;
+    if payload.direction == Direction::Baseline
+        && matches!(payload.source.record, Record::Advance {})
+    {
+        let [column] = spec.key.as_slice() else {
+            return None;
+        };
+        // Later files change the row of the baseline. Its other columns are
+        // not known, except that none may say the version is unfinished.
+        if rows
+            .iter()
+            .flatten()
+            .any(|cell| cell == &LedgerValue::Boolean(true))
+        {
+            return Some(HistorySourceState::LedgerDrift);
+        }
+        before = rows.to_vec();
+        records = vec![FileRecord::Advance {
+            column: column.clone(),
+            version: payload.files.first()?.version.clone(),
+        }];
+    }
     Some(FileRecord::compare(&records, &spec, &before, rows))
 }
 
@@ -158,7 +199,7 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             let statements = script::statements(&sql).ok()?;
             (statements.len() as u64 == file.statement_count).then_some(RunFile {
                 name: file.name.clone(),
-                record: record(&payload.source, &spec.key, file)?,
+                record: record(&payload, &spec.key, file)?,
                 sql,
                 statements,
                 line: file.line,
@@ -166,10 +207,13 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
         })
         .collect::<Option<_>>()?;
     let schema = spec.schema.clone()?;
-    let ledger = ObservedLedger {
-        source_id: spec.source_id.clone(),
-        definition: history_table::from_postgres_definition(&payload.history.definition)?,
-        rows: history_input::cells(&payload.history.rows)?,
+    let ledger = match &payload.history.definition {
+        Some(definition) => Some(ObservedLedger {
+            source_id: spec.source_id.clone(),
+            definition: history_table::from_postgres_definition(definition)?,
+            rows: history_input::cells(&payload.history.rows)?,
+        }),
+        None => None,
     };
     let mut others: Vec<_> = ledgers
         .into_iter()
@@ -184,22 +228,31 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
         Some(lock) => Some(lock.parse().ok()?),
         None => None,
     };
+    let allowed = AllowedLedger {
+        schema,
+        table: spec.table.clone(),
+        columns: spec
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect(),
+    };
+    let (ledgers, baseline) = match ledger {
+        Some(ledger) => (vec![(spec, ledger)], None),
+        None => {
+            let tern = payload.source.format == FileFormat::Tern;
+            (vec![], Some(NewHistory { spec, tern }))
+        }
+    };
     Some(FileRun {
         before: SqlFileBefore {
             adopted: AdoptionExpectation {
                 catalog: payload.before.catalog,
-                allowed: vec![AllowedLedger {
-                    schema,
-                    table: spec.table.clone(),
-                    columns: spec
-                        .columns
-                        .iter()
-                        .map(|column| column.name.clone())
-                        .collect(),
-                }],
-                ledgers: vec![(spec, ledger)],
+                allowed: vec![allowed],
+                ledgers,
                 others,
             },
+            baseline,
             lock,
         },
         files,
@@ -240,7 +293,9 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
         publications,
     )?;
     let payload = sql_file_plan::load(registry, stores, file, call, publications).await?;
-    if file != &plan.core.candidate || &payload.origin != binding || &expected != unit {
+    // A baseline is bound to itself.
+    let origin = payload.origin.as_ref().unwrap_or(file);
+    if file != &plan.core.candidate || origin != binding || &expected != unit {
         return Err(invalid());
     }
     let ledgers =
@@ -375,6 +430,7 @@ impl RunFile {
                 FileRefusal::OutsideDefinition => ("definition-outside-scope", None),
                 FileRefusal::OutsideRelation(name) => ("write-outside-scope", Some(name)),
                 FileRefusal::History(name) => ("history-written-by-file", Some(name)),
+                FileRefusal::NoHistory(name) => ("history-table-missing", Some(name)),
                 FileRefusal::Schema => ("registered-schema-missing", None),
                 FileRefusal::UnsupportedObject(name) => ("unsupported-object", Some(name)),
                 FileRefusal::Record => ("history-record-changed", None),
@@ -514,6 +570,62 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_baseline_starts_the_history_it_records() {
+        let baseline = |record: serde_json::Value| {
+            move |value: &mut serde_json::Value| {
+                value.as_object_mut().unwrap().remove("origin");
+                value["direction"] = json!("baseline");
+                value["files"][0]["name"] = json!("schema.sql");
+                value["files"][0]["version"] = json!("0100");
+                value["source"]["format"] = json!("tern");
+                value["source"]["record"] = record;
+                value["history"]["rows"] = json!([]);
+                let history = value["history"].as_object_mut().unwrap();
+                history.remove("definition");
+                history["spec"]["columns"] =
+                    json!([{"name":"id","scalar":"integer"},{"name":"dirty","scalar":"boolean"}]);
+            }
+        };
+        let inserts = json!({"type":"insert","columns":{"id":{"type":"version"}}});
+        let advances = json!({"type":"advance"});
+        for (record, before) in [(&inserts, None), (&advances, Some(100))] {
+            let mut value = payload();
+            baseline(record.clone())(&mut value);
+            let payload: MigrationFiles = serde_json::from_value(value).unwrap();
+            let state = |rows: &[(i64, bool)]| {
+                let rows: Vec<_> = rows
+                    .iter()
+                    .map(|(version, dirty)| {
+                        let version = LedgerValue::Integer(version.to_string());
+                        vec![version, LedgerValue::Boolean(*dirty)]
+                    })
+                    .collect();
+                history_state(&payload, &json!({"any":"table"}), &rows).unwrap()
+            };
+            use HistorySourceState::{Current, ExternalAdvance, LedgerDrift};
+            assert_eq!(state(&[]), LedgerDrift);
+            assert_eq!(state(&[(99, false)]), LedgerDrift);
+            assert_eq!(state(&[(100, false)]), Current);
+            if before.is_some() {
+                assert_eq!(state(&[(101, false)]), ExternalAdvance);
+                assert_eq!(state(&[(100, true)]), LedgerDrift);
+            } else {
+                assert_eq!(state(&[(100, false), (101, false)]), ExternalAdvance);
+            }
+
+            let run = run(baseline(record.clone())).unwrap();
+            assert!(run.before.adopted.ledgers.is_empty());
+            assert!(run.before.baseline.is_some_and(|history| history.tern));
+            assert_eq!(
+                run.files[0].record,
+                FileRecord::Insert {
+                    columns: vec![("id".into(), RecordedValue::Text("0100".into()))]
+                }
+            );
+        }
     }
 
     #[test]

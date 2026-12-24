@@ -27,6 +27,67 @@
       ],
       "type": "object"
     },
+    "Baseline": {
+      "additionalProperties": false,
+      "description": "A SQL file that stands for every version up to its own.",
+      "properties": {
+        "file": {
+          "description": "Relative to the project root.",
+          "type": "string"
+        },
+        "history": {
+          "$ref": "#/$defs/BaselineHistory"
+        },
+        "version": {
+          "description": "Recorded as it is written here.",
+          "pattern": "^[0-9]{1,19}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "version",
+        "history"
+      ],
+      "type": "object"
+    },
+    "BaselineHistory": {
+      "description": "The history table the file leaves. An adoption would read it the same way.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`path` is a `migra.external_history_table_map` for `source_id`.",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "const": "table_map",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "SQLx's own table.",
+          "properties": {
+            "type": {
+              "const": "sqlx",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ChecksumAlgorithm": {
       "enum": [
         "sha256",
@@ -94,18 +155,22 @@
       "additionalProperties": false,
       "description": "The earlier tool's history table as the files find it, in the same form as\nadoption keeps it.",
       "properties": {
-        "definition": true,
+        "definition": {
+          "description": "Absent before a baseline, which makes the table.",
+          "not": {
+            "type": "null"
+          }
+        },
         "rows": {
           "items": true,
           "type": "array"
         },
         "spec": {
-          "description": "The columns and key that were read."
+          "description": "The columns and key that were read, or that a baseline has to leave."
         }
       },
       "required": [
         "spec",
-        "definition",
         "rows"
       ],
       "type": "object"
@@ -170,7 +235,7 @@
           ]
         },
         "version": {
-          "description": "The number the file name starts with.",
+          "description": "The number the file name starts with, or the version of the baseline.",
           "pattern": "^[0-9]{1,19}$",
           "type": "string"
         }
@@ -334,6 +399,11 @@
           "const": "observed",
           "description": "Another change ran last, so nothing records the expected schema. This\nplan fixes the present one.",
           "type": "string"
+        },
+        {
+          "const": "empty",
+          "description": "Nothing but extensions and their objects.",
+          "type": "string"
         }
       ]
     },
@@ -355,6 +425,20 @@
     "SqlSource": {
       "additionalProperties": false,
       "properties": {
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Baseline"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What an empty database starts from instead of the earlier files.",
+          "not": {
+            "type": "null"
+          }
+        },
         "directory": {
           "description": "Directory of the files, relative to the project root.",
           "type": "string"
@@ -499,8 +583,18 @@
       "$ref": "#/$defs/MigrationFilesKind"
     },
     "origin": {
-      "$ref": "#/$defs/ArtifactRef",
-      "description": "Where the history these files continue comes from: the adoption\nevidence of the database."
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Where the history these files continue comes from: the adoption\nevidence of the database, or this document of the baseline it started\nfrom. Absent in a baseline itself.",
+      "not": {
+        "type": "null"
+      }
     },
     "source": {
       "$ref": "#/$defs/SqlSource",
@@ -518,7 +612,6 @@
     "kind",
     "format_revision",
     "direction",
-    "origin",
     "source",
     "files",
     "before",

@@ -472,19 +472,28 @@ where
     if let PlanIntentInput::SqlForward {
         source_path,
         file_name,
+        baseline,
         through_name,
         timeout_seconds,
     } = &input.intent
     {
+        use crate::sql_file_plan::Start;
         if route != crate::execution_profile::Route::Postgres || frozen_history.is_some() {
             return Err(publications.error(ErrorCode::Unsupported, "plan.sql-profile"));
         }
+        let start = match (file_name, baseline, through_name) {
+            (Some(file), false, through) => Start::Next {
+                file,
+                through: through.as_deref(),
+            },
+            (None, true, None) => Start::Baseline,
+            _ => return Err(publications.error(ErrorCode::InvalidInput, "plan.sql-start")),
+        };
         return crate::sql_file_plan::create(
             command_project,
             crate::sql_file_plan::Create {
                 source_path,
-                file_name,
-                through_name: through_name.as_deref(),
+                start,
                 timeout_seconds: *timeout_seconds,
                 requested: selection,
                 selected: &admitted,
@@ -1087,20 +1096,19 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
             if binding.profile.adapter_id.0
                 == migra_adapter_postgres::PLANNED_POSTGRES_PROFILE.adapter_id =>
         {
-            Some(crate::sql_file_plan::view(
-                file,
-                crate::sql_file_plan::load(registry, stores, file, call, publications).await?,
-            ))
+            let payload =
+                crate::sql_file_plan::load(registry, stores, file, call, publications).await?;
+            Some(crate::sql_file_plan::view(file, payload).ok_or_else(invalid)?)
         }
         _ => None,
     };
     let mut summary = PlanSummary {
         id: record.id,
         r#ref: record.manifest.clone(),
-        intent: if sql_files.is_some() {
-            "sql_forward".into()
-        } else {
-            intent(&manifest.intent).into()
+        intent: match sql_files.as_ref().map(|files| files.direction) {
+            Some(w::postgres::Direction::Baseline) => "sql_baseline".into(),
+            Some(_) => "sql_forward".into(),
+            None => intent(&manifest.intent).into(),
         },
         has_changes: matches!(
             manifest.intent,
@@ -1122,7 +1130,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         crate::prune_plan::observe(stores, &mut summary, call, publications).await?;
     }
     // Plan-time values: the baseline schema and ledgers as observed.
-    let planned = |source: &w::execution::ExternalHistorySource| match source.provenance {
+    let planned = |_: &str, provenance: &w::execution::ExternalHistoryProvenance| match provenance {
         w::execution::ExternalHistoryProvenance::OperatorManifest => {
             w::cli::HistorySourceState::Archived
         }
@@ -1164,7 +1172,11 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 .await?,
             )
         }
-        // SQL files name the adoption whose history they continue. A schema
+        // A baseline finds no history.
+        PlanIntent::ExternalFile { binding, file } if sql_files.is_some() && binding == file => {
+            (None, None)
+        }
+        // SQL files name the origin of the history they continue. A schema
         // that changed since is not the adopted one.
         PlanIntent::ExternalFile { binding, .. } if sql_files.is_some() => (
             None,
@@ -1192,7 +1204,7 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
                 return Err(invalid());
             };
             let adoption =
-                crate::live_status::adoption_ref(registry, stores, call, history, publications)
+                crate::live_status::origin_ref(registry, stores, call, history, publications)
                     .await?
                     .ok_or_else(invalid)?;
             let source = crate::atomic_target::external_file::planned_source(
@@ -1356,6 +1368,10 @@ fn sql_file_lines(view: &w::cli::SqlFilesView, lines: &mut Vec<crate::text::Deta
             SchemaBasis::Observed => {
                 "Migra last changed this database in another way, so this plan fixes the \
                  current schema."
+            }
+            SchemaBasis::Empty => {
+                "The schema is empty. The file is the baseline and stands for every version \
+                 up to its own."
             }
         }
         .into(),

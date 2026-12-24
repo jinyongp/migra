@@ -44,9 +44,20 @@ struct History {
     failed: Vec<CheckResult>,
     adoption: Option<ArtifactRef>,
     adoption_run: Option<OpaqueId>,
+    /// The payload of the SQL baseline an empty schema started from.
+    baseline: Option<ArtifactRef>,
+    /// Something other than a baseline of Migra's own was committed.
+    changed: bool,
     /// The highest authority revision of a committed external file, and the
     /// payload its plan fixed.
     external_file: Option<(u64, ArtifactRef)>,
+}
+
+impl History {
+    /// Where the external history comes from.
+    fn origin(&self) -> Option<ArtifactRef> {
+        self.adoption.clone().or_else(|| self.baseline.clone())
+    }
 }
 
 pub(crate) async fn read<E, S, P>(
@@ -240,7 +251,8 @@ where
     coverage.append(&mut history.failed);
     // The current catalog, read only when an adoption baseline is the head.
     let mut live_catalog = None;
-    let registered = if history.adoption.is_some() && settled && head_frontier == Some(false) {
+    let origin = history.origin();
+    let registered = if origin.is_some() && settled && head_frontier == Some(false) {
         if atomic {
             live_catalog =
                 Some(observed.credential_observation["state"][state_query::CATALOG].clone())
@@ -256,19 +268,24 @@ where
     } else {
         registered
     };
-    let external_history = match &history.adoption {
-        Some(adoption) => {
+    let external_history = match &origin {
+        Some(origin) => {
             use w::cli::HistorySchemaState as Schema;
             // The Wrangler rows and schema the latest committed file left.
-            let continued = crate::atomic_target::external_file::continued(
-                registry,
-                stores,
-                adoption,
-                history.external_file.as_ref().map(|(_, file)| file),
-                call,
-                publications,
-            )
-            .await?;
+            let continued = match &history.adoption {
+                Some(adoption) => {
+                    crate::atomic_target::external_file::continued(
+                        registry,
+                        stores,
+                        adoption,
+                        history.external_file.as_ref().map(|(_, file)| file),
+                        call,
+                        publications,
+                    )
+                    .await?
+                }
+                None => None,
+            };
             let file_schema = continued
                 .as_ref()
                 .filter(|_| file_head)
@@ -289,7 +306,7 @@ where
                             sql_file_schema(
                                 project,
                                 &registered,
-                                adoption,
+                                origin,
                                 *revision,
                                 &live,
                                 publications,
@@ -306,7 +323,7 @@ where
                         if crate::history_input::schema_unchanged(
                             registry,
                             stores,
-                            adoption,
+                            origin,
                             file_schema.as_ref(),
                             &live,
                             atomic,
@@ -330,21 +347,21 @@ where
                 .as_ref()
                 .and(continued.as_ref())
                 .map(|continued| continued.rows.as_slice());
-            let wrangler = |rows: &[Vec<LedgerValue>]| {
+            let wrangler = |_: &serde_json::Value, rows: &[Vec<LedgerValue>]| {
                 Some(crate::history_table::continuation_state(
                     wrangler_rows?,
                     rows,
                 ))
             };
-            let recorded = |rows: &[Vec<LedgerValue>]| {
-                crate::sql_file_run::history_state(&sql_file.as_ref()?.1, rows)
+            let recorded = |definition: &serde_json::Value, rows: &[Vec<LedgerValue>]| {
+                crate::sql_file_run::history_state(&sql_file.as_ref()?.1, definition, rows)
             };
             // Live ledgers are read again only from a complete observation.
             let ledgers = if settled {
                 crate::history_table::source_states(
                     project,
                     &registered,
-                    adoption,
+                    origin,
                     atomic,
                     match (&sql_file, wrangler_rows) {
                         (Some((_, file)), _) => {
@@ -365,14 +382,14 @@ where
             crate::history_input::view(
                 registry,
                 stores,
-                adoption,
+                origin,
                 schema_state,
-                |source| match source.provenance {
+                |source, provenance| match provenance {
                     w::execution::ExternalHistoryProvenance::OperatorManifest => {
                         w::cli::HistorySourceState::Archived
                     }
                     w::execution::ExternalHistoryProvenance::LiveLedger => ledgers
-                        .get(source.source_id.0.as_str())
+                        .get(source)
                         .copied()
                         .unwrap_or(w::cli::HistorySourceState::Unknown),
                 },
@@ -437,7 +454,7 @@ where
 async fn sql_file_schema<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
     registered: &crate::plan_selection::RegisteredSelection,
-    adoption: &ArtifactRef,
+    origin: &ArtifactRef,
     revision: u64,
     live: &serde_json::Value,
     publications: &Publications,
@@ -451,7 +468,7 @@ where
     let histories: Vec<_> = crate::history_input::ledger_locations(
         project.registry,
         project.stores,
-        adoption,
+        origin,
         &project.context.call,
         publications,
     )
@@ -486,9 +503,9 @@ pub(crate) async fn last_committed_authority<E: Fn(CodecFailure) -> CodecError>(
     )
 }
 
-/// The adoption evidence of the committed baseline of `key`, if the
-/// incarnation was adopted.
-pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
+/// Where the external history of `key` comes from, if it has one: the evidence
+/// of the committed adoption, or the payload of the SQL baseline.
+pub(crate) async fn origin_ref<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     call: &CallContext,
@@ -498,14 +515,18 @@ pub(crate) async fn adoption_ref<E: Fn(CodecFailure) -> CodecError>(
     Ok(
         read_history(registry, stores, call, key, None, publications)
             .await?
-            .adoption,
+            .origin(),
     )
 }
 
 /// What a plan for the next external file of a history continues.
 pub(crate) struct FileHistory {
-    pub adoption: Option<ArtifactRef>,
-    /// The payload of the latest external file committed after the adoption.
+    /// The adoption, or the SQL baseline an empty schema started from.
+    pub origin: Option<ArtifactRef>,
+    /// Nothing but a baseline of Migra's own was committed.
+    pub fresh: bool,
+    /// The payload of the latest external file committed after the adoption,
+    /// or of the baseline.
     pub file: Option<ArtifactRef>,
     /// The authority revision of `file` when nothing was committed after it.
     pub file_last: Option<i64>,
@@ -543,7 +564,8 @@ pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
                     .as_ref()
                     .is_some_and(|(revision, _)| u64::try_from(*head) == Ok(*revision))
             }),
-        adoption: history.adoption,
+        origin: history.origin(),
+        fresh: history.adoption.is_none() && !history.changed,
         file: history.external_file.map(|(_, file)| file),
         reserved: history.reserved,
         uncertain: history.uncertain,
@@ -620,12 +642,18 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                 result.adoption = Some(state.clone());
                 result.adoption_run = Some(run.run_id.clone());
             }
+            result.changed |= matches!(run.state, RetainedRunState::Committed { .. })
+                && !matches!(plan.intent, w::domain::PlanIntent::Baseline { .. });
             // The latest committed external file carries the external ledger on.
             if let (
                 RetainedRunState::Committed { receipt },
-                w::domain::PlanIntent::ExternalFile { file, .. },
+                w::domain::PlanIntent::ExternalFile { binding, file },
             ) = (&run.state, &plan.intent)
             {
+                // A SQL baseline continues nothing but itself.
+                if binding == file {
+                    result.baseline = Some(file.clone());
+                }
                 let ArtifactDocument::PlanRunReceipt(receipt) =
                     objects::document(stores, registry, receipt, call, publications).await?
                 else {

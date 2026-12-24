@@ -1,4 +1,5 @@
-//! Fix the next SQL files of an adopted PostgreSQL history in a plan.
+//! Fix the next SQL files of a PostgreSQL history in a plan, or the baseline
+//! file an empty schema starts from.
 //!
 //! The operator's `migra.sql_source` document names the directory, the format
 //! and the history the files continue. A plan takes the first file that
@@ -9,10 +10,11 @@ use crate::{
     atomic_target::plan::{Lowered, empty_recipe},
     bootstrap_plan, build_artifacts as objects, data_pages,
     environment_outcome::Progress,
-    history_input::{self, FrozenLedger},
+    history_input::{self, FrozenLedger, Origin},
     history_sqlx::{self, Listed},
     history_table, history_wrangler,
     initialization_command::Publications,
+    live_status::{self, FileHistory},
     local_project_session::ProjectCommand,
     lock_command, plan_observation, plan_publication,
     plan_selection::RegisteredSelection,
@@ -25,7 +27,7 @@ use migra_adapter_postgres::{
     sql_file::{self, BrokenReason},
 };
 use migra_app::{
-    execution::{LedgerObservationSpec, LedgerValue},
+    execution::{LedgerObservationSpec, LedgerRecordCheck, LedgerValue, ObservedLedger},
     foundation::{CallContext, PortError},
 };
 use migra_contracts::{
@@ -38,21 +40,22 @@ use migra_contracts::{
     commands::{ArtifactDocument, CodecError},
     documents::SourceSelector,
     domain as d, execution as x,
-    external_history::{EntryState, SQLX, Violation},
+    external_history::{EntryState, Layout, SQLX, TableMap, Violation},
     postgres::{
         self as p, Direction, HistoryBefore, MIGRATION_FILES, MigrationFiles, MigrationFilesKind,
         MigrationSql, SchemaBasis, SchemaBefore,
     },
     registry::BuiltinRegistry,
     sql_source::{
-        ChecksumAlgorithm, ChecksumEncoding, ChecksumOf, FileFormat, Record, RecordValue, SqlSource,
+        BaselineHistory, ChecksumAlgorithm, ChecksumEncoding, ChecksumOf, FileFormat, Record,
+        RecordValue, SqlSource,
     },
     storage::SourcePath,
 };
 use migra_core::{self as c, ErrorCode};
 use migra_host::{
-    authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault,
-    local_roots::RegisteredLocalRoots,
+    authorization::AuthorizationFault, connection_policy::SqlFileLedger,
+    local_authorization::LocalAuthorizationFault, local_roots::RegisteredLocalRoots,
 };
 use migra_platform::{ListedKind, PlatformErrorCode};
 use migra_store::management::LocalManagementStore;
@@ -68,10 +71,19 @@ const THROUGH: &str = "/body/intent/through_name";
 pub(crate) const STEP: &str = "sql";
 const DEFAULT_TIMEOUT_SECONDS: u32 = 300;
 
+pub(crate) enum Start<'a> {
+    /// The next file of a history, and the last one of a range.
+    Next {
+        file: &'a str,
+        through: Option<&'a str>,
+    },
+    /// The baseline of the document, in an empty schema.
+    Baseline,
+}
+
 pub(crate) struct Create<'a> {
     pub source_path: &'a PathInput,
-    pub file_name: &'a str,
-    pub through_name: Option<&'a str>,
+    pub start: Start<'a>,
     pub timeout_seconds: Option<u32>,
     pub requested: &'a SelectionInput,
     pub selected: &'a RegisteredSelection,
@@ -128,26 +140,27 @@ fn files(format: FileFormat, listed: Vec<Listed>) -> Result<BTreeMap<i64, String
 }
 
 /// Versions the history has recorded.
-#[derive(Debug, Eq, PartialEq)]
-enum Applied {
-    /// One number stands for every version up to it.
-    UpTo(i64),
-    Each(BTreeSet<i64>),
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Applied {
+    /// Stands for every version before it too.
+    up_to: Option<i64>,
+    each: BTreeSet<i64>,
 }
 
 impl Applied {
-    fn contains(&self, version: i64) -> bool {
-        match self {
-            Self::UpTo(last) => version <= *last,
-            Self::Each(versions) => versions.contains(&version),
+    fn up_to(last: i64) -> Self {
+        Self {
+            up_to: Some(last),
+            ..Self::default()
         }
     }
 
+    fn contains(&self, version: i64) -> bool {
+        self.up_to.is_some_and(|last| version <= last) || self.each.contains(&version)
+    }
+
     fn last(&self) -> Option<i64> {
-        match self {
-            Self::UpTo(last) => Some(*last),
-            Self::Each(versions) => versions.last().copied(),
-        }
+        self.up_to.max(self.each.last().copied())
     }
 }
 
@@ -180,7 +193,7 @@ fn applied(
                 return Err(in_source("/record/type", "history-one-row"));
             };
             let at = column(key).ok_or_else(unread)?;
-            version(&row[at]).map(Applied::UpTo).ok_or_else(unread)
+            version(&row[at]).map(Applied::up_to).ok_or_else(unread)
         }
         Record::Insert { columns } => {
             if shape.checkpoint {
@@ -209,7 +222,7 @@ fn applied(
                     _ => None,
                 })
                 .collect::<Option<_>>()
-                .map(Applied::Each)
+                .map(|each| Applied { up_to: None, each })
                 .ok_or_else(unread)
         }
     }
@@ -294,12 +307,13 @@ fn digest(algorithm: ChecksumAlgorithm, bytes: &[u8]) -> String {
     }
 }
 
-/// Compare files that are still there with the checksums the history kept.
+/// Compare files that are still there with the checksums the history kept. The
+/// row of a `baseline` belongs to that file, not to the one of its version.
 fn unchanged(
     source: &SqlSource,
     spec: &LedgerObservationSpec,
     rows: &[Vec<LedgerValue>],
-    files: &BTreeMap<i64, String>,
+    (files, baseline): (&BTreeMap<i64, String>, Option<i64>),
     read: impl Fn(i64, &str) -> Result<Vec<u8>, PortError>,
     refuse: impl Fn(Refused) -> PortError,
 ) -> Result<(), PortError> {
@@ -311,7 +325,7 @@ fn unchanged(
     };
     for row in rows {
         // The caller has read the versions of all rows.
-        let Ok(Applied::Each(version)) = applied(
+        let Ok(Applied { each, .. }) = applied(
             source,
             spec,
             &Shape {
@@ -322,8 +336,9 @@ fn unchanged(
         ) else {
             continue;
         };
-        let Some((version, name)) = version
+        let Some((version, name)) = each
             .first()
+            .filter(|version| Some(**version) > baseline)
             .and_then(|version| Some((*version, files.get(version)?)))
         else {
             continue;
@@ -400,6 +415,51 @@ fn script(
     Ok((rendered, count))
 }
 
+/// `bytes` of the file `name` as a run sends and records them. `at` names the
+/// file.
+fn prepared(
+    source: &SqlSource,
+    at: &str,
+    name: &str,
+    version: &str,
+    bytes: &[u8],
+) -> Result<MigrationSql, Refused> {
+    let text = std::str::from_utf8(bytes).map_err(|_| refused(at, "file-encoding"))?;
+    let (rendered, statement_count) = script(source, at, text)?;
+    Ok(MigrationSql {
+        name: name.into(),
+        version: version.into(),
+        sha256: history_wrangler::sha256(bytes),
+        checksum: checksum(source).map(|(_, of, algorithm, _)| {
+            let kept = match of {
+                ChecksumOf::File => bytes,
+                ChecksumOf::Rendered => rendered.sql.as_bytes(),
+            };
+            digest(algorithm, kept)
+        }),
+        line: rendered.line as u64,
+        statement_count: statement_count as u64,
+        sql: p::pieces(&rendered.sql),
+        template: rendered.template.as_deref().map(p::pieces),
+    })
+}
+
+/// Read a JSON document of the operator. `at` names it.
+fn document<T: serde::de::DeserializeOwned>(
+    roots: &RegisteredLocalRoots,
+    path: &str,
+    at: &str,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<T, PortError> {
+    let refuse = |rule| publications.history_input(at, rule);
+    let path = crate::drafts::path(path).ok_or_else(|| refuse("path"))?;
+    let bytes = history_wrangler::read_input(roots, &path, at, call, publications)?;
+    let value =
+        w::codec::parse_json(&bytes, &objects::limits()).map_err(|_| refuse("document-json"))?;
+    serde_json::from_value(value).map_err(|_| refuse("document-shape"))
+}
+
 /// The operator's document with its search path filled in.
 fn read_source(
     roots: &RegisteredLocalRoots,
@@ -408,13 +468,7 @@ fn read_source(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(SqlSource, SourcePath), PortError> {
-    let refuse = |rule| publications.history_input(SOURCE, rule);
-    let path = crate::drafts::path(&path.0).ok_or_else(|| refuse("path"))?;
-    let bytes = history_wrangler::read_input(roots, &path, SOURCE, call, publications)?;
-    let value =
-        w::codec::parse_json(&bytes, &objects::limits()).map_err(|_| refuse("document-json"))?;
-    let mut source: SqlSource =
-        serde_json::from_value(value).map_err(|_| refuse("document-shape"))?;
+    let mut source: SqlSource = document(roots, &path.0, SOURCE, call, publications)?;
     source
         .validate()
         .map_err(|violation| history_input::at(publications, SOURCE, &violation))?;
@@ -571,6 +625,514 @@ async fn adopted_ledger<E: Fn(CodecFailure) -> CodecError>(
     Ok(Some((at, shape)))
 }
 
+/// The history the next files continue, as its origin left it.
+struct Continued {
+    spec: LedgerObservationSpec,
+    /// The table definition and the rows of an adoption.
+    adopted: Option<(Value, Vec<Vec<LedgerValue>>)>,
+    shape: Shape,
+    /// A baseline stands for every version up to its own.
+    baseline: Option<i64>,
+    /// The history tables that are no part of the schema.
+    tables: Vec<(String, String)>,
+    /// The schema an adoption fixed.
+    schema: Option<ArtifactRef>,
+}
+
+async fn continued<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    origin: &ArtifactRef,
+    source_id: &str,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Continued, PortError> {
+    let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.sql-files");
+    let unknown = || publications.history_input(&format!("{SOURCE}/source_id"), "source-unknown");
+    match history_input::origin(registry, stores, origin, call, publications).await? {
+        Origin::Adoption(adopted) => {
+            let (mut ledgers, _) =
+                history_input::frozen_ledgers(registry, stores, &adopted, call, publications)
+                    .await?;
+            let (at, shape) = adopted_ledger(
+                registry,
+                stores,
+                &adopted,
+                &ledgers,
+                source_id,
+                call,
+                publications,
+            )
+            .await?
+            .ok_or_else(unknown)?;
+            let tables = ledgers
+                .iter()
+                .filter_map(|ledger| Some((ledger.spec.schema.clone()?, ledger.spec.table.clone())))
+                .collect();
+            let ledger = ledgers.swap_remove(at);
+            let rows = history_input::cells(&ledger.rows).ok_or_else(corrupt)?;
+            Ok(Continued {
+                spec: ledger.spec,
+                adopted: Some((ledger.definition, rows)),
+                shape,
+                baseline: None,
+                tables,
+                schema: Some(adopted.schema),
+            })
+        }
+        Origin::Baseline(payload) => {
+            if payload.source.source_id != source_id {
+                return Err(unknown());
+            }
+            let spec = history_input::spec(source_id, &payload.history.spec);
+            let spec = spec.ok_or_else(corrupt)?;
+            Ok(Continued {
+                tables: vec![(spec.schema.clone().ok_or_else(corrupt)?, spec.table.clone())],
+                spec,
+                adopted: None,
+                shape: Shape {
+                    checkpoint: matches!(payload.source.record, Record::Advance {}),
+                    undone: false,
+                },
+                baseline: Some(payload.files[0].version.parse().map_err(|_| corrupt())?),
+                schema: None,
+            })
+        }
+    }
+}
+
+/// The first object that keeps a schema from being empty. Extensions and what
+/// belongs to them may be there already.
+fn occupied(catalog: &Value) -> Option<String> {
+    let objects = ["objects", "unsupported"]
+        .into_iter()
+        .flat_map(|part| catalog[part].as_array().into_iter().flatten());
+    let kept = |object: &&Value| {
+        !matches!(
+            object["kind"].as_str(),
+            Some("schema" | "extension" | "default_privileges")
+        )
+    };
+    objects.into_iter().find(kept).map(|object| {
+        let part = |key: &str| object[key].as_str().unwrap_or_default().to_owned();
+        format!("{}.{}", part("schema"), part("name"))
+    })
+}
+
+/// What a plan of SQL files is made from.
+struct Ground<'a> {
+    source: SqlSource,
+    directory: SourcePath,
+    selected: &'a RegisteredSelection,
+    admitted: &'a bootstrap_plan::Admission,
+    /// The history table the operator allows.
+    ledger: SqlFileLedger,
+    observed: &'a plan_observation::TargetObservation,
+    history: FileHistory,
+    timeout_seconds: u32,
+}
+
+impl Ground<'_> {
+    /// `file` cannot be planned now.
+    fn conflict(&self, file: &str, rule: &str, publications: &Publications) -> PortError {
+        let table = format!("{}.{}", self.ledger.schema, self.ledger.table);
+        sql_file_run::refused(file, rule, Some(table), publications)
+    }
+
+    /// No earlier run can still change the database.
+    fn settled(&self, file: &str, publications: &Publications) -> Result<(), PortError> {
+        // A run whose outcome is unknown commits only from the revision it was
+        // planned at. While the database is still there it has not committed,
+        // and of it and this plan only one ever will.
+        let moved = |planned: &Option<i64>| {
+            planned.is_none() || *planned != self.observed.authority_revision
+        };
+        if self.history.reserved || self.history.uncertain.iter().any(moved) {
+            return Err(self.conflict(file, "run-unresolved", publications));
+        }
+        Ok(())
+    }
+
+    fn allowed(&self, spec: &LedgerObservationSpec) -> bool {
+        spec.schema.as_deref() == Some(self.ledger.schema.as_str())
+            && spec.table == self.ledger.table
+    }
+
+    /// Read the history with `spec`, and what this connection can do.
+    async fn report<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        spec: Option<&LedgerObservationSpec>,
+        publications: &Publications,
+    ) -> Result<(Option<ObservedLedger>, LedgerRecordCheck, Option<Vec<u8>>), PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.sql-files");
+        let allowed = spec.map(|spec| AllowedLedger {
+            schema: self.ledger.schema.clone(),
+            table: self.ledger.table.clone(),
+            columns: (spec.columns.iter())
+                .map(|column| column.name.clone())
+                .collect(),
+        });
+        let mut report = plan_observation::ledger_report(
+            self.admitted.policy.clone(),
+            project.host.shared_policy_source(),
+            plan_observation::TargetBoundary {
+                project: project.stores.project_id(),
+                registration: self.selected,
+                scope: self.admitted.scope.artifact(),
+                profile: &self.admitted.profile,
+            },
+            spec.cloned().into_iter().collect(),
+            allowed.into_iter().collect(),
+            true,
+            self.history.file_last,
+            &project.context.call,
+            publications,
+        )
+        .await?;
+        let check = report.record_check.ok_or_else(corrupt)?;
+        if !check.conforming_strings {
+            return Err(publications.error(ErrorCode::Unsupported, "plan.sql-string-setting"));
+        }
+        let live = report.ledgers.pop();
+        if live.is_some() != spec.is_some() || !report.ledgers.is_empty() {
+            return Err(corrupt());
+        }
+        Ok((live, check, report.file_state))
+    }
+
+    /// The baseline file of the document, for a schema that is still empty.
+    async fn baseline<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        publications: &Publications,
+    ) -> Result<MigrationFiles, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let call = &project.context.call;
+        let roots = project.host.roots();
+        let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
+        let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.sql-files");
+        let at = format!("{SOURCE}/baseline/file");
+        let Some(baseline) = &self.source.baseline else {
+            return Err(refuse(in_source("/baseline", "baseline-missing")));
+        };
+        let path = crate::drafts::path(&baseline.file)
+            .ok_or_else(|| publications.history_input(&at, "path"))?;
+        let name = path.segments.last().ok_or_else(corrupt)?.as_str();
+        self.settled(name, publications)?;
+        if !self.history.fresh {
+            return Err(self.conflict(name, "already-started", publications));
+        }
+
+        let schema = &self.ledger.schema;
+        let (spec, checkpoint) = match &baseline.history {
+            BaselineHistory::TableMap { path } => {
+                let at = format!("{SOURCE}/baseline/history/path");
+                let map: TableMap = document(roots, path, &at, call, publications)?;
+                map.validate()
+                    .map_err(|violation| history_input::at(publications, &at, &violation))?;
+                if map.source_id != self.source.source_id {
+                    return Err(publications.history_input(&at, "source-unknown"));
+                }
+                let schema = map.table.schema.clone().or_else(|| Some(schema.clone()));
+                (
+                    history_table::spec(&map, schema, history_table::Engine::Postgres)
+                        .ok_or_else(corrupt)?,
+                    map.layout == Layout::Checkpoint,
+                )
+            }
+            BaselineHistory::Sqlx {} => {
+                let mut spec = history_sqlx::spec(history_table::Engine::Postgres);
+                spec.schema = Some(schema.clone());
+                (spec, false)
+            }
+        };
+        if !self.allowed(&spec) {
+            return Err(publications.error(ErrorCode::Denied, "plan.sql-file-ledger"));
+        }
+        // The file can only make a table in a registered schema.
+        let SourceSelector::PostgresqlSchemas(selector) = &self.selected.declaration.selector
+        else {
+            return Err(corrupt());
+        };
+        if !selector.names.iter().any(|name| &name.0 == schema) {
+            return Err(refuse(in_source(
+                "/baseline/history",
+                "history-outside-scope",
+            )));
+        }
+        founding(&self.source, name, &spec, checkpoint).map_err(refuse)?;
+
+        let catalog = self.observed.catalog.clone().ok_or_else(corrupt)?;
+        if let Some(object) = occupied(&catalog) {
+            return Err(sql_file_run::refused(
+                name,
+                "schema-not-empty",
+                Some(object),
+                publications,
+            ));
+        }
+        self.report(project, None, publications).await?;
+        let bytes = history_wrangler::read_input(roots, &path, &at, call, publications)?;
+        let file = prepared(&self.source, &at, name, &baseline.version, &bytes).map_err(refuse)?;
+        Ok(MigrationFiles {
+            kind: MigrationFilesKind::Files,
+            format_revision: 1,
+            direction: Direction::Baseline,
+            origin: None,
+            files: vec![file],
+            before: SchemaBefore {
+                basis: SchemaBasis::Empty,
+                catalog,
+            },
+            history: HistoryBefore {
+                spec: history_input::spec_value(&spec),
+                definition: None,
+                rows: vec![],
+            },
+            timeout_seconds: self.timeout_seconds,
+            source: self.source.clone(),
+        })
+    }
+
+    /// `requested`, the next file of the history, and those up to `last`.
+    async fn next<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        requested: &str,
+        last: Option<&str>,
+        publications: &Publications,
+    ) -> Result<MigrationFiles, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let ProjectCommand {
+            registry, stores, ..
+        } = *project;
+        let call = &project.context.call;
+        let roots = project.host.roots();
+        let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
+        let error = |code, label| publications.error(code, label);
+        let corrupt = || error(ErrorCode::IntegrityFailed, "plan.sql-files");
+        self.settled(requested, publications)?;
+        let Some(origin) = &self.history.origin else {
+            return Err(self.conflict(requested, "not-adopted", publications));
+        };
+        let left = match &self.history.file {
+            Some(file) => Some((
+                file,
+                load(registry, stores, file, call, publications).await?,
+            )),
+            None => None,
+        };
+        let source = &self.source;
+        let continued = continued(
+            registry,
+            stores,
+            origin,
+            &source.source_id,
+            call,
+            publications,
+        )
+        .await?;
+        let spec = &continued.spec;
+        if !self.allowed(spec) {
+            return Err(error(ErrorCode::Denied, "plan.sql-file-ledger"));
+        }
+        if let Some((file, left)) = &left {
+            // The origin of a baseline is the baseline itself.
+            if left.origin.as_ref().unwrap_or(file) != origin {
+                return Err(corrupt());
+            }
+            continues(&left.source, source).map_err(refuse)?;
+        }
+
+        // The database must still be what the files continue.
+        let (live, check, file_state) = self.report(project, Some(spec), publications).await?;
+        let ObservedLedger {
+            definition, rows, ..
+        } = live.ok_or_else(corrupt)?;
+        let definition = history_table::postgres_definition(&definition);
+        let unmoved = match (&left, &continued.adopted) {
+            (Some((_, left)), _) => {
+                sql_file_run::history_state(left, &definition, &rows).ok_or_else(corrupt)?
+                    == HistorySourceState::Current
+            }
+            (None, Some(adopted)) => (&definition, &rows) == (&adopted.0, &adopted.1),
+            (None, None) => return Err(corrupt()),
+        };
+        if !unmoved {
+            return Err(self.conflict(requested, "history-drift", publications));
+        }
+        if !check.lockable {
+            return Err(error(ErrorCode::Denied, "plan.sql-history-lock"));
+        }
+        if let Record::Insert { columns } = &source.record
+            && let Some(missing) = check
+                .required
+                .iter()
+                .find(|name| !columns.contains_key(*name))
+        {
+            let violation = Violation {
+                code: "record-column-missing",
+                pointer: format!("/record/columns/{missing}"),
+            };
+            return Err(history_input::at(publications, SOURCE, &violation));
+        }
+
+        // The next files and the text they run.
+        let listed = history_sqlx::list(roots, &self.directory, call).map_err(|code| {
+            refuse(in_source(
+                "/directory",
+                match code {
+                    PlatformErrorCode::Missing => "directory-missing",
+                    PlatformErrorCode::BudgetExceeded => "directory-limit",
+                    _ => "directory-read",
+                },
+            ))
+        })?;
+        let found = files(source.format, listed).map_err(refuse)?;
+        let mut versions = applied(source, spec, &continued.shape, &rows).map_err(refuse)?;
+        versions.up_to = versions.up_to.max(continued.baseline);
+        let first = next(&found, &versions, requested).map_err(refuse)?;
+        let range = through(&found, first, last).map_err(refuse)?;
+        let read = |pointer: &str, name: &str| {
+            let mut path = self.directory.clone();
+            path.segments.push(name.into());
+            history_wrangler::read_input(roots, &path, pointer, call, publications)
+        };
+        unchanged(
+            source,
+            spec,
+            &rows,
+            (&found, continued.baseline),
+            |version, name| read(&at_version(version), name),
+            refuse,
+        )?;
+        let mut planned = vec![];
+        for (version, name) in range {
+            let at = if version == first {
+                FILE.to_owned()
+            } else {
+                at_version(version)
+            };
+            let bytes = read(&at, name)?;
+            planned
+                .push(prepared(source, &at, name, &version.to_string(), &bytes).map_err(refuse)?);
+        }
+
+        // The schema the recorded files left, without the history tables.
+        let before = catalog::exclude(
+            self.observed.catalog.as_ref().ok_or_else(corrupt)?,
+            &continued.tables,
+        );
+        if !before["unsupported"].as_array().is_some_and(Vec::is_empty) {
+            return Err(error(ErrorCode::Unsupported, "adoption.unsupported-object"));
+        }
+        let schema_drift = || {
+            let scope = self.selected.selected.scope.0.clone();
+            sql_file_run::refused(requested, "schema-drift", Some(scope), publications)
+        };
+        let basis = if self.history.adopted_last {
+            let schema = continued.schema.as_ref().ok_or_else(corrupt)?;
+            let (schema, _) =
+                data_pages::read(stores, registry, schema, call, publications).await?;
+            let fixed = catalog::exclude(&schema["catalog"], &continued.tables);
+            if !catalog::same_schema(&before, &fixed) {
+                return Err(schema_drift());
+            }
+            if fixed["format_revision"] == before["format_revision"] {
+                SchemaBasis::Adopted
+            } else {
+                SchemaBasis::AdoptedWithoutPrivileges
+            }
+        } else if self.history.file_last.is_some() {
+            let state = file_state
+                .as_deref()
+                .and_then(|state| sql_file_run::schema_state(state, &before))
+                .ok_or_else(corrupt)?;
+            if state != HistorySchemaState::Current {
+                return Err(schema_drift());
+            }
+            SchemaBasis::LastFile
+        } else {
+            SchemaBasis::Observed
+        };
+        Ok(MigrationFiles {
+            kind: MigrationFilesKind::Files,
+            format_revision: 1,
+            direction: Direction::Up,
+            origin: Some(origin.clone()),
+            files: planned,
+            before: SchemaBefore {
+                basis,
+                catalog: before,
+            },
+            history: HistoryBefore {
+                spec: history_input::spec_value(spec),
+                definition: Some(definition),
+                rows: rows
+                    .iter()
+                    .map(|row| {
+                        let cells: Vec<_> = row.iter().map(history_input::cell).collect();
+                        json!({ "cells": cells })
+                    })
+                    .collect(),
+            },
+            timeout_seconds: self.timeout_seconds,
+            source: self.source.clone(),
+        })
+    }
+}
+
+/// The history a baseline leaves is recorded by `source`, and its row reads as
+/// the version of the baseline `name`.
+fn founding(
+    source: &SqlSource,
+    name: &str,
+    spec: &LedgerObservationSpec,
+    checkpoint: bool,
+) -> Result<(), Refused> {
+    let Some(baseline) = &source.baseline else {
+        return Err(in_source("/baseline", "baseline-missing"));
+    };
+    let version = |name: &str| sql_file::version(source.format, name).ok().flatten();
+    let number = version(&format!("{}_baseline.sql", baseline.version));
+    if number.is_none() {
+        return Err(in_source("/baseline/version", "file-version"));
+    }
+    let numbered = match &source.record {
+        Record::Advance {} => true,
+        Record::Insert { columns } => columns
+            .values()
+            .any(|value| matches!(value, RecordValue::Version {})),
+    };
+    if !numbered && version(name) != number {
+        return Err(in_source("/baseline/file", "file-version"));
+    }
+    let cell = LedgerValue::Integer(baseline.version.clone());
+    let rows = match &source.record {
+        Record::Advance {} => vec![vec![cell; spec.columns.len()]],
+        Record::Insert { .. } => vec![],
+    };
+    let shape = Shape {
+        checkpoint,
+        undone: false,
+    };
+    applied(source, spec, &shape, &rows).map(|_| ())
+}
+
 pub(crate) async fn create<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
     create: Create<'_>,
@@ -590,8 +1152,7 @@ where
     } = *project;
     let Create {
         source_path,
-        file_name,
-        through_name,
+        start,
         timeout_seconds,
         requested,
         selected,
@@ -600,7 +1161,6 @@ where
     } = create;
     let call = &context.call;
     let roots = host.roots();
-    let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
     let error = |code, label| publications.error(code, label);
     let corrupt = || error(ErrorCode::IntegrityFailed, "plan.sql-files");
     let timeout_seconds = timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
@@ -642,17 +1202,15 @@ where
         .map_err(|code| error(code, "plan.sql-file-policy"))?
         .ok_or_else(|| error(ErrorCode::Denied, "plan.sql-file-policy"))?;
 
-    // The history the files continue.
-    let boundary = || plan_observation::TargetBoundary {
-        project: stores.project_id(),
-        registration: selected,
-        scope: admitted.scope.artifact(),
-        profile: &admitted.profile,
-    };
     let observed = plan_observation::observe(
         admitted.policy.clone(),
         host.shared_policy_source(),
-        boundary(),
+        plan_observation::TargetBoundary {
+            project: stores.project_id(),
+            registration: selected,
+            scope: admitted.scope.artifact(),
+            profile: &admitted.profile,
+        },
         None,
         plan_observation::ObservationExtent::RelationColumns,
         call,
@@ -670,238 +1228,27 @@ where
         graph_id: selected.selected.graph.clone(),
     };
     let history =
-        crate::live_status::external_file_history(registry, stores, call, &key, publications)
-            .await?;
-    let table = format!("{}.{}", allowance.ledger.schema, allowance.ledger.table);
-    let conflict = |rule| sql_file_run::refused(file_name, rule, Some(table.clone()), publications);
-    // A run whose outcome is unknown commits only from the revision it was
-    // planned at. While the database is still there it has not committed, and
-    // of it and this plan only one ever will.
-    if history.reserved
-        || history
-            .uncertain
-            .iter()
-            .any(|planned| planned.is_none() || *planned != observed.authority_revision)
-    {
-        return Err(conflict("run-unresolved"));
-    }
-    let adoption = history.adoption.ok_or_else(|| conflict("not-adopted"))?;
-    let last = match &history.file {
-        Some(file) => Some(load(registry, stores, file, call, publications).await?),
-        None => None,
+        live_status::external_file_history(registry, stores, call, &key, publications).await?;
+    let ground = Ground {
+        source,
+        directory,
+        selected,
+        ledger: allowance.ledger,
+        admitted: &admitted,
+        observed: &observed,
+        history,
+        timeout_seconds,
     };
-    let ArtifactDocument::AdoptionEvidence(adopted) =
-        objects::document(stores, registry, &adoption, call, publications).await?
-    else {
-        return Err(corrupt());
+    let payload = match start {
+        Start::Next { file, through } => ground.next(project, file, through, publications).await?,
+        Start::Baseline => ground.baseline(project, publications).await?,
     };
-    let (ledgers, _) =
-        history_input::frozen_ledgers(registry, stores, &adopted, call, publications).await?;
-    let (at, shape) = adopted_ledger(
-        registry,
-        stores,
-        &adopted,
-        &ledgers,
-        &source.source_id,
-        call,
-        publications,
-    )
-    .await?
-    .ok_or_else(|| refuse(in_source("/source_id", "source-unknown")))?;
-    let ledger = &ledgers[at];
-    if ledger.spec.schema.as_deref() != Some(allowance.ledger.schema.as_str())
-        || ledger.spec.table != allowance.ledger.table
-    {
-        return Err(error(ErrorCode::Denied, "plan.sql-file-ledger"));
-    }
-    if let Some(last) = &last {
-        if last.origin != adoption {
-            return Err(corrupt());
-        }
-        continues(&last.source, &source).map_err(refuse)?;
-    }
-
-    // The database must still be what the files continue.
-    let report = plan_observation::ledger_report(
-        admitted.policy.clone(),
-        host.shared_policy_source(),
-        boundary(),
-        vec![ledger.spec.clone()],
-        vec![AllowedLedger {
-            schema: allowance.ledger.schema,
-            table: allowance.ledger.table,
-            columns: ledger
-                .spec
-                .columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect(),
-        }],
-        true,
-        history.file_last,
-        call,
-        publications,
-    )
-    .await?;
-    let ([live], Some(check)) = (report.ledgers.as_slice(), &report.record_check) else {
-        return Err(corrupt());
-    };
-    let rows = &live.rows;
-    let unmoved = match &last {
-        Some(last) => {
-            sql_file_run::history_state(last, rows).ok_or_else(corrupt)?
-                == HistorySourceState::Current
-        }
-        None => *rows == history_input::cells(&ledger.rows).ok_or_else(corrupt)?,
-    };
-    if !unmoved || history_table::postgres_definition(&live.definition) != ledger.definition {
-        return Err(conflict("history-drift"));
-    }
-    if !check.conforming_strings {
-        return Err(error(ErrorCode::Unsupported, "plan.sql-string-setting"));
-    }
-    if !check.lockable {
-        return Err(error(ErrorCode::Denied, "plan.sql-history-lock"));
-    }
-    if let Record::Insert { columns } = &source.record
-        && let Some(missing) = check
-            .required
-            .iter()
-            .find(|name| !columns.contains_key(*name))
-    {
-        let violation = Violation {
-            code: "record-column-missing",
-            pointer: format!("/record/columns/{missing}"),
-        };
-        return Err(history_input::at(publications, SOURCE, &violation));
-    }
-
-    // The next files and the text they run.
-    let listed = history_sqlx::list(roots, &directory, call).map_err(|code| {
-        refuse(in_source(
-            "/directory",
-            match code {
-                PlatformErrorCode::Missing => "directory-missing",
-                PlatformErrorCode::BudgetExceeded => "directory-limit",
-                _ => "directory-read",
-            },
-        ))
-    })?;
-    let found = files(source.format, listed).map_err(refuse)?;
-    let versions = applied(&source, &ledger.spec, &shape, rows).map_err(refuse)?;
-    let first = next(&found, &versions, file_name).map_err(refuse)?;
-    let range = through(&found, first, through_name).map_err(refuse)?;
-    let read = |pointer: &str, name: &str| {
-        let mut path = directory.clone();
-        path.segments.push(name.into());
-        history_wrangler::read_input(roots, &path, pointer, call, publications)
-    };
-    unchanged(
-        &source,
-        &ledger.spec,
-        rows,
-        &found,
-        |version, name| read(&at_version(version), name),
-        refuse,
-    )?;
-    let recorded = checksum(&source).map(|(_, of, algorithm, _)| (of, algorithm));
-    let mut planned = vec![];
-    for (version, name) in range {
-        let at = if version == first {
-            FILE.to_owned()
-        } else {
-            at_version(version)
-        };
-        let bytes = read(&at, name)?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|_| refuse(refused(&*at, "file-encoding")))?;
-        let (rendered, statement_count) = script(&source, &at, text).map_err(refuse)?;
-        planned.push(MigrationSql {
-            name: name.clone(),
-            version: version.to_string(),
-            sha256: history_wrangler::sha256(&bytes),
-            checksum: recorded.map(|(of, algorithm)| {
-                let kept = match of {
-                    ChecksumOf::File => &bytes,
-                    ChecksumOf::Rendered => rendered.sql.as_bytes(),
-                };
-                digest(algorithm, kept)
-            }),
-            line: rendered.line as u64,
-            statement_count: statement_count as u64,
-            sql: p::pieces(&rendered.sql),
-            template: rendered.template.as_deref().map(p::pieces),
-        });
-    }
-
-    // The schema the recorded files left, with every adopted history taken out.
-    let locations: Vec<_> = ledgers
-        .iter()
-        .filter_map(|ledger| Some((ledger.spec.schema.clone()?, ledger.spec.table.clone())))
-        .collect();
-    let before = catalog::exclude(observed.catalog.as_ref().ok_or_else(corrupt)?, &locations);
-    if !before["unsupported"].as_array().is_some_and(Vec::is_empty) {
-        return Err(error(ErrorCode::Unsupported, "adoption.unsupported-object"));
-    }
-    let schema_drift = || {
-        let scope = selected.selected.scope.0.clone();
-        sql_file_run::refused(file_name, "schema-drift", Some(scope), publications)
-    };
-    let basis = if history.adopted_last {
-        let (schema, _) =
-            data_pages::read(stores, registry, &adopted.schema, call, publications).await?;
-        let fixed = catalog::exclude(&schema["catalog"], &locations);
-        if !catalog::same_schema(&before, &fixed) {
-            return Err(schema_drift());
-        }
-        if fixed["format_revision"] == before["format_revision"] {
-            SchemaBasis::Adopted
-        } else {
-            SchemaBasis::AdoptedWithoutPrivileges
-        }
-    } else if history.file_last.is_some() {
-        let state = report
-            .file_state
-            .as_deref()
-            .and_then(|state| sql_file_run::schema_state(state, &before))
-            .ok_or_else(corrupt)?;
-        if state != HistorySchemaState::Current {
-            return Err(schema_drift());
-        }
-        SchemaBasis::LastFile
-    } else {
-        SchemaBasis::Observed
-    };
-
+    let origin = payload.origin.clone();
     let mut arrays = vec!["/history/rows".to_owned()];
-    for at in 0..planned.len() {
+    for at in 0..payload.files.len() {
         arrays.extend(["sql", "template"].map(|part| format!("/files/{at}/{part}")));
     }
     arrays.extend(data_pages::postgres_catalog("/before/catalog"));
-    let payload = MigrationFiles {
-        kind: MigrationFilesKind::Files,
-        format_revision: 1,
-        direction: Direction::Up,
-        origin: adoption.clone(),
-        source,
-        files: planned,
-        before: SchemaBefore {
-            basis,
-            catalog: before,
-        },
-        history: HistoryBefore {
-            spec: history_input::spec_value(&ledger.spec),
-            definition: ledger.definition.clone(),
-            rows: rows
-                .iter()
-                .map(|row| {
-                    let cells: Vec<_> = row.iter().map(history_input::cell).collect();
-                    json!({ "cells": cells })
-                })
-                .collect(),
-        },
-        timeout_seconds,
-    };
     let payload = data_pages::freeze(
         registry,
         serde_json::to_value(&payload).map_err(|_| corrupt())?,
@@ -932,7 +1279,7 @@ where
             adoption: None,
             bootstrap: None,
             metadata_intent: Some(d::PlanIntent::ExternalFile {
-                binding: adoption,
+                binding: origin.unwrap_or_else(|| candidate.clone()),
                 file: candidate.clone(),
             }),
             candidate,
@@ -967,19 +1314,36 @@ pub(crate) async fn load<E: Fn(CodecFailure) -> CodecError>(
     serde_json::from_value(value)
         .ok()
         .filter(|payload: &MigrationFiles| {
+            let files = payload.files.len();
+            let continues = payload.origin.is_some() && payload.history.definition.is_some();
             payload.format_revision == 1
-                && payload.direction == Direction::Up
-                && (1..=p::MIGRATION_FILES_MAX).contains(&payload.files.len())
+                && match payload.direction {
+                    Direction::Up => continues && (1..=p::MIGRATION_FILES_MAX).contains(&files),
+                    Direction::Baseline => payload.origin.is_none() && files == 1,
+                    Direction::Down => false,
+                }
         })
         .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "plan.sql-files"))
 }
 
+/// The history table the files are recorded in.
+pub(crate) fn table(payload: &MigrationFiles) -> Option<x::LedgerLocation> {
+    let name = |key: &str| payload.history.spec[key].as_str().map(str::to_owned);
+    Some(x::LedgerLocation {
+        table: name("table")?,
+        schema: Some(name("schema")?),
+    })
+}
+
 /// What `plan show` reports of the files.
-pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> SqlFilesView {
-    let name = |value: &Value| value.as_str().map(str::to_owned);
-    SqlFilesView {
+pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> Option<SqlFilesView> {
+    // A baseline can keep leading zeros.
+    let version = |text: &str| text.parse::<u64>().ok().map(|number| number.to_string());
+    Some(SqlFilesView {
+        table: table(&payload)?,
         payload_ref: reference.clone(),
-        origin_ref: payload.origin,
+        // A baseline starts a history itself.
+        origin_ref: payload.origin.unwrap_or_else(|| reference.clone()),
         direction: payload.direction,
         lock: payload.source.advisory_lock().map(str::to_owned),
         source_id: payload.source.source_id,
@@ -987,23 +1351,21 @@ pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> SqlFiles
         files: payload
             .files
             .into_iter()
-            .map(|file| SqlFileView {
-                name: file.name,
-                version: w::UInt64Decimal(file.version),
-                sha256: file.sha256,
-                line: w::UInt64Decimal(file.line.to_string()),
-                statement_count: w::UInt64Decimal(file.statement_count.to_string()),
-                sql: file.sql.concat(),
+            .map(|file| {
+                Some(SqlFileView {
+                    name: file.name,
+                    version: w::UInt64Decimal(version(&file.version)?),
+                    sha256: file.sha256,
+                    line: w::UInt64Decimal(file.line.to_string()),
+                    statement_count: w::UInt64Decimal(file.statement_count.to_string()),
+                    sql: file.sql.concat(),
+                })
             })
-            .collect(),
-        table: x::LedgerLocation {
-            table: name(&payload.history.spec["table"]).unwrap_or_default(),
-            schema: name(&payload.history.spec["schema"]),
-        },
+            .collect::<Option<_>>()?,
         search_path: payload.source.search_path.unwrap_or_default(),
         schema_basis: payload.before.basis,
         timeout_seconds: payload.timeout_seconds,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1105,7 +1467,7 @@ mod tests {
         let one = spec(&[("version", LedgerScalar::IntegerOrText)], &["version"]);
         assert_eq!(
             applied(&tern, &one, &CHECKPOINT, &[vec![integer("7")]]),
-            Ok(Applied::UpTo(7))
+            Ok(Applied::up_to(7))
         );
         let layout = (format!("{SOURCE}/record/type"), "record-layout");
         assert_eq!(rule(applied(&tern, &one, &ENTRIES, &[])), layout);
@@ -1135,15 +1497,12 @@ mod tests {
             vec![integer("3"), LedgerValue::Text("0003_a.sql".into())],
             vec![integer("5"), LedgerValue::Text("0005_b.sql".into())],
         ];
-        let both = BTreeSet::from([3, 5]);
         for columns in [
             json!({"id":{"type":"version"},"name":{"type":"file_name"}}),
             json!({"name":{"type":"file_name"}}),
         ] {
-            assert_eq!(
-                applied(&insert(columns), &many, &ENTRIES, &rows),
-                Ok(Applied::Each(both.clone()))
-            );
+            let read = applied(&insert(columns), &many, &ENTRIES, &rows).unwrap();
+            assert_eq!((read.up_to, read.each), (None, BTreeSet::from([3, 5])));
         }
         let numbered = insert(json!({"id":{"type":"version"}}));
         assert_eq!(rule(applied(&numbered, &many, &CHECKPOINT, &rows)), layout);
@@ -1168,6 +1527,51 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_file_that_changed_is_found() {
+        let source = insert(json!({"id":{"type":"version"},
+            "sum":{"type":"checksum","of":"file","algorithm":"sha256","encoding":"hex"}}));
+        let spec = spec(
+            &[("id", LedgerScalar::Integer), ("sum", LedgerScalar::Text)],
+            &["id"],
+        );
+        let row = |version: &str, text: &str| {
+            let sum = LedgerValue::Text(digest(ChecksumAlgorithm::Sha256, text.as_bytes()));
+            vec![integer(version), sum]
+        };
+        let files = BTreeMap::from([(3, "3_x.sql".to_owned()), (4, "4_x.sql".to_owned())]);
+        let compared = |rows: &[Vec<LedgerValue>], baseline| {
+            let changed = std::cell::RefCell::new(None);
+            let read = |version, _: &str| Ok(format!("file {version}").into_bytes());
+            let refuse = |refused: Refused| {
+                *changed.borrow_mut() = Some((refused.pointer, refused.rule));
+                PortError {
+                    code: ErrorCode::InvalidInput,
+                    diagnostics: vec![],
+                    retry: migra_core::Retry::Never,
+                    phase: migra_core::Phase::Observation,
+                }
+            };
+            let result = unchanged(&source, &spec, rows, (&files, baseline), read, refuse);
+            assert_eq!(result.is_err(), changed.borrow().is_some());
+            changed.into_inner()
+        };
+        // A file that is gone cannot be compared.
+        let kept = [row("2", "any"), row("3", "file 3"), row("4", "file 4")];
+        assert_eq!(compared(&kept, None), None);
+        let changed = [row("3", "a baseline"), row("4", "file 4")];
+        assert_eq!(
+            compared(&changed, None),
+            Some((at_version(3), "file-changed"))
+        );
+        assert_eq!(compared(&changed, Some(3)), None);
+        let later = [row("3", "a baseline"), row("4", "another")];
+        assert_eq!(
+            compared(&later, Some(3)),
+            Some((at_version(4), "file-changed"))
+        );
+    }
+
+    #[test]
     fn only_the_first_pending_file_runs() {
         let found = |versions: &[i64]| -> BTreeMap<i64, String> {
             versions
@@ -1175,27 +1579,40 @@ mod tests {
                 .map(|version| (*version, format!("{version}_x.sql")))
                 .collect()
         };
-        let each = |versions: &[i64]| Applied::Each(versions.iter().copied().collect());
+        let since = |up_to, versions: &[i64]| Applied {
+            up_to,
+            each: versions.iter().copied().collect(),
+        };
+        let each = |versions: &[i64]| since(None, versions);
         // Recorded files may be gone and versions may skip numbers.
-        assert_eq!(next(&found(&[9, 12]), &Applied::UpTo(7), "9_x.sql"), Ok(9));
+        assert_eq!(next(&found(&[9, 12]), &Applied::up_to(7), "9_x.sql"), Ok(9));
         assert_eq!(next(&found(&[3, 9]), &each(&[1, 3]), "9_x.sql"), Ok(9));
         assert_eq!(next(&found(&[1]), &each(&[]), "1_x.sql"), Ok(1));
+        // A baseline of version 7 stands for file 2, which has no row.
+        let baseline = since(Some(7), &[7, 9]);
+        assert_eq!(next(&found(&[2, 9, 12]), &baseline, "12_x.sql"), Ok(12));
         for (files, applied, name, expected) in [
             (
+                found(&[2, 8, 12]),
+                baseline,
+                "12_x.sql",
+                (at_version(8), "file-order"),
+            ),
+            (
                 found(&[9, 12]),
-                Applied::UpTo(7),
+                Applied::up_to(7),
                 "12_x.sql",
                 (FILE.to_owned(), "file-not-next"),
             ),
             (
                 found(&[7, 9]),
-                Applied::UpTo(7),
+                Applied::up_to(7),
                 "7_x.sql",
                 (FILE.to_owned(), "file-applied"),
             ),
             (
                 found(&[9]),
-                Applied::UpTo(7),
+                Applied::up_to(7),
                 "9_y.sql",
                 (FILE.to_owned(), "file-missing"),
             ),
@@ -1236,6 +1653,110 @@ mod tests {
             );
         }
         assert_eq!(through(&many, 2, Some("129_x.sql")).unwrap().len(), 128);
+    }
+
+    #[test]
+    fn a_baseline_is_recorded_the_way_its_history_is_read() {
+        let based = |mut source: SqlSource, version: &str| {
+            source.baseline = serde_json::from_value(json!({"file":"db/x.sql","version":version,
+                "history":{"type":"table_map","path":"map.json"}}))
+            .unwrap();
+            source
+        };
+        let row = spec(
+            &[
+                ("version", LedgerScalar::IntegerOrText),
+                ("dirty", LedgerScalar::Boolean),
+            ],
+            &["version"],
+        );
+        let advance = |format, version| based(source(format, json!({"type":"advance"})), version);
+        let insert = |columns, version| based(insert(columns), version);
+        let name = || json!({"name":{"type":"file_name"}});
+        let entries = spec(&[("name", LedgerScalar::IntegerOrText)], &["name"]);
+        for (source, file, spec, checkpoint) in [
+            (advance("tern", "100"), "x.sql", &row, true),
+            (advance("plain", "0"), "x.sql", &row, true),
+            (
+                insert(json!({"version":{"type":"version"}}), "0100"),
+                "x.sql",
+                &row,
+                false,
+            ),
+            (insert(name(), "0100"), "100_x.sql", &entries, false),
+        ] {
+            assert_eq!(founding(&source, file, spec, checkpoint), Ok(()));
+        }
+        for (source, file, spec, checkpoint, at, expected) in [
+            // tern counts from 1 in an int4 column.
+            (
+                advance("tern", "0"),
+                "x.sql",
+                &row,
+                true,
+                "/baseline/version",
+                "file-version",
+            ),
+            (
+                advance("tern", "2147483648"),
+                "x.sql",
+                &row,
+                true,
+                "/baseline/version",
+                "file-version",
+            ),
+            // Its row would read as another version, or as none.
+            (
+                insert(name(), "100"),
+                "99_x.sql",
+                &entries,
+                false,
+                "/baseline/file",
+                "file-version",
+            ),
+            (
+                insert(name(), "100"),
+                "x.sql",
+                &entries,
+                false,
+                "/baseline/file",
+                "file-version",
+            ),
+            (
+                advance("tern", "100"),
+                "x.sql",
+                &row,
+                false,
+                "/record/type",
+                "record-layout",
+            ),
+            (
+                insert(json!({"id":{"type":"version"}}), "100"),
+                "x.sql",
+                &entries,
+                false,
+                "/record/columns",
+                "history-column",
+            ),
+        ] {
+            assert_eq!(
+                rule(founding(&source, file, spec, checkpoint)),
+                (format!("{SOURCE}{at}"), expected)
+            );
+        }
+    }
+
+    #[test]
+    fn only_extensions_may_be_in_an_empty_schema() {
+        let object = |kind: &str| json!({"kind":kind,"schema":"app","name":"x"});
+        let kept = ["schema", "extension", "default_privileges"].map(object);
+        let catalog = json!({"objects":kept,"unsupported":[]});
+        assert_eq!(occupied(&catalog), None);
+        for part in ["objects", "unsupported"] {
+            let mut catalog = catalog.clone();
+            catalog[part].as_array_mut().unwrap().push(object("table"));
+            assert_eq!(occupied(&catalog).as_deref(), Some("app.x"));
+        }
     }
 
     #[test]

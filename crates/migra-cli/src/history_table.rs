@@ -446,12 +446,17 @@ fn sqlite_definition(definition: &migra_sqlite_schema::ledger::Definition) -> se
     })
 }
 
-/// The state of live rows after a file Migra applied, or `None` when the plan
-/// of that file does not hold together.
-pub(crate) type Continuation<'a> =
-    &'a (dyn Fn(&[Vec<LedgerValue>]) -> Option<migra_contracts::cli::HistorySourceState> + Sync);
+/// The state of the live table and its rows after a file Migra applied, or
+/// `None` when the plan of that file does not hold together.
+pub(crate) type Continuation<'a> = &'a (
+        dyn Fn(
+    &serde_json::Value,
+    &[Vec<LedgerValue>],
+) -> Option<migra_contracts::cli::HistorySourceState>
+            + Sync
+    );
 
-/// The state of each live ledger an adoption fixed, keyed by source ID:
+/// The state of each live ledger of `origin`, keyed by source ID:
 /// `current` while the table and rows are unchanged, `external_advance` when
 /// rows were only added, `ledger_drift` when a fixed row or the table
 /// definition changed or the table is gone, `unknown` when it cannot be read.
@@ -459,7 +464,7 @@ pub(crate) type Continuation<'a> =
 pub(crate) async fn source_states<E, S, P>(
     project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     selected: &crate::plan_selection::RegisteredSelection,
-    adoption: &migra_contracts::ArtifactRef,
+    origin: &migra_contracts::ArtifactRef,
     atomic: bool,
     // A source that a later file recorded itself in, and how its rows compare
     // with what that file left.
@@ -491,50 +496,54 @@ where
     let call = &project.context.call;
     let invalid =
         || publications.error(migra_core::ErrorCode::IntegrityFailed, "adoption.evidence");
-    let migra_contracts::commands::ArtifactDocument::AdoptionEvidence(adopted) =
-        crate::build_artifacts::document(
-            project.stores,
-            project.registry,
-            adoption,
-            call,
-            publications,
-        )
-        .await?
-    else {
-        return Err(invalid());
-    };
-    let (frozen, _) = crate::history_input::frozen_ledgers(
-        project.registry,
-        project.stores,
-        &adopted,
-        call,
-        publications,
-    )
-    .await?;
-    if frozen.is_empty() {
+    use crate::history_input::{Origin, cells, frozen_ledgers, spec};
+    let (registry, stores) = (project.registry, project.stores);
+    // The table and rows of an adoption. A baseline fixed neither, but the
+    // file committed last says what they are.
+    let (specs, fixed): (Vec<_>, Vec<_>) =
+        match crate::history_input::origin(registry, stores, origin, call, publications).await? {
+            Origin::Adoption(adopted) => {
+                let (frozen, _) =
+                    frozen_ledgers(registry, stores, &adopted, call, publications).await?;
+                frozen
+                    .into_iter()
+                    .map(|mut ledger| {
+                        if let Some(definition) = ledger.definition.as_object_mut() {
+                            definition.remove("objects");
+                        }
+                        let rows = cells(&ledger.rows).ok_or_else(invalid)?;
+                        Ok((ledger.spec, Some((ledger.definition, rows))))
+                    })
+                    .collect::<Result<Vec<_>, migra_app::foundation::PortError>>()?
+                    .into_iter()
+                    .unzip()
+            }
+            Origin::Baseline(payload) => {
+                let source = &payload.source.source_id;
+                let spec = spec(source, &payload.history.spec).ok_or_else(invalid)?;
+                (vec![spec], vec![None])
+            }
+        };
+    if specs.is_empty() {
         return Ok(Default::default());
-    }
-    let mut fixed = Vec::with_capacity(frozen.len());
-    for ledger in &frozen {
-        let mut definition = ledger.definition.clone();
-        if let Some(definition) = definition.as_object_mut() {
-            definition.remove("objects");
-        }
-        let rows = crate::history_input::cells(&ledger.rows).ok_or_else(invalid)?;
-        fixed.push((definition, rows));
     }
     // Each live read: the definition as frozen and the rows, or the state a
     // failed read stands for.
     type LiveRead = Result<(serde_json::Value, Vec<Vec<LedgerValue>>), State>;
     let live: Vec<LiveRead> = if atomic {
         use migra_sqlite_schema::ledger::Refusal;
-        let specs = frozen
+        let requests = specs
             .iter()
-            .map(|ledger| sqlite_spec(&ledger.spec))
+            .map(sqlite_spec)
             .collect::<Option<Vec<_>>>()
             .ok_or_else(invalid)?;
-        match crate::atomic_target::read::observe_ledgers(project, selected, &specs, publications)
-            .await
+        match crate::atomic_target::read::observe_ledgers(
+            project,
+            selected,
+            &requests,
+            publications,
+        )
+        .await
         {
             Ok(observed) => observed
                 .into_iter()
@@ -556,38 +565,43 @@ where
                     Err(_) => Err(State::Unknown),
                 })
                 .collect(),
-            Err(_) => frozen.iter().map(|_| Err(State::Unknown)).collect(),
+            Err(_) => specs.iter().map(|_| Err(State::Unknown)).collect(),
         }
     } else {
-        let specs = frozen.iter().map(|ledger| ledger.spec.clone()).collect();
-        match crate::state_query::observe_postgres_ledgers(project, selected, specs, publications)
-            .await
+        match crate::state_query::observe_postgres_ledgers(
+            project,
+            selected,
+            specs.clone(),
+            publications,
+        )
+        .await
         {
-            Ok((observed, _)) if observed.len() == frozen.len() => observed
+            Ok((observed, _)) if observed.len() == specs.len() => observed
                 .into_iter()
                 .map(|ledger| Ok((postgres_definition(&ledger.definition), ledger.rows)))
                 .collect(),
             // A missing table or changed column type refuses the whole read.
             Err(error) if error.code == migra_core::ErrorCode::Conflict => {
-                frozen.iter().map(|_| Err(State::LedgerDrift)).collect()
+                specs.iter().map(|_| Err(State::LedgerDrift)).collect()
             }
-            _ => frozen.iter().map(|_| Err(State::Unknown)).collect(),
+            _ => specs.iter().map(|_| Err(State::Unknown)).collect(),
         }
     };
     let mut states = std::collections::BTreeMap::new();
-    for ((ledger, (definition, rows)), live) in frozen.iter().zip(&fixed).zip(live) {
-        let source = ledger.spec.source_id.as_str();
-        let state = match live {
-            Err(state) => state,
-            Ok((live_definition, _)) if &live_definition != definition => State::LedgerDrift,
+    for ((spec, fixed), live) in specs.iter().zip(&fixed).zip(live) {
+        let source = spec.source_id.as_str();
+        let state = match (live, fixed) {
+            (Err(state), _) => state,
+            (Ok((live, _)), Some((definition, _))) if &live != definition => State::LedgerDrift,
             // Rows Migra recorded for later files extend the adopted run.
-            Ok((_, live_rows))
+            (Ok((definition, rows)), _)
                 if let Some((_, state)) = continued.filter(|(id, _)| *id == source) =>
             {
-                state(&live_rows).ok_or_else(invalid)?
+                state(&definition, &rows).ok_or_else(invalid)?
             }
-            Ok((_, live_rows)) if &live_rows == rows => State::Current,
-            Ok((_, live_rows)) => {
+            (Ok(_), None) => return Err(invalid()),
+            (Ok((_, live_rows)), Some((_, rows))) if &live_rows == rows => State::Current,
+            (Ok((_, live_rows)), Some((_, rows))) => {
                 // Rows are unique by key, so containment is set inclusion.
                 let live_rows: std::collections::BTreeSet<_> = live_rows
                     .iter()

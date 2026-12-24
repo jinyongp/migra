@@ -202,7 +202,7 @@ D1 reports a failed statement other than a constraint violation without a defini
 
 ## Apply PostgreSQL SQL files
 
-After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL files of the earlier tool and record them in that tool's history table, so the tool can continue from there. Only PostgreSQL supports this.
+After an adoption with a [table map](#map-an-existing-history-table) or the [SQLx reader](#read-a-sqlx-ledger), Migra can run the next SQL files of the earlier tool and record them in that tool's history table, so the tool can continue from there. A new installation can [start from one file](#start-a-new-installation-from-one-file) in place of the old ones. Only PostgreSQL supports this.
 
 ### Describe the files
 
@@ -305,6 +305,51 @@ Plan the next file the same way. After a plan was applied, planning compares the
 
 The earlier tool can go on after Migra's files at any time, and it finds the history the way it would have left it. This adoption then ends for SQL files: once that tool has applied a file, Migra plans no further one, because it did not see what the file did. Undo the difference, or keep to the earlier tool.
 
+### Start a new installation from one file
+
+A new database does not have to run every old file. Add a baseline to `sql.json`, one file that stands for every version up to its own. Existing installations keep using the same document and ignore it:
+
+```json
+"baseline": {
+  "file": "db/baseline.sql",
+  "version": "100",
+  "history": {"type": "table_map", "path": "history.json"}
+}
+```
+
+- `file` is relative to the project root and is read like the other files, at most 1 MiB and 4,096 statements: `{{.name}}` is filled in, and with `tern` only the part above the line runs. When `record` holds a `file_name` but no `version`, the file's own name has to start with the version.
+- `version` is what the history table will hold.
+- `history` names that table: the [table map](#map-an-existing-history-table) the existing installations were adopted with, or `{"type": "sqlx"}` for SQLx's.
+
+Make the file from an up-to-date database:
+
+```sh
+pg_dump --schema-only --schema=app --file=db/baseline.sql "$database_url"
+```
+
+Delete its `CREATE SCHEMA` line; planning refuses it (`file-schema`). Migra skips the `\restrict` and `\unrestrict` lines.
+
+Prepare the new database. Neither the dump nor Migra creates these:
+
+1. The registered schemas, with nothing in them but what extensions made, and the extensions. A history table outside the registered schemas is refused (`history-outside-scope`); `tern` takes another place in `version_table`.
+2. Every role the file names. Without one, its `GRANT` fails and nothing is applied.
+3. Migra's own history, created with an explicit baseline plan as in [Initialize and apply](sqlite-d1.md#initialize-and-apply), and the connection policy [replaced after it](postgresql.md#authorize-the-connection).
+4. `sql-file-policy.json`, as [above](#describe-the-files).
+
+```sh
+migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --sql-source sql.json --sql-baseline
+migra plan show "$plan_id"
+migra apply --plan "$plan_id" --request-id baseline-100
+```
+
+The file runs under the same rules as any other, and it, the baseline's version in the history table and Migra's receipt are committed together or not at all. The file normally creates the history table, because the dump holds it without its rows. For `tern` Migra creates the table when the file did not. A table with a `NOT NULL` column that `record` does not fill, such as `dirty`, needs the baseline's row from the file itself: append `INSERT INTO app.schema_migrations VALUES (100, false);`. Any other row is refused (`history-written-by-file`), and so is a table that is missing or lacks a mapped column (`history-table-missing`).
+
+- `already-started`: this graph already has an adoption or an SQL file here.
+- `schema-not-empty`: names an object in a registered schema. A dump does not go into a schema that is in use; [adopt the database](postgresql.md#adopt-an-existing-database) instead.
+
+[The next file](#continue-with-the-next-file) is the first one after the baseline's version, as in an adopted database at that version. Older files may stay in `directory`: Migra counts them as applied and keeps no receipts for them. The earlier tool can go on too if it looks only at the version, like `tern`. SQLx runs every file that has no row, so give it a directory without the older files and with the baseline itself, named for its version.
+
 ### What Migra cannot check
 
 - Work outside the database is not rolled back or seen, such as `dblink` or a foreign server.
@@ -338,7 +383,7 @@ A mapped table leaves the business schema, together with the objects attached to
 - Each source reports `entry_count` (entries) or `heads` (checkpoint). `provenance` is `operator_manifest` for a manifest and `live_ledger` for a mapped table or a SQLx or Wrangler ledger. Sources are listed in input order: the SQLx ledger, the Wrangler ledger, table maps, then manifests.
 - A Wrangler source also reports `wrangler`: the `binding_ref`, `trust` (`observed_only`, or `matched` once a deploy manifest approved the applied run), and `last_applied`, the `id` and `name` of the last row of the fixed run, or `null` before any. In a plan that runs a pending file it adds `next` with the file's `name`, `sha256` and `mode`. After Migra applies a file, its row belongs to the fixed run, and later rows Wrangler adds are `external_advance`.
 - A manifest source is `archived`. A mapped table is `current` while its definition and rows are unchanged, `external_advance` when the old tool only added rows, `ledger_drift` when a fixed row or the table definition changed or the table is gone, and `unknown` when it could not be read.
-- After Migra applies an SQL file, both states compare with what the last file left, while `entry_count` and `heads` stay those of the adoption. If the table has one row with the version, a higher version than the file's is `external_advance` and a lower one `ledger_drift`.
+- After Migra applies an SQL file, both states compare with what the last file left, while `entry_count` and `heads` stay those of the adoption, or of the baseline in a database that [started from one](#start-a-new-installation-from-one-file). If the table has one row with the version, a higher version than the file's is `external_advance` and a lower one `ledger_drift`.
 
 ## Protection after adoption
 
