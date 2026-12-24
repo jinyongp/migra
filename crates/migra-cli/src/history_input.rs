@@ -52,6 +52,16 @@ pub(crate) struct FileRequest {
     pub path: w::storage::SourcePath,
 }
 
+/// What a captured history input holds. The snapshot records every input as
+/// a raw `NativeAsset` source, because a new catalog role would make the
+/// catalogs of published releases unwritable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Manifest,
+    Map,
+    File,
+}
+
 const MANIFESTS: &str = "/body/intent/history_manifests";
 const MAPS: &str = "/body/intent/history_table_maps";
 
@@ -83,19 +93,19 @@ pub(crate) async fn read(
         let pointer = format!("{MANIFESTS}/{index}");
         let path =
             drafts::path(&path.0).ok_or_else(|| publications.history_input(&pointer, "path"))?;
-        inputs.push((pointer, path, SourceRole::HistoryManifest));
+        inputs.push((pointer, path, Input::Manifest));
     }
     for (index, path) in maps.iter().enumerate() {
         let pointer = format!("{MAPS}/{index}");
         let path =
             drafts::path(&path.0).ok_or_else(|| publications.history_input(&pointer, "path"))?;
-        inputs.push((pointer, path, SourceRole::HistoryTableMap));
+        inputs.push((pointer, path, Input::Map));
     }
     for file in files {
-        inputs.push((file.pointer, file.path, SourceRole::HistoryFile));
+        inputs.push((file.pointer, file.path, Input::File));
     }
     let mut requests = Vec::with_capacity(inputs.len());
-    for (pointer, path, role) in &inputs {
+    for (pointer, path, _) in &inputs {
         let path = path.clone();
         // The same file named twice would be two sources with one identity.
         if requests
@@ -104,7 +114,7 @@ pub(crate) async fn read(
         {
             return Err(publications.history_input(pointer, "path-repeated"));
         }
-        requests.push(drafts::request(path, *role, None));
+        requests.push(drafts::request(path, SourceRole::NativeAsset, None));
     }
     let canonical = w::codec::canonical_json(
         "migra/adoption-history-capture/1/jcs-rfc8785-v1",
@@ -125,17 +135,17 @@ pub(crate) async fn read(
     )
     .await?;
     let mut out = HistoryInputs::default();
-    for ((pointer, _, role), requested) in inputs.into_iter().zip(&requests) {
+    for ((pointer, _, input), requested) in inputs.into_iter().zip(&requests) {
         let entry = snapshot
             .entries
             .iter()
-            .find(|entry| entry.path == requested.path && entry.role == role)
+            .find(|entry| entry.path == requested.path && entry.role == requested.role)
             .ok_or_else(|| {
                 publications.error(c::ErrorCode::IntegrityFailed, "adoption.history-capture")
             })?;
         let bytes = drafts::read_entry(stores, entry, call, publications).await?;
         let digest = entry.blob.digest.clone();
-        if role == SourceRole::HistoryFile {
+        if input == Input::File {
             out.files.push(Captured {
                 pointer,
                 digest,
@@ -145,8 +155,8 @@ pub(crate) async fn read(
         }
         let value = parse_json(&bytes, &limits())
             .map_err(|_| publications.history_input(&pointer, "json"))?;
-        match role {
-            SourceRole::HistoryManifest => {
+        match input {
+            Input::Manifest => {
                 let document: ExternalHistoryManifest = serde_json::from_value(value)
                     .map_err(|_| publications.history_input(&pointer, "document"))?;
                 document

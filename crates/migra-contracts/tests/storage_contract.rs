@@ -353,3 +353,17 @@ fn large_payload_indirection_keeps_exact_json_object_shape() {
         "observed_revision":"revision-b","phase":"transaction_open","retry":"never"}),
     );
 }
+
+#[test]
+fn the_catalog_record_schema_stays_the_one_published_releases_wrote() {
+    // Every installed version shares the local catalogs, and a writer opens
+    // them only under its own record schema. A different digest makes the
+    // catalogs of published releases unwritable after an update, so a change
+    // here needs a storage contract decision, not a new fixture value.
+    let schema = migra_contracts::storage_codec::catalog_record_schema().unwrap();
+    // v0.1.0 through v0.3.0.
+    assert_eq!(
+        schema.digest.0,
+        "sha256:1639f0c4dc121304a49328ba5fcdfd08c958fe319272c8b25ce4c73419466d6f"
+    );
+}

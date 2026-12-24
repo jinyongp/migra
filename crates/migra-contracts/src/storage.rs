@@ -84,11 +84,11 @@ label!(SourceRole {
     Scenario,
     Values,
     Targets,
-    NativeAsset,
-    HistoryManifest,
-    HistoryTableMap,
-    HistoryFile
+    NativeAsset
 });
+// Every installed version shares the local catalogs, and a writer opens them
+// only under the same record schema. A new role here makes catalogs written
+// by published releases unwritable, so new raw inputs reuse `NativeAsset`.
 impl SourceRole {
     pub fn digest_domain(self) -> &'static str {
         match self {
@@ -100,9 +100,6 @@ impl SourceRole {
             Self::Values => "migra/source/values/1/raw",
             Self::Targets => "migra/source/targets/1/raw",
             Self::NativeAsset => "migra/source/native_asset/1/raw",
-            Self::HistoryManifest => "migra/source/history_manifest/1/raw",
-            Self::HistoryTableMap => "migra/source/history_table_map/1/raw",
-            Self::HistoryFile => "migra/source/history_file/1/raw",
         }
     }
 }

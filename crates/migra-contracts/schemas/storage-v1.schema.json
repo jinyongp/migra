@@ -6183,10 +6183,7 @@
         "scenario",
         "values",
         "targets",
-        "native_asset",
-        "history_manifest",
-        "history_table_map",
-        "history_file"
+        "native_asset"
       ],
       "type": "string"
     },
