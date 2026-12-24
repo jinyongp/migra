@@ -27,7 +27,7 @@ env:
 
 jobs:
   homebrew:
-    uses: releaseway/homebrew-actions/.github/workflows/check.yml@26364d2e652b6cebd651339316efaffb5e0ed24d # v0.6.0
+    uses: releaseway/homebrew-actions/.github/workflows/check.yml@f9e9f634da419d5182560689c338367580091ff0 # v0.7.1
     with:
       tap-repository: jinyongp/homebrew-tap
 
@@ -245,7 +245,7 @@ jobs:
         run: |
           jq --arg branch "$GITHUB_REF_NAME" '.branch = $branch' .github/releaseway.json > .github/releaseway-verification.json
       - id: plan
-        uses: releaseway/actions/prepare@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
+        uses: releaseway/actions/prepare@d0ffa47210620ca523305888b68af27baec5242d # v0.9.1
         with:
           mode: plan
           release-config: .github/releaseway-verification.json

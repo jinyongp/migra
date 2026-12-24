@@ -59,7 +59,7 @@ jobs:
           fi
           printf 'path=%s\n' "$policy" >> "$GITHUB_OUTPUT"
       - id: plan
-        uses: releaseway/actions/prepare@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
+        uses: releaseway/actions/prepare@d0ffa47210620ca523305888b68af27baec5242d # v0.9.1
         with:
           mode: plan
           release-config: ${{ steps.policy.outputs.path }}
@@ -231,7 +231,7 @@ jobs:
           digest-mismatch: error
           path: ${{ runner.temp }}/migra-products
       - id: resume
-        uses: releaseway/actions/prepare@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
+        uses: releaseway/actions/prepare@d0ffa47210620ca523305888b68af27baec5242d # v0.9.1
         with:
           mode: resume
           release-config: .github/releaseway.json
@@ -253,7 +253,7 @@ jobs:
         run: |
           main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           [[ "$main" == "$RELEASE_SOURCE" ]]
-      - uses: releaseway/actions@9a7e940e474bbe73e870bd07b78d22152a9a3ef1 # v0.8.1
+      - uses: releaseway/actions@d0ffa47210620ca523305888b68af27baec5242d # v0.9.1
         with:
           tag: ${{ steps.resume.outputs.tag }}
           commit: ${{ steps.resume.outputs.commit }}
