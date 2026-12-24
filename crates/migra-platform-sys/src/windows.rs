@@ -427,7 +427,7 @@ pub fn replace_file(destination: &Path, staged: &Path, backup: &Path) -> io::Res
 
 /// Mark only the retained object for deletion when its final handle closes.
 pub fn delete_on_close(file: &File) -> io::Result<()> {
-    let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+    let info = FILE_DISPOSITION_INFORMATION { DeleteFile: 1 };
     let mut status = IO_STATUS_BLOCK::default();
     // SAFETY: The handle was opened for DELETE and both records are live.
     let result = unsafe {

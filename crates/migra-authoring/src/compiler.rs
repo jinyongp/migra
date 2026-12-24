@@ -317,11 +317,11 @@ where
             candidate_schema: self.policy.candidate_schema.clone(),
             source_budget: self.policy.source_budget.clone(),
         };
-        let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(&domain)?;
+        let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(domain)?;
         let source_budget = self.source_budget(&request.context.budget);
         let source = semantics
             .validate_source(request.snapshot, source_budget)
-            .map_err(&domain)?
+            .map_err(domain)?
             .into_inner();
         let locked = match (&request.reader, &request.lock) {
             (c::ReaderSelection::BuiltinBaseline { .. }, None) => false,
@@ -334,10 +334,10 @@ where
                 let proof = self
                     .backend
                     .attest(&self.policy.lock_schema, &snapshot.artifact)
-                    .map_err(&domain)?;
+                    .map_err(domain)?;
                 semantics
                     .validate_lock_projection(snapshot.clone(), vec![proof])
-                    .map_err(&domain)?;
+                    .map_err(domain)?;
                 true
             }
             _ => return Err(fail(Failure::LockProjectionMismatch, None)),
@@ -399,7 +399,7 @@ where
             snapshot.snapshot_digest = self
                 .backend
                 .project(c::FixedProjection::Compilation(&snapshot))
-                .map_err(&domain)?
+                .map_err(domain)?
                 .0
                 .digest;
             match self.compile(CompileRequest {
@@ -496,7 +496,7 @@ where
         if snapshot.lock.compiler != compiler {
             return Err(failure(Failure::UnsupportedReader));
         }
-        self.backend.read(&compiler.manifest).map_err(&domain)?;
+        self.backend.read(&compiler.manifest).map_err(domain)?;
         let policy = c::ValidationPolicy {
             validator: self.policy.validator.clone(),
             lock_schema: self.policy.lock_schema.clone(),
@@ -504,27 +504,27 @@ where
             candidate_schema: self.policy.candidate_schema.clone(),
             source_budget: self.policy.source_budget.clone(),
         };
-        let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(&domain)?;
+        let semantics = c::StandardDomainSemantics::new(self.backend, policy).map_err(domain)?;
         semantics
             .validate_source(
                 snapshot.source.clone(),
                 self.source_budget(&request.context.budget),
             )
-            .map_err(&domain)?;
+            .map_err(domain)?;
         let projected = self
             .backend
             .project(c::FixedProjection::Compilation(&snapshot))
-            .map_err(&domain)?;
+            .map_err(domain)?;
         if projected.0.digest != snapshot.snapshot_digest {
             return Err(failure(Failure::LockProjectionMismatch));
         }
         let lock_proof = self
             .backend
             .attest(&self.policy.lock_schema, &snapshot.lock.artifact)
-            .map_err(&domain)?;
+            .map_err(domain)?;
         let lock = semantics
             .validate_lock_projection(snapshot.lock.clone(), vec![lock_proof])
-            .map_err(&domain)?;
+            .map_err(domain)?;
         let source = snapshot
             .source
             .files
@@ -610,14 +610,14 @@ where
         let (reference, _) = self
             .backend
             .project(c::FixedProjection::Recipe(&recipe))
-            .map_err(&domain)?;
+            .map_err(domain)?;
         let proof = self
             .backend
             .attest(&self.policy.recipe_schema, &reference)
-            .map_err(&domain)?;
+            .map_err(domain)?;
         let recipe = semantics
             .validate_recipe(recipe, &lock, vec![proof])
-            .map_err(&domain)?;
+            .map_err(domain)?;
         let mut source_map = vec![c::ProvenanceEntry {
             output_pointer: StandardScalars.pointer(String::new()).unwrap(),
             source_path: source_path.clone(),
@@ -669,7 +669,7 @@ where
                 {
                     return Err(failure(Failure::WriterAttemptMismatch));
                 }
-                let bytes = self.backend.read(&attempt.output).map_err(&domain)?;
+                let bytes = self.backend.read(&attempt.output).map_err(domain)?;
                 let limits = w::commands::CodecLimits {
                     max_bytes: w::UInt64Decimal("1048576".into()),
                     max_depth: 64,
@@ -692,9 +692,9 @@ where
                 }
                 self.backend
                     .attest(&attempt.writer.output_schema, &attempt.output)
-                    .map_err(&domain)?;
+                    .map_err(domain)?;
                 for evidence in &attempt.evidence {
-                    self.backend.read(evidence).map_err(&domain)?;
+                    self.backend.read(evidence).map_err(domain)?;
                 }
                 lowerings.push(*output);
                 Some(*attempt)

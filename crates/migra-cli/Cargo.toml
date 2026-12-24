@@ -35,7 +35,7 @@ migra-adapter-postgres = { path = "../migra-adapter-postgres", features = ["nati
 migra-adapter-sqlite = { path = "../migra-adapter-sqlite", optional = true }
 migra-adapter-d1 = { path = "../migra-adapter-d1", optional = true }
 migra-sqlite-schema = { path = "../migra-sqlite-schema", optional = true }
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
 rustls = { workspace = true, features = ["aws_lc_rs"], optional = true }
 semver = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

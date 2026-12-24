@@ -1,4 +1,4 @@
-# aws-lc-sys 0.47 can otherwise auto-detect a system AWS-LC installation.
+# aws-lc-sys can otherwise auto-detect a system AWS-LC installation.
 # Use the locked vendored source. An explicit conflicting SYSTEM_DIR fails.
 # Upstream gives target-specific variables precedence, so pin those too.
 [env]

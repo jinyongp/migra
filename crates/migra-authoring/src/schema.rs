@@ -152,7 +152,7 @@ pub struct BuiltinSchemaValidator<D> {
     manifest: Vec<u8>,
     errors: D,
 }
-const BACKEND_VERSION: &str = "0.64.1";
+const BACKEND_VERSION: &str = "0.67.0";
 impl<D> BuiltinSchemaValidator<D> {
     pub fn new(errors: D) -> Self {
         // This manifest names the implementation compiled into this release.

@@ -115,9 +115,9 @@ pub fn format(
         cause: AdmissionCause::Input(InputIssue::Document(cause)),
         diagnostics: vec![],
     };
-    let before = migra_authoring::toml::read(bytes, Default::default()).map_err(&read_error)?;
+    let before = migra_authoring::toml::read(bytes, Default::default()).map_err(read_error)?;
     let formatted =
-        migra_authoring::format::source(bytes, Default::default()).map_err(&read_error)?;
+        migra_authoring::format::source(bytes, Default::default()).map_err(read_error)?;
     let after =
         migra_authoring::toml::read(&formatted.bytes, Default::default()).map_err(read_error)?;
     if before.canonical.digest != after.canonical.digest {
@@ -196,8 +196,8 @@ fn capture<R: Read + Send>(
         mode: RootMode::ExistingReadOnly,
         ctx: native(),
     })
-    .map_err(&failed)?;
-    let root = SourceDirectory::admit(root, &native()).map_err(&failed)?;
+    .map_err(failed)?;
+    let root = SourceDirectory::admit(root, &native()).map_err(failed)?;
     let file = root
         .read(
             RelativePath {
@@ -206,11 +206,11 @@ fn capture<R: Read + Send>(
             1_048_576,
             native(),
         )
-        .map_err(&failed)?;
-    let digest = file.digest().map_err(&failed)?;
+        .map_err(failed)?;
+    let digest = file.digest().map_err(failed)?;
     let before = file
         .observe(&root.root_identity(), digest)
-        .map_err(&failed)?;
+        .map_err(failed)?;
     let mut bytes = Vec::with_capacity(file.byte_length() as usize);
     loop {
         let chunk = file
@@ -218,7 +218,7 @@ fn capture<R: Read + Send>(
                 offset: bytes.len() as u64,
                 max_bytes: 65_536,
             })
-            .map_err(&failed)?;
+            .map_err(failed)?;
         if chunk.offset != bytes.len() as u64
             || chunk.bytes.len() > 1_048_576usize.saturating_sub(bytes.len())
             || (chunk.bytes.is_empty() && !chunk.end)

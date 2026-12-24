@@ -1555,7 +1555,7 @@ impl StoreDiagnostics for Diagnostics {
     }
 }
 fn ready<T>(future: impl Future<Output = T>) -> T {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     match Future::poll(future.as_mut(), &mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("native fixture unexpectedly suspended"),

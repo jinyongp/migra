@@ -5,44 +5,46 @@ resolver = "3"
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 publish = false
 
 [workspace.dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
 schemars = { version = "=1.2.3", default-features = false, features = ["derive", "std"] }
 serde_json = "=1.0.157"
-jsonschema = { version = "=0.64.1", default-features = false }
+jsonschema = { version = "=0.67.0", default-features = false }
 taplo = { version = "=0.14.0", default-features = false, features = ["serde"] }
 syn = { version = "=3.0.10", default-features = false, features = ["full", "parsing", "visit", "extra-traits"] }
 unicode-width = { version = "=0.2.3", default-features = false }
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 clap = { version = "=4.6.10", default-features = false, features = ["std", "string", "help", "usage"] }
 clap_complete = { version = "=4.6.12", default-features = false }
 sha2 = { version = "=0.11.3", default-features = false }
-getrandom = { version = "=0.4.3", default-features = false }
+getrandom = { version = "=0.4.4", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
-tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "time", "sync"] }
-tokio-postgres = { version = "=0.7.18", default-features = false, features = ["runtime"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["rt", "net", "time", "sync"] }
+tokio-postgres = { version = "=0.7.19", default-features = false, features = ["runtime"] }
 futures-core = { version = "=0.3.34", default-features = false }
-rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12"] }
-aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["alloc", "non-fips"] }
-jiff = { version = "=1.1.0", default-features = false, features = ["std"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12"] }
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["alloc", "non-fips"] }
+jiff = { version = "=1.1.1", default-features = false, features = ["std"] }
 semver = { version = "=1.0.28", default-features = false, features = ["std"] }
 tokio-postgres-rustls = { version = "=0.14.0", default-features = false }
 # The PG driver's debug logs include SQL and bound values. Product diagnostics
 # use the closed catalog; third-party raw logging stays off in every profile.
 log = { version = "=0.4.35", default-features = false, features = ["max_level_off", "release_max_level_off"] }
 serde_json_canonicalizer = "=0.4.1"
-rustix = { version = "=1.1.6", features = ["fs", "time", "process", "rand", "termios"] }
+rustix = { version = "=1.1.7", features = ["fs", "time", "process", "rand", "termios"] }
 calcifer-macos-acl = { version = "=0.1.0", default-features = false }
 libproc = { version = "=0.15.0", default-features = false }
-libc = { version = "=0.2.191", default-features = false }
-windows-sys = { version = "=0.61.2", default-features = false }
+libc = { version = "=0.2.192", default-features = false }
+windows-sys = { version = "=0.101.0", default-features = false }
+# 0.44 bundles SQLite 3.55.0. A local store opens only with the engine version
+# that made it, so that update needs a change of the store first.
 rusqlite = { version = "=0.43.0", default-features = false, features = ["cache", "modern_sqlite", "limits", "hooks"] }
 fallible-iterator = { version = "=0.3.0", default-features = false }
 jsonc-parser = { version = "=0.34.2", default-features = false }
-globset = { version = "=0.4.21", default-features = false }
+globset = { version = "=0.4.22", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

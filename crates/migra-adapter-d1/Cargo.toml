@@ -16,7 +16,7 @@ migra-sqlite-schema = { path = "../migra-sqlite-schema" }
 serde.workspace = true
 serde_json.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs"] }
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 zeroize.workspace = true
 
 [lints]
