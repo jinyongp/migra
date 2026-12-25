@@ -1035,7 +1035,22 @@ fn source_writes_preserve_beforeimages_replay_receipts_and_reject_stale_revision
         runtime_pin_ids: vec![],
         ctx: call(),
     };
-    let report = match ready(writer.compare_write(request("write-sources"))) {
+    // The attempt stops before it writes. Another version continues it, with
+    // its own name for the pin that keeps the same content.
+    let mut stopped = request("write-sources");
+    stopped
+        .ctx
+        .budget
+        .limits
+        .insert(StandardScalars.name("store.write_bytes".into()).unwrap(), 1);
+    assert!(matches!(
+        ready(writer.compare_write(stopped)),
+        MutationOutcome::Unknown { .. }
+    ));
+    assert_eq!(std::fs::read(path.join("a.toml")).unwrap(), b"old\r\n");
+    let mut continued = request("write-sources");
+    continued.runtime_pin_ids = vec![StandardScalars.identity("other-name".into()).unwrap()];
+    let report = match ready(writer.compare_write(continued)) {
         MutationOutcome::Committed { value, .. } => value,
         outcome => panic!("source write: {outcome:?}"),
     };

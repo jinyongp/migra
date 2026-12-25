@@ -640,6 +640,15 @@ pub(crate) async fn recover<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
+/// The pin `retain` keeps for an operation as the shared catalog names it.
+pub(crate) fn completion_pin(
+    shared: &c::OperationId,
+    reference: &w::ArtifactRef,
+) -> Option<c::PinId> {
+    let pin = address(shared, "completion-pin", &reference.digest.0);
+    StandardScalars.identity(pin.as_str().into()).ok()
+}
+
 pub(crate) async fn retain(
     stores: &LocalManagementStore,
     operation: &c::OperationId,
@@ -653,14 +662,9 @@ pub(crate) async fn retain(
     let subject = ResourceSubject::Artifact {
         artifact: reference.clone(),
     };
+    let operation = &objects::shared(stores.project_id(), operation);
     let acquire = address(operation, "complete-acquire", &reference.digest.0);
-    let id = StandardScalars
-        .identity(
-            address(operation, "completion-pin", &reference.digest.0)
-                .as_str()
-                .into(),
-        )
-        .map_err(|_| invalid())?;
+    let id = completion_pin(operation, reference).ok_or_else(invalid)?;
     let artifact = w::raw_core::artifact(reference).map_err(|_| invalid())?;
     effect(
         stores

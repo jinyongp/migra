@@ -1130,7 +1130,15 @@ pub(crate) async fn show_exact<E: Fn(CodecFailure) -> CodecError>(
         diagnostics: record.diagnostics,
     };
     if matches!(manifest.intent, PlanIntent::Prune { .. }) {
-        crate::prune_plan::observe(stores, &mut summary, call, publications).await?;
+        crate::prune_plan::observe(
+            registry,
+            stores,
+            &mut summary,
+            &manifest.policy,
+            call,
+            publications,
+        )
+        .await?;
     }
     // Plan-time values: the baseline schema and ledgers as observed.
     let planned = |_: &str, provenance: &w::execution::ExternalHistoryProvenance| match provenance {

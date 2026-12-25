@@ -21,7 +21,7 @@ use migra_contracts::{
     registry::BuiltinRegistry,
     storage::{ProjectRecord, ProjectRecordKey, PruneCandidate, ResourceSubject},
 };
-use migra_core::{self as c, ErrorCode, ScalarSemantics, StandardScalars};
+use migra_core::{self as c, ErrorCode};
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_store::management::LocalManagementStore;
 use serde_json::json;
@@ -115,6 +115,7 @@ struct PrunePlanBasis<'a> {
     pub plan: &'a OpaqueId,
     pub plan_row: &'a ProjectRecord,
     pub policy: &'a w::ArtifactRef,
+    pub names: &'a prune_plan::Shared,
 }
 
 async fn reserve<E: Fn(CodecFailure) -> CodecError>(
@@ -129,6 +130,7 @@ async fn reserve<E: Fn(CodecFailure) -> CodecError>(
         plan,
         plan_row,
         policy,
+        names,
     } = basis;
     let crate::environment_outcome::OperationContext {
         call,
@@ -137,17 +139,8 @@ async fn reserve<E: Fn(CodecFailure) -> CodecError>(
     } = reporting;
     let bad = || invalid(publications);
     let plan_operation: c::OperationId = w::raw_core::identity(plan).map_err(|_| bad())?;
-    let pin: c::PinId = StandardScalars
-        .identity(
-            objects::address(
-                &plan_operation,
-                "completion-pin",
-                &plan_row.payload.digest.0,
-            )
-            .as_str()
-            .into(),
-        )
-        .map_err(|_| bad())?;
+    let pin =
+        crate::build_command::completion_pin(&names.plan, &plan_row.payload).ok_or_else(bad)?;
     let operation_id = objects::address(&plan_operation, "reserve-prune-request", &request.0);
     let run_key = run_key(run);
     let request_key = ProjectRecordKey::RequestReceipt { id: request };
@@ -290,18 +283,14 @@ where
     {
         return Err(bad());
     }
-    let preparation = prune_plan::preparation(plan, publications)?;
+    let fixed =
+        prune_plan::fixed_inputs(registry, stores, &manifest.policy, call, publications).await?;
+    let names = prune_plan::Shared::recorded(stores.project_id(), plan, &fixed).ok_or_else(bad)?;
     let proposal = stores
         .prune
-        .issued(preparation.clone(), call.clone())
+        .issued(names.preparation.clone(), call.clone())
         .await?
         .ok_or_else(|| publications.error(ErrorCode::Conflict, "prune.proposal-not-issued"))?;
-    let ArtifactDocument::Data(fixed) =
-        objects::document(stores, registry, &manifest.policy, call, publications).await?
-    else {
-        return Err(bad());
-    };
-    let fixed = serde_json::to_value(fixed).map_err(|_| bad())?;
     let candidates: Vec<PruneCandidate> =
         serde_json::from_value(fixed["candidates"].clone()).map_err(|_| bad())?;
     if candidates != proposal.candidates
@@ -350,6 +339,7 @@ where
                 plan,
                 plan_row: &plan_row,
                 policy: &manifest.policy,
+                names: &names,
             },
             &run,
             request,
@@ -388,7 +378,7 @@ where
     }
     let active = lock_command::active_runtime(host.roots(), &lock.document, call, publications)?;
     lock_command::verify_execution_runtime(&active, &runtime, publications)?;
-    let operation_id = objects::address(&preparation, "prune-apply", "");
+    let operation_id = objects::address(&names.preparation, "prune-apply", "");
     let expected = w::raw_core::revision(&proposal.catalog_generation).map_err(|_| bad())?;
     let outcome = stores
         .prune

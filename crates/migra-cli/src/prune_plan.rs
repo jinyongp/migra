@@ -26,12 +26,54 @@ fn invalid(publications: &Publications) -> PortError {
     publications.error(ErrorCode::IntegrityFailed, "prune.fixed-plan")
 }
 
-pub(crate) fn preparation(
-    plan: &OpaqueId,
+/// The names of a prune plan in the catalog all projects share.
+pub(crate) struct Shared {
+    pub(crate) plan: c::OperationId,
+    pub(crate) preparation: c::OperationId,
+}
+
+impl Shared {
+    fn new(plan: c::OperationId) -> Self {
+        Self {
+            preparation: objects::address(&plan, "prune-proposal", ""),
+            plan,
+        }
+    }
+
+    fn created(project: &c::ProjectId, plan: &OpaqueId) -> Option<Self> {
+        let plan = w::raw_core::identity(plan).ok()?;
+        Some(Self::new(objects::shared(project, &plan)))
+    }
+
+    /// The names a stored plan was made with, from its fixed inputs. Version
+    /// 0.4.0 and earlier left the project out.
+    pub(crate) fn recorded(
+        project: &c::ProjectId,
+        plan: &OpaqueId,
+        fixed: &serde_json::Value,
+    ) -> Option<Self> {
+        [
+            Self::created(project, plan)?,
+            Self::new(w::raw_core::identity(plan).ok()?),
+        ]
+        .into_iter()
+        .find(|names| fixed["preparation"] == names.preparation.as_str())
+    }
+}
+
+pub(crate) async fn fixed_inputs<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    policy: &ArtifactRef,
+    call: &CallContext,
     publications: &Publications,
-) -> Result<c::OperationId, PortError> {
-    let operation = w::raw_core::identity(plan).map_err(|_| invalid(publications))?;
-    Ok(objects::address(&operation, "prune-proposal", ""))
+) -> Result<serde_json::Value, PortError> {
+    let ArtifactDocument::Data(fixed) =
+        objects::document(stores, registry, policy, call, publications).await?
+    else {
+        return Err(invalid(publications));
+    };
+    serde_json::to_value(fixed).map_err(|_| invalid(publications))
 }
 
 async fn candidates<E: Fn(CodecFailure) -> CodecError>(
@@ -179,11 +221,14 @@ where
         objects: references,
         retention_scope: default_policy.artifact().clone(),
     };
+    let names =
+        Shared::created(stores.project_id(), &plan_id).ok_or_else(|| invalid(publications))?;
     let policy = freeze(
         "migra.data",
         json!({
             "kind":"migra.prune_preparation", "version":1, "project_id":project,
-            "plan_id":plan_id, "preparation":preparation(&plan_id, publications)?.as_str(),
+            "plan_id":plan_id,
+            "preparation":names.preparation.as_str(),
             "catalog_revision":revision, "candidates": candidates,
         }),
     )?;
@@ -420,17 +465,13 @@ pub(crate) async fn finish<E: Fn(CodecFailure) -> CodecError>(
     else {
         return Err(invalid(publications));
     };
-    let ArtifactDocument::Data(prepared) =
-        objects::document(stores, registry, &manifest.policy, call, publications).await?
-    else {
-        return Err(invalid(publications));
-    };
-    let prepared = serde_json::to_value(prepared).map_err(|_| invalid(publications))?;
-    let operation_id = preparation(&plan.id, publications)?;
+    let prepared = fixed_inputs(registry, stores, &manifest.policy, call, publications).await?;
+    let operation_id = Shared::recorded(stores.project_id(), &plan.id, &prepared)
+        .ok_or_else(|| invalid(publications))?
+        .preparation;
     if prepared["kind"] != "migra.prune_preparation"
         || prepared["plan_id"] != plan.id.0
         || prepared["project_id"] != stores.project_id().as_str()
-        || prepared["preparation"] != operation_id.as_str()
     {
         return Err(invalid(publications));
     }
@@ -473,15 +514,54 @@ pub(crate) fn present(
     Ok(())
 }
 
-pub(crate) async fn observe(
+pub(crate) async fn observe<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     plan: &mut w::cli::PlanSummary,
+    policy: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(), PortError> {
-    let issued = stores
-        .prune
-        .issued(preparation(&plan.id, publications)?, call.clone())
-        .await?;
+    let fixed = fixed_inputs(registry, stores, policy, call, publications).await?;
+    let names = Shared::recorded(stores.project_id(), &plan.id, &fixed)
+        .ok_or_else(|| invalid(publications))?;
+    let issued = stores.prune.issued(names.preparation, call.clone()).await?;
     present(plan, issued, publications)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use migra_core::{ScalarSemantics, StandardScalars};
+
+    #[test]
+    fn a_plan_keeps_the_shared_names_it_was_made_with() {
+        let project = |id: &str| StandardScalars.identity(id.into()).unwrap();
+        let (one, two) = (project("one"), project("two"));
+        let plan = OpaqueId("plan:one".into());
+        let recorded = |project, preparation: &str| {
+            Shared::recorded(project, &plan, &json!({"preparation": preparation}))
+        };
+        let created = Shared::created(&one, &plan).unwrap();
+        let name = created.preparation.as_str();
+        assert_eq!(recorded(&one, name).unwrap().plan, created.plan);
+        assert!(recorded(&two, name).is_none());
+        // The name 0.4.0 gave this plan, in any project.
+        let earlier =
+            "build:prune-proposal:1bfc1a0e3649978440a2bbc630c07f83721f1efa0b312895660480c0998386b6";
+        for project in [&one, &two] {
+            assert_eq!(recorded(project, earlier).unwrap().plan.as_str(), plan.0);
+        }
+        let record = ArtifactRef {
+            kind: "migra.plan_record".into(),
+            format_revision: 1,
+            digest: w::Digest(format!("sha256:{}", "0".repeat(64))),
+            byte_length: w::UInt64Decimal("1".into()),
+        };
+        let pin = |names: Shared| crate::build_command::completion_pin(&names.plan, &record);
+        assert_eq!(
+            pin(recorded(&one, earlier).unwrap()).unwrap().as_str(),
+            "build:completion-pin:36ba3498a376aa9c498566beea3a5b0abcbad5f2a8bd933748a24231c7744dd2"
+        );
+    }
 }

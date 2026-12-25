@@ -246,11 +246,18 @@ impl<
             key: view.key.clone(),
             expected: bridge::expected(view.expected.clone()),
         });
-        let ids = request
-            .runtime_pin_ids
-            .iter()
-            .map(|id| wire::OpaqueId(id.as_str().into()))
-            .collect::<Vec<_>>();
+        // Versions of Migra name the pins of one request differently. The write
+        // stays the same, so it keeps the names it began with.
+        let ids = match self.document(operation, "intent", call) {
+            Ok(Some(StorageRequestDocument::SourceWrite {
+                runtime_pin_ids, ..
+            })) => runtime_pin_ids,
+            _ => request
+                .runtime_pin_ids
+                .iter()
+                .map(|id| wire::OpaqueId(id.as_str().into()))
+                .collect::<Vec<_>>(),
+        };
         let meaning=codec::canonical_json(DOMAIN,&serde_json::json!({"root":request.root_locator.as_str(),"files":request.files,"view":view,"pins":ids})).expect("typed source request").digest;
         let unknown = || {
             self.blobs

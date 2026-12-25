@@ -322,10 +322,16 @@ where
         };
         // Static immutable setup precedes the unique request CAS. Uncertainty
         // retains its actual child reconciliation key; no writer/target runs.
+        // The runtime catalog belongs to every project of the home, so its
+        // names carry the project. The request CAS is in the project's own.
+        let shared = bridge::child(
+            &operation,
+            &format!("project:{}", request.project_id.as_str()),
+        );
         let mut upload = match self
             .artifacts
             .begin_blob(UploadBegin {
-                operation_id: bridge::child(&operation, "request-bytes"),
+                operation_id: bridge::child(&shared, "request-bytes"),
                 expected: blob.clone(),
                 ctx: call.clone(),
             })
@@ -384,20 +390,43 @@ where
                 &call,
             ));
         }
-        let published = match confirmed::<_, ProjectRequestEntry>(
-            self.artifacts
-                .publish(ArtifactPublishRequest {
-                    operation_id: bridge::child(&operation, "request-artifact"),
-                    artifact: artifact.clone(),
-                    content: blob,
-                    closure: closure.clone(),
-                    expected: core::ExpectedRevision::Absent,
-                    ctx: call.clone(),
-                })
-                .await,
-        ) {
-            Ok(value) => value,
-            Err(outcome) => return outcome,
+        let publication = bridge::child(&shared, "request-artifact");
+        let published = match self
+            .artifacts
+            .resolve_operation(publication.clone(), call.clone())
+            .await
+        {
+            Ok(StoreOperationObservation::Committed {
+                result: StoreOperationResult::ArtifactPublished { publication },
+                ..
+            }) => publication,
+            Ok(_) => {
+                // An earlier version published it under a name without the project.
+                let expected = match self
+                    .records
+                    .runtime
+                    .artifact_publication_expected(&closure, &call)
+                {
+                    Ok(value) => value,
+                    Err(error) => return rejected(error),
+                };
+                match confirmed::<_, ProjectRequestEntry>(
+                    self.artifacts
+                        .publish(ArtifactPublishRequest {
+                            operation_id: publication,
+                            artifact: artifact.clone(),
+                            content: blob,
+                            closure: closure.clone(),
+                            expected,
+                            ctx: call.clone(),
+                        })
+                        .await,
+                ) {
+                    Ok(value) => value,
+                    Err(outcome) => return outcome,
+                }
+            }
+            Err(error) => return rejected(error),
         };
         if published.artifact != reference || published.closure != closure {
             return rejected(self.records.project.invalid(
@@ -407,7 +436,7 @@ where
                 &call,
             ));
         }
-        let pin_operation = bridge::child(&operation, "request-project-pin");
+        let pin_operation = bridge::child(&shared, "request-project-pin");
         let pin_id: core::PinId = StandardScalars
             .identity(pin_operation.as_str().into())
             .expect("typed child identity");
@@ -458,7 +487,7 @@ where
             pin = match confirmed::<_, ProjectRequestEntry>(
                 self.pins
                     .transition(migra_app::storage::PinTransitionRequest {
-                        operation_id: bridge::child(&operation, "request-project-pin-active"),
+                        operation_id: bridge::child(&shared, "request-project-pin-active"),
                         pin_id: pin_id.clone(),
                         expected,
                         next: PinState::Active {

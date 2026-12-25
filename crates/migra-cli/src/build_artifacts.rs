@@ -37,6 +37,24 @@ pub fn address(parent: &c::OperationId, phase: &str, subject: &str) -> c::Operat
         .expect("fixed build operation identity")
 }
 
+/// All projects of one home share the catalog of artifacts, and may use the
+/// same request ID. A name in that catalog says whose it is.
+pub(crate) fn shared(project: &c::ProjectId, operation: &c::OperationId) -> c::OperationId {
+    address(operation, "project", project.as_str())
+}
+
+pub(crate) fn publication(
+    stores: &LocalManagementStore,
+    operation: &c::OperationId,
+    artifact: &w::ArtifactRef,
+) -> c::OperationId {
+    address(
+        &shared(stores.project_id(), operation),
+        "publish",
+        &artifact.digest.0,
+    )
+}
+
 pub async fn read(
     stores: &LocalManagementStore,
     reference: &w::ArtifactRef,
@@ -171,10 +189,13 @@ pub async fn publish<E: Fn(CodecFailure) -> CodecError>(
         }
     }
     let closure = w::storage_codec::seal_stored_closure(closure).map_err(|_| invalid())?;
-    let subject = &record.artifact().digest.0;
     let plan = RecordPublicationPlan {
-        upload_operation: address(operation, "upload", subject),
-        publication_operation: address(operation, "publish", subject),
+        upload_operation: address(
+            &shared(stores.project_id(), operation),
+            "upload",
+            &record.artifact().digest.0,
+        ),
+        publication_operation: publication(stores, operation, record.artifact()),
         record,
         closure: closure.clone(),
     };

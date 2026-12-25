@@ -132,7 +132,7 @@ pub(crate) async fn read(
         stores,
         roots,
         call,
-        operation,
+        objects::shared(stores.project_id(), &operation),
         requests.clone(),
         publications,
         progress,

@@ -593,7 +593,11 @@ pub(crate) async fn upload(
     let mut upload = stores
         .artifacts
         .begin_blob(UploadBegin {
-            operation_id: objects::address(operation, "document-output", ""),
+            operation_id: objects::address(
+                &objects::shared(stores.project_id(), operation),
+                "document-output",
+                "",
+            ),
             expected: w::raw_core::blob(content).map_err(|_| invalid())?,
             ctx: call.clone(),
         })

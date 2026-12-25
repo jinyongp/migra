@@ -97,8 +97,7 @@ impl Archive {
         for object in &self.artifacts {
             match objects::read(stores, object.artifact(), call, publications).await {
                 Ok(bytes) if bytes == object.bytes() => {
-                    let publication =
-                        objects::address(operation, "publish", &object.artifact().digest.0);
+                    let publication = objects::publication(stores, operation, object.artifact());
                     match stores
                         .artifacts
                         .resolve_operation(publication, call.clone())

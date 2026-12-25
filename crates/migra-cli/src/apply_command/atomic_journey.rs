@@ -24,19 +24,30 @@ fn pinned_atomic_targets() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(journey());
+        .block_on(async {
+            let mode = std::env::var("MIGRA_ATOMIC_BACKEND").unwrap();
+            journey("atomic-project", &mode).await;
+            // The projects of one home share its stored artifacts, and each
+            // may use every request ID the other used.
+            if mode == "delete" {
+                journey("another-project", &mode).await;
+            }
+        });
 }
 
-async fn journey() {
+async fn journey(project: &str, mode: &str) {
     let root = PathBuf::from(std::env::var_os("MIGRA_ATOMIC_FIXTURE").unwrap());
     let binary = PathBuf::from(std::env::var_os("MIGRA_JOURNEY_CLI").unwrap());
-    let mode = std::env::var("MIGRA_ATOMIC_BACKEND").unwrap();
     let d1 = mode == "d1";
-    let source = root.join("source");
     let home = root.join("home");
+    let first = !home.exists();
+    if first {
+        private_dir(&home);
+    }
     let state = home.join(".migra");
-    let databases = root.join("databases");
-    for path in [&source, &home, &databases] {
+    let source = root.join(format!("{project}-source"));
+    let databases = root.join(format!("{project}-databases"));
+    for path in [&source, &databases] {
         private_dir(path);
     }
     let cli = FixtureCli {
@@ -44,7 +55,7 @@ async fn journey() {
         source: &source,
         home: &home,
     };
-    cli.invoke(&["init", "--project-id", "atomic-project"]);
+    cli.invoke(&["init", "--project-id", project]);
     let (adapter, profile_id, endpoint, credential) = if d1 {
         (
             "migra.d1",
@@ -86,7 +97,7 @@ credential = { kind = "none" }
         )
     };
     fs::write(source.join("migra.toml"), format!(r#"kind = "migra.project"
-project_id = "atomic-project"
+project_id = "{project}"
 store_ref = "local"
 sources = [{{ id = "authored", file = "change.toml" }}]
 graphs = [{{ id = "fixture-graph", source_refs = ["authored"] }}]
@@ -206,15 +217,18 @@ credential = {credential}
         );
         json!({"id":id,"revision":1,"digest":runtime.artifact().digest})
     });
-    let requirement = offline_cache::for_executable(
-        &state,
-        &binary,
-        json!({
-            "cli_api_versions":[1],"installer_api_versions":[1],"schema_bundle":schema.artifact(),
-            "reader_profiles":reader_profiles,"writer_profiles":[],"control_profiles":[],
-        }),
-    );
-    admit_fixture_runtime(owner.runtime(), &requirement, call);
+    if first {
+        let requirement = offline_cache::for_executable(
+            &state,
+            &binary,
+            json!({
+                "cli_api_versions":[1],"installer_api_versions":[1],
+                "schema_bundle":schema.artifact(),"reader_profiles":reader_profiles,
+                "writer_profiles":[],"control_profiles":[],
+            }),
+        );
+        admit_fixture_runtime(owner.runtime(), &requirement, call);
+    }
     let old = must(
         lock_command::read_lock(&registry, owner.roots(), &stores, call, &publications).await,
         &publications,
@@ -235,11 +249,13 @@ credential = {credential}
         .find(|profile| profile.profile_id.0 == profile_id && profile.adapter_id.0 == adapter)
         .unwrap();
     let policies = state.join("connection-policies");
-    private_dir(&policies);
+    if first {
+        private_dir(&policies);
+    }
     let policy_dir = |target: &str| {
         let hash = w::codec::canonical_json(
             "migra/connection-policy-path/1/jcs-rfc8785-v1",
-            &json!({"project":"atomic-project","target":target,"scope":"fixture-scope"}),
+            &json!({"project":project,"target":target,"scope":"fixture-scope"}),
         )
         .unwrap()
         .digest;
@@ -389,7 +405,7 @@ credential = {credential}
         &target,
         &selection,
         database.as_ref(),
-        &mode,
+        mode,
         &dir.join("atomic-policy.json"),
         &sibling,
     );
