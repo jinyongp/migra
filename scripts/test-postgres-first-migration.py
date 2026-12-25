@@ -1,6 +1,7 @@
 """Provision an isolated TLS PostgreSQL fixture and run the adapter journey."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -9,11 +10,19 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
 from fixture_tests import run_ignored_test
 
+
+# What runs without a case option.
+FIRST_CASE = "first-migration"
+# The long ones come first, so that they do not run alone at the end of --cases.
+CASES = ("cli-journey", "sql-files-cli", "sql-rows-cli", "sql-baseline-cli", "squash-cli", "atomic-cli",
+         "scenario-cli", "scope-cli", "sql-files", "scope-removal-cli", "apply-cli", "adoption",
+         "scope-removal", "inspection", "bootstrap", "adopt-existing", "script", "rewrite", "adapter-cli")
 
 # The longest pinned journey takes about 5 minutes on a hosted Linux runner
 # and over 7 on slow ones; the job's own limit still bounds a hang.
@@ -236,32 +245,50 @@ def docker_postgres(directory, major):
             run(["docker", "stop", "--time", "5", container], stdout=subprocess.DEVNULL)
 
 
+def run_cases(names, options):
+    """Run several cases at once, each in its own process with its own server."""
+    script = [sys.executable, __file__, "--major", str(options.major)]
+    if options.native_bin:
+        script += ["--native-bin", str(options.native_bin)]
+    commands = {name: [*script, *([] if name == FIRST_CASE else [f"--{name}"])] for name in names}
+    # A case that waits for another one's build would use up its own time limit.
+    for command in commands.values():
+        subprocess.run([*command, "--build-only"], check=True)
+
+    def run_case(name):
+        began = time.monotonic()
+        result = subprocess.run(commands[name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return name, result, time.monotonic() - began
+
+    failed = []
+    with ThreadPoolExecutor(options.jobs) as pool:
+        for name, result, seconds in pool.map(run_case, names):
+            outcome = "failed" if result.returncode else "passed"
+            print(f"--- {name} {outcome} in {seconds:.0f}s", flush=True)
+            if result.returncode:
+                failed.append(name)
+                sys.stdout.buffer.write(result.stdout)
+                sys.stdout.buffer.flush()
+    if failed:
+        sys.exit(f"Cases failed: {', '.join(failed)}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     cases = parser.add_mutually_exclusive_group()
-    cases.add_argument("--inspection", action="store_true")
-    cases.add_argument("--bootstrap", action="store_true")
-    cases.add_argument("--apply-cli", action="store_true")
-    cases.add_argument("--adoption", action="store_true")
-    cases.add_argument("--adopt-existing", action="store_true")
-    cases.add_argument("--script", action="store_true")
-    cases.add_argument("--sql-files", action="store_true")
-    cases.add_argument("--sql-files-cli", action="store_true")
-    cases.add_argument("--sql-baseline-cli", action="store_true")
-    cases.add_argument("--sql-rows-cli", action="store_true")
-    cases.add_argument("--cli-journey", action="store_true")
-    cases.add_argument("--scope-cli", action="store_true")
-    cases.add_argument("--scope-removal", action="store_true")
-    cases.add_argument("--scope-removal-cli", action="store_true")
-    cases.add_argument("--atomic-cli", action="store_true")
-    cases.add_argument("--squash-cli", action="store_true")
-    cases.add_argument("--rewrite", action="store_true")
-    cases.add_argument("--scenario-cli", action="store_true")
-    cases.add_argument("--adapter-cli", action="store_true")
+    for case in CASES:
+        cases.add_argument(f"--{case}", action="store_true")
+    cases.add_argument("--cases", nargs="+", choices=("all", FIRST_CASE, *CASES), metavar="CASE",
+                       help="Run these cases at the same time; all stands for every case that needs a server")
+    parser.add_argument("--jobs", type=int, default=4, help="How many --cases run at the same time")
+    parser.add_argument("--build-only", action="store_true", help="Build what the case needs and stop")
     parser.add_argument("--major", type=int, choices=(17, 18), default=18)
     parser.add_argument("--native-bin", type=Path, help="Use these PostgreSQL binaries in place of Docker")
     options = parser.parse_args()
-    test = "schema_effect_and_original_result_survive_new_sessions"
+    if options.cases:
+        everything = [FIRST_CASE, *(case for case in CASES if case != "adapter-cli")]
+        return run_cases(everything if "all" in options.cases else options.cases, options)
+    test ="schema_effect_and_original_result_survive_new_sessions"
     if options.inspection:
         test = "inspection::observe_explicit_targets_without_creating_authority"
     elif options.bootstrap:
@@ -333,6 +360,8 @@ def main():
         }
         cli = candidates["migra"]
     subprocess.run([*command, "--no-run"], timeout=FIXTURE_BUILD_TIMEOUT, check=True)
+    if options.build_only:
+        return
     if options.adapter_cli:
         external = "apply_command::tests::journey::pinned_fixture_inspects_and_compiles_with_a_locked_stdio_adapter"
         for journey in (test, external):

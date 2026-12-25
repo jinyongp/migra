@@ -1,6 +1,7 @@
 """Run the pinned product CLI against disposable SQLite files or an empty D1 DB."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 import d1_stand_in
@@ -34,7 +36,10 @@ def main():
             if not os.environ.get(key) or not Path(os.environ[key]).is_file():
                 parser.error(f"{key} must point to a fixture file, or set {' and '.join(ids)}")
     # Keep debug assertions for the fixture and fit the normal image hash budget.
-    env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+    # The journey starts the CLI hundreds of times, which is four times faster
+    # with light optimization.
+    env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0",
+                        "CARGO_PROFILE_DEV_OPT_LEVEL": "1", "CARGO_PROFILE_TEST_OPT_LEVEL": "1"}
     if options.d1_bulk:
         env["MIGRA_ATOMIC_D1_BULK"] = "1"
     if not (options.d1 or options.d1_local):
@@ -47,9 +52,11 @@ def main():
     executable = next(event["executable"] for event in map(json.loads, artifacts.splitlines())
                       if event.get("reason") == "compiler-artifact" and event.get("executable")
                       and event["target"]["name"] == "migra")
-    test = ["cargo", "test", "--locked", "-p", "migra-cli", "--features", "atomic-test-fixtures",
-            "--lib", "apply_command::tests::atomic_journey::pinned_atomic_targets", "--", "--exact",
-            "--ignored", "--nocapture"]
+    test = ["cargo", "test", "--locked", "-p", "migra-cli", "--features", "atomic-test-fixtures", "--lib"]
+    # The journeys below run at the same time and must not wait for each other's build.
+    subprocess.run([*test, "--no-run"], check=True, timeout=600, env=env)
+    test += ["apply_command::tests::atomic_journey::pinned_atomic_targets", "--", "--exact",
+             "--ignored", "--nocapture"]
     with tempfile.TemporaryDirectory(prefix="migra-atomic-image-") as image_directory:
         # Cargo may replace its output while another feature set is built.
         # Every CLI process must use the same image as the verified release.
@@ -57,7 +64,8 @@ def main():
         image = Path(image_directory).resolve() / Path(executable).name
         shutil.copyfile(executable, image)
         image.chmod(0o700)
-        for mode in (("d1",) if options.d1 or options.d1_local else ("delete", "wal")):
+
+        def journey(mode):
             with tempfile.TemporaryDirectory(prefix=f"migra-atomic-{mode}-") as temporary:
                 directory = str(Path(temporary).resolve())
                 if mode == "wal":
@@ -73,13 +81,31 @@ def main():
                 with service as origin:
                     if origin:
                         extra["MIGRA_ATOMIC_D1_ORIGIN"] = origin
-                    # One mode takes about 3 minutes on a fast host and up to 9
-                    # on the slowest hosted runners.
-                    subprocess.run(test, check=True, timeout=1200, env=env | extra | {
-                        "MIGRA_ATOMIC_FIXTURE": directory,
-                        "MIGRA_ATOMIC_BACKEND": mode,
-                        "MIGRA_JOURNEY_CLI": str(image),
-                    })
+                    # One mode takes about a minute on a fast host. The limit
+                    # leaves room for the slowest hosted runners and real D1.
+                    try:
+                        result = subprocess.run(
+                            test, timeout=1200, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env=env | extra | {
+                                "MIGRA_ATOMIC_FIXTURE": directory,
+                                "MIGRA_ATOMIC_BACKEND": mode,
+                                "MIGRA_JOURNEY_CLI": str(image),
+                            })
+                    except subprocess.TimeoutExpired as expired:
+                        return mode, "timed out", expired.stdout or b""
+                    return mode, result.returncode, result.stdout
+
+        modes = ("d1",) if options.d1 or options.d1_local else ("delete", "wal")
+        failed = []
+        with ThreadPoolExecutor(len(modes)) as pool:
+            for mode, outcome, output in pool.map(journey, modes):
+                print(f"--- {mode}: {outcome or 'passed'}", flush=True)
+                sys.stdout.buffer.write(output)
+                sys.stdout.buffer.flush()
+                if outcome:
+                    failed.append(mode)
+        if failed:
+            sys.exit(f"Journeys failed: {', '.join(failed)}")
 
 
 def d1_files(directory):
