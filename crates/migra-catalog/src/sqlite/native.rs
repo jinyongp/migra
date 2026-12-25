@@ -11,7 +11,7 @@ use migra_platform::{
     FsMutation, NativeDurability, NativeOperationId, PlatformContext, PlatformError,
     PlatformErrorCode, startup::monotonic_ns,
 };
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 pub struct SqliteCatalog {
     roots: BTreeMap<OpaqueId, Arc<CatalogDirectory>>,
@@ -45,6 +45,15 @@ fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError>
 /// How long to pause before trying again what another command holds.
 const PAUSE: Duration = Duration::from_millis(20);
 
+/// Pauses if the call has time left for another attempt.
+fn pause(ctx: &CatalogContext) -> bool {
+    let left = (ctx.deadline.as_ref()).is_some_and(|end| Instant::now() + PAUSE < end.0);
+    if left {
+        std::thread::sleep(PAUSE);
+    }
+    left
+}
+
 /// A command holds a catalog alone only while it creates that catalog, so this
 /// waits for it until the deadline of the call.
 fn waiting<T>(
@@ -53,13 +62,33 @@ fn waiting<T>(
 ) -> Result<T, PlatformError> {
     loop {
         match attempt() {
-            Err(error)
-                if error.code == PlatformErrorCode::Busy
-                    && (ctx.deadline.as_ref())
-                        .is_some_and(|deadline| Instant::now() + PAUSE < deadline.0) =>
-            {
-                std::thread::sleep(PAUSE);
-            }
+            Err(error) if error.code == PlatformErrorCode::Busy && pause(ctx) => {}
+            result => return result,
+        }
+    }
+}
+
+/// Opens a catalog whose creation this command may have to finish. A stopped
+/// command can leave one that is not ready. Then this command has it alone, so
+/// the others wait and find it ready.
+fn published(
+    root: &Arc<CatalogDirectory>,
+    name: &str,
+    native: &PlatformContext,
+    ctx: &CatalogContext,
+) -> Result<CatalogFile, PlatformError> {
+    loop {
+        let file = waiting(ctx, || root.open_existing(name, false, native))?;
+        // What cannot be read is reported by the caller, which reads it again.
+        let ready = connect(&file, false, ctx)
+            .and_then(|connection| meta::<bool>(&connection, "ready"))
+            .unwrap_or(true);
+        if ready {
+            return Ok(file);
+        }
+        drop(file);
+        match root.open_alone(name, native) {
+            Err(error) if error.code == PlatformErrorCode::Busy && pause(ctx) => {}
             result => return result,
         }
     }
@@ -115,6 +144,10 @@ fn connect(
     // Never use CREATE, URI, immutable=1 or OPEN_EXCLUSIVE here.
     let connection = Connection::open_with_flags(file.sqlite_path(), flags)
         .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+    wait_for_writers(&connection, ctx)?;
+    if !read_only {
+        keep_wal_files(&connection)?;
+    }
     #[cfg(target_os = "macos")]
     if !read_only {
         connection
@@ -252,15 +285,21 @@ impl SqliteCatalog {
                 "The native catalog root is not registered with this host.",
             )
         })?;
-        let opened = waiting(ctx, || {
-            root.open_existing(&location.relative_name, true, &native)
-        });
-        let file = match opened {
-            Ok(file) => file,
+        let open = |read_only| {
+            waiting(ctx, || {
+                root.open_existing(&location.relative_name, read_only, &native)
+            })
+        };
+        let (file, read_only) = match open(true) {
+            Ok(file) => (file, true),
             Err(error) if error.code == PlatformErrorCode::Missing => return Ok(None),
+            // A creation that stopped early left no files for a reader.
+            Err(error) if error.code == PlatformErrorCode::Unsupported => {
+                (open(false).map_err(|_| platform_error(error))?, false)
+            }
             Err(error) => return Err(platform_error(error)),
         };
-        let connection = connect(&file, true, ctx)?;
+        let connection = connect(&file, read_only, ctx)?;
         let application: i64 = connection
             .query_row("PRAGMA application_id", [], |r| r.get(0))
             .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
@@ -284,10 +323,8 @@ impl SqliteCatalog {
             let meaning = creation_meaning(&request)?;
             let native = native_context(&request.ctx)?;
             let root = self.root(&request)?;
-            let file = waiting(&request.ctx, || {
-                root.open_existing(&request.location.relative_name, false, &native)
-            })
-            .map_err(platform_error)?;
+            let name = &request.location.relative_name;
+            let file = published(root, name, &native, &request.ctx).map_err(platform_error)?;
             Ok((file, meaning))
         })();
         match opened {
@@ -298,7 +335,7 @@ impl SqliteCatalog {
 
     fn finish_creation(
         &self,
-        file: CatalogFile,
+        mut file: CatalogFile,
         mut request: CatalogOpenRequest,
         mut meaning: Digest,
     ) -> CatalogCommitOutcome<SqliteView> {
@@ -408,8 +445,9 @@ impl SqliteCatalog {
                 tx.commit()
                     .map_err(|e| sql_error(e, CatalogPhase::CommitRequested))?;
             }
-            file.sync_namespace(&native_context(&request.ctx)?)
-                .map_err(platform_error)?;
+            let native = native_context(&request.ctx)?;
+            file.sync_namespace(&native).map_err(platform_error)?;
+            waiting(&request.ctx, || file.share(&native)).map_err(platform_error)?;
             let view = SqliteView::attach(
                 connection,
                 request.view,
@@ -506,8 +544,7 @@ impl CatalogOpen for SqliteCatalog {
             Ok(v) => v,
             Err(error) => return CatalogCommitOutcome::Rejected { error },
         };
-        let published = || root.open_existing(&open.location.relative_name, false, &native);
-        match waiting(&open.ctx, published) {
+        match published(root, &open.location.relative_name, &native, &open.ctx) {
             Ok(file) => return self.finish_creation(file, open, meaning),
             Err(error) if error.code == PlatformErrorCode::Missing => {}
             Err(error) if error.code == PlatformErrorCode::Busy => return unknown(),
@@ -594,8 +631,7 @@ impl CatalogOpen for SqliteCatalog {
                 durability: NativeDurability::Confirmed { .. },
             } => self.finish_creation(value, open, meaning),
             FsMutation::Rejected { error } if error.code == PlatformErrorCode::AlreadyExists => {
-                let published = || root.open_existing(&open.location.relative_name, false, &native);
-                match waiting(&open.ctx, published) {
+                match published(root, &open.location.relative_name, &native, &open.ctx) {
                     Ok(file) => self.finish_creation(file, open, meaning),
                     Err(_) => unknown(),
                 }

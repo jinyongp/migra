@@ -2128,16 +2128,17 @@ fn an_interrupted_artifact_is_finished_by_its_operation_or_by_another() {
                 .artifact_publication_expected(&closure, &call())
                 .unwrap()
         };
-        let publish = |id: &str, ctx| {
+        let publish_expecting = |id: &str, expected, ctx| {
             ready(artifacts.publish(ArtifactPublishRequest {
                 operation_id: operation(id),
                 artifact: wire::raw_core::artifact(&root).unwrap(),
                 content: blob(&document.bytes),
                 closure: closure.clone(),
-                expected: expected(),
+                expected,
                 ctx,
             }))
         };
+        let publish = |id: &str, ctx| publish_expecting(id, expected(), ctx);
         let before = expected();
         let mut stopped = call();
         stopped
@@ -2173,13 +2174,19 @@ fn an_interrupted_artifact_is_finished_by_its_operation_or_by_another() {
             ..root.clone()
         });
         assert_eq!(chosen(unknown.clone()), unknown);
-        for id in publishers {
+        let published = |outcome: MutationOutcome<ArtifactPublication>| {
             assert!(matches!(
-                publish(id, call()),
+                outcome,
                 MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. }
                     if value.artifact == root
             ));
+        };
+        for id in publishers {
+            published(publish(id, call()));
         }
+        // This one looked before any of the others.
+        let late = format!("{name}-late");
+        published(publish_expecting(&late, before, call()));
     }
 }
 

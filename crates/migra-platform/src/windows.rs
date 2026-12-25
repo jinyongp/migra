@@ -68,7 +68,7 @@ pub struct StagedFile {
 }
 
 pub struct ResourceGuard {
-    _handle: File,
+    handle: File,
     root_key: NativeObjectKey,
     subject: String,
 }
@@ -368,7 +368,7 @@ impl Directory {
             cause
         })?;
         Ok(ResourceGuard {
-            _handle: file,
+            handle: file,
             root_key: self.key.clone(),
             subject: subject_digest.into(),
         })

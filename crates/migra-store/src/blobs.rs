@@ -171,14 +171,20 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 };
                 let mut changes = CatalogChanges::default();
                 match current {
-                    Some(row) if matches!(row.state, ResourceState::Available {}) => {
+                    // Another command can have published the same content with
+                    // the same members since this one looked. That is what this
+                    // one wants, so it needs no other revision.
+                    Some(row)
+                        if matches!(row.state, ResourceState::Available {})
+                            && row.closure_members == members =>
+                    {
                         changes.checks.push(CatalogReadCondition {
                             key: CatalogKey::Resource {
                                 subject: subject.clone(),
                             },
-                            expected: expected.clone().unwrap_or(ExpectedRevision::Exact {
+                            expected: ExpectedRevision::Exact {
                                 revision: row.revision,
-                            }),
+                            },
                         });
                         changes.pins.push(PinCommand::Acquire { request: pin });
                     }
@@ -208,7 +214,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                     _ => {
                         return Err(self.fail(
                             CatalogErrorCode::Conflict,
-                            "Another original publication still owns this blob.",
+                            "The stored content has other members, or another publication owns it.",
                             operation,
                             call,
                         ));
@@ -526,15 +532,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 CatalogOperationObservation::NotRecorded {} => {}
                 _ => return Err(self.uncertain(&request.operation_id, &request.ctx)),
             }
-            let destination = self.destination(
-                &request.operation_id,
-                ResourceSubject::Blob {
-                    blob: expected.clone(),
-                },
-                vec![],
-                None,
-                &request.ctx,
-            )?;
+            let subject = ResourceSubject::Blob {
+                blob: expected.clone(),
+            };
+            let guard = (self.bytes).lock(&subject, &request.operation_id, &request.ctx)?;
+            let destination =
+                self.destination(&request.operation_id, subject, vec![], None, &request.ctx)?;
             let resource = destination.resource();
             let marker = MaterializationMarker {
                 kind: MaterializationMarkerKind::MaterializationMarker,
@@ -544,9 +547,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 content: expected,
                 fs_profile: wire::OpaqueId(self.bytes.profile_id().into()),
             };
-            let pending =
-                self.bytes
-                    .begin(marker, request.operation_id.clone(), request.ctx.clone())?;
+            let pending = self.bytes.begin_locked(
+                guard,
+                marker,
+                request.operation_id.clone(),
+                request.ctx.clone(),
+            )?;
             Ok(Box::new(Upload {
                 blobs: LocalBlobs {
                     coordinator: self.coordinator.clone(),

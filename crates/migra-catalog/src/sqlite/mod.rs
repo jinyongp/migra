@@ -13,7 +13,7 @@ use crate::*;
 use migra_contracts::{OpaqueId, codec, commands::CodecLimits, storage::ProjectRecordKey};
 use rusqlite::{Connection, OptionalExtension, config::DbConfig, limits::Limit, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 pub use transaction::SqliteTransaction;
 
@@ -278,6 +278,30 @@ fn generation(connection: &Connection, incarnation: &str) -> Result<Revision, Ca
     Ok(Revision(format!("catalog:{incarnation}:{counter}")))
 }
 
+/// The last writer to close would remove the WAL files, and a command that only
+/// reads cannot make them again.
+fn keep_wal_files(connection: &Connection) -> Result<(), CatalogError> {
+    let mut persistent_wal = 1;
+    connection
+        .file_control(
+            rusqlite::DEFAULT_NAME,
+            rusqlite::FileControl::PersistWal(&mut persistent_wal),
+        )
+        .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))
+}
+
+/// Another command can write to the same catalog. SQLite then waits for it, no
+/// longer than the call may take.
+fn wait_for_writers(connection: &Connection, ctx: &CatalogContext) -> Result<(), CatalogError> {
+    const LONGEST: Duration = Duration::from_secs(3600);
+    let left = (ctx.deadline.as_ref()).map_or(Duration::ZERO, |deadline| {
+        deadline.0.saturating_duration_since(Instant::now())
+    });
+    connection
+        .busy_timeout(left.min(LONGEST))
+        .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))
+}
+
 fn configure(connection: &Connection, profile: &CatalogProfile) -> Result<(), CatalogError> {
     if profile.format_revision != FORMAT as u32
         || profile.engine_version != ENGINE_VERSION
@@ -326,16 +350,7 @@ fn configure(connection: &Connection, profile: &CatalogProfile) -> Result<(), Ca
             .set_limit(setting, limit)
             .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
     }
-    connection
-        .busy_timeout(std::time::Duration::ZERO)
-        .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
-    let mut persistent_wal = 1;
-    connection
-        .file_control(
-            rusqlite::DEFAULT_NAME,
-            rusqlite::FileControl::PersistWal(&mut persistent_wal),
-        )
-        .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
+    keep_wal_files(connection)?;
     connection
         .execute_batch("PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;")
         .map_err(|e| sql_error(e, CatalogPhase::BeforeTransaction))?;
@@ -498,6 +513,7 @@ impl SqliteView {
             ));
         }
         self.access.recheck(ctx)?;
+        wait_for_writers(&self.connection, ctx)?;
         #[cfg(unix)]
         {
             let mut moved = 0;

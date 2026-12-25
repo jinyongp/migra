@@ -539,10 +539,25 @@ fn original_creation_resumes_a_published_but_not_ready_database() {
         .unwrap();
     assert_eq!(settled, "delete");
     connection.close().unwrap();
-    match stage.publish("state.sqlite", &native) {
-        FsMutation::Applied { value, .. } => drop(value),
-        _ => panic!("publish pending creation"),
-    }
+    let FsMutation::Applied { value, .. } = stage.publish("state.sqlite", &native) else {
+        panic!("publish pending creation");
+    };
+    // Nobody opens it before the command that creates it is done or stops.
+    let recorded = |id| {
+        let request = fixture.request(id);
+        (fixture.catalog).recorded_creation(&request.location, &request.ctx)
+    };
+    assert!(matches!(
+        recorded("while it is created"),
+        Err(CatalogError {
+            code: CatalogErrorCode::Busy,
+            ..
+        })
+    ));
+    drop(value);
+    let unfinished = recorded("after it stopped").unwrap().unwrap();
+    assert_eq!(unfinished.operation.0, "interrupted-original");
+    assert!(unfinished.unused);
     assert!(matches!(
         fixture
             .catalog
@@ -570,6 +585,34 @@ fn original_creation_resumes_a_published_but_not_ready_database() {
         CatalogOperationObservation::Committed { .. }
     ));
     value.close().unwrap();
+}
+
+#[test]
+fn a_writer_waits_for_another_one_until_the_deadline_of_its_call() {
+    let fixture = Fixture::new();
+    fixture.create("create-original").close().unwrap();
+    let open = |id| {
+        let request = fixture.request(id);
+        fixture.catalog.open_existing_read_write(request).unwrap()
+    };
+    let (mut first, mut second) = (open("first"), open("second"));
+    let held = first.begin(None, context("first")).unwrap();
+    let Err(refused) = second.begin(None, context("no time to wait")) else {
+        panic!("two writers at once");
+    };
+    assert_eq!(refused.code, CatalogErrorCode::Busy);
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(move || {
+            let mut call = context("second");
+            call.deadline = Some(CatalogDeadline(Instant::now() + Duration::from_secs(60)));
+            second.begin(None, call).map(|tx| tx.rollback())
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!waiting.is_finished());
+        assert!(matches!(held.rollback(), CatalogRollback::Confirmed {}));
+        let released = waiting.join().unwrap();
+        assert!(matches!(released, Ok(CatalogRollback::Confirmed {})));
+    });
 }
 
 #[test]

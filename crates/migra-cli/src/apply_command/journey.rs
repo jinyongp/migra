@@ -1246,7 +1246,8 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(accepted["data"]["run"]["status"], "accepted");
     assert_eq!(accepted["effect_status"], "none");
     let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
-    hold_project_catalog(&home, std::time::Duration::from_secs(4));
+    // The runner waits for the table no longer than its run may take, so only what
+    // needs a busy runner comes before the table is released.
     let waiting = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
          WHERE wait_event_type = 'Lock' AND query LIKE '%cli_worker_table%'";
     until(&endpoint, credentials, waiting, &mut worker.0).await;
@@ -1277,16 +1278,19 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         refused.to_string().contains("run.queued-for-runner"),
         "{refused}"
     );
-    for _ in 0..2 {
+    let cancel = || {
         let cancelled = cli.invoke(&["run", "cancel", queued, "--wait"]);
         assert_eq!(
             cancelled["data"]["run"]["status"], "cancelled",
             "{cancelled}"
         );
         assert_eq!(cancelled["data"]["confirmed_terminal"], true, "{cancelled}");
-    }
+    };
+    cancel();
     let release = blocking.prepare("ROLLBACK", &[], limit).await.unwrap();
     blocking.execute(&release, &[], limit).await.unwrap();
+    hold_project_catalog(&home, std::time::Duration::from_secs(1));
+    cancel();
     let wait = cli.output(&["run", "wait", run_id, "--until", "completed"]);
     if !wait.status.success() {
         let worker_status = worker.0.try_wait().unwrap();
@@ -2001,9 +2005,8 @@ fn check_external_writer(cli: &FixtureCli<'_>, source: &Path) {
     );
 }
 
-/// Holds the project catalog's write lock while a detached run executes. The
-/// worker meets a busy catalog and must retry the still reserved run instead of
-/// dropping it; slow runners hit the same contention by chance.
+/// Holds the project catalog's write lock while a detached run records what it
+/// did. The runner has to wait for it, as it does for any other command.
 fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
     let mut connection = project_catalog(home);
     let lock = connection

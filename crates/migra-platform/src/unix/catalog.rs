@@ -51,7 +51,8 @@ impl Drop for ResourceLock {
 pub struct CatalogFile {
     root: Arc<Directory>,
     _root_guard: File,
-    _catalog_guard: Option<File>,
+    catalog_guard: Option<File>,
+    alone: bool,
     key: NativeObjectKey,
     name: OsString,
     path: PathBuf,
@@ -255,6 +256,15 @@ fn regular_key(
     Ok(key)
 }
 
+fn lock_error(ctx: &PlatformContext, cause: std::fs::TryLockError) -> PlatformError {
+    match cause {
+        std::fs::TryLockError::WouldBlock => {
+            error(ctx, PlatformErrorCode::Busy, PlatformPhase::Opened, false)
+        }
+        std::fs::TryLockError::Error(cause) => io_error(ctx, cause, PlatformPhase::Opened, false),
+    }
+}
+
 fn guard(root: &Directory, create: bool, ctx: &PlatformContext) -> Result<File, PlatformError> {
     guard_file(root, OsStr::new(".migra-catalog.guard"), create, false, ctx)
 }
@@ -313,12 +323,7 @@ fn guard_file(
         } else {
             file.try_lock_shared()
         };
-        lock.map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => {
-                error(ctx, PlatformErrorCode::Busy, PlatformPhase::Opened, false)
-            }
-            std::fs::TryLockError::Error(e) => io_error(ctx, e, PlatformPhase::Opened, false),
-        })?;
+        lock.map_err(|e| lock_error(ctx, e))?;
         if !same(&file, &regular(root, name, ctx)?, ctx)? {
             return Err(error(
                 ctx,
@@ -747,6 +752,26 @@ impl ManagedDirectory {
         read_only: bool,
         ctx: &PlatformContext,
     ) -> Result<CatalogFile, PlatformError> {
+        self.open_catalog(relative_name, read_only, false, ctx)
+    }
+
+    /// Opens a catalog for writing while no other command has it. The others
+    /// find it busy until [`CatalogFile::share`].
+    pub fn open_alone(
+        &self,
+        relative_name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogFile, PlatformError> {
+        self.open_catalog(relative_name, false, true, ctx)
+    }
+
+    fn open_catalog(
+        &self,
+        relative_name: &str,
+        read_only: bool,
+        alone: bool,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogFile, PlatformError> {
         let name = name(relative_name, ctx)?;
         if !read_only && !self.root.writable {
             return Err(error(
@@ -771,7 +796,7 @@ impl ManagedDirectory {
         // already observed without that guard belongs to the old layout and
         // remains protected by the shared root guard and no-replace creation.
         let guard_name = catalog_guard_name(relative_name);
-        let catalog_guard = match guard_file(&self.root, &guard_name, false, false, ctx) {
+        let catalog_guard = match guard_file(&self.root, &guard_name, alone, alone, ctx) {
             Ok(guard) => Some(guard),
             Err(error) if error.code == PlatformErrorCode::Missing => None,
             Err(error) => return Err(error),
@@ -807,7 +832,8 @@ impl ManagedDirectory {
         let file = CatalogFile {
             root: Arc::clone(&self.root),
             _root_guard: root_guard,
-            _catalog_guard: catalog_guard,
+            catalog_guard,
+            alone,
             key,
             path: self.root.path.join(&name),
             name,
@@ -1123,6 +1149,23 @@ impl CatalogFile {
         self.recheck(ctx)?;
         fs::fsync(&self.root.fd).map_err(|e| native_error(ctx, e, PlatformPhase::Synced, true))
     }
+
+    /// Lets other commands open a catalog that this command had alone. Another
+    /// command can take the guard at that moment; then this one is busy and can
+    /// try again.
+    pub fn share(&mut self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        live(ctx, PlatformPhase::Opened)?;
+        if self.alone
+            && let Some(guard) = &self.catalog_guard
+        {
+            guard
+                .unlock()
+                .map_err(|e| io_error(ctx, e, PlatformPhase::Opened, false))?;
+            guard.try_lock_shared().map_err(|e| lock_error(ctx, e))?;
+            self.alone = false;
+        }
+        Ok(())
+    }
 }
 
 impl CatalogStage {
@@ -1130,6 +1173,8 @@ impl CatalogStage {
         &self.path
     }
 
+    /// Gives the file its name. It stays busy for other commands until
+    /// [`CatalogFile::share`], so none of them opens an unfinished catalog.
     pub fn publish(self, relative_name: &str, ctx: &PlatformContext) -> FsMutation<CatalogFile> {
         let reject = |error| FsMutation::Rejected { error };
         let name = match name(relative_name, ctx) {
@@ -1222,10 +1267,7 @@ impl CatalogStage {
                 };
             }
         };
-        if fs::fsync(&self.root.fd).is_err()
-            || self.guard.unlock().is_err()
-            || self.guard.try_lock_shared().is_err()
-        {
+        if fs::fsync(&self.root.fd).is_err() {
             return FsMutation::Unknown {
                 operation_id: self.operation_id,
                 phase: PlatformPhase::NameChanged,
@@ -1234,7 +1276,8 @@ impl CatalogStage {
         let file = CatalogFile {
             root: self.root,
             _root_guard: self.root_guard,
-            _catalog_guard: Some(self.guard),
+            catalog_guard: Some(self.guard),
+            alone: true,
             key,
             path: self.path.with_file_name(&name),
             name,

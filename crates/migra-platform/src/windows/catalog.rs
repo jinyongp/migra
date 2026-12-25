@@ -31,7 +31,8 @@ pub struct OwnerObservation {
 
 pub struct CatalogFile {
     root: Arc<ManagedDirectory>,
-    _guard: ResourceGuard,
+    guard: ResourceGuard,
+    alone: bool,
     _main: File,
     _readonly_sidecars: Vec<File>,
     key: NativeObjectKey,
@@ -71,7 +72,7 @@ impl SqliteTargetFile {
 
 pub struct CatalogStage {
     root: Arc<ManagedDirectory>,
-    _guard: ResourceGuard,
+    guard: ResourceGuard,
     key: NativeObjectKey,
     name: String,
     path: PathBuf,
@@ -405,18 +406,11 @@ impl ManagedDirectory {
         ctx: &PlatformContext,
     ) -> Result<CatalogFile, PlatformError> {
         let phase = PlatformPhase::BeforeOpen;
-        let name = catalog_name(relative_name, ctx)?;
-        self.observe_owner(ctx)?;
-        if !read_only && !self.root.writable {
-            return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
-        }
-        // Check existence before looking up its coordination file. A missing
-        // catalog is a distinct result from a published catalog missing its guard.
-        let key = self.regular_key(name, ctx)?;
+        let key = self.published_key(relative_name, read_only, ctx)?;
         let guard = self
             .root
             .acquire_resource_guard(
-                &catalog_scope(name),
+                &catalog_scope(relative_name),
                 false,
                 &PlatformContext {
                     max_write_bytes: 0,
@@ -430,6 +424,53 @@ impl ManagedDirectory {
                     error
                 }
             })?;
+        self.open_catalog(relative_name, read_only, key, guard, false, ctx)
+    }
+
+    /// Opens a catalog for writing while no other command has it. The others
+    /// find it busy until [`CatalogFile::share`].
+    pub fn open_alone(
+        self: &Arc<Self>,
+        relative_name: &str,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogFile, PlatformError> {
+        let key = self.published_key(relative_name, false, ctx)?;
+        let guard = self
+            .root
+            .acquire_resource_guard(&catalog_scope(relative_name), true, ctx)?;
+        self.open_catalog(relative_name, false, key, guard, true, ctx)
+    }
+
+    /// Existence is checked before the coordination file is looked up. A missing
+    /// catalog is a distinct result from a published catalog missing its guard.
+    fn published_key(
+        &self,
+        relative_name: &str,
+        read_only: bool,
+        ctx: &PlatformContext,
+    ) -> Result<NativeObjectKey, PlatformError> {
+        let name = catalog_name(relative_name, ctx)?;
+        self.observe_owner(ctx)?;
+        if !read_only && !self.root.writable {
+            return Err(failure(
+                ctx,
+                PlatformPhase::BeforeOpen,
+                PlatformErrorCode::PermissionDenied,
+            ));
+        }
+        self.regular_key(name, ctx)
+    }
+
+    fn open_catalog(
+        self: &Arc<Self>,
+        name: &str,
+        read_only: bool,
+        key: NativeObjectKey,
+        guard: ResourceGuard,
+        alone: bool,
+        ctx: &PlatformContext,
+    ) -> Result<CatalogFile, PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
         let units: Vec<_> = name.encode_utf16().collect();
         let main = native::pin_file_identity(&self.root.handle, &units)
             .map_err(|cause| io_failure(ctx, phase, cause))?;
@@ -455,7 +496,8 @@ impl ManagedDirectory {
         }
         let file = CatalogFile {
             root: Arc::clone(self),
-            _guard: guard,
+            guard,
+            alone,
             _main: main,
             _readonly_sidecars: readonly_sidecars,
             key,
@@ -505,7 +547,7 @@ impl ManagedDirectory {
         drop(file);
         Ok(CatalogStage {
             root: Arc::clone(self),
-            _guard: guard,
+            guard,
             key,
             path: self.root.path.join(&name),
             name,
@@ -572,6 +614,26 @@ impl CatalogFile {
         self.recheck(ctx)?;
         self.root.sync_metadata(ctx).map(|_| ())
     }
+
+    /// Lets other commands open a catalog that this command had alone. Another
+    /// command can take the guard at that moment; then this one is busy and can
+    /// try again.
+    pub fn share(&mut self, ctx: &PlatformContext) -> Result<(), PlatformError> {
+        let phase = PlatformPhase::Opened;
+        live(ctx, phase)?;
+        if self.alone {
+            let guard = &self.guard.handle;
+            guard
+                .unlock()
+                .map_err(|cause| io_failure(ctx, phase, cause))?;
+            guard.try_lock_shared().map_err(|cause| match cause {
+                std::fs::TryLockError::WouldBlock => failure(ctx, phase, PlatformErrorCode::Busy),
+                std::fs::TryLockError::Error(cause) => io_failure(ctx, phase, cause),
+            })?;
+            self.alone = false;
+        }
+        Ok(())
+    }
 }
 
 impl CatalogStage {
@@ -591,6 +653,8 @@ impl CatalogStage {
         Ok(())
     }
 
+    /// Gives the file its name. It stays busy for other commands until
+    /// [`CatalogFile::share`], so none of them opens an unfinished catalog.
     pub fn publish(self, relative_name: &str, ctx: &PlatformContext) -> FsMutation<CatalogFile> {
         let phase = PlatformPhase::Staged;
         let unknown = || FsMutation::Unknown {
@@ -643,10 +707,14 @@ impl CatalogStage {
                 _ => unknown(),
             };
         }
-        let root = Arc::clone(&self.root);
-        let key = self.key.clone();
-        drop((file, self));
-        match root.open_existing(relative_name, false, ctx) {
+        drop(file);
+        let Self {
+            root, guard, key, ..
+        } = self;
+        let published = root
+            .published_key(relative_name, false, ctx)
+            .and_then(|found| root.open_catalog(relative_name, false, found, guard, true, ctx));
+        match published {
             Ok(value) if value.key == key => FsMutation::Applied {
                 value,
                 durability: NativeDurability::Confirmed {

@@ -271,6 +271,10 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
         {
             return MutationOutcome::Rejected { error };
         }
+        let guard = match (self.blobs.bytes).lock(&subject, &request.operation_id, &request.ctx) {
+            Ok(guard) => guard,
+            Err(error) => return MutationOutcome::Rejected { error },
+        };
         let destination = match self.blobs.destination(
             &request.operation_id,
             subject.clone(),
@@ -281,7 +285,8 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             Ok(destination) => destination,
             Err(error) => return MutationOutcome::Rejected { error },
         };
-        let mut pending = match self.blobs.bytes.begin(
+        let mut pending = match self.blobs.bytes.begin_locked(
+            guard,
             MaterializationMarker {
                 kind: MaterializationMarkerKind::MaterializationMarker,
                 format_version: 1,

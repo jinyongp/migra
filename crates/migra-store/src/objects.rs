@@ -24,7 +24,11 @@ use migra_platform::{
     paths::native_path,
     *,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const MARKER_LIMIT: u64 = 65536;
 
@@ -201,6 +205,30 @@ fn digest_text(bytes: &[u8; 32]) -> String {
     )
 }
 
+/// How long to pause before trying again what another command holds.
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// Commands that store the same bytes take turns. Each one holds the lock only
+/// while it stores or removes them, so this waits until the deadline of the call.
+fn writer(
+    root: &ManagedDirectory,
+    name: &str,
+    context: &PlatformContext,
+    call: &CallContext,
+) -> Result<ResourceWriterGuard, PlatformError> {
+    loop {
+        match root.acquire_resource_writer(name, context) {
+            Err(error)
+                if error.code == PlatformErrorCode::Busy
+                    && (call.deadline).is_some_and(|end| Instant::now() + PAUSE < end) =>
+            {
+                std::thread::sleep(PAUSE);
+            }
+            result => return result,
+        }
+    }
+}
+
 impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
     /// Verify the fixed ownership marker without rehashing a possibly large
     /// payload that is about to be deleted. Missing files are admissible only
@@ -231,9 +259,7 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
         }
         let name = subject_name(&subject).map_err(|code| fail(semantic(code)))?;
         let context = native(&call, Some(&operation_id));
-        let guard = self
-            .root
-            .acquire_resource_writer(&name[7..], &context)
+        let guard = writer(&self.root, &name[7..], &context, &call)
             .map_err(|e| fail(StoreFailureSource::Native(e)))?;
         let admission = self
             .root
@@ -337,19 +363,18 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
             &serde_json::json!({"operation_id":operation.as_str()}),
         )
         .expect("validated scalar identity");
-        self.root
-            .acquire_resource_writer(&identity.digest.0[7..], &native(call, Some(operation)))
-            .map_err(|error| {
-                report(
-                    &*self.diagnostics,
-                    StoreFailureSource::Native(error),
-                    StoreDiagnosticScope::Publication,
-                    Phase::BeforeDispatch,
-                    Some(operation),
-                    None,
-                    call,
-                )
-            })
+        let context = native(call, Some(operation));
+        writer(&self.root, &identity.digest.0[7..], &context, call).map_err(|error| {
+            report(
+                &*self.diagnostics,
+                StoreFailureSource::Native(error),
+                StoreDiagnosticScope::Publication,
+                Phase::BeforeDispatch,
+                Some(operation),
+                None,
+                call,
+            )
+        })
     }
     /// Complete original bytes without rerunning their producer after a lost
     /// native acknowledgement. The returned object retains the writer barrier.
@@ -437,7 +462,7 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
             return unknown();
         };
         let context = native(&call, Some(&operation_id));
-        let Ok(guard) = self.root.acquire_resource_writer(&name[7..], &context) else {
+        let Ok(guard) = writer(&self.root, &name[7..], &context, &call) else {
             return unknown();
         };
         let Ok(stage) = self.root.recover_owned_payload_stage(context) else {
@@ -474,8 +499,50 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
         }
     }
 
+    /// Has one resource alone among the commands that store or remove it. Taken
+    /// before reading its state, the state cannot change until the end.
+    pub(crate) fn lock(
+        &self,
+        subject: &ResourceSubject,
+        operation_id: &OperationId,
+        call: &CallContext,
+    ) -> Result<ResourceWriterGuard, PortError> {
+        let fail = |source, scope| {
+            report(
+                &*self.diagnostics,
+                source,
+                scope,
+                Phase::BeforeDispatch,
+                Some(operation_id),
+                Some(subject),
+                call,
+            )
+        };
+        let name = subject_name(subject)
+            .map_err(|code| fail(semantic(code), StoreDiagnosticScope::DescriptorAdmission))?;
+        let context = native(call, Some(operation_id));
+        writer(&self.root, &name[7..], &context, call).map_err(|error| {
+            fail(
+                StoreFailureSource::Native(error),
+                StoreDiagnosticScope::Publication,
+            )
+        })
+    }
+
     pub fn begin(
         &self,
+        marker: MaterializationMarker,
+        operation_id: OperationId,
+        call: CallContext,
+    ) -> Result<PendingObject<E>, PortError> {
+        let guard = self.lock(&marker.subject, &operation_id, &call)?;
+        self.begin_locked(guard, marker, operation_id, call)
+    }
+
+    /// [`Self::begin`] with the [`Self::lock`] of the marker's subject.
+    pub(crate) fn begin_locked(
+        &self,
+        guard: ResourceWriterGuard,
         marker: MaterializationMarker,
         operation_id: OperationId,
         call: CallContext,
@@ -526,17 +593,6 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
                 StoreDiagnosticScope::DescriptorAdmission,
             ));
         }
-        let object_name = subject_name(&marker.subject)
-            .map_err(|code| fail(semantic(code), StoreDiagnosticScope::DescriptorAdmission))?;
-        let guard = self
-            .root
-            .acquire_resource_writer(&object_name[7..], &native(&call, Some(&operation_id)))
-            .map_err(|error| {
-                fail(
-                    StoreFailureSource::Native(error),
-                    StoreDiagnosticScope::Publication,
-                )
-            })?;
         let native_error = |error| {
             fail(
                 StoreFailureSource::Native(error),
@@ -664,9 +720,7 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
         };
         let name = subject_name(&subject).map_err(|code| fail(semantic(code)))?;
         let context = native(&call, Some(&operation_id));
-        let guard = self
-            .root
-            .acquire_resource_writer(&name[7..], &context)
+        let guard = writer(&self.root, &name[7..], &context, &call)
             .map_err(|e| fail(StoreFailureSource::Native(e)))?;
         let reader = open_object(
             &self.root,
