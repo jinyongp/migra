@@ -164,7 +164,14 @@ def wait(workflow, branch, record, *, resume=False):
     request_title = f"migra-{workflow}-{record['request']}" if "request" in record else None
     title_verified = False
     while time.monotonic() < deadline:
-        run = github(f"actions/runs/{run_id}")
+        try:
+            run = github(f"actions/runs/{run_id}")
+        except subprocess.CalledProcessError:
+            # GitHub can return a new run ID before it finds that run.
+            if title_verified or time.monotonic() >= identity_deadline:
+                raise
+            time.sleep(5)
+            continue
         require(matches(run, workflow, branch, record["source"]), f"Workflow identity changed. {link}")
         if request_title is not None and run.get("display_title") != request_title:
             # The dispatch response can expose a run ID before GitHub renders its run-name.

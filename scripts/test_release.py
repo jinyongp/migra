@@ -70,6 +70,20 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(release.wait("release", "main", record), 12)
         sleep.assert_called_once_with(5)
 
+    def test_wait_tolerates_a_missing_run_only_until_it_was_seen(self):
+        record = {"run": 12, "source": SOURCE, "request": "original"}
+        completed = run("homebrew", "main")
+        pending = {**completed, "status": "in_progress", "conclusion": None}
+        missing = release.subprocess.CalledProcessError(1, "gh")
+        with patch.object(release, "github", side_effect=[missing, completed]), \
+                patch.object(release.time, "sleep") as sleep:
+            self.assertEqual(release.wait("homebrew", "main", record), 12)
+        sleep.assert_called_once_with(5)
+        with patch.object(release, "github", side_effect=[pending, missing]), \
+                patch.object(release.time, "sleep"):
+            with self.assertRaises(release.subprocess.CalledProcessError):
+                release.wait("homebrew", "main", record)
+
     def test_wait_rejects_a_request_title_change_after_initial_verification(self):
         record = {"run": 12, "source": SOURCE, "request": "original"}
         pending = {**run("release", "main"), "status": "in_progress", "conclusion": None}
