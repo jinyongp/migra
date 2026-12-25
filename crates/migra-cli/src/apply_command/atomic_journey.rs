@@ -1208,7 +1208,7 @@ PRAGMA defer_foreign_keys = OFF;
         ("0002_note.sql", online),
         ("0003_rebuild.sql", unprotected),
         ("0004_reshape.sql", reshape),
-        ("0005_audit.sql", audit),
+        ("0006_audit.sql", audit),
     ] {
         fs::write(files.join(name), text).unwrap();
     }
@@ -1490,10 +1490,47 @@ PRAGMA defer_foreign_keys = OFF;
     let live = status();
     assert_eq!(live["schema_state"], "current", "{live}");
     assert_eq!(live["sources"][0]["state"], "current", "{live}");
+    // More statements than one record holds. Their rows refer to customers
+    // only the target has, so a missing one is found there and undoes all.
+    let mut many = "WITH known AS (SELECT id FROM customers) UPDATE customers SET name = 'known' WHERE id IN (SELECT id FROM known);\n".to_owned();
+    for id in 1..=2_000 {
+        let customer = id % 2 + 1;
+        many +=
+            &format!("INSERT INTO orders (id, customer, total) VALUES ({id}, {customer}, 1);\n");
+    }
+    let plan_many = |request: &str, text: &str| {
+        fs::write(files.join("0005_many.sql"), text).unwrap();
+        planned(plan(request, "0005_many.sql", &sha(text), "online"))
+    };
+    let missing = plan_many(
+        "deploy-missing",
+        &format!("{many}REPLACE INTO orders (id, customer, total) VALUES (1, 9, 1);\n"),
+    );
+    let undone = apply(cli, &missing, "deploy-missing-apply", None)
+        .output()
+        .unwrap();
+    assert!(!undone.status.success(), "{}", result(undone));
+    let undone = result(undone);
+    assert_eq!(undone["effect_status"], "none", "{undone}");
+    assert_eq!(
+        undone["diagnostics"][0]["parameters"]["reason"]["value"], "apply.transaction-rejected",
+        "{undone}"
+    );
+    assert_eq!((max_id(), rows()), (4, 200));
+    let many = plan_many("deploy-many", &many);
+    let applied = cli.invoke(&[
+        "apply",
+        "--plan",
+        &many,
+        "--request-id",
+        "deploy-many-apply",
+    ]);
+    assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+    assert_eq!((max_id(), rows()), (5, 2_200));
     // A plan made for the next file before the handback.
     let stale = planned(plan(
         "deploy-audit",
-        "0005_audit.sql",
+        "0006_audit.sql",
         &sha(audit),
         "online",
     ));
@@ -1501,9 +1538,9 @@ PRAGMA defer_foreign_keys = OFF;
     // the next file and records it after Migra's rows.
     write(&[
         audit.trim().trim_end_matches(';'),
-        "INSERT INTO d1_migrations (name) VALUES ('0005_audit.sql')",
+        "INSERT INTO d1_migrations (name) VALUES ('0006_audit.sql')",
     ]);
-    assert_eq!(max_id(), 5);
+    assert_eq!(max_id(), 6);
     let live = status();
     assert_eq!(live["sources"][0]["state"], "external_advance", "{live}");
     assert_eq!(live["schema_state"], "drift", "{live}");
@@ -1512,9 +1549,9 @@ PRAGMA defer_foreign_keys = OFF;
         .unwrap();
     assert!(!blocked.status.success(), "{}", result(blocked));
     assert_eq!(result(blocked)["effect_status"], "none");
-    assert_eq!(max_id(), 5);
-    assert_eq!(ledger_rows(), 5);
-    assert_eq!(rows(), 200);
+    assert_eq!(max_id(), 6);
+    assert_eq!(ledger_rows(), 6);
+    assert_eq!(rows(), 2_200);
     // The refused run is settled, so planning the same file again stops at
     // the changed ledger, which is compared before the schema.
     let mut args = vec!["status", "--live"];
@@ -1528,7 +1565,7 @@ PRAGMA defer_foreign_keys = OFF;
     assert_eq!(settled["data"]["items"][0]["active_runs"], json!([]));
     let replanned = plan(
         "deploy-after-handback",
-        "0005_audit.sql",
+        "0006_audit.sql",
         &sha(audit),
         "online",
     );
@@ -1539,7 +1576,7 @@ PRAGMA defer_foreign_keys = OFF;
         "{replanned}"
     );
     assert_eq!(replanned["effect_status"], "none", "{replanned}");
-    assert_eq!(ledger_rows(), 5);
+    assert_eq!(ledger_rows(), 6);
 }
 
 fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, d1: bool) {

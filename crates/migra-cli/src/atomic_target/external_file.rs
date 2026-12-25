@@ -822,9 +822,13 @@ where
         batch::next_id(max_id, seq).ok_or_else(|| conflict(publications, "wrangler.ledger-id"))?;
     // Freeze the file, the schema after it and the ledger it leaves.
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-    let source = freeze(
-        "migra.data",
+    let paged = |value, parts: &[&str]| {
+        let parts: Vec<_> = parts.iter().map(|part| (*part).to_owned()).collect();
+        crate::data_pages::freeze(registry, value, &parts, publications)
+    };
+    let source = paged(
         json!({"kind": SQL_FILE, "format_revision": 1, "name": name, "text": text}),
+        &["/text"],
     )?;
     let after = crate::data_pages::freeze(
         registry,
@@ -843,10 +847,10 @@ where
     // The row this file adds has no canonical text until it is read again;
     // data documents carry no `null`, so the field is left out.
     prefix_entries.push(json!({"id": next_id.to_string(), "name": name, "sha256": sha256}));
-    let prefix = freeze(
-        "migra.data",
+    let prefix = paged(
         json!({"kind": PREFIX, "format_revision": 1, "binding": fixed.binding_ref,
             "table": table, "entries": prefix_entries}),
+        &["/entries"],
     )?;
     let catalog_entries = |entries: &[&Entry]| -> Vec<s::CatalogEntry> {
         entries
@@ -928,9 +932,9 @@ where
     if bytes_sent > migra_sqlite_schema::MAX_REQUEST_BYTES {
         return Err(publications.error(ErrorCode::BudgetExceeded, "wrangler.batch-limit"));
     }
-    let payload_artifact = freeze(
-        "migra.data",
+    let payload_artifact = paged(
         serde_json::to_value(&payload).map_err(|_| invalid())?,
+        &["/statements", "/checked", "/ledger/rows", "/ledger/objects"],
     )?;
     let authored = d::Operation {
         r#type: d::Name(batch::OPERATION.into()),
@@ -949,13 +953,14 @@ where
         output: None,
         required_capabilities: vec![],
     };
-    let mut material = vec![source];
+    let mut material: Vec<_> = source.into_material().collect();
     material.extend(after.into_material());
-    material.push(prefix);
+    material.extend(prefix.into_material());
     material.extend(approval);
+    material.extend(payload_artifact.pages);
     Ok(Planned {
         binding: fixed.binding_ref,
-        payload: payload_artifact,
+        payload: payload_artifact.parent,
         authored,
         material,
     })
