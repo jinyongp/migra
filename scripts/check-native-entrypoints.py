@@ -37,7 +37,6 @@ def check_help(migra, installer):
 
 
 def terminal_help(binary, columns, environment):
-    import errno
     import fcntl
     import pty
     import select
@@ -53,23 +52,18 @@ def terminal_help(binary, columns, environment):
             [binary, "--help"], stdout=slave, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL, env=environment,
         ) as process:
-            os.close(slave)
-            slave = None
             try:
+                # The slave stays open here until everything is read. macOS can
+                # drop unread output when the last one closes.
                 while True:
-                    remaining = max(0, deadline - time.monotonic())
-                    ready, _, _ = select.select([master], [], [], remaining)
-                    if not ready:
-                        raise TimeoutError(f"Timed out reading {binary.name} help from a terminal")
-                    try:
-                        chunk = os.read(master, 4096)
-                    except OSError as error:
-                        if error.errno != errno.EIO:
-                            raise
-                        break  # Linux signals end of the slave with EIO.
-                    if not chunk:
+                    ended = process.poll() is not None
+                    ready, _, _ = select.select([master], [], [], 0.1)
+                    if ready:
+                        output.extend(os.read(master, 4096))
+                    elif ended:
                         break
-                    output.extend(chunk)
+                    elif time.monotonic() > deadline:
+                        raise TimeoutError(f"Timed out reading {binary.name} help from a terminal")
                 _, error = process.communicate(timeout=max(0.1, deadline - time.monotonic()))
                 assert process.returncode == 0 and not error, (process.returncode, error)
             finally:
@@ -77,8 +71,7 @@ def terminal_help(binary, columns, environment):
                     process.kill()
     finally:
         os.close(master)
-        if slave is not None:
-            os.close(slave)
+        os.close(slave)
     return bytes(output).replace(b"\r\n", b"\n")
 
 
@@ -91,7 +84,8 @@ def check_terminal_help(migra, installer):
         assert b"\x1b[1mUsage\x1b[0m" in wide and b"\x1b[36m" in wide, wide
         plain = terminal_help(binary, 80, quiet)
         assert b"\x1b" not in plain and b"Usage\n" in plain, plain
-        assert terminal_help(binary, 80, color | {"TERM": "dumb"}) == plain
+        dumb = terminal_help(binary, 80, color | {"TERM": "dumb"})
+        assert dumb == plain, (dumb, plain)
         narrow = terminal_help(binary, 40, quiet)
         assert narrow != plain and max(map(len, narrow.splitlines())) <= 39, narrow
 
