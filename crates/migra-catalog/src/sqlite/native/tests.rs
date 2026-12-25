@@ -17,6 +17,35 @@ struct Fixture {
     catalog: SqliteCatalog,
     profile: CatalogProfile,
 }
+fn admit(path: &std::path::Path) -> CatalogDirectory {
+    let ctx = native_context(&context("admit")).unwrap();
+    let directory = Directory::open(RootOpen {
+        path: {
+            #[cfg(unix)]
+            {
+                NativePath::Unix {
+                    bytes: path.as_os_str().as_bytes().to_vec(),
+                }
+            }
+            #[cfg(windows)]
+            {
+                NativePath::Windows {
+                    utf16: path.as_os_str().encode_wide().collect(),
+                }
+            }
+        },
+        mode: if cfg!(windows) {
+            RootMode::CreatePrivateIfAbsent
+        } else {
+            RootMode::ExistingReadWrite
+        },
+        ctx: native_context(&context("open-root")).unwrap(),
+    })
+    .unwrap_or_else(|_| panic!("open native fixture root"));
+    CatalogDirectory::admit(directory, &ctx).unwrap_or_else(|_| {
+        panic!("the final native runner requires a supported private local filesystem")
+    })
+}
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -36,33 +65,7 @@ impl Fixture {
             .mode(0o700)
             .create(&path)
             .unwrap();
-        let ctx = native_context(&context("admit")).unwrap();
-        let directory = Directory::open(RootOpen {
-            path: {
-                #[cfg(unix)]
-                {
-                    NativePath::Unix {
-                        bytes: path.as_os_str().as_bytes().to_vec(),
-                    }
-                }
-                #[cfg(windows)]
-                {
-                    NativePath::Windows {
-                        utf16: path.as_os_str().encode_wide().collect(),
-                    }
-                }
-            },
-            mode: if cfg!(windows) {
-                RootMode::CreatePrivateIfAbsent
-            } else {
-                RootMode::ExistingReadWrite
-            },
-            ctx: native_context(&context("open-root")).unwrap(),
-        })
-        .unwrap_or_else(|_| panic!("open native fixture root"));
-        let root = CatalogDirectory::admit(directory, &ctx).unwrap_or_else(|_| {
-            panic!("the final native runner requires a supported private local filesystem")
-        });
+        let root = admit(&path);
         let profile = crate::profile::BuiltinCatalogProfile::new(root.profile_id())
             .unwrap()
             .profile()
@@ -440,6 +443,39 @@ fn child_competing_writer() {
         error.sqlite_error_code(),
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     ));
+}
+
+#[test]
+#[ignore = "child fixture; invoked explicitly by the stopped creation test"]
+fn child_stopped_creation() {
+    let path = std::env::var_os("MIGRA_FIXTURE_ROOT").expect("parent fixture path");
+    let ctx = native_context(&context("create-original")).unwrap();
+    let stage = admit(std::path::Path::new(&path)).stage("state.sqlite", &ctx);
+    assert!(stage.is_ok());
+}
+
+#[test]
+fn a_creation_continues_after_processes_that_stopped_before_publishing_it() {
+    let fixture = Fixture::new();
+    for _ in 0..2 {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sqlite::native::tests::child_stopped_creation",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("MIGRA_FIXTURE_ROOT", &fixture.path)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    }
+    fixture.create("create-original").close().unwrap();
 }
 
 #[test]

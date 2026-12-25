@@ -841,8 +841,11 @@ impl ManagedDirectory {
         let guard = guard_file(&self.root, &guard_name, true, true, ctx)?;
         let hash = Sha256::digest(&ctx.operation_id.0);
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        // A process that stopped left its stage behind, under its own name.
         let name = OsString::from(format!(
-            ".migra-catalog-stage-{hex}-{:x}",
+            ".migra-catalog-stage-{hex}-{:x}-{:x}-{:x}",
+            std::process::id(),
+            monotonic_ns(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let fd = fs::openat(
