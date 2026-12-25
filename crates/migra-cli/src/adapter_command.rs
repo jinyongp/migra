@@ -285,11 +285,8 @@ where
         progress.effect = Some(w::EffectStatus::None);
         return Ok(result);
     }
-    if lock_command::file_status(roots, &lock.record.payload, call, publications)?
-        != ConditionStatus::Satisfied
-    {
-        return Err(publications.error(ErrorCode::Conflict, "adapter.worktree-lock"));
-    }
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
     let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
     let descriptor = bundle
         .artifacts
@@ -780,18 +777,15 @@ async fn inspect_stdio<E: Fn(CodecFailure) -> CodecError>(
 }
 
 impl Inventory {
-    pub(crate) fn check_native_lock(
+    pub(crate) fn check_native_lock<E: Fn(CodecFailure) -> CodecError>(
         &self,
+        registry: &BuiltinRegistry<E>,
+        stores: &LocalManagementStore,
         roots: &RegisteredLocalRoots,
         call: &CallContext,
         publications: &Publications,
     ) -> Result<(), PortError> {
-        if lock_command::file_status(roots, &self.lock, call, publications)?
-            != ConditionStatus::Satisfied
-        {
-            return Err(publications.error(ErrorCode::Conflict, "adapter.worktree-lock"));
-        }
-        Ok(())
+        crate::lock_file::check(registry, stores, roots, &self.lock, call, publications)
     }
 
     pub(crate) async fn installed<E: Fn(CodecFailure) -> CodecError>(

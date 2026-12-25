@@ -7,7 +7,7 @@ use migra_contracts::{
     commands::{CodecError, ContractId, LockDocument},
     protocol::FrozenProtocolArtifact,
     registry::BuiltinRegistry,
-    release::ReleaseProfiles,
+    release::ProfileRef,
 };
 use migra_store::management::LocalManagementStore;
 
@@ -26,7 +26,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     lock: &mut LockDocument,
-    released: &ReleaseProfiles,
+    released: &[ProfileRef],
     operation: &c::OperationId,
     reporting: OperationContext<'_>,
 ) -> Result<(), PortError> {
@@ -41,11 +41,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     // Native profiles that this exact release also lists.
     for entry in crate::execution_profile::enrollments() {
         let id = entry.profile_id;
-        if let Some(declared) = released
-            .reader_profiles
-            .iter()
-            .find(|profile| profile.id.0 == id)
-        {
+        if let Some(declared) = released.iter().find(|profile| profile.id.0 == id) {
             let runtime = freeze(
                 "migra.data",
                 json!({"kind":"migra.builtin_profile","profile":id,"version":1}),

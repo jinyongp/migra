@@ -94,12 +94,7 @@ where
     let [binding] = plan.bindings.as_slice() else {
         return Err(publications.error(ErrorCode::Unsupported, "verify.contract-extent"));
     };
-    let w::BindingIdentity::DatabaseGraph {
-        history,
-        scope_revision,
-        ..
-    } = &binding.identity
-    else {
+    let w::BindingIdentity::DatabaseGraph { history, .. } = &binding.identity else {
         return Err(publications.error(ErrorCode::Unsupported, "verify.contract-binding"));
     };
     if plan.project_id.0 != stores.project_id().as_str() || history.project_id != plan.project_id {
@@ -141,7 +136,6 @@ where
         serde_json::from_value::<w::domain::FixedRuntimeProfileRef>(document["profile"].clone())
             .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "verify.reader-profile"))?;
     let history_status = if selection.scope_id != history.scope_id
-        || &selection.scope_revision != scope_revision
         || selection.graph_id != Nullable::Value(history.graph_id.clone())
         || live_profile != binding.profile
         || selection.resolved_extent != Nullable::Value(binding.selector.value.clone())
@@ -409,7 +403,7 @@ where
 
 /// The registered connection policy, profile and scope artifact of a
 /// PostgreSQL selection whose locked reader profile is installed.
-async fn admitted_postgres<E, S, P>(
+pub(crate) async fn admitted_postgres<E, S, P>(
     project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     registration: &plan_selection::RegisteredSelection,
     publications: &Publications,
@@ -447,12 +441,9 @@ where
     .map_err(|code| publications.error(code, "inspect.connection-policy"))?;
     let profile = policy.document().target.profile.clone();
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
     if !lock.document.profiles.contains(&profile) {
-        return Err(publications.error(ErrorCode::Conflict, "inspect.locked-reader-profile"));
-    }
-    if lock_command::file_status(roots, &lock.record.payload, call, publications)?
-        != ConditionStatus::Satisfied
-    {
         return Err(publications.error(ErrorCode::Conflict, "inspect.locked-reader-profile"));
     }
     let installed =

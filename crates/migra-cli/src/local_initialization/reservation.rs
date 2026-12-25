@@ -66,17 +66,23 @@ where
         &self,
         diagnostics: Arc<E>,
     ) -> Result<NativeInitializationJournal<E>, InitializationHostFailure> {
+        let source = OpaqueId(self.roots.source_id().as_str().into());
+        self.history_of(source, diagnostics).await
+    }
+    /// [`Self::history`] of another folder in the same Migra home, which can be
+    /// gone by now.
+    pub async fn history_of<E: StoreDiagnostics>(
+        &self,
+        source: OpaqueId,
+        diagnostics: Arc<E>,
+    ) -> Result<NativeInitializationJournal<E>, InitializationHostFailure> {
         let context = self.authorize().await?;
         let coordinator = Arc::new(StoreCoordinator::new(
             self.runtime.session().clone(),
             diagnostics,
             context.actor.policy,
         ));
-        InitializationJournal::new(
-            coordinator,
-            OpaqueId(self.roots.source_id().as_str().into()),
-        )
-        .map_err(|error| InitializationHostFailure {
+        InitializationJournal::new(coordinator, source).map_err(|error| InitializationHostFailure {
             original: InitializationHostCause::Catalog(Box::new(NativeCatalogOutcome::Rejected {
                 error,
             })),

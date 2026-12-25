@@ -22,6 +22,8 @@ mod build_artifacts;
 mod build_command;
 #[cfg(migra_native_local)]
 mod build_source;
+#[cfg(migra_native_local)]
+mod checkout;
 mod clap_backend;
 pub mod completion;
 #[cfg(migra_native_local)]
@@ -76,6 +78,8 @@ mod local_project_session;
 #[cfg(migra_native_local)]
 mod lock_command;
 #[cfg(migra_native_local)]
+mod lock_file;
+#[cfg(migra_native_local)]
 mod lock_update;
 pub mod output;
 pub mod parse;
@@ -110,6 +114,8 @@ pub mod request_command;
 mod restore_plan;
 #[cfg(migra_native_local)]
 mod reverse_plan;
+#[cfg(migra_native_local)]
+#[cfg(migra_native_local)]
 #[cfg(migra_native_local)]
 mod run_store;
 #[cfg(migra_native_local)]

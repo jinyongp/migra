@@ -205,11 +205,8 @@ where
         }
     }
     let lock = lock_command::read_lock(registry, host.roots(), stores, call, publications).await?;
-    if lock_command::file_status(host.roots(), &lock.record.payload, call, publications)?
-        != w::ConditionStatus::Satisfied
-    {
-        return Err(publications.error(ErrorCode::Conflict, "prune.runtime-lock"));
-    }
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, host.roots(), locked, call, publications)?;
     let runtime = lock_command::active_runtime(host.roots(), &lock.document, call, publications)?;
     let profile = d::FixedRuntimeProfileRef {
         adapter_id: OpaqueId("migra.local_store".into()),

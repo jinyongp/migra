@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub struct NativeOperationId(pub Vec<u8>);
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "encoding", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NativePath {

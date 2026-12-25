@@ -247,9 +247,13 @@ impl RetentionSnapshot {
             }
         }
         // A missing member never proves that an existing dependency is free.
+        // Only what an installation provides can be absent while a record of a
+        // run names it.
         for resource in snapshot.resources.values().filter(|r| live(&r.state)) {
             for member in &resource.closure_members {
-                snapshot.require_live(member)?;
+                if !member.installed() {
+                    snapshot.require_live(member)?;
+                }
             }
         }
         for pin in snapshot
@@ -301,7 +305,10 @@ impl RetentionSnapshot {
                 if edges > self.max_edges {
                     return Err(exhausted("Retention traversal budget exceeded."));
                 }
-                pending.push(key(member)?);
+                let next = key(member)?;
+                if !member.installed() || self.resources.contains_key(&next) {
+                    pending.push(next);
+                }
             }
         }
         Ok(found)

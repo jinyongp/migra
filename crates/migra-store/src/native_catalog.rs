@@ -22,16 +22,17 @@ use migra_catalog::{
 };
 use migra_contracts::{
     OpaqueId, Revision,
+    initialization_journal::CREATION_REFERENCE,
     storage::{
-        CatalogCommitOutcome, CatalogError, CatalogErrorCode, CatalogLocation, CatalogProfile,
-        CatalogViewKind,
+        CatalogBody, CatalogCommitOutcome, CatalogError, CatalogErrorCode, CatalogKey,
+        CatalogLocation, CatalogProfile, CatalogViewKind, ProjectRecordKey,
     },
 };
 use migra_core::{OperationId, ScalarSemantics, StandardScalars};
 use migra_platform::local::catalog::ManagedDirectory;
 use std::sync::Arc;
 
-pub use migra_catalog::profile::BuiltinCatalogProfile;
+pub use migra_catalog::{profile::BuiltinCatalogProfile, sqlite::native::RecordedCreation};
 
 pub type NativeStoreCoordinator<E> = StoreCoordinator<SqliteView, E>;
 pub type NativeInitializationJournal<E> = InitializationJournal<SqliteView, E>;
@@ -54,15 +55,46 @@ impl NativeInitialCatalog {
         context: &UseCaseContext,
         mapping: &InitMapping,
     ) -> Result<NativeInitialCatalogPublication, InitialFilesAdmissionFailure> {
+        // An initialization that never finished leaves a catalog with nothing
+        // in it. The next one for the same project continues with it.
+        let project = OpaqueId(mapping.project_id.as_str().into());
+        let recorded = (self.catalog)
+            .recorded_creation(
+                &registration.location,
+                &catalog::context(catalog::read_identity(&context.call), &context.call),
+            )
+            .ok()
+            .flatten()
+            .filter(|recorded| {
+                recorded.unused
+                    && recorded.view
+                        == CatalogViewKind::Project {
+                            project_id: project,
+                        }
+            });
         InitialCatalog {
             journal,
             catalog: &self.catalog,
             authorization,
             registration,
+            creation: recorded
+                .and_then(|recorded| StandardScalars.identity(recorded.operation.0).ok()),
         }
         .create(context, mapping)
         .await
     }
+}
+
+/// What the catalog at `location` recorded when it was created, if there is one.
+pub fn recorded_creation(
+    root: Arc<ManagedDirectory>,
+    location: &CatalogLocation,
+    call: &CallContext,
+) -> Result<Option<RecordedCreation>, CatalogError> {
+    SqliteCatalog::from_shared_roots([(location.root_locator.clone(), root)])?.recorded_creation(
+        location,
+        &catalog::context(catalog::read_identity(call), call),
+    )
 }
 
 pub enum NativeCatalogMode {
@@ -114,6 +146,24 @@ impl OpenedNativeCatalog {
     ) -> Result<migra_contracts::storage::CatalogOperationObservation, CatalogError> {
         self.session
             .lookup(operation.clone(), catalog::context(operation, call))
+    }
+    /// The receipt of the project that this catalog belongs to, once the
+    /// initialization has written it.
+    pub fn creation_receipt(
+        &self,
+        call: &CallContext,
+    ) -> Result<Option<migra_contracts::ArtifactRef>, CatalogError> {
+        let key = CatalogKey::Project {
+            key: ProjectRecordKey::ArtifactNamedRef {
+                name: CREATION_REFERENCE.into(),
+            },
+        };
+        let context = catalog::context(catalog::read_identity(call), call);
+        let found = self.session.read(vec![key], None, context)?;
+        Ok(found.records.into_iter().find_map(|row| match row.body {
+            CatalogBody::Content { payload, .. } => Some(payload),
+            _ => None,
+        }))
     }
     pub fn session(&self) -> &Arc<CatalogSession<SqliteView>> {
         &self.session

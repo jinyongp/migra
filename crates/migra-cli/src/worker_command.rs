@@ -158,11 +158,10 @@ impl Worker {
         publications: &Publications,
     ) -> Result<(), PortError> {
         let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+        let locked = &lock.record.payload;
+        crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
         let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
-        if runtime.requirement() != &self.registration.runtime
-            || lock_command::file_status(roots, &lock.record.payload, call, publications)?
-                != w::ConditionStatus::Satisfied
-        {
+        if runtime.requirement() != &self.registration.runtime {
             return Err(problem(publications, ErrorCode::Conflict));
         }
         let ArtifactDocument::Data(profile) = objects::document(

@@ -18,7 +18,7 @@ pub(crate) mod execution_reports;
 pub use execution_reports::{dispatch_report, effect_observation};
 #[path = "raw_core/recipe.rs"]
 mod recipe;
-pub use recipe::{plan_intent, plan_selection, recipe, source};
+pub use recipe::{bytes as base64, plan_intent, plan_selection, recipe, source};
 #[path = "raw_core/plan.rs"]
 mod plan;
 pub use plan::{binding_identity, bound_plan, condition, evidence, import_diagnostics, obligation};

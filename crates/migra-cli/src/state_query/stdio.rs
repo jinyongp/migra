@@ -64,7 +64,7 @@ where
     }
     let inventory =
         adapter_command::inspect(registry, stores, roots, None, call, publications).await?;
-    inventory.check_native_lock(roots, call, publications)?;
+    inventory.check_native_lock(registry, stores, roots, call, publications)?;
     if !inventory.admits_stdio(profile) {
         return Err(error(ErrorCode::Denied));
     }

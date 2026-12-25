@@ -151,6 +151,84 @@ fn runtime_pin_uses_retained_bundle_and_replays_without_the_current_pin() {
     );
 }
 
+#[test]
+fn a_changed_lock_file_counts_in_every_folder_and_home() {
+    let temp = Project::new();
+    let [home, new_home, first, second, third] = ["home", "new-home", "first", "second", "third"]
+        .map(|name| {
+            let path = temp.0.join(name);
+            fs::create_dir(&path).unwrap();
+            path
+        });
+    let migra = |folder: &Path, home: &Path, arguments: &[&str], code| {
+        let arguments = [arguments, &["--output", "json"]].concat();
+        let output = run_with_home(folder, &arguments, Some(home));
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{arguments:?}: {value}");
+        value
+    };
+    let checkout = |folder: &Path| {
+        for name in ["migra.toml", "migra.lock.json"] {
+            fs::copy(first.join(name), folder.join(name)).unwrap();
+        }
+    };
+    // The pinned release is not the running one, so the pin check fails.
+    let lock = |folder: &Path, home: &Path| {
+        let value = migra(folder, home, &["lock", "check", "--cli"], 5);
+        let check = &value["data"]["gate"]["checks"][0];
+        assert_eq!(check["status"], "satisfied", "{value}");
+        (
+            value["data"]["lock_revision"].as_str().unwrap().to_owned(),
+            value["data"]["required_cli"]["version"].clone(),
+        )
+    };
+    migra(&first, &home, &["init"], 0);
+    checkout(&second);
+    migra(&second, &home, &["init"], 0);
+    let unpinned = fs::read(second.join("migra.lock.json")).unwrap();
+    let state = home.join(".migra");
+    adopt_fixture_resources(&first, &state, &cached_release(&state));
+    let (revision, _) = lock(&first, &home);
+    migra(
+        &first,
+        &home,
+        &[
+            "lock",
+            "update",
+            "--cli",
+            VERSION,
+            "--if-revision",
+            &revision,
+        ],
+        0,
+    );
+
+    // As `git pull` brings it.
+    checkout(&second);
+    let (pinned, version) = lock(&second, &home);
+    assert_eq!(version, VERSION);
+    assert_eq!(lock(&second, &home).0, pinned);
+    fs::write(second.join("migra.lock.json"), unpinned).unwrap();
+    assert_eq!(lock(&second, &home).1, Value::Null);
+    checkout(&second);
+    assert_eq!(lock(&second, &home).1, VERSION);
+    assert_eq!(lock(&first, &home).1, VERSION);
+
+    checkout(&third);
+    let connected = migra(&third, &new_home, &["init"], 0);
+    assert_eq!(connected["data"]["missing_pins"], serde_json::json!([]));
+    assert_eq!(lock(&third, &new_home).1, VERSION);
+
+    // A command that does not need the lock works with any file.
+    fs::write(third.join("migra.lock.json"), b"{}\n").unwrap();
+    migra(&third, &new_home, &["env", "list"], 0);
+    let value = migra(&third, &new_home, &["lock", "check", "--cli"], 5);
+    assert_eq!(
+        value["data"]["gate"]["checks"][0]["status"], "unsatisfied",
+        "{value}"
+    );
+}
+
 fn cached_release(state: &Path) -> RuntimeRequirement {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../migra-release/fixtures/offline-release.json"

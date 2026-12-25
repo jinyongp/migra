@@ -359,7 +359,7 @@ impl<E: Fn(CodecFailure) -> CodecError> CommandRegistry for BuiltinRegistry<E> {
     }
 }
 
-pub(crate) fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
     let (triples, tail) = bytes.as_chunks::<3>();

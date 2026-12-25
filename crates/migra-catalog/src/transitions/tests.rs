@@ -240,6 +240,61 @@ fn publication_and_member_deletion_fence_serialize_before_any_native_write() {
 }
 
 #[test]
+fn a_record_can_name_a_version_that_is_not_installed_but_no_other_absent_document() {
+    let begin = |kind: &str| {
+        let root = ResourceSubject::Artifact {
+            artifact: ArtifactRef {
+                digest: Digest(format!("sha256:{}", "1".repeat(64))),
+                ..evidence()
+            },
+        };
+        ResourceCommand::BeginPublication {
+            subject: root.clone(),
+            original_operation_id: id("root-publish"),
+            expected: ExpectedRevision::Absent {},
+            closure_members: vec![
+                subject(),
+                ResourceSubject::Artifact {
+                    artifact: ArtifactRef {
+                        kind: kind.into(),
+                        digest: Digest(format!("sha256:{}", "2".repeat(64))),
+                        ..evidence()
+                    },
+                },
+            ],
+            publication_pin: Box::new(PinAcquireRequestBody {
+                operation_id: id("reserve-child"),
+                pin_id: id("root-pin"),
+                subject: root,
+                owner: PinOwner::Publication {
+                    operation_id: id("root-publish"),
+                },
+                expected: ExpectedRevision::Absent {},
+                evidence_refs: vec![],
+            }),
+        }
+    };
+    for kind in ["migra.release", "migra.schemas"] {
+        resource_command(
+            &mut rows(),
+            begin(kind),
+            id("reserve-child"),
+            revision("r2"),
+        )
+        .unwrap();
+    }
+    assert!(
+        resource_command(
+            &mut rows(),
+            begin("migra.plan"),
+            id("reserve-child"),
+            revision("r2")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn tombstone_fences_new_pins_without_claiming_native_deletion() {
     let mut rows = rows();
     tombstone(&mut rows, prepare(), &revision("g1"), revision("r2")).unwrap();

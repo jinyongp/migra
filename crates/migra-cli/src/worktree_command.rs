@@ -2,7 +2,7 @@
 use crate::{
     environment_outcome::Progress,
     initialization_command::Publications,
-    local_initialization::{LocalInitializationHost, native},
+    local_initialization::LocalInitializationHost,
     local_project::LocalProjectOwner,
     worktree_links::{self, Change},
 };
@@ -26,6 +26,7 @@ use std::path::Path;
 pub(crate) fn list<S, P>(
     owner: &LocalProjectOwner<S, P>,
     source: &Path,
+    state: &Path,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<WorktreeListData, PortError>
@@ -33,19 +34,22 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
-    let primary = owner.primary_roots();
-    let path = owner
-        .linked_root()
-        .map(|link| link.primary_root.clone())
-        .map_or_else(|| absolute(source, publications), Ok)?;
-    let mut worktrees = vec![WorktreeView {
-        worktree_id: OpaqueId(primary.worktree_id().as_str().into()),
-        source_root: OpaqueId(primary.source_id().as_str().into()),
-        path,
-        revision: Nullable::Null,
-        linked: true,
-        primary: true,
-    }];
+    let created_in = owner.creation_source();
+    let path = created_at(owner, source, publications)?;
+    let mut worktrees = Vec::new();
+    // A project that `migra init` registered for a checkout was created in the
+    // Migra home itself, which is not a folder to work in.
+    if !Path::new(&path.0).starts_with(state) {
+        worktrees.push(WorktreeView {
+            worktree_id: w::initialization_journal::local_worktree_id(created_in)
+                .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "worktree.list"))?,
+            source_root: created_in.clone(),
+            path,
+            revision: Nullable::Null,
+            linked: true,
+            primary: true,
+        });
+    }
     for link in worktree_links::list(owner.roots(), call)
         .map_err(|error| publications.error(error, "worktree.list"))?
     {
@@ -85,11 +89,11 @@ where
         state,
         candidate,
     } = paths;
-    let primary = check_primary(owner, publications)?;
+    let roots = owner.roots();
     let path = absolute(candidate, publications)?;
     let body = serde_json::json!({"path":path, "if_revision": input.if_revision});
     let (id, meaning) = request_id(owner, call, request, "worktree_link", body, publications)?;
-    if let Some(original) = worktree_links::replay(primary, call, &id, &meaning)
+    if let Some(original) = worktree_links::replay(roots, call, &id, &meaning)
         .map_err(|error| publications.error(error, "worktree.original"))?
     {
         return Ok(finish(original, true, progress));
@@ -97,29 +101,23 @@ where
     if candidate.starts_with(state) || state.starts_with(candidate) {
         return Err(publications.error(ErrorCode::InvalidInput, "worktree.source-root"));
     }
-    let registered = RegisteredLocalRoots::open(
+    let registered = crate::local_initialization::open_roots(
         crate::initialization_command::native(candidate),
         crate::initialization_command::native(state),
         LocalRootMode::ReadOnly,
-        &native(call),
+        call,
     )
     .map_err(|failure| {
-        let code = match failure.original {
-            migra_host::local_roots::LocalRootCause::Native(error) => {
-                crate::local_errors::native(&error.code)
-            }
-            _ => ErrorCode::IntegrityFailed,
-        };
-        publications.error(code, "worktree.source-root")
+        publications.error(crate::local_errors::host(&failure), "worktree.source-root")
     })?;
-    if registered.source_id() == primary.source_id() || registered.host_id() != primary.host_id() {
+    if registered.source_id().as_str() == owner.creation_source().0 {
         return Err(publications.error(ErrorCode::Conflict, "worktree.source-root"));
     }
     let project = OpaqueId(owner.project_id().as_str().into());
     let link = Link {
         project: project.clone(),
         anchor: owner.creation().artifact().clone(),
-        primary_root: absolute(source, publications)?,
+        primary_root: created_at(owner, source, publications)?,
         source_root: OpaqueId(registered.source_id().as_str().into()),
         worktree: OpaqueId(registered.worktree_id().as_str().into()),
         path,
@@ -136,9 +134,9 @@ where
         Ok(())
     };
     let result = worktree_links::change(
-        primary,
+        roots,
         call,
-        &id,
+        Some(&id),
         &meaning,
         Change::Link(link),
         input.if_revision.as_ref(),
@@ -160,17 +158,17 @@ where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
-    let primary = check_primary(owner, publications)?;
+    let roots = owner.roots();
     let body = serde_json::to_value(input)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "worktree.input"))?;
     let (id, meaning) = request_id(owner, call, request, "worktree_unlink", body, publications)?;
-    if let Some(original) = worktree_links::replay(primary, call, &id, &meaning)
+    if let Some(original) = worktree_links::replay(roots, call, &id, &meaning)
         .map_err(|error| publications.error(error, "worktree.original"))?
     {
         return Ok(finish(original, true, progress));
     }
     let project = OpaqueId(owner.project_id().as_str().into());
-    let current = worktree_links::list(primary, call)
+    let current = worktree_links::list(roots, call)
         .map_err(|error| publications.error(error, "worktree.link-catalog"))?
         .into_iter()
         .find(|link| {
@@ -179,10 +177,11 @@ where
                 && link.anchor == *owner.creation().artifact()
         })
         .ok_or_else(|| publications.error(ErrorCode::NotFound, "worktree.id"))?;
+    owner.release_link(&current.source_root);
     let result = worktree_links::change(
-        primary,
+        roots,
         call,
-        &id,
+        Some(&id),
         &meaning,
         Change::Unlink {
             project,
@@ -241,23 +240,34 @@ async fn check_uninitialized(
     use migra_store::initialization::InitializationReservationObservation as O;
     match history.observe(call).map_err(|error| error.code)? {
         O::NotRecorded => Ok(()),
-        O::Reserved { .. } => Err(ErrorCode::Conflict),
+        // An init that stopped before it made a project leaves nothing to keep.
+        O::Reserved { .. } => match history.observe_completion(call) {
+            Ok(
+                migra_store::initialization::completion::InitialCompletionObservation::Completed {
+                    ..
+                },
+            ) => Err(ErrorCode::Conflict),
+            Ok(_) => Ok(()),
+            Err(_) => Err(ErrorCode::Unavailable),
+        },
         _ => Err(ErrorCode::Unavailable),
     }
 }
 
-fn check_primary<'a, S, P>(
-    owner: &'a LocalProjectOwner<S, P>,
+/// Where the project was created, for a command that runs in `source`.
+fn created_at<S, P>(
+    owner: &LocalProjectOwner<S, P>,
+    source: &Path,
     publications: &Publications,
-) -> Result<&'a RegisteredLocalRoots, PortError>
+) -> Result<AbsolutePath, PortError>
 where
     S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
-    if owner.linked_root().is_some() {
-        return Err(publications.error(ErrorCode::Denied, "worktree.primary-owner"));
+    match owner.linked_root() {
+        Some(link) => Ok(link.primary_root.clone()),
+        None => absolute(source, publications),
     }
-    Ok(owner.primary_roots())
 }
 
 fn request_id<S, P>(
@@ -281,7 +291,7 @@ where
         "migra/worktree-request/1/jcs-rfc8785-v1",
         &serde_json::json!({
             "command": command, "project": owner.project_id().as_str(),
-            "primary": owner.primary_roots().source_id().as_str(), "input": body,
+            "primary": owner.creation_source(), "input": body,
         }),
     )
     .map_err(|_| invalid())?

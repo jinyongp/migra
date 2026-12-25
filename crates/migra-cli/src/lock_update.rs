@@ -4,7 +4,7 @@ use crate::{
     build_command::{effect, retain},
     environment_outcome::Progress,
     initialization_command::Publications,
-    local_initialization, lock_command,
+    lock_command, lock_file,
 };
 use migra_app::{
     foundation::{CallContext, PortError},
@@ -39,7 +39,7 @@ use migra_host::{
     authorization::AuthorizationFault, cached_release::verify_cached_release,
     local_authorization::LocalAuthorizationFault,
 };
-use migra_platform::{RelativePath, input::ExplicitInputs, paths::native_path};
+use migra_platform::input::ExplicitInputs;
 use migra_store::management::LocalManagementStore;
 use std::{io::Read, path::Path};
 
@@ -272,7 +272,7 @@ where
             registry,
             stores,
             &mut replacement,
-            &verified.manifest().profiles,
+            &verified.manifest().profiles.reader_profiles,
             &operation,
             progress.reporting(call, publications),
         )
@@ -456,14 +456,29 @@ where
             .map_err(|error| crate::local_project_session::failure(publications, error))?;
         let protection =
             retain(stores, &operation, &reference, call, publications, progress).await?;
-        let guard = w::raw_core::revision(&intent.original_lock.revision).map_err(|_| invalid())?;
-        if !unchanged {
+        // Another command can have registered the file that this request wrote
+        // before it was interrupted.
+        let registered =
+            lock_command::registration(host.roots(), stores, call, publications).await?;
+        let written = registered.payload == intent.replacement && registered.key == key;
+        let original = if written {
+            &registered
+        } else {
+            &intent.original_lock
+        };
+        let guard = w::raw_core::revision(&original.revision).map_err(|_| invalid())?;
+        if !unchanged && !written {
             write_file(
                 stores,
                 host.roots(),
                 &operation,
-                &intent,
-                &bytes,
+                &intent.original_lock,
+                (
+                    &bytes,
+                    storage::ExpectedRevision::Exact {
+                        revision: intent.source_revision.clone(),
+                    },
+                ),
                 protection.clone(),
                 progress.reporting(call, publications),
             )
@@ -509,7 +524,7 @@ where
                 schema: w::raw_core::schema(&fixed.contract).map_err(|_| invalid())?,
                 payload: w::raw_core::artifact(&intent.replacement).map_err(|_| invalid())?,
                 references: references.clone(),
-                expected: if intent.original_lock.key == key {
+                expected: if original.key == key {
                     c::ExpectedRevision::Exact { revision: guard }
                 } else {
                     c::ExpectedRevision::Absent
@@ -543,9 +558,9 @@ where
                     expected_generation: None,
                     writes,
                     read_conditions: vec![ProjectReadCondition {
-                        key: intent.original_lock.key.clone(),
+                        key: original.key.clone(),
                         expected: storage::ExpectedRevision::Exact {
-                            revision: intent.original_lock.revision.clone(),
+                            revision: original.revision.clone(),
                         },
                     }],
                     ctx: call.clone(),
@@ -599,45 +614,21 @@ fn source_revision(
     expected: &[u8],
     publications: &Publications,
 ) -> Result<w::Revision, PortError> {
-    let mut native = local_initialization::native(call);
-    native.max_read_bytes = 1_048_576;
-    native.max_write_bytes = 0;
-    let native_error = |cause: migra_platform::PlatformError| {
-        publications.error(
-            crate::local_errors::native(&cause.code),
-            "lock.worktree-file",
-        )
-    };
-    let file = roots
-        .source()
-        .read(
-            RelativePath {
-                segments: vec![native_path("migra.lock.json".as_ref())],
-            },
-            native.max_read_bytes,
-            native,
-        )
-        .map_err(native_error)?;
-    let observed = file.digest().map_err(native_error)?;
-    if lock_command::digest(&observed) != w::codec::sha256(expected) {
-        return Err(publications.error(c::ErrorCode::Conflict, "lock.worktree-file"));
+    let error = |code| publications.error(code, "lock.worktree-file");
+    match lock_file::observe(roots, lock_file::FILE, call).map_err(error)? {
+        Some(file) if file.bytes == expected => Ok(file.revision),
+        Some(_) => Err(error(c::ErrorCode::Conflict)),
+        None => Err(error(c::ErrorCode::NotFound)),
     }
-    let revision = file
-        .observe(roots.source_id().as_str().as_bytes(), observed)
-        .map_err(native_error)?
-        .revision;
-    Ok(w::Revision(format!(
-        "source:{}",
-        &lock_command::digest(&revision).0[7..]
-    )))
 }
 
-async fn write_file(
+/// Writes the lock `bytes` that this home has into the folder.
+pub(crate) async fn write_file(
     stores: &LocalManagementStore,
     roots: &migra_host::local_roots::RegisteredLocalRoots,
     operation: &c::OperationId,
-    intent: &RuntimePinIntent,
-    bytes: &[u8],
+    registered: &storage::ProjectRecord,
+    (bytes, expected): (&[u8], storage::ExpectedRevision),
     protection: c::PinId,
     reporting: crate::environment_outcome::OperationContext<'_>,
 ) -> Result<(), PortError> {
@@ -651,11 +642,11 @@ async fn write_file(
         .as_ref()
         .ok_or_else(|| publications.error(c::ErrorCode::Unavailable, "lock.source-writer"))?;
     let path = SourcePath {
-        segments: vec!["migra.lock.json".into()],
+        segments: vec![lock_file::FILE.into()],
     };
     let content = w::BlobRef {
         digest: w::codec::sha256(bytes),
-        byte_length: intent.replacement.byte_length.clone(),
+        byte_length: w::UInt64Decimal(bytes.len().to_string()),
     };
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "lock.source-receipt");
     let source_operation = objects::address(operation, "pin-file", "");
@@ -667,15 +658,13 @@ async fn write_file(
                 files: vec![SourceFileWrite {
                     path: path.clone(),
                     content: content.clone(),
-                    expected: storage::ExpectedRevision::Exact {
-                        revision: intent.source_revision.clone(),
-                    },
+                    expected,
                 }],
                 view: Some(SourceViewCondition {
                     project_id: stores.project_id().clone(),
-                    key: intent.original_lock.key.clone(),
+                    key: registered.key.clone(),
                     expected: c::ExpectedRevision::Exact {
-                        revision: w::raw_core::revision(&intent.original_lock.revision)
+                        revision: w::raw_core::revision(&registered.revision)
                             .map_err(|_| invalid())?,
                     },
                 }),

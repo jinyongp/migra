@@ -3,7 +3,7 @@ use crate::{environment_outcome::Progress, initialization_command::Publications}
 use migra_app::{
     foundation::{CallContext, MutationOutcome, PortError},
     management::publication::{RecordPublicationOutcome, RecordPublicationPlan},
-    storage::{ArtifactReadRequest, ReadRange, StoreOperationObservation},
+    storage::{ArtifactReadRequest, ArtifactReader, ReadRange, StoreOperationObservation},
 };
 use migra_contracts::{
     self as w,
@@ -17,9 +17,12 @@ use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_store::management::LocalManagementStore;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The largest document that one artifact holds.
+pub(crate) const MAX_BYTES: u64 = 1_048_576;
+
 pub fn limits() -> CodecLimits {
     CodecLimits {
-        max_bytes: w::UInt64Decimal("1048576".into()),
+        max_bytes: w::UInt64Decimal(MAX_BYTES.to_string()),
         max_depth: 64,
         max_items: w::UInt64Decimal("10000".into()),
     }
@@ -55,6 +58,28 @@ pub(crate) fn publication(
     )
 }
 
+/// All `length` bytes, or none if the reader does not deliver them in order.
+pub(crate) async fn capture(
+    reader: &mut dyn ArtifactReader,
+    length: u64,
+) -> Result<Option<Vec<u8>>, PortError> {
+    let mut bytes = Vec::with_capacity(length as usize);
+    while (bytes.len() as u64) < length {
+        let offset = bytes.len() as u64;
+        let max_bytes = 65_536.min(length - offset);
+        let chunk = reader.read(ReadRange { offset, max_bytes }).await?;
+        if chunk.offset != offset
+            || chunk.bytes.is_empty()
+            || chunk.bytes.len() as u64 > max_bytes
+            || chunk.end != (offset + chunk.bytes.len() as u64 == length)
+        {
+            return Ok(None);
+        }
+        bytes.extend(chunk.bytes);
+    }
+    Ok(Some(bytes))
+}
+
 pub async fn read(
     stores: &LocalManagementStore,
     reference: &w::ArtifactRef,
@@ -64,7 +89,7 @@ pub async fn read(
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "build.artifact-read");
     let artifact = w::raw_core::artifact(reference).map_err(|_| invalid())?;
     let length = artifact.byte_length;
-    if length == 0 || length > 1_048_576 {
+    if length == 0 || length > MAX_BYTES {
         return Err(publications.error(c::ErrorCode::BudgetExceeded, "build.artifact-bytes"));
     }
     let mut reader = stores
@@ -74,25 +99,10 @@ pub async fn read(
             ctx: call.clone(),
         })
         .await?;
-    let capture = async {
-        let mut bytes = Vec::with_capacity(length as usize);
-        while (bytes.len() as u64) < length {
-            let offset = bytes.len() as u64;
-            let max_bytes = 65_536.min(length - offset);
-            let chunk = reader.read(ReadRange { offset, max_bytes }).await?;
-            if chunk.offset != offset
-                || chunk.bytes.is_empty()
-                || chunk.bytes.len() as u64 > max_bytes
-                || chunk.end != (offset + chunk.bytes.len() as u64 == length)
-            {
-                return Err(invalid());
-            }
-            bytes.extend(chunk.bytes);
-        }
-        Ok(bytes)
-    }
-    .await;
-    match (capture, reader.close().await) {
+    let captured = capture(reader.as_mut(), length)
+        .await
+        .and_then(|bytes| bytes.ok_or_else(invalid));
+    match (captured, reader.close().await) {
         (Ok(bytes), Ok(())) => Ok(bytes),
         (Err(mut error), Err(close)) => {
             error.diagnostics.extend(close.diagnostics);

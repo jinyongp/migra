@@ -63,6 +63,56 @@ pub struct LocalProjectOwner<S, P> {
     worktree: Option<crate::worktree_links::RoutedSource>,
     pub(crate) config: crate::project_config::ProjectConfig,
 }
+/// The folder that created the project whose receipt is `anchor`.
+async fn creation_source<S, P, E, R>(
+    bootstrap: &LocalInitializationHost<S, P>,
+    registry: &w::registry::BuiltinRegistry<R>,
+    anchor: &w::ArtifactRef,
+    diagnostics: Arc<E>,
+) -> Result<w::OpaqueId, LocalProjectReadFailure>
+where
+    S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync,
+    P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync,
+    E: StoreDiagnostics + 'static,
+    R: Fn(w::codec::CodecFailure) -> w::commands::CodecError,
+{
+    use LocalProjectReadFailure as F;
+    let context = bootstrap.authorize().await.map_err(F::Host)?;
+    let objects = bootstrap
+        .object_bytes(diagnostics.clone())
+        .await
+        .map_err(F::Host)?;
+    let coordinator = migra_store::coordinator::StoreCoordinator::new(
+        bootstrap.runtime().session().clone(),
+        diagnostics,
+        context.actor.policy,
+    );
+    let blobs =
+        migra_store::blobs::LocalBlobs::new(Arc::new(coordinator), objects).map_err(|error| {
+            F::Store(migra_store::management::ManagementStoreFailure::Catalog(
+                error,
+            ))
+        })?;
+    let artifact = w::raw_core::artifact(anchor).map_err(F::Scalar)?;
+    let length = artifact.byte_length;
+    if length > crate::build_artifacts::MAX_BYTES {
+        return Err(F::WrongScope);
+    }
+    let mut reader = blobs
+        .open_artifact(&artifact, context.call)
+        .map_err(F::Port)?;
+    let bytes = crate::build_artifacts::capture(&mut reader, length)
+        .await
+        .map_err(F::Port)?
+        .ok_or(F::WrongScope)?;
+    let receipt = w::protocol::ProtocolCodec::new(registry)
+        .verify_artifact(anchor, &bytes, crate::build_artifacts::limits())
+        .map_err(|cause| F::Scalar(cause.code.into()))?;
+    match receipt.value {
+        ArtifactDocument::ProjectCreation(receipt) => Ok(receipt.reservation.source_root),
+        _ => Err(F::WrongScope),
+    }
+}
 /// Existing read frontend name; `open` always selects physical read-only owners.
 pub type LocalProjectReader<S, P> = LocalProjectOwner<S, P>;
 #[derive(Clone, Copy)]
@@ -95,7 +145,7 @@ where
         diagnostics: D,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         Self::open_access(
@@ -120,7 +170,7 @@ where
         diagnostics: D,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         Self::open_access(
@@ -143,7 +193,7 @@ where
         diagnostics: D,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         Self::open_access(
@@ -166,7 +216,7 @@ where
         diagnostics: D,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         Self::open_access(
@@ -189,7 +239,7 @@ where
         diagnostics: D,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         Self::open_access(
@@ -212,7 +262,7 @@ where
         diagnostics: D,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         Self::open_access(
@@ -236,42 +286,24 @@ where
         access: ProjectAccess,
     ) -> Result<Self, LocalProjectReadFailure>
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         use LocalProjectReadFailure as F;
-        use migra_host::local_roots::{LocalRootMode, RegisteredLocalRoots};
-        let copy_path = |path: &NativePath| match path {
-            NativePath::Unix { bytes } => NativePath::Unix {
-                bytes: bytes.clone(),
-            },
-            NativePath::Windows { utf16 } => NativePath::Windows {
-                utf16: utf16.clone(),
-            },
-        };
-        let requested_roots = RegisteredLocalRoots::open(
-            copy_path(&source_path),
-            copy_path(&state_path),
+        use migra_host::local_roots::LocalRootMode;
+        let requested_roots = crate::local_initialization::open_roots(
+            source_path.clone(),
+            state_path.clone(),
             match access {
                 ProjectAccess::Read => LocalRootMode::ReadOnly,
                 ProjectAccess::Manage(_) => LocalRootMode::Existing,
             },
-            &crate::local_initialization::native(&call),
+            &call,
         )
-        .map_err(|failure| {
-            F::Host(InitializationHostFailure {
-                original: crate::local_initialization::InitializationHostCause::Roots(failure),
-                state_creation_attempted: false,
-            })
-        })?;
-        let worktree = crate::worktree_links::route(requested_roots, &call).map_err(F::Worktree)?;
-        let source_path = if let Some(attached) = &worktree {
-            crate::initialization_command::native(std::path::Path::new(
-                &attached.link.primary_root.0,
-            ))
-        } else {
-            source_path
-        };
+        .map_err(F::Host)?;
+        let worktree =
+            crate::worktree_links::route(&requested_roots, &call).map_err(F::Worktree)?;
+        drop(requested_roots);
         let bootstrap = match access {
             ProjectAccess::Read => {
                 LocalInitializationHost::open_history(
@@ -299,7 +331,25 @@ where
         .map_err(F::Host)?;
         let context = bootstrap.authorize().await.map_err(F::Host)?;
         let errors = diagnostics(&context.actor.policy, &call).map_err(F::Port)?;
-        let journal = bootstrap.history(errors).await.map_err(F::Host)?;
+        let registry = w::registry::BuiltinRegistry::load(|cause: w::codec::CodecFailure| {
+            w::commands::CodecError {
+                code: cause.code,
+                diagnostics: vec![],
+            }
+        })
+        .map_err(|cause| F::Scalar(cause.code.into()))?;
+        // A linked folder continues a project that another folder created. That
+        // folder is only a name in the receipt and can be gone.
+        let creation_source = match &worktree {
+            Some(route) => {
+                creation_source(&bootstrap, &registry, &route.link.anchor, errors.clone()).await?
+            }
+            None => w::OpaqueId(bootstrap.roots().source_id().as_str().into()),
+        };
+        let journal = bootstrap
+            .history_of(creation_source.clone(), errors)
+            .await
+            .map_err(F::Host)?;
         let observed = journal.observe_completion(&call).map_err(F::Completion)?;
         let InitialCompletionObservation::Completed {
             receipt: original, ..
@@ -313,26 +363,22 @@ where
         let expected_catalog = receipt.catalog.clone();
         let project_id: ProjectId =
             w::raw_core::identity(&receipt.reservation.project_id).map_err(F::Scalar)?;
-        if receipt.reservation.source_root.0 != bootstrap.roots().source_id().as_str() {
+        if receipt.reservation.source_root != creation_source {
             return Err(F::WrongScope);
         }
         if let Some(attached) = &worktree {
             if attached.link.anchor != *original.artifact()
                 || attached.link.project != receipt.reservation.project_id
-                || attached.roots.host_id() != bootstrap.roots().host_id()
+                || attached.link.source_root.0 != bootstrap.roots().source_id().as_str()
             {
                 return Err(F::WrongScope);
             }
-            crate::worktree_links::match_project(&attached.roots, &attached.link.project, &call)
+            crate::worktree_links::match_project(bootstrap.roots(), &attached.link.project, &call)
                 .map_err(F::Worktree)?;
         }
         let location =
             w::initialization_journal::project_catalog_location(&receipt.reservation.project_id)
                 .map_err(|cause| F::Scalar(cause.code.into()))?;
-        let root_operation =
-            w::raw_core::identity(&receipt.reservation.operation_id).map_err(F::Scalar)?;
-        let creation_operation =
-            migra_store::initialization::project_catalog::creation_operation(&root_operation);
         let scope = AuthorizationScope::Project {
             project_id: project_id.clone(),
         };
@@ -401,9 +447,22 @@ where
             NativeCatalogOutcome::Opened(project) => *project,
             original => return Err(F::Catalog(Box::new(original))),
         };
+        // Which creation it was is part of the descriptor that is checked below.
+        let rejected = |error| F::Catalog(Box::new(NativeCatalogOutcome::Rejected { error }));
+        let creation_operation = migra_store::native_catalog::recorded_creation(
+            bootstrap.roots().state().clone(),
+            &location,
+            &call,
+        )
+        .map_err(rejected)?
+        .ok_or(F::WrongScope)?
+        .operation;
         let w::storage::CatalogOperationObservation::Committed { commit, .. } = project
-            .observe_operation(creation_operation.clone(), &call)
-            .map_err(|error| F::Catalog(Box::new(NativeCatalogOutcome::Rejected { error })))?
+            .observe_operation(
+                w::raw_core::identity(&creation_operation).map_err(F::Scalar)?,
+                &call,
+            )
+            .map_err(rejected)?
         else {
             return Err(F::WrongScope);
         };
@@ -417,13 +476,6 @@ where
         // Reconstruct only actual native creator facts and fixed catalog assets.
         // Matching the recorded digest proves descriptor identity, not blob
         // availability, live retention or permission to execute a migration.
-        let registry = w::registry::BuiltinRegistry::load(|cause: w::codec::CodecFailure| {
-            w::commands::CodecError {
-                code: cause.code,
-                diagnostics: vec![],
-            }
-        })
-        .map_err(|cause| F::Scalar(cause.code.into()))?;
         let descriptor = w::project_creation::ProjectCreationCodec::new(&registry)
             .catalog(
                 &w::storage::ProjectCatalogDescriptor {
@@ -435,7 +487,7 @@ where
                     location,
                     profile: project.profile().clone(),
                     schemas: bootstrap.builtin_catalog_assets().schemas().clone(),
-                    creation_operation_id: w::OpaqueId(creation_operation.as_str().into()),
+                    creation_operation_id: creation_operation,
                     creation_revision: commit.generation,
                 },
                 w::commands::CodecLimits {
@@ -472,15 +524,26 @@ where
         self.bootstrap.runtime()
     }
     pub fn roots(&self) -> &migra_host::local_roots::RegisteredLocalRoots {
-        self.worktree
-            .as_ref()
-            .map_or_else(|| self.bootstrap.roots(), |route| &route.roots)
-    }
-    pub(crate) fn primary_roots(&self) -> &migra_host::local_roots::RegisteredLocalRoots {
         self.bootstrap.roots()
     }
     pub(crate) fn linked_root(&self) -> Option<&w::worktree_links::Link> {
         self.worktree.as_ref().map(|route| &route.link)
+    }
+    /// Lets this command change the link of the folder `source`, also when it
+    /// was started through that link itself.
+    pub(crate) fn release_link(&self, source: &w::OpaqueId) {
+        if let Some(route) = &self.worktree
+            && route.link.source_root == *source
+        {
+            route.release();
+        }
+    }
+    /// The folder that the project was created in.
+    pub(crate) fn creation_source(&self) -> &w::OpaqueId {
+        let ArtifactDocument::ProjectCreation(receipt) = self.original.document() else {
+            unreachable!("an open project has its creation receipt")
+        };
+        &receipt.reservation.source_root
     }
     /// Historical metadata, without a live-retention or execution grant.
     pub fn creation(&self) -> &FrozenProjectCreation {
@@ -506,7 +569,7 @@ where
         LocalProjectReadFailure,
     >
     where
-        E: StoreDiagnostics,
+        E: StoreDiagnostics + 'static,
         D: Fn(&migra_core::ArtifactRef, &CallContext) -> Result<Arc<E>, PortError>,
     {
         let context = self
@@ -518,7 +581,7 @@ where
             .map_err(LocalProjectReadFailure::Port)?;
         let journal = self
             .bootstrap
-            .history(errors)
+            .history_of(self.creation_source().clone(), errors)
             .await
             .map_err(LocalProjectReadFailure::Host)?;
         journal

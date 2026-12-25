@@ -81,6 +81,40 @@ pub struct ApplicationPresentation {
     pub result_receipt: Option<ArtifactRef>,
 }
 
+/// The reason for a folder that this Migra home does not know.
+pub(crate) const UNKNOWN_FOLDER: &str = "local.folder-project";
+
+/// How to go on in a folder that this Migra home does not know.
+fn folder_advice(
+    invocation: &ParsedInvocation,
+    diagnostics: &[CommandDiagnostic],
+    context: &TextPresentationContext,
+) -> Option<String> {
+    let unknown = DiagnosticParameterValue::TextSafe {
+        value: UNKNOWN_FOLDER.into(),
+    };
+    diagnostics
+        .iter()
+        .flat_map(|diagnostic| diagnostic.parameters.values())
+        .any(|value| *value == unknown)
+        .then(|| {
+            let mut argv = vec!["migra".to_owned()];
+            if let Some(project) = &invocation.options.project {
+                argv.extend(["--project".into(), project.0.clone()]);
+            }
+            argv.push("init".into());
+            let action = crate::text::Action {
+                message: "This Migra home does not know this folder. Connect it to the \
+                          project in its migra.toml, or start a new project."
+                    .into(),
+                argv,
+                original_reference: None,
+            };
+            let width = crate::text::columns(context, text::TextStream::Stderr);
+            crate::text::advisory(&action, width)
+        })
+}
+
 /// Convert an already assessed application outcome into the same framing and
 /// sink-delivery path as static queries. The use-case owner supplies its typed
 /// human projection; there is no generic raw-data fallback or second dispatch.
@@ -98,9 +132,14 @@ pub fn prepare_application<E: Fn(CodecFailure) -> CodecError>(
         context,
     } = presentation;
     let ApplicationPresentation {
-        transcript,
+        mut transcript,
         result_receipt,
     } = rendered;
+    if let Some(text) = &mut transcript
+        && let Some(advice) = folder_advice(invocation, outcome.diagnostics(), context)
+    {
+        text.stderr.push_str(&advice);
+    }
     let prepare = || -> Result<StaticResult, ParseFailure> {
         let header = invocation.request.header();
         if header.api_version != 1

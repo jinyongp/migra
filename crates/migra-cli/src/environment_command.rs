@@ -380,7 +380,8 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             | CommandInput::Verify(_)
             | CommandInput::SquashExplain(_)
             | CommandInput::Capabilities(_)
-    ) || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
+    ) || matches!(&invocation.request, CommandInput::Status(request) if request.body.live)
+        || matches!(&invocation.request, CommandInput::Diff(request) if crate::state_query::live(&request.body));
     let mutation = build
         || testing
         || serving_worker
@@ -607,7 +608,13 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                         )
                         .await?;
                         if lock.is_none() {
-                            inventory.check_native_lock(host.roots(), &call, &publications)?;
+                            inventory.check_native_lock(
+                                registry,
+                                &stores,
+                                host.roots(),
+                                &call,
+                                &publications,
+                            )?;
                         }
                         let result = inventory
                             .installed(registry, &stores, &call, &publications)
@@ -662,8 +669,14 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .map(|data| CommandData::SquashRestoreSource(Box::new(data)));
             }
             CommandInput::WorktreeList(_) => {
-                return crate::worktree_command::list(&host, &source, &context.call, &publications)
-                    .map(|data| CommandData::WorktreeList(Box::new(data)));
+                return crate::worktree_command::list(
+                    &host,
+                    &source,
+                    &state,
+                    &context.call,
+                    &publications,
+                )
+                .map(|data| CommandData::WorktreeList(Box::new(data)));
             }
             CommandInput::WorktreeLink(request) => {
                 let candidate = inputs

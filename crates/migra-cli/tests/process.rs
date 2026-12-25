@@ -21,6 +21,9 @@ impl Project {
     }
 }
 
+#[cfg(feature = "native-local")]
+#[path = "process/checkouts.rs"]
+mod checkouts;
 #[cfg(all(feature = "native-local", target_arch = "x86_64"))]
 #[path = "process/runtime_pin_fixture.rs"]
 mod runtime_pin_fixture;

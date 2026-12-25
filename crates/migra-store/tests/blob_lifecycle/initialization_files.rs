@@ -758,6 +758,7 @@ fn project_catalog_creation_uses_original_mapping_and_replays_only_its_own_nativ
         catalog: &factory,
         authorization: &authorization,
         registration: &registration,
+        creation: None,
     };
     let first = ready(creator.create(&context, &mapping))
         .unwrap_or_else(|_| panic!("create local project metadata"));
@@ -807,6 +808,7 @@ fn project_catalog_creation_uses_original_mapping_and_replays_only_its_own_nativ
         catalog: &factory,
         authorization: &denied,
         registration: &registration,
+        creation: None,
     };
     assert!(matches!(
         ready(denied_creator.create(&context, &mapping)),

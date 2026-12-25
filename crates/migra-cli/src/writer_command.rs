@@ -195,7 +195,7 @@ where
                 publications,
             )
             .await?;
-            inventory.check_native_lock(host.roots(), call, publications)?;
+            inventory.check_native_lock(registry, stores, host.roots(), call, publications)?;
             if !inventory.admits_stdio(profile) {
                 return Err(publications.error(ErrorCode::Denied, "writer.signed-adapter-profile"));
             }

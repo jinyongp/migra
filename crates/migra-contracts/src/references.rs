@@ -3,6 +3,30 @@
 use crate::{codec::*, commands::CodecErrorCode, storage::*};
 use serde_json::Value;
 
+impl ResourceSubject {
+    /// Whether an installation provides this: an executable, its release, or
+    /// that release's schemas. A host can keep a record that names one it does
+    /// not have, such as a run of another CLI version. Whoever runs the
+    /// executable checks that it is there.
+    pub fn installed(&self) -> bool {
+        match self {
+            Self::RuntimeBytes { .. } => true,
+            Self::Artifact { artifact } => {
+                matches!(artifact.kind.as_str(), "migra.release" | "migra.schemas")
+            }
+            _ => false,
+        }
+    }
+}
+
+impl CatalogRecord {
+    /// Whether this records a resource that this host has.
+    pub fn available(&self) -> bool {
+        matches!(&self.body, CatalogBody::Resource { value }
+            if matches!(value.state, ResourceState::Available {}))
+    }
+}
+
 fn invalid(code: CodecErrorCode) -> JsonBoundaryError {
     JsonBoundaryError {
         code,

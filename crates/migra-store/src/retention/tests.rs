@@ -184,6 +184,40 @@ fn incomplete_graph_stale_revision_and_repeated_scope_do_not_become_eligible() {
 }
 
 #[test]
+fn a_run_of_a_version_that_is_not_installed_does_not_break_the_graph() {
+    let installed = |kind: &str| wire::ArtifactRef {
+        kind: kind.into(),
+        ..evidence()
+    };
+    let runtime = ResourceSubject::RuntimeBytes {
+        requirement: wire::storage::RuntimeRequirement {
+            release_manifest: installed("migra.release"),
+            executable_digest: codec::sha256(b"executable"),
+            native_target: "x86_64-unknown-linux-gnu".into(),
+        },
+    };
+    let mut root = resource("root", &["leaf"]);
+    let CatalogBody::Resource { value } = &mut root.body else {
+        unreachable!()
+    };
+    value.closure_members.extend([
+        runtime,
+        ResourceSubject::Artifact {
+            artifact: installed("migra.release"),
+        },
+        ResourceSubject::Artifact {
+            artifact: installed("migra.schemas"),
+        },
+    ]);
+    let held = pin(PinState::Active {
+        binding_evidence: vec![evidence()],
+    });
+    let view = snapshot(vec![root, resource("leaf", &[]), held]).unwrap();
+    let assessed = view.assess(vec![candidate("leaf")]).unwrap();
+    assert_eq!(assessed.candidates[0].blockers.len(), 2);
+}
+
+#[test]
 fn cycles_are_bounded_and_keep_live_references_protected() {
     let mut view = snapshot(vec![
         resource("root", &["leaf"]),

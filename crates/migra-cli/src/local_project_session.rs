@@ -3,6 +3,7 @@
 use crate::{
     initialization_command::Publications,
     local_project::{LocalProjectOwner, LocalProjectReadFailure},
+    lock_file,
 };
 use migra_app::{
     foundation::{CallContext, PortError, UseCaseContext},
@@ -12,9 +13,17 @@ use migra_contracts::{codec::CodecFailure, commands::CodecError, registry::Built
 use migra_core::{self as c, ScalarSemantics, StandardScalars};
 use migra_host::{authorization::AuthorizationFault, local_authorization::LocalAuthorizationFault};
 use migra_platform::NativePath;
-use migra_store::{admission::ContextualArtifactAdmission, management::LocalManagementStore};
+use migra_store::{
+    admission::ContextualArtifactAdmission,
+    initialization::{
+        InitializationReservationObservation, completion::InitialCompletionObservation,
+        result::InitialResultObservation,
+    },
+    management::LocalManagementStore,
+};
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Access {
     Read,
     ManageEnvironment,
@@ -53,7 +62,37 @@ pub(crate) fn failure(publications: &Publications, failure: LocalProjectReadFail
             original: crate::local_initialization::InitializationHostCause::Port(error),
             ..
         }) => error,
+        failure if unknown_folder(&failure) => {
+            publications.error(c::ErrorCode::NotFound, crate::pipeline::UNKNOWN_FOLDER)
+        }
         failure => publications.error(code(&failure), "local.existing-project"),
+    }
+}
+
+/// Whether this Migra home has no finished project for the folder.
+fn unknown_folder(failure: &LocalProjectReadFailure) -> bool {
+    use crate::local_initialization::InitializationHostCause as C;
+    use migra_host::local_roots::LocalRootStage;
+    match failure {
+        LocalProjectReadFailure::Incomplete(observed) => matches!(
+            observed.as_ref(),
+            InitialCompletionObservation::NotRecorded { .. }
+                | InitialCompletionObservation::ResultUnconfirmed(
+                    InitialResultObservation::NotRecorded { .. }
+                        | InitialResultObservation::Unreserved {
+                            original: InitializationReservationObservation::NotRecorded,
+                        },
+                )
+        ),
+        LocalProjectReadFailure::Host(host) => {
+            let nothing_here = match &host.original {
+                C::Roots(roots) => matches!(roots.stage, LocalRootStage::StateOpen),
+                C::Catalog(_) => true,
+                _ => false,
+            };
+            nothing_here && crate::local_errors::host(host) == c::ErrorCode::NotFound
+        }
+        _ => false,
     }
 }
 pub(crate) fn code(failure: &LocalProjectReadFailure) -> c::ErrorCode {
@@ -83,7 +122,46 @@ pub(crate) fn code(failure: &LocalProjectReadFailure) -> c::ErrorCode {
         _ => c::ErrorCode::IntegrityFailed,
     }
 }
+/// Opens the project of the folder `source`, with the lock that this folder
+/// has now.
 pub(crate) async fn open(
+    source: NativePath,
+    state: NativePath,
+    call: CallContext,
+    publications: &Publications,
+    access: Access,
+) -> Result<
+    Session<
+        impl Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + use<>,
+        impl Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + use<>,
+    >,
+    PortError,
+> {
+    let open = |access| {
+        open_registered(
+            source.clone(),
+            state.clone(),
+            call.clone(),
+            publications,
+            access,
+        )
+    };
+    let session = open(access).await?;
+    let (roots, stores) = (session.owner.roots(), &session.stores);
+    let Some(lock) = lock_file::changed(roots, stores, &call, publications).await else {
+        return Ok(session);
+    };
+    drop(session);
+    if let Ok(Session { owner, stores, .. }) = open(Access::UpdateLock).await {
+        // Only a command that needs the lock stops, and says why.
+        let _ = lock
+            .register(owner.roots(), &stores, &call, publications)
+            .await;
+    }
+    open(access).await
+}
+
+async fn open_registered(
     source: NativePath,
     state: NativePath,
     call: CallContext,

@@ -24,7 +24,7 @@ use migra_host::{
 use migra_platform::{NativeOperationId, NativePath, PlatformContext};
 use migra_store::native_catalog::{
     BuiltinCatalogProfile, NativeCatalogMode, NativeCatalogOutcome, NativeCatalogRegistration,
-    OpenedNativeCatalog,
+    OpenedNativeCatalog, recorded_creation,
 };
 use std::sync::Arc;
 
@@ -96,6 +96,46 @@ pub(crate) fn native(call: &CallContext) -> PlatformContext {
         max_write_bytes: limit("catalog.bytes"),
         max_entries: limit("source.path_segments").min(4096),
         max_processes: 0,
+    }
+}
+fn runtime_location() -> CatalogLocation {
+    CatalogLocation {
+        root_locator: OpaqueId("local-state".into()),
+        relative_name: "runtime.sqlite".into(),
+    }
+}
+/// Opens the folders of a command. A Migra home keeps the identity that it got
+/// when it was created, so a moved or restored home is still the same one.
+pub(crate) fn open_roots(
+    source_path: NativePath,
+    state_path: NativePath,
+    mode: LocalRootMode,
+    call: &CallContext,
+) -> Result<RegisteredLocalRoots, InitializationHostFailure> {
+    use InitializationHostCause as C;
+    let initializing = matches!(mode, LocalRootMode::Initialize);
+    let failed = |original| InitializationHostFailure {
+        original,
+        state_creation_attempted: initializing,
+    };
+    let roots = RegisteredLocalRoots::open(source_path, state_path, mode, &native(call)).map_err(
+        |original| InitializationHostFailure {
+            state_creation_attempted: original.state_creation_attempted,
+            original: C::Roots(original),
+        },
+    )?;
+    let recorded =
+        recorded_creation(roots.state().clone(), &runtime_location(), call).map_err(|error| {
+            failed(C::Catalog(Box::new(NativeCatalogOutcome::Rejected {
+                error,
+            })))
+        })?;
+    match recorded.map(|recorded| recorded.view) {
+        Some(CatalogViewKind::Runtime { owner }) => {
+            let host = raw_core::identity(&owner).map_err(|cause| failed(C::Scalar(cause)))?;
+            Ok(roots.with_host_id(host))
+        }
+        _ => Ok(roots),
     }
 }
 fn scope(roots: &RegisteredLocalRoots) -> AuthorizationScope {
@@ -206,7 +246,7 @@ where
             original,
             state_creation_attempted: !read_only,
         };
-        let roots = RegisteredLocalRoots::open(
+        let roots = open_roots(
             source_path,
             state_path,
             match mode {
@@ -214,12 +254,8 @@ where
                 HostOpenMode::Existing => LocalRootMode::Existing,
                 HostOpenMode::Initialize => LocalRootMode::Initialize,
             },
-            &native(&call),
-        )
-        .map_err(|original| InitializationHostFailure {
-            state_creation_attempted: original.state_creation_attempted,
-            original: C::Roots(original),
-        })?;
+            &call,
+        )?;
         let requested_scope = scope(&roots);
         let source = Arc::new(
             LocalAuthorizationSource::new(
@@ -283,10 +319,7 @@ where
             runtime_creation(roots.host_id()).map_err(|cause| failed(C::Scalar(cause)))?;
         let runtime = match (NativeCatalogRegistration {
             root: roots.state().clone(),
-            location: CatalogLocation {
-                root_locator: OpaqueId("local-state".into()),
-                relative_name: "runtime.sqlite".into(),
-            },
+            location: runtime_location(),
             scope: CatalogViewKind::Runtime {
                 owner: OpaqueId(roots.host_id().as_str().into()),
             },

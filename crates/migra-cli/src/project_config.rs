@@ -5,7 +5,7 @@ use migra_contracts::{
     Digest, OpaqueId,
     codec::{CodecFailure, domain_digest},
     commands::CodecErrorCode,
-    documents::{AuthoredDocument, PROJECT_FILENAME},
+    documents::{AuthoredDocument, PROJECT_FILENAME, ProjectDocument},
     storage::{SourcePath, SourceRole},
 };
 use migra_core::{ErrorCode, ProjectId};
@@ -30,6 +30,20 @@ impl Default for ProjectConfig {
             digest: None,
             project: None,
         }
+    }
+}
+
+/// The project document in `bytes`, if it is a valid one of this Migra home.
+pub(crate) fn parse(bytes: &[u8]) -> Option<ProjectDocument> {
+    let parsed = migra_authoring::toml::read(bytes, Default::default()).ok()?;
+    match parsed.document {
+        AuthoredDocument::Project(document)
+            if document.store_ref.0 == "local"
+                && migra_authoring::project::check(&document).is_empty() =>
+        {
+            Some(document)
+        }
+        _ => None,
     }
 }
 
@@ -60,15 +74,7 @@ impl ProjectConfig {
             .filter(|path| path.segments.len() == 1)
             .ok_or_else(invalid)?;
         let bytes = inputs.file(&selected, 1_048_576).map_err(|_| invalid())?;
-        let parsed =
-            migra_authoring::toml::read(&bytes, Default::default()).map_err(|_| invalid())?;
-        let AuthoredDocument::Project(document) = parsed.document else {
-            return Err(invalid());
-        };
-        if document.store_ref.0 != "local" || !migra_authoring::project::check(&document).is_empty()
-        {
-            return Err(invalid());
-        }
+        let document = parse(&bytes).ok_or_else(invalid)?;
         Ok((
             parent.to_path_buf(),
             Self {

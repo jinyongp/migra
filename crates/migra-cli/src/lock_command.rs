@@ -241,13 +241,13 @@ pub(crate) fn worktree_key(roots: &RegisteredLocalRoots) -> ProjectRecordKey {
     }
 }
 
-pub(crate) async fn read_lock<E: Fn(CodecFailure) -> CodecError>(
-    registry: &BuiltinRegistry<E>,
+/// The record of the lock that is registered for the folder.
+pub(crate) async fn registration(
     roots: &RegisteredLocalRoots,
     stores: &LocalManagementStore,
     call: &CallContext,
     publications: &Publications,
-) -> Result<RegisteredLock, PortError> {
+) -> Result<ProjectRecord, PortError> {
     let read = |key| {
         stores.projects.read(ProjectRecordRead {
             project_id: stores.project_id().clone(),
@@ -255,14 +255,24 @@ pub(crate) async fn read_lock<E: Fn(CodecFailure) -> CodecError>(
             ctx: call.clone(),
         })
     };
-    let record = match read(worktree_key(roots)).await? {
-        Some(record) => record,
+    match read(worktree_key(roots)).await? {
+        Some(record) => Ok(record),
         None => read(ProjectRecordKey::ArtifactNamedRef {
             name: w::initialization_journal::LOCK_REFERENCE.into(),
         })
         .await?
-        .ok_or_else(|| publications.error(ErrorCode::NotFound, "lock.registration"))?,
-    };
+        .ok_or_else(|| publications.error(ErrorCode::NotFound, "lock.registration")),
+    }
+}
+
+pub(crate) async fn read_lock<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    roots: &RegisteredLocalRoots,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<RegisteredLock, PortError> {
+    let record = registration(roots, stores, call, publications).await?;
     let bytes = build_artifacts::read(stores, &record.payload, call, publications).await?;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "lock.retained-document");
     let decoded = ProtocolCodec::new(registry)

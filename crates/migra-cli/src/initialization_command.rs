@@ -635,214 +635,43 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             });
         }
     };
-    let source_publications = publications.clone();
-    let policy_publications = publications.clone();
-    let mut no_effects = false;
-    let mut producer_completed = false;
-    let mut producer_replay = false;
-    let mut original_receipt = None;
+    let mut stage = Stage::default();
+    let mut checkout = false;
     let execution = async {
-        let host = crate::local_initialization::LocalInitializationHost::open(
-            native(&directory),
-            native(&state),
-            call.clone(),
-            None,
-            move |fault: LocalAuthorizationFault, _: &CallContext| {
-                source_publications.error(crate::local_errors::policy(&fault), "local.owner-policy")
-            },
-            move |cause: AuthorizationFault, _: &CallContext| {
-                policy_publications.error(cause.code, "local.initialization-policy")
-            },
-        )
-        .await
-        .map_err(|failure| {
-            no_effects = !failure.state_creation_attempted;
-            let code = crate::local_errors::host(&failure);
-            let mut publisher = publications.clone();
-            if no_effects {
-                publisher.facts.effect = EffectKnowledge::None {};
-            }
-            publisher.error(code, "local.initialization-host")
-        })?;
-        let context = host
-            .authorize()
-            .await
-            .map_err(|failure| publications.error(crate::local_errors::host(&failure), "local.initialization"))?;
-        let authority = w::semantic_json::artifact_ref(&context.actor.policy)
-            .map_err(|_| publications.error(c::ErrorCode::Internal, "local.policy-reference"))?;
-        let mut store_facts = publications.facts.clone();
-        store_facts.responsibility = DiagnosticScope::Store {
-            authority: authority.clone(),
-        };
-        store_facts.context_slots.insert(
-            w::catalog::ContextSlot::ResponsibilityScope,
-            ContextSlotValue::Observed {
-                value: Box::new(ContextObservedValue::Scope {
-                    value: store_facts.responsibility.clone(),
-                }),
-            },
-        );
-        let store_publications = Publications::new(
-            catalog.clone(),
-            publications.archive.clone(),
-            store_facts.clone(),
-        )
-        .map_err(|_| publications.fallback.clone())?;
-        let diagnostic_facts = move |request: &StoreDiagnosticRequest| {
-            let mut facts = store_facts.clone();
-            if let Some(operation) = &request.operation_id {
-                facts.context_slots.insert(
-                    w::catalog::ContextSlot::Operation,
-                    ContextSlotValue::Observed {
-                        value: Box::new(ContextObservedValue::Identity {
-                            namespace: w::catalog::ContextSlot::Operation,
-                            value: OpaqueId(operation.as_str().into()),
-                        }),
-                    },
-                );
-            }
-            facts
-        };
-        let diagnostics = Arc::new(
-            PublishedStoreDiagnostics::new(
-                catalog.clone(),
-                publications.archive.clone(),
-                StoreDiagnosticOrigin {
-                    invocation: call.correlation_id.clone(),
-                    command: vec!["init".into()],
-                    authority,
-                },
-                diagnostic_facts,
-                store_publications.fallback.clone(),
-                128,
-            )
-            .map_err(|_| publications.fallback.clone())?,
-        );
-        let _reporting = StoreReporting {publisher:diagnostics.as_ref(),failed:publications.failed.as_ref()};
-        let identity_publications = publications.clone();
-        let identities = migra_host::identities::RandomIdentities {
-            diagnostics: move |fault: migra_platform::PlatformError, _: &CallContext| {
-                identity_publications.error(crate::local_errors::native(&fault.code), "local.identity")
-            },
-        };
         let CommandInput::Init(request) = &mut invocation.request else {
             unreachable!("selected init")
         };
-        if request.request_id.is_none() {
-            let coordinator = Arc::new(StoreCoordinator::new(
-                host.runtime().session().clone(),
-                diagnostics.clone(),
-                context.actor.policy.clone(),
-            ));
-            let journal = InitializationJournal::new(
-                coordinator,
-                OpaqueId(host.roots().source_id().as_str().into()),
-            )
-            .map_err(|_| {
-                publications.error(c::ErrorCode::Unavailable, "local.initialization-journal")
-            })?;
-            request.request_id = Some(match journal.observe(&call)? {
-                InitializationReservationObservation::Reserved { original, .. }
-                    if original.requested_project_id == request.body.project_id
-                        && original.name == request.body.name =>
-                {
-                    original.request_id
-                }
-                InitializationReservationObservation::NotRecorded => {
-                    match identities.allocate(&call, IdentityPurpose::Request)? {
-                        AllocatedIdentity::Request(id) => OpaqueId(id.as_str().into()),
-                        _ => {
-                            return Err(publications
-                                .error(c::ErrorCode::Internal, "local.request-identity"));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(
-                        publications.error(c::ErrorCode::Conflict, "local.initialization-original")
-                    );
-                }
-            });
-        }
-        let request_id = w::raw_core::identity(
-            request.request_id.as_ref().expect("selected request"),
-        )
-        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "local.request-identity"))?;
-        let artifact_publications = store_publications.clone();
-        let registry_publications = store_publications.clone();
-        let admission = migra_store::admission::ContextualArtifactAdmission {
-            registry: BuiltinRegistry::load(move |cause: CodecFailure| {
-                let error = registry_publications
-                    .error(c::ErrorCode::IntegrityFailed, "fixed.artifact-schema");
-                CodecError {
-                    code: cause.code,
-                    diagnostics: registry_publications.wire(&error),
-                }
-            })
-            .map_err(|_| {
-                publications.error(c::ErrorCode::Unavailable, "fixed.artifact-registry")
-            })?,
-            cache: Default::default(),
-            errors: move |_: CodecFailure, _: &c::ArtifactRef, _: &CallContext| {
-                artifact_publications
-                    .error(c::ErrorCode::IntegrityFailed, "fixed.artifact-admission")
-            },
+        let folder = Folder {
+            directory: &directory,
+            state: &state,
+            call: &call,
+            publications: &publications,
         };
-        let intent=crate::local_initialization::reservation::LocalProjectIntent {
-                    request_id,
-                    requested_project_id: requested,
-                    name,
-                };
-        let completed = match replacement {
-            Some(expected)=>host.initialize_replacing(intent,expected,"local",diagnostics.clone(),&identities,admission).await,
-            None=>host.initialize(intent,"local",diagnostics.clone(),&identities,admission).await,
+        if replacement.is_none() {
+            // Nothing has changed until the project of the folder is known.
+            stage.no_effects = true;
+            let mut looking = publications.clone();
+            looking.facts.effect = EffectKnowledge::None {};
+            let looking = Folder {
+                publications: &looking,
+                ..folder
+            };
+            let found = crate::checkout::find(registry, inputs, &looking, &request.body).await?;
+            if let Some(found) = found {
+                checkout = true;
+                return found
+                    .connect(registry, &folder, request.request_id.as_ref(), &mut stage)
+                    .await;
+            }
+            stage.no_effects = false;
         }
-            .map_err(|stopped| {
-                if diagnostics.publication_failed() {publications.failed.store(true,Ordering::Release);}
-                let conflict = stopped.progress.reservation.as_ref().is_some_and(|reserved|
-                    matches!(reserved.original(), migra_store::initialization::InitializationReservationOutcome::Conflict { .. }));
-                let mut publisher=publications.clone();
-                if let Some(reserved)=&stopped.progress.reservation {
-                    use migra_app::foundation::MutationOutcome;
-                    use migra_store::initialization::{InitializationReservationOutcome as O,InitializationReservationObservation as Q};
-                    let selected=match reserved.original() {
-                        O::Original(Q::Reserved {original,revision})|O::Conflict {original,revision} =>Some((original.as_ref(),revision)),
-                        O::Submitted(MutationOutcome::Committed {value,revision}|MutationOutcome::Unchanged {value,revision})=>Some((value,revision)),
-                        _=>None,
-                    };
-                    if let Some((original,revision))=selected {
-                        publisher.facts.request=Some(RequestLink {request_id:original.request_id.clone(),operation_id:Some(original.operation_id.clone()),
-                            run_id:None,effect_ids:vec![],attempt_id:None,session_generation:None,expected_revision:None,
-                            observed_revision:Some(Revision(revision.as_str().into()))});
-                        for (slot,id) in [(w::catalog::ContextSlot::Request,&original.request_id),(w::catalog::ContextSlot::Operation,&original.operation_id)] {
-                            publisher.facts.context_slots.insert(slot,ContextSlotValue::Observed {
-                                value:Box::new(ContextObservedValue::Identity {namespace:slot,value:id.clone()}) });
-                        }
-                        publisher.facts.context_slots.insert(w::catalog::ContextSlot::ObservedRevision,ContextSlotValue::Observed {
-                            value:Box::new(ContextObservedValue::Revision {value:Revision(revision.as_str().into())}) });
-                    }
-                }
-                if conflict {
-                    return publisher.error(c::ErrorCode::Conflict, "local.initialization-reservation");
-                }
-                initialization_failure(&publisher, &stopped.cause)
-            })?;
-        producer_completed = true;
-        producer_replay = completed.progress.references.is_none();
-        if let Some(
-            migra_store::initialization::completion::InitialCompletionObservation::Completed {
-                receipt,
-                ..
-            },
-        ) = &completed.progress.observed
-        {
-            original_receipt = Some(receipt.artifact().clone());
-        }
-        if diagnostics.publication_failed() {
-            publications.failed.store(true, Ordering::Release);
-        }
-        let replay = completed.progress.references.is_none();
-        let project = &completed.project;
+        let wanted = Wanted {
+            project_id: requested,
+            name,
+            replacement,
+        };
+        let project = &create(&folder, wanted, &mut request.request_id, &mut stage).await?;
+        let replay = stage.replay;
         let mut files = Vec::new();
         let mut config_revision = None;
         let mut lock_revision = Nullable::Null;
@@ -903,34 +732,30 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 .map(|name| name.as_str().into())
                 .collect(),
         };
-        let receipt = w::semantic_json::artifact_ref(&project.creation_receipt)
-            .map_err(|_| publications.error(c::ErrorCode::Internal, "output.creation-reference"))?;
-        Ok((data, receipt, replay))
+        Ok(data)
     }
     .await;
     let failure_code = execution.as_ref().err().map(|error| error.code);
-    let (data, receipt, replay, diagnostics, success) = match execution {
-        Ok((data, receipt, replay)) => (
-            Some(CommandData::Init(Box::new(data))),
-            Some(receipt),
-            replay,
-            vec![],
-            true,
-        ),
-        Err(error) => (None, None, false, publications.wire(&error), false),
+    let Stage {
+        no_effects,
+        completed,
+        replay,
+        receipt,
+    } = stage;
+    let (data, diagnostics, success) = match execution {
+        Ok(data) => (Some(CommandData::Init(Box::new(data))), vec![], true),
+        Err(error) => (None, publications.wire(&error), false),
     };
-    let reporting_failed =
-        publications.failed.load(Ordering::Acquire) || (producer_completed && !success);
-    let receipt = receipt.or(original_receipt);
+    let reporting_failed = publications.failed.load(Ordering::Acquire) || (completed && !success);
     let diagnostics = if reporting_failed && diagnostics.is_empty() {
         publications.fallback_wire.clone()
     } else {
         diagnostics
     };
     use crate::initialization_outcome::InitializationKnowledge as Knowledge;
-    let knowledge = if producer_completed {
+    let knowledge = if completed {
         Knowledge::Completed {
-            original_replay: producer_replay,
+            original_replay: replay,
         }
     } else if no_effects {
         Knowledge::StoppedBeforeEffects {
@@ -941,25 +766,30 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
     };
     let facts = knowledge.facts(reporting_failed);
     let messages = text::diagnostic_messages(&diagnostics);
-    let consequences = if success {
-        vec![
-            if replay {
-                "Original initialization result restored.".into()
-            } else {
-                "migra.toml and migra.lock.json were created.".into()
-            },
-            "Live execution requires a verified release pin in migra.lock.json.".into(),
-        ]
-    } else {
-        vec![]
-    };
+    let mut consequences: Vec<text::Detail> = Vec::new();
+    if let Some(CommandData::Init(data)) = &data {
+        consequences.push(match (checkout, replay) {
+            (false, true) => "Original initialization result restored.".into(),
+            (false, false) => "migra.toml and migra.lock.json were created.".into(),
+            (true, _) => text::Detail::exact("Project", data.project_id.0.clone()),
+        });
+        if checkout && data.files.iter().any(|file| file.created) {
+            consequences.push("migra.lock.json was created.".into());
+        }
+        if !data.missing_pins.is_empty() {
+            consequences
+                .push("Live execution requires a verified release pin in migra.lock.json.".into());
+        }
+    }
     let outcome = migra_app::UseCaseResult::assess(&engine, facts, data, diagnostics, vec![])
         .expect("fixed initialization assessment facts");
     let assessed = outcome.assessment();
-    let action = if matches!(
-        assessed.effect_status,
-        EffectStatus::Partial | EffectStatus::Unknown
-    ) {
+    // Connecting a checkout keeps no record to read: running it again finishes it.
+    let action = if !checkout
+        && matches!(
+            assessed.effect_status,
+            EffectStatus::Partial | EffectStatus::Unknown
+        ) {
         invocation.request.header().request_id.map(|id| {
             crate::views::advice(
                 &invocation.options,
@@ -976,10 +806,11 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             profile: w::text::TextProfile::Summary,
             status: text::status(assessed.outcome, assessed.effect_status),
             headline: if success {
-                if replay {
-                    "Project already initialized"
-                } else {
-                    "Project initialized"
+                match (checkout, replay) {
+                    (false, true) => "Project already initialized",
+                    (false, false) => "Project initialized",
+                    (true, true) => "Checkout already connected",
+                    (true, false) => "Checkout connected to its project",
                 }
             } else if assessed.effect_status == EffectStatus::Unknown {
                 "Initialization outcome unknown"
@@ -1010,4 +841,285 @@ pub async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         &engine,
     )
     .map_err(RuntimeFailure::Reporting)
+}
+
+/// The folder that `init` runs in.
+pub(crate) struct Folder<'a> {
+    pub directory: &'a Path,
+    pub state: &'a Path,
+    pub call: &'a CallContext,
+    pub publications: &'a Publications,
+}
+
+/// How far an `init` came.
+#[derive(Default)]
+pub(crate) struct Stage {
+    /// It stopped before it changed anything.
+    pub no_effects: bool,
+    pub completed: bool,
+    /// An earlier `init` had already done everything.
+    pub replay: bool,
+    pub receipt: Option<ArtifactRef>,
+}
+
+pub(crate) struct Wanted {
+    pub project_id: Option<c::ProjectId>,
+    pub name: Option<c::Name>,
+    pub replacement: Option<migra_store::initialization::reservation::InitializationReplacement>,
+}
+
+/// Creates a project with new files in `folder`, or finishes the creation that
+/// stopped there.
+pub(crate) async fn create(
+    folder: &Folder<'_>,
+    wanted: Wanted,
+    request_id: &mut Option<OpaqueId>,
+    stage: &mut Stage,
+) -> Result<migra_app::management::InitializedProject, PortError> {
+    let Folder {
+        directory,
+        state,
+        call,
+        publications,
+    } = *folder;
+    let source_publications = publications.clone();
+    let policy_publications = publications.clone();
+    let host = crate::local_initialization::LocalInitializationHost::open(
+        native(directory),
+        native(state),
+        call.clone(),
+        None,
+        move |fault: LocalAuthorizationFault, _: &CallContext| {
+            source_publications.error(crate::local_errors::policy(&fault), "local.owner-policy")
+        },
+        move |cause: AuthorizationFault, _: &CallContext| {
+            policy_publications.error(cause.code, "local.initialization-policy")
+        },
+    )
+    .await
+    .map_err(|failure| {
+        stage.no_effects = !failure.state_creation_attempted;
+        let code = crate::local_errors::host(&failure);
+        let mut publisher = publications.clone();
+        if stage.no_effects {
+            publisher.facts.effect = EffectKnowledge::None {};
+        }
+        publisher.error(code, "local.initialization-host")
+    })?;
+    let context = host.authorize().await.map_err(|failure| {
+        publications.error(crate::local_errors::host(&failure), "local.initialization")
+    })?;
+    let authority = w::semantic_json::artifact_ref(&context.actor.policy)
+        .map_err(|_| publications.error(c::ErrorCode::Internal, "local.policy-reference"))?;
+    let mut store_facts = publications.facts.clone();
+    store_facts.responsibility = DiagnosticScope::Store {
+        authority: authority.clone(),
+    };
+    store_facts.context_slots.insert(
+        w::catalog::ContextSlot::ResponsibilityScope,
+        ContextSlotValue::Observed {
+            value: Box::new(ContextObservedValue::Scope {
+                value: store_facts.responsibility.clone(),
+            }),
+        },
+    );
+    let store_publications = Publications::new(
+        publications.catalog.clone(),
+        publications.archive.clone(),
+        store_facts.clone(),
+    )
+    .map_err(|_| publications.fallback.clone())?;
+    let diagnostic_facts = move |request: &StoreDiagnosticRequest| {
+        let mut facts = store_facts.clone();
+        if let Some(operation) = &request.operation_id {
+            facts.context_slots.insert(
+                w::catalog::ContextSlot::Operation,
+                ContextSlotValue::Observed {
+                    value: Box::new(ContextObservedValue::Identity {
+                        namespace: w::catalog::ContextSlot::Operation,
+                        value: OpaqueId(operation.as_str().into()),
+                    }),
+                },
+            );
+        }
+        facts
+    };
+    let diagnostics = Arc::new(
+        PublishedStoreDiagnostics::new(
+            publications.catalog.clone(),
+            publications.archive.clone(),
+            StoreDiagnosticOrigin {
+                invocation: call.correlation_id.clone(),
+                command: vec!["init".into()],
+                authority,
+            },
+            diagnostic_facts,
+            store_publications.fallback.clone(),
+            128,
+        )
+        .map_err(|_| publications.fallback.clone())?,
+    );
+    let _reporting = StoreReporting {
+        publisher: diagnostics.as_ref(),
+        failed: publications.failed.as_ref(),
+    };
+    let identity_publications = publications.clone();
+    let identities = migra_host::identities::RandomIdentities {
+        diagnostics: move |fault: migra_platform::PlatformError, _: &CallContext| {
+            identity_publications.error(crate::local_errors::native(&fault.code), "local.identity")
+        },
+    };
+    if request_id.is_none() {
+        let coordinator = Arc::new(StoreCoordinator::new(
+            host.runtime().session().clone(),
+            diagnostics.clone(),
+            context.actor.policy.clone(),
+        ));
+        let journal = InitializationJournal::new(
+            coordinator,
+            OpaqueId(host.roots().source_id().as_str().into()),
+        )
+        .map_err(|_| {
+            publications.error(c::ErrorCode::Unavailable, "local.initialization-journal")
+        })?;
+        let project = (wanted.project_id.as_ref()).map(|id| OpaqueId(id.as_str().into()));
+        let name = (wanted.name.as_ref()).map(|name| name.as_str());
+        *request_id = Some(match journal.observe(call)? {
+            InitializationReservationObservation::Reserved { original, .. }
+                if original.requested_project_id == project && original.name.as_deref() == name =>
+            {
+                original.request_id
+            }
+            InitializationReservationObservation::NotRecorded => {
+                match identities.allocate(call, IdentityPurpose::Request)? {
+                    AllocatedIdentity::Request(id) => OpaqueId(id.as_str().into()),
+                    _ => {
+                        return Err(
+                            publications.error(c::ErrorCode::Internal, "local.request-identity")
+                        );
+                    }
+                }
+            }
+            _ => {
+                return Err(
+                    publications.error(c::ErrorCode::Conflict, "local.initialization-original")
+                );
+            }
+        });
+    }
+    let request_id = w::raw_core::identity(request_id.as_ref().expect("selected request"))
+        .map_err(|_| publications.error(c::ErrorCode::InvalidInput, "local.request-identity"))?;
+    let artifact_publications = store_publications.clone();
+    let registry_publications = store_publications.clone();
+    let admission = migra_store::admission::ContextualArtifactAdmission {
+        registry: BuiltinRegistry::load(move |cause: CodecFailure| {
+            let error =
+                registry_publications.error(c::ErrorCode::IntegrityFailed, "fixed.artifact-schema");
+            CodecError {
+                code: cause.code,
+                diagnostics: registry_publications.wire(&error),
+            }
+        })
+        .map_err(|_| publications.error(c::ErrorCode::Unavailable, "fixed.artifact-registry"))?,
+        cache: Default::default(),
+        errors: move |_: CodecFailure, _: &c::ArtifactRef, _: &CallContext| {
+            artifact_publications.error(c::ErrorCode::IntegrityFailed, "fixed.artifact-admission")
+        },
+    };
+    let intent = crate::local_initialization::reservation::LocalProjectIntent {
+        request_id,
+        requested_project_id: wanted.project_id,
+        name: wanted.name,
+    };
+    let completed = match wanted.replacement {
+        Some(expected) => {
+            host.initialize_replacing(
+                intent,
+                expected,
+                "local",
+                diagnostics.clone(),
+                &identities,
+                admission,
+            )
+            .await
+        }
+        None => {
+            host.initialize(intent, "local", diagnostics.clone(), &identities, admission)
+                .await
+        }
+    }
+    .map_err(|stopped| {
+        use migra_app::foundation::MutationOutcome;
+        use migra_store::initialization::{
+            InitializationReservationObservation as Q, InitializationReservationOutcome as O,
+        };
+        if diagnostics.publication_failed() {
+            publications.failed.store(true, Ordering::Release);
+        }
+        let mut publisher = publications.clone();
+        let reserved = (stopped.progress.reservation.as_ref()).map(|value| value.original());
+        let selected = match reserved {
+            Some(
+                O::Original(Q::Reserved { original, revision })
+                | O::Conflict { original, revision },
+            ) => Some((original.as_ref(), revision)),
+            Some(O::Submitted(
+                MutationOutcome::Committed { value, revision }
+                | MutationOutcome::Unchanged { value, revision },
+            )) => Some((value, revision)),
+            _ => None,
+        };
+        if let Some((original, revision)) = selected {
+            let revision = Revision(revision.as_str().into());
+            publisher.facts.request = Some(RequestLink {
+                request_id: original.request_id.clone(),
+                operation_id: Some(original.operation_id.clone()),
+                run_id: None,
+                effect_ids: vec![],
+                attempt_id: None,
+                session_generation: None,
+                expected_revision: None,
+                observed_revision: Some(revision.clone()),
+            });
+            for (slot, id) in [
+                (w::catalog::ContextSlot::Request, &original.request_id),
+                (w::catalog::ContextSlot::Operation, &original.operation_id),
+            ] {
+                publisher.facts.context_slots.insert(
+                    slot,
+                    ContextSlotValue::Observed {
+                        value: Box::new(ContextObservedValue::Identity {
+                            namespace: slot,
+                            value: id.clone(),
+                        }),
+                    },
+                );
+            }
+            publisher.facts.context_slots.insert(
+                w::catalog::ContextSlot::ObservedRevision,
+                ContextSlotValue::Observed {
+                    value: Box::new(ContextObservedValue::Revision { value: revision }),
+                },
+            );
+        }
+        if matches!(reserved, Some(O::Conflict { .. })) {
+            return publisher.error(c::ErrorCode::Conflict, "local.initialization-reservation");
+        }
+        initialization_failure(&publisher, &stopped.cause)
+    })?;
+    stage.completed = true;
+    stage.replay = completed.progress.references.is_none();
+    if let Some(
+        migra_store::initialization::completion::InitialCompletionObservation::Completed {
+            receipt,
+            ..
+        },
+    ) = &completed.progress.observed
+    {
+        stage.receipt = Some(receipt.artifact().clone());
+    }
+    if diagnostics.publication_failed() {
+        publications.failed.store(true, Ordering::Release);
+    }
+    Ok(completed.project)
 }

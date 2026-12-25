@@ -376,40 +376,9 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
         request: ArtifactReadRequest,
     ) -> PortFuture<'_, Result<Box<dyn ArtifactReader>, PortError>> {
         Box::pin(async move {
-            let subject = ResourceSubject::Artifact {
-                artifact: bridge::artifact(&request.artifact),
-            };
-            let row = self
-                .blobs
-                .current(&subject, &request.ctx)?
-                .filter(|row| matches!(row.state, ResourceState::Available {}))
-                .ok_or_else(|| {
-                    self.blobs.coordinator.invalid(
-                        CatalogErrorCode::Missing,
-                        "The requested artifact is not available in this catalog.",
-                        None,
-                        &request.ctx,
-                    )
-                })?;
-            let marker = row
-                .materialization_evidence
-                .iter()
-                .find(|reference| reference.kind == "migra.materialization_marker")
-                .cloned()
-                .ok_or_else(|| {
-                    self.blobs.coordinator.invalid(
-                        CatalogErrorCode::Corrupt,
-                        "The artifact has no original materialization marker.",
-                        None,
-                        &request.ctx,
-                    )
-                })?;
-            Ok(Box::new(self.blobs.bytes.open(
-                subject,
-                row.materialization_generation,
-                marker,
-                request.ctx,
-            )?) as Box<dyn ArtifactReader>)
+            self.blobs
+                .open_artifact(&request.artifact, request.ctx)
+                .map(|reader| Box::new(reader) as Box<dyn ArtifactReader>)
         })
     }
     fn open_blob(

@@ -31,6 +31,30 @@ struct Graph {
     artifacts: BTreeMap<c::ArtifactRef, (FrozenProtocolArtifact, BTreeSet<c::ArtifactRef>)>,
     blobs: BTreeMap<(c::Digest, u64), (BlobRef, Vec<u8>)>,
     runtimes: BTreeMap<(String, String, String), RuntimeRequirement>,
+    /// Whether the archive holds the schemas of a release, as it did while
+    /// they were small enough.
+    schemas: bool,
+}
+
+/// Whether `artifact` holds a protected value, which never leaves its home.
+pub(crate) fn protected<E: Fn(CodecFailure) -> CodecError>(
+    protocol: &ProtocolCodec<'_, E>,
+    artifact: &ArtifactRef,
+    bytes: &[u8],
+) -> Option<bool> {
+    if artifact.kind != "migra.candidate" {
+        return Some(false);
+    }
+    let decoded = protocol
+        .verify_artifact(artifact, bytes, objects::limits())
+        .ok()?;
+    let ArtifactDocument::Candidate(candidate) = decoded.value else {
+        return None;
+    };
+    Some(
+        (candidate.assets.iter())
+            .any(|asset| asset.sensitivity == w::domain::Sensitivity::Protected),
+    )
 }
 
 pub(crate) struct Archive {
@@ -152,24 +176,11 @@ impl Graph {
         let object = protocol
             .freeze_artifact(artifact, bytes, objects::limits())
             .map_err(|_| failure())?;
-        if artifact.kind == "migra.candidate" {
-            let decoded = protocol
-                .verify_artifact(artifact, bytes, objects::limits())
-                .map_err(|_| failure())?;
-            let ArtifactDocument::Candidate(candidate) = decoded.value else {
-                return Err(failure());
-            };
-            if candidate
-                .assets
-                .iter()
-                .any(|asset| asset.sensitivity == w::domain::Sensitivity::Protected)
-            {
-                return Err(publications.error(ErrorCode::Denied, "artifact.protected-asset"));
-            }
+        if protected(protocol, artifact, bytes).ok_or_else(failure)? {
+            return Err(publications.error(ErrorCode::Denied, "artifact.protected-asset"));
         }
         let mut references = Vec::new();
         let mut blobs = Vec::new();
-        let mut external_releases = Vec::new();
         for member in protocol
             .artifact_references(artifact, bytes, objects::limits())
             .map_err(|_| failure())?
@@ -178,7 +189,6 @@ impl Graph {
                 ResourceSubject::Artifact { artifact } => references.push(artifact),
                 ResourceSubject::Blob { blob } => blobs.push(blob),
                 ResourceSubject::RuntimeBytes { requirement } => {
-                    external_releases.push(requirement.release_manifest.clone());
                     let key = (
                         requirement.release_manifest.digest.0.clone(),
                         requirement.executable_digest.0.clone(),
@@ -194,7 +204,13 @@ impl Graph {
         }
         // Runtime packages remain under the installation provider. The archive
         // preserves the exact requirement and release identity for admission.
-        references.retain(|reference| !external_releases.contains(reference));
+        references.retain(|reference| {
+            self.schemas && reference.kind == "migra.schemas"
+                || !(ResourceSubject::Artifact {
+                    artifact: reference.clone(),
+                })
+                .installed()
+        });
         let dependencies = references
             .iter()
             .map(w::raw_core::artifact)
@@ -401,7 +417,10 @@ pub(crate) fn read<E: Fn(CodecFailure) -> CodecError>(
     if !data.is_empty() {
         return Err(failure());
     }
-    let mut graph = Graph::default();
+    let mut graph = Graph {
+        schemas: (manifest.closure.artifacts.iter()).any(|member| member.kind == "migra.schemas"),
+        ..Graph::default()
+    };
     let mut queue = vec![manifest.root.clone()];
     while let Some(artifact) = queue.pop() {
         let key = w::raw_core::artifact(&artifact).map_err(|_| failure())?;

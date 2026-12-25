@@ -166,10 +166,17 @@ fn available_members(
                 None,
             ));
         }
+        let deleting = deletion_pending(records, &subject)?;
+        if subject.installed() && !deleting {
+            let row = records.get(&CatalogKey::Resource {
+                subject: subject.clone(),
+            })?;
+            if !row.is_some_and(|row| row.available()) {
+                continue;
+            }
+        }
         let member = resource(records, &subject)?;
-        if !matches!(member.state, ResourceState::Available {})
-            || deletion_pending(records, &subject)?
-        {
+        if !matches!(member.state, ResourceState::Available {}) || deleting {
             return Err(conflict(
                 "A required retention member is unavailable or already fenced for deletion.",
             ));

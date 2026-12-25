@@ -567,37 +567,51 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
             let subject = ResourceSubject::Blob {
                 blob: bridge::blob(&request.blob),
             };
-            let row = self
-                .current(&subject, &request.ctx)?
-                .filter(|row| matches!(row.state, ResourceState::Available {}))
-                .ok_or_else(|| {
-                    self.coordinator.invalid(
-                        CatalogErrorCode::Missing,
-                        "The requested blob is not available in this catalog.",
-                        None,
-                        &request.ctx,
-                    )
-                })?;
-            let marker = row
-                .materialization_evidence
-                .iter()
-                .find(|reference| reference.kind == "migra.materialization_marker")
-                .cloned()
-                .ok_or_else(|| {
-                    self.coordinator.invalid(
-                        CatalogErrorCode::Corrupt,
-                        "The available blob has no original materialization marker.",
-                        None,
-                        &request.ctx,
-                    )
-                })?;
-            Ok(Box::new(self.bytes.open(
-                subject,
-                row.materialization_generation,
-                marker,
-                request.ctx,
-            )?) as Box<dyn ArtifactReader>)
+            let missing = "The requested blob is not available in this catalog.";
+            self.open_resource(subject, missing, request.ctx)
+                .map(|reader| Box::new(reader) as Box<dyn ArtifactReader>)
         })
+    }
+    /// The bytes of an artifact. Whoever reads them checks them against it.
+    pub fn open_artifact(
+        &self,
+        artifact: &core::ArtifactRef,
+        call: CallContext,
+    ) -> Result<ObjectReader<E>, PortError> {
+        let subject = ResourceSubject::Artifact {
+            artifact: bridge::artifact(artifact),
+        };
+        let missing = "The requested artifact is not available in this catalog.";
+        self.open_resource(subject, missing, call)
+    }
+    fn open_resource(
+        &self,
+        subject: ResourceSubject,
+        missing: &'static str,
+        call: CallContext,
+    ) -> Result<ObjectReader<E>, PortError> {
+        let row = self
+            .current(&subject, &call)?
+            .filter(|row| matches!(row.state, ResourceState::Available {}))
+            .ok_or_else(|| {
+                self.coordinator
+                    .invalid(CatalogErrorCode::Missing, missing, None, &call)
+            })?;
+        let marker = row
+            .materialization_evidence
+            .iter()
+            .find(|reference| reference.kind == "migra.materialization_marker")
+            .cloned()
+            .ok_or_else(|| {
+                self.coordinator.invalid(
+                    CatalogErrorCode::Corrupt,
+                    "The available resource has no original materialization marker.",
+                    None,
+                    &call,
+                )
+            })?;
+        self.bytes
+            .open(subject, row.materialization_generation, marker, call)
     }
     pub fn resolve_operation(
         &self,

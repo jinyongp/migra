@@ -196,7 +196,12 @@ impl<P: CatalogView + Send, R: CatalogView + Send, E: StoreDiagnostics> ProjectR
                         "The complete retention traversal exceeds the declared entry budget.",
                     ));
                 }
-                let row = self.runtime.read(key.clone(), call)?.ok_or_else(|| {
+                let row = self.runtime.read(key.clone(), call)?;
+                // This host may not have the CLI version that a run used.
+                if subject.installed() && !row.as_ref().is_some_and(|row| row.available()) {
+                    continue;
+                }
+                let row = row.ok_or_else(|| {
                     self.invalid(
                         Some(write.operation_id.clone()),
                         call,

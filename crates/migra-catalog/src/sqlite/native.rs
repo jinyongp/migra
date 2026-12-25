@@ -11,10 +11,17 @@ use migra_platform::{
     FsMutation, NativeDurability, NativeOperationId, PlatformContext, PlatformError,
     PlatformErrorCode, startup::monotonic_ns,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 pub struct SqliteCatalog {
     roots: BTreeMap<OpaqueId, Arc<CatalogDirectory>>,
+}
+
+pub struct RecordedCreation {
+    pub view: CatalogViewKind,
+    pub operation: OpaqueId,
+    /// Nothing was committed after the creation.
+    pub unused: bool,
 }
 
 fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError> {
@@ -33,6 +40,29 @@ fn native_context(ctx: &CatalogContext) -> Result<PlatformContext, CatalogError>
         max_entries: ctx.budget.limits["catalog.operations"],
         max_processes: 0,
     })
+}
+
+/// How long to pause before trying again what another command holds.
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// A command holds a catalog alone only while it creates that catalog, so this
+/// waits for it until the deadline of the call.
+fn waiting<T>(
+    ctx: &CatalogContext,
+    mut attempt: impl FnMut() -> Result<T, PlatformError>,
+) -> Result<T, PlatformError> {
+    loop {
+        match attempt() {
+            Err(error)
+                if error.code == PlatformErrorCode::Busy
+                    && (ctx.deadline.as_ref())
+                        .is_some_and(|deadline| Instant::now() + PAUSE < deadline.0) =>
+            {
+                std::thread::sleep(PAUSE);
+            }
+            result => return result,
+        }
+    }
 }
 
 fn platform_error(error: PlatformError) -> CatalogError {
@@ -190,10 +220,11 @@ impl SqliteCatalog {
         read_only: bool,
     ) -> Result<SqliteView, CatalogError> {
         let native = native_context(&request.ctx)?;
-        let file = self
-            .root(&request)?
-            .open_existing(&request.location.relative_name, read_only, &native)
-            .map_err(platform_error)?;
+        let root = self.root(&request)?;
+        let file = waiting(&request.ctx, || {
+            root.open_existing(&request.location.relative_name, read_only, &native)
+        })
+        .map_err(platform_error)?;
         let connection = connect(&file, read_only, &request.ctx)?;
         let result = SqliteView::attach(
             connection,
@@ -206,6 +237,43 @@ impl SqliteCatalog {
         Ok(result)
     }
 
+    /// What the catalog at `location` recorded when it was created, if there is
+    /// one. Its creation can still be unfinished.
+    pub fn recorded_creation(
+        &self,
+        location: &CatalogLocation,
+        ctx: &CatalogContext,
+    ) -> Result<Option<RecordedCreation>, CatalogError> {
+        let native = native_context(ctx)?;
+        let root = self.roots.get(&location.root_locator).ok_or_else(|| {
+            failure(
+                CatalogErrorCode::Inaccessible,
+                CatalogPhase::BeforeTransaction,
+                "The native catalog root is not registered with this host.",
+            )
+        })?;
+        let opened = waiting(ctx, || {
+            root.open_existing(&location.relative_name, true, &native)
+        });
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) if error.code == PlatformErrorCode::Missing => return Ok(None),
+            Err(error) => return Err(platform_error(error)),
+        };
+        let connection = connect(&file, true, ctx)?;
+        let application: i64 = connection
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .map_err(|e| sql_error(e, CatalogPhase::Recovery))?;
+        if application != APPLICATION_ID {
+            return Ok(None);
+        }
+        Ok(Some(RecordedCreation {
+            view: meta(&connection, "view")?,
+            operation: OpaqueId(meta(&connection, "creation_id")?),
+            unused: meta::<u64>(&connection, "generation")? <= 1,
+        }))
+    }
+
     /// Resume creation of an already published catalog. A missing file
     /// does not grant permission to create a new database during recovery.
     pub fn resume_published_creation(
@@ -215,10 +283,11 @@ impl SqliteCatalog {
         let opened = (|| {
             let meaning = creation_meaning(&request)?;
             let native = native_context(&request.ctx)?;
-            let file = self
-                .root(&request)?
-                .open_existing(&request.location.relative_name, false, &native)
-                .map_err(platform_error)?;
+            let root = self.root(&request)?;
+            let file = waiting(&request.ctx, || {
+                root.open_existing(&request.location.relative_name, false, &native)
+            })
+            .map_err(platform_error)?;
             Ok((file, meaning))
         })();
         match opened {
@@ -437,7 +506,8 @@ impl CatalogOpen for SqliteCatalog {
             Ok(v) => v,
             Err(error) => return CatalogCommitOutcome::Rejected { error },
         };
-        match root.open_existing(&open.location.relative_name, false, &native) {
+        let published = || root.open_existing(&open.location.relative_name, false, &native);
+        match waiting(&open.ctx, published) {
             Ok(file) => return self.finish_creation(file, open, meaning),
             Err(error) if error.code == PlatformErrorCode::Missing => {}
             Err(error) if error.code == PlatformErrorCode::Busy => return unknown(),
@@ -447,7 +517,10 @@ impl CatalogOpen for SqliteCatalog {
                 };
             }
         }
-        let stage = match root.stage(&open.location.relative_name, &native) {
+        let stage = waiting(&open.ctx, || {
+            root.stage(&open.location.relative_name, &native)
+        });
+        let stage = match stage {
             Ok(v) => v,
             Err(error)
                 if error.may_have_mutated
@@ -521,7 +594,8 @@ impl CatalogOpen for SqliteCatalog {
                 durability: NativeDurability::Confirmed { .. },
             } => self.finish_creation(value, open, meaning),
             FsMutation::Rejected { error } if error.code == PlatformErrorCode::AlreadyExists => {
-                match root.open_existing(&open.location.relative_name, false, &native) {
+                let published = || root.open_existing(&open.location.relative_name, false, &native);
+                match waiting(&open.ctx, published) {
                     Ok(file) => self.finish_creation(file, open, meaning),
                     Err(_) => unknown(),
                 }

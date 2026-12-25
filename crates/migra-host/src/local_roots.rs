@@ -165,6 +165,11 @@ impl RegisteredLocalRoots {
             source_id,
         })
     }
+    /// The same folders under the identity that the state got when it was
+    /// created. Moving or restoring the state changes its native identity.
+    pub fn with_host_id(self, host_id: HostId) -> Self {
+        Self { host_id, ..self }
+    }
     pub fn source(&self) -> &Arc<SourceDirectory> {
         &self.source
     }
