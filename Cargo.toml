@@ -46,6 +46,12 @@ fallible-iterator = { version = "=0.3.0", default-features = false }
 jsonc-parser = { version = "=0.34.2", default-features = false }
 globset = { version = "=0.4.22", default-features = false }
 
+# Hashing, SQLite and JSON dominate the time of a debug CLI. Optimized
+# dependencies make the journeys about three times faster and are compiled once;
+# the workspace crates stay unoptimized, so that they build quickly.
+[profile.dev.package."*"]
+opt-level = 1
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

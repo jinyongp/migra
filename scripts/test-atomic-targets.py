@@ -36,10 +36,7 @@ def main():
             if not os.environ.get(key) or not Path(os.environ[key]).is_file():
                 parser.error(f"{key} must point to a fixture file, or set {' and '.join(ids)}")
     # Keep debug assertions for the fixture and fit the normal image hash budget.
-    # The journey starts the CLI hundreds of times, which is four times faster
-    # with light optimization.
-    env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0",
-                        "CARGO_PROFILE_DEV_OPT_LEVEL": "1", "CARGO_PROFILE_TEST_OPT_LEVEL": "1"}
+    env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
     if options.d1_bulk:
         env["MIGRA_ATOMIC_D1_BULK"] = "1"
     if not (options.d1 or options.d1_local):

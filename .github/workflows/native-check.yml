@@ -97,9 +97,6 @@ jobs:
     if: inputs.macos-postgres
     runs-on: ${{ inputs.macos-postgres-runner }}
     timeout-minutes: 25
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
