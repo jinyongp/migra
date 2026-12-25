@@ -1561,6 +1561,11 @@ where
     let mut adopted = pages;
     let premise = match adoption {
         Some(sources) => {
+            let mut parts = vec!["/schemas".to_owned()];
+            parts.extend(crate::data_pages::postgres_catalog(&format!(
+                "/{}",
+                crate::state_query::CATALOG
+            )));
             let schema = crate::data_pages::freeze(
                 registry,
                 json!({
@@ -1569,7 +1574,7 @@ where
                     "schemas": snapshot["state"][crate::state_query::RELATION_COLUMNS],
                     "catalog": snapshot["state"][crate::state_query::CATALOG],
                 }),
-                &crate::data_pages::postgres_catalog(&format!("/{}", crate::state_query::CATALOG)),
+                &parts,
                 publications,
             )?;
             let (sources, pages) = crate::history_input::split(sources);

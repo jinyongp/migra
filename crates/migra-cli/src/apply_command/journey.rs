@@ -3045,6 +3045,10 @@ async fn initialize_authority(
              AS $$BEGIN RETURN NEW; END$$",
             "CREATE TRIGGER adopted_orders_touch BEFORE UPDATE ON public.adopted_orders \
              FOR EACH ROW EXECUTE FUNCTION public.adopted_touch()",
+            // More columns than one record holds.
+            "DO $$BEGIN FOR n IN 1..60 LOOP EXECUTE format('CREATE TABLE public.adopted_%s (%s)', n, \
+             (SELECT string_agg(format('c%s text', c), ', ') FROM generate_series(1, 20) AS c)); \
+             END LOOP; END$$",
             // An earlier tool's ledger outside the registered schemas.
             "CREATE SCHEMA legacy",
             "CREATE TABLE legacy.schema_migrations (version bigint PRIMARY KEY, \

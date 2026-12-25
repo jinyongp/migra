@@ -790,6 +790,10 @@ where
         }).collect::<Result<_, PortError>>()?));
         Value::Object(state)
     };
+    let mut parts = vec![format!("/state/{RELATION_COLUMNS}")];
+    parts.extend(crate::data_pages::postgres_catalog(&format!(
+        "/state/{CATALOG}"
+    )));
     let artifact = crate::data_pages::freeze(
         registry,
         serde_json::json!({
@@ -799,7 +803,7 @@ where
             "graph_id": registration.selected.graph, "profile": profile,
             "policy": observation.policy, "checks": covered, "state": state,
         }),
-        &crate::data_pages::postgres_catalog(&format!("/state/{CATALOG}")),
+        &parts,
         publications,
     )?;
     let operation = StandardScalars

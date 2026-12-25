@@ -40,28 +40,31 @@ const RELATION_COLUMNS: &str = "
                'persistence', rel.relpersistence::pg_catalog.text,
                'partition', rel.relispartition,
                'row_security', rel.relrowsecurity,
-               'force_row_security', rel.relforcerowsecurity
-           )::pg_catalog.text,
-           col.attname::pg_catalog.text,
-           CASE WHEN col.attnum IS NOT NULL THEN pg_catalog.jsonb_build_object(
-               'position', col.attnum,
-               'type_schema', tns.nspname,
-               'type', ty.typname,
-               'type_modifier', col.atttypmod,
-               'not_null', col.attnotnull,
-               'has_default', col.atthasdef,
-               'identity', col.attidentity::pg_catalog.text,
-               'generated', col.attgenerated::pg_catalog.text
-           )::pg_catalog.text END
+               'force_row_security', rel.relforcerowsecurity,
+               'columns', COALESCE((
+                   SELECT pg_catalog.jsonb_object_agg(
+                       col.attname::pg_catalog.text,
+                       pg_catalog.jsonb_build_object(
+                           'position', col.attnum,
+                           'type_schema', tns.nspname,
+                           'type', ty.typname,
+                           'type_modifier', col.atttypmod,
+                           'not_null', col.attnotnull,
+                           'has_default', col.atthasdef,
+                           'identity', col.attidentity::pg_catalog.text,
+                           'generated', col.attgenerated::pg_catalog.text
+                       )
+                   )
+                   FROM pg_catalog.pg_attribute AS col
+                   JOIN pg_catalog.pg_type AS ty ON col.atttypid = ty.oid
+                   JOIN pg_catalog.pg_namespace AS tns ON ty.typnamespace = tns.oid
+                   WHERE col.attrelid = rel.oid AND col.attnum > 0 AND NOT col.attisdropped
+               ), '{}'::pg_catalog.jsonb)
+           )::pg_catalog.text
     FROM pg_catalog.pg_namespace AS ns
     JOIN pg_catalog.pg_class AS rel ON rel.relnamespace = ns.oid
-    LEFT JOIN pg_catalog.pg_attribute AS col
-        ON col.attrelid = rel.oid AND col.attnum > 0 AND NOT col.attisdropped
-    LEFT JOIN pg_catalog.pg_type AS ty ON col.atttypid = ty.oid
-    LEFT JOIN pg_catalog.pg_namespace AS tns ON ty.typnamespace = tns.oid
     WHERE ns.nspname::pg_catalog.text = ANY($1::pg_catalog.text[])
-      AND rel.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-    LIMIT 513";
+      AND rel.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')";
 const LIMITS: QueryLimits = QueryLimits {
     rows: 1,
     cell_bytes: 256,
@@ -209,9 +212,9 @@ pub(crate) async fn relation_columns(
             &statement,
             &[&schemas],
             QueryLimits {
-                rows: 512,
-                cell_bytes: 1024,
-                total_bytes: 524_288,
+                rows: 65_536,
+                cell_bytes: 1024 * 1024,
+                total_bytes: 16 * 1024 * 1024,
             },
             deadline,
         )
@@ -225,38 +228,16 @@ pub(crate) async fn relation_columns(
             QueryValue::Text(schema),
             QueryValue::Text(relation),
             QueryValue::Text(definition),
-            column,
-            column_definition,
         ] = row.as_slice()
         else {
             return Err(invalid());
         };
-        let relationships = inventory
+        let relations = inventory
             .get_mut(schema)
             .and_then(Value::as_object_mut)
             .ok_or_else(invalid)?;
-        let properties = relationships.entry(relation.clone()).or_insert(Value::Null);
-        if properties.is_null() {
-            let mut shape: Map<String, Value> =
-                serde_json::from_str(definition).map_err(|_| invalid())?;
-            shape.insert("columns".into(), Value::Object(Map::new()));
-            *properties = Value::Object(shape);
-        }
-        match (column, column_definition) {
-            (QueryValue::Null, QueryValue::Null) => {}
-            (QueryValue::Text(name), QueryValue::Text(definition)) => {
-                let columns = properties["columns"].as_object_mut().ok_or_else(invalid)?;
-                let definition = serde_json::from_str::<Map<String, Value>>(definition)
-                    .map_err(|_| invalid())?;
-                if columns
-                    .insert(name.clone(), Value::Object(definition))
-                    .is_some()
-                {
-                    return Err(invalid());
-                }
-            }
-            _ => return Err(invalid()),
-        }
+        let definition = serde_json::from_str(definition).map_err(|_| invalid())?;
+        relations.insert(relation.clone(), definition);
     }
     Ok(Value::Object(inventory))
 }
