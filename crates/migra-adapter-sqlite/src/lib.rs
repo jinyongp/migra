@@ -40,18 +40,36 @@ impl Transport for Sqlite {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        let mut connection = Connection::open_with_flags(
-            self.0.sqlite_path(),
-            mode | OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE
-                | OpenFlags::SQLITE_OPEN_EXRESCODE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(before_dispatch)?;
-        // Bound time spent waiting for other writers. The engine owns sidecars.
-        connection
-            .busy_timeout(timeout.min(Duration::from_secs(3)))
+        let open = |mode| {
+            let connection = Connection::open_with_flags(
+                self.0.sqlite_path(),
+                mode | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                    | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE
+                    | OpenFlags::SQLITE_OPEN_EXRESCODE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
             .map_err(before_dispatch)?;
+            // Bound time spent waiting for other writers. The engine owns sidecars.
+            connection
+                .busy_timeout(timeout.min(Duration::from_secs(3)))
+                .map_err(before_dispatch)?;
+            #[cfg(unix)]
+            {
+                let mut moved = 0;
+                connection
+                    .file_control(
+                        rusqlite::DEFAULT_NAME,
+                        rusqlite::FileControl::HasMoved(&mut moved),
+                    )
+                    .map_err(before_dispatch)?;
+                if moved != 0 {
+                    return Err(Failure::Denied);
+                }
+            }
+            recheck()?;
+            Ok(connection)
+        };
+        let mut connection = open(mode)?;
         if connection
             .is_readonly(rusqlite::MAIN_DB)
             .map_err(before_dispatch)?
@@ -74,30 +92,25 @@ impl Transport for Sqlite {
                 .pragma_update(None, "fullfsync", true)
                 .map_err(before_dispatch)?;
         }
-        let mode: String = connection
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .map_err(before_dispatch)?;
+        // The first statement that reads the file.
+        let journal_mode = |connection: &Connection| {
+            connection.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+        };
+        let mode = match journal_mode(&connection) {
+            // A writer stopped inside its commit. Only a connection that may
+            // write can return the file to its last committed state.
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if !write && error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+            {
+                journal_mode(&open(OpenFlags::SQLITE_OPEN_READ_WRITE)?)
+                    .and_then(|_| journal_mode(&connection))
+            }
+            mode => mode,
+        }
+        .map_err(before_dispatch)?;
         if !matches!(mode.as_str(), "delete" | "wal") {
             return Err(Failure::Denied);
         }
-        #[cfg(unix)]
-        let check_open = || {
-            let mut moved = 0;
-            connection
-                .file_control(
-                    rusqlite::DEFAULT_NAME,
-                    rusqlite::FileControl::HasMoved(&mut moved),
-                )
-                .map_err(before_dispatch)?;
-            if moved == 0 {
-                Ok(())
-            } else {
-                Err(Failure::Denied)
-            }
-        };
-        #[cfg(unix)]
-        check_open()?;
-        recheck()?;
         let txn = connection
             .transaction_with_behavior(if write {
                 TransactionBehavior::Immediate

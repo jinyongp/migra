@@ -157,4 +157,4 @@ Planning lists each such parent and child in `external_file.cascades`. For every
 
 ## Recover an interrupted apply
 
-Run `migra request show apply-orders` to find the original run ID if the apply response was lost. Then run `migra run reconcile "$run_id"`. Migra uses the current read grant for the originally bound database and returns the same receipt once it confirms the transaction. If the run is still unknown, preserve the request ID and run ID for the next reconciliation. [Automation and retries](automation.md#recover-an-original-result)
+Run `migra request show apply-orders` to find the original run ID if the apply response was lost. Then run `migra run reconcile "$run_id"`. Migra uses the current read grant for the originally bound database and returns the same receipt once it confirms the transaction. If the run is still unknown, preserve the request ID and run ID for the next reconciliation. When a program was killed while it wrote to a SQLite file, the next command that reads the file first lets SQLite undo the unfinished transaction. [Automation and retries](automation.md#recover-an-original-result)
