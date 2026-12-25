@@ -1482,6 +1482,14 @@ impl Ground<'_> {
                 },
             ))
         })?;
+        // The baseline is for new installations and never a next file.
+        let baseline = (source.baseline.as_ref()).and_then(|at| crate::drafts::path(&at.file));
+        let listed = (listed.into_iter())
+            .filter(|entry| {
+                let path = entry.name.as_deref().map(|name| self.path(name));
+                path.is_none() || path != baseline
+            })
+            .collect();
         let found = files(source.format, listed).map_err(refuse)?;
         let mut versions = applied(source, spec, &continued.shape, rows).map_err(refuse)?;
         versions.up_to = versions.up_to.max(continued.baseline);

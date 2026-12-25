@@ -379,7 +379,7 @@ A new database does not have to run every old file. Add a baseline to `sql.json`
 }
 ```
 
-- `file` is relative to the project root and is read like the other files, at most 1 MiB and 4,096 statements: `{{.name}}` is filled in, and with `tern` only the part above the line runs. When `record` holds a `file_name` but no `version`, the file's own name has to start with the version.
+- `file` is relative to the project root and is read like the other files, at most 1 MiB and 4,096 statements: `{{.name}}` is filled in, and with `tern` only the part above the line runs. When `record` holds a `file_name` but no `version`, the file's own name has to start with the version. The file may lie in `directory`; it is never one of the next files there.
 - `version` is what the history table will hold.
 - `history` names that table: the [table map](#map-an-existing-history-table) the existing installations were adopted with, or `{"type": "sqlx"}` for SQLx's.
 

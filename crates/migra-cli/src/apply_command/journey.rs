@@ -3549,6 +3549,11 @@ async fn initialize_authority(
             // `installed_on` fills itself; `execution_time` has to be named.
             refuse(next, "journey-sqlx-column", 2, "columns/execution_time");
             sqlx["record"]["columns"]["execution_time"] = json!({"type":"constant","value":"-1"});
+            // The file new installations start from is no file to catch up on.
+            let base = "sqlx/20230101000000_base.sql";
+            fs::write(cli.source.join(base), "SELECT 1;\n").unwrap();
+            sqlx["baseline"] =
+                json!({"file":base,"version":"20230101000000","history":{"type":"sqlx"}});
             let sqlx = sqlx.to_string();
             fs::write(&source, &sqlx).unwrap();
             let first = cli.source.join("sqlx/20240101000000_init.sql");
