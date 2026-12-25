@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
+import time
 from urllib.request import urlopen
 
 
@@ -224,6 +225,17 @@ def interrupt_after_commit(gdb, binary, plan_id, env, project):
                   "--args", binary, "apply", "--plan", plan_id, "--request-id", "legacy-apply",
                   "--output", "json"], env, project)
     assert b"hit Breakpoint" in output or b"Breakpoint 1," in output, output[-1500:]
+
+
+def kill_after_commit(command, database, env, project):
+    # The change is in the target before the project catalog has the result.
+    before = target_commits(database)
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          env=env, cwd=project) as process:
+        while target_commits(database) == before:
+            assert process.poll() is None, "The apply ended without a change in the target."
+            time.sleep(0.005)
+        process.kill()
 
 
 def target_commits(database):
@@ -514,7 +526,12 @@ def self_update_journey(args, directory):
     cli("apply", "--plan", waiting_plan, "--request-id", "late-apply", expected=4)
     assert len(target_commits(database)) == 1
     new_plan = add_column(cli, project, selection, draft, "after_update")
-    assert cli("apply", "--plan", new_plan, "--request-id", "upgraded-apply")["run"]["status"] == "succeeded"
+    upgraded_apply = ("apply", "--plan", new_plan, "--request-id", "upgraded-apply")
+    kill_after_commit([binary, *upgraded_apply], database, env, project)
+    stopped = cli("request", "show", "upgraded-apply")["run_id"]
+    assert cli("run", "reconcile", stopped)["run"]["status"] == "succeeded"
+    assert cli(*upgraded_apply)["run"]["id"] == stopped
+    assert len(target_commits(database)) == 2
     assert lock.read_bytes() == lock_bytes
     move_lock(cli, project, selection, draft, args.candidate)
     columns = [name for (name,) in sql(database, "SELECT name FROM pragma_table_info('legacy_table')")]

@@ -24,7 +24,7 @@ use migra_contracts::{
     raw_core,
     release::*,
     storage::*,
-    storage_codec::retained_object_name,
+    storage_codec::{MATERIALIZATION_MARKER_DOMAIN, retained_object_name},
 };
 use migra_core::OperationId;
 #[cfg(unix)]
@@ -673,7 +673,11 @@ impl InstallCatalog {
             },
             fs_profile: OpaqueId(root.profile_id().into()),
         };
-        let marker_bytes = document("migra.materialization_marker", &marker)?;
+        let marker_bytes = canonical_json(
+            MATERIALIZATION_MARKER_DOMAIN,
+            &serde_json::to_value(&marker).map_err(|_| Error::Integrity)?,
+        )
+        .map_err(|_| Error::Integrity)?;
         let proof = ArtifactRef {
             kind: "migra.materialization_marker".into(),
             format_revision: 1,

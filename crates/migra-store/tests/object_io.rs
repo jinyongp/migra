@@ -420,16 +420,29 @@ fn exact_chunks_replay_without_rewriting_and_guard_outlives_publication() {
             .begin(marker.clone(), operation("concurrent"), call())
             .is_err()
     );
-    let mut reader = fixture
-        .bytes
-        .open(
-            marker.subject,
-            marker.materialization_generation,
-            object.marker_ref.clone(),
+    let digested = |domain| wire::ArtifactRef {
+        digest: codec::canonical_json(domain, &serde_json::to_value(&marker).unwrap())
+            .unwrap()
+            .digest,
+        ..object.marker_ref.clone()
+    };
+    let open = |evidence| {
+        fixture.bytes.open(
+            marker.subject.clone(),
+            marker.materialization_generation.clone(),
+            evidence,
             call(),
         )
-        .unwrap();
-    assert_eq!(read(&mut reader).unwrap().bytes, b"abcd");
+    };
+    // The second digest is the one that installers up to 0.4.0 recorded.
+    for evidence in [
+        object.marker_ref.clone(),
+        digested("migra.materialization_marker/1/jcs-rfc8785-v1"),
+    ] {
+        let mut reader = open(evidence).unwrap();
+        assert_eq!(read(&mut reader).unwrap().bytes, b"abcd");
+    }
+    assert!(open(digested("migra/another/1/jcs-rfc8785-v1")).is_err());
 }
 
 #[test]

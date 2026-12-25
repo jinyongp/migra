@@ -3,6 +3,7 @@ use crate::codec::{self, JsonBoundaryError};
 use std::sync::OnceLock;
 
 pub const STORED_CLOSURE_DOMAIN: &str = "migra/stored-closure/1/jcs-rfc8785-v1";
+pub const MATERIALIZATION_MARKER_DOMAIN: &str = "migra/materialization_marker/1/jcs-rfc8785-v1";
 
 /// Shared native location for a retained resource. Addressing grants no I/O authority.
 pub fn retained_object_name(

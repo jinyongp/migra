@@ -181,7 +181,7 @@ pub(crate) fn marker_document(
 ) -> Result<(Vec<u8>, wire::ArtifactRef), V> {
     let value = serde_json::to_value(marker).map_err(|_| V::InvalidDescriptor)?;
     storage_codec::validate_materialization_marker(&value).map_err(|_| V::InvalidDescriptor)?;
-    let document = codec::canonical_json("migra/materialization_marker/1/jcs-rfc8785-v1", &value)
+    let document = codec::canonical_json(storage_codec::MATERIALIZATION_MARKER_DOMAIN, &value)
         .map_err(|_| V::InvalidDescriptor)?;
     if document.bytes.len() as u64 > MARKER_LIMIT {
         return Err(V::BudgetExceeded);
@@ -751,7 +751,14 @@ fn checked_marker(
         .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
     let marker: MaterializationMarker =
         serde_json::from_value(value).map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
-    let (canonical, actual_ref) = marker_document(&marker).map_err(|code| fail(semantic(code)))?;
+    let (canonical, mut actual_ref) =
+        marker_document(&marker).map_err(|code| fail(semantic(code)))?;
+    if &actual_ref != expected_marker {
+        // The installers of 0.4.0 and earlier recorded this digest.
+        actual_ref.digest =
+            codec::domain_digest("migra.materialization_marker/1/jcs-rfc8785-v1", &canonical)
+                .map_err(|_| fail(semantic(V::InvalidDescriptor)))?;
+    }
     if canonical != bytes || &actual_ref != expected_marker {
         return Err(fail(semantic(V::MarkerMismatch)));
     }
