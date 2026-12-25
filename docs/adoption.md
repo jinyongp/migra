@@ -219,7 +219,7 @@ After an adoption with a [table map](#map-an-existing-history-table) or the [SQL
 ```
 
 - `source_id` is the adopted history the files continue.
-- `directory` is relative to the project root. A file name starts with its version, as in `007_labels.sql`.
+- `directory` is relative to the project root. A file name starts with its version, as in `007_labels.sql`. A symbolic link is refused (`file-kind`).
 - `format` is `plain` for files that are run whole, or `tern` for the part above tern's `---- create above / drop below ----` line.
 - `values` fills `{{.name}}`. An `identifier` is a name that needs no quotes, and `text` cannot hold quotes, backslashes, `$` or control characters.
 - `record` says how the history table is kept, for either `format`. It is `{"type": "advance"}` for a table with one row that holds the version, as tern itself keeps it. For a table with a row per file, also one that another program fills from `tern` files, it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, at most one checksum, and every column that is `NOT NULL` without a default (`record-column-missing`).
@@ -248,7 +248,7 @@ migra plan show "$plan_id"
 migra apply --plan "$plan_id" --request-id labels-007
 ```
 
-`plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`).
+`plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`). It can do so when both `record` and the table map name the checksum column. Compared files have at most 16 MiB (`file-limit`), and one whose text only the earlier tool can fill in is not compared.
 
 Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `LISTEN`, `DISCARD` and `DEALLOCATE`, making, renaming or dropping a schema, and changes to roles, databases, extensions, subscriptions and servers. `CREATE SCHEMA IF NOT EXISTS` may stay for a schema that is there. The refusal names the statement and its line.
 
@@ -265,7 +265,7 @@ Apply runs the statements one at a time in one `READ COMMITTED` transaction, rec
 
 The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
 
-A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. `migra run wait` waits up to 59 seconds, so repeat it for a longer file.
+A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. `migra run wait "$run_id" --until completed` waits 30 seconds, or up to 59 with `--wait-timeout 59s`, so repeat it for a longer file.
 
 ### Apply several files at once
 
@@ -327,7 +327,7 @@ migra run reconcile "$run_id"
 ```
 
 - `succeeded`: the file committed. The run now has its receipt, and the same `apply` command returns that receipt without running the file again.
-- `unknown`: the database has no record of the file, but the server may still be running it. Plan the file again and apply the new plan. Only one of the two can commit, and while the server is still at work on the first, the second stops with `history-in-use`.
+- `unknown`, or `cancel_requested` after `migra run cancel`: the database has no record of the file, but the server may still be running it. Plan the file again and apply the new plan. Only one of the two can commit, and while the server is still at work on the first, the second stops with `history-in-use`.
 - `failed`, or `cancelled` after `migra run cancel`: the file did not commit and never will, because Migra changed the database since then.
 
 Until the run is settled, `migra status --live` reports the schema and the history as `unknown`. If Migra has already changed the database again, planning stops with `run-unresolved`; reconcile the run first. A run that still waits to start stops planning in the same way.

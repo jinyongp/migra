@@ -73,6 +73,9 @@ use std::collections::{BTreeMap, BTreeSet};
 const SOURCE: &str = "/body/intent/source_path";
 const FILE: &str = "/body/intent/file_name";
 const THROUGH: &str = "/body/intent/through_name";
+/// Files an earlier tool applied are only compared, and may be larger than the
+/// ones Migra runs.
+const APPLIED_LIMIT: u64 = 16 << 20;
 const DOWN_TO: &str = "/body/intent/down_to";
 /// Step of the plan's only unit.
 pub(crate) const STEP: &str = "sql";
@@ -318,6 +321,7 @@ fn digest(algorithm: ChecksumAlgorithm, bytes: &[u8]) -> String {
 
 /// Compare files that are still there with the checksums the history kept. The
 /// row of a `baseline` belongs to that file, not to the one of its version.
+/// The text an earlier tool ran is not known of a file only it can fill in.
 fn unchanged(
     source: &SqlSource,
     spec: &LedgerObservationSpec,
@@ -358,18 +362,16 @@ fn unchanged(
             | (LedgerValue::Blob(value), ChecksumEncoding::Bytes) => value,
             _ => return Err(refuse(in_source("/record/columns", "checksum-type"))),
         };
-        let changed = || refuse(refused(at_version(version), "file-changed"));
         let mut bytes = read(version, name)?;
         if of == ChecksumOf::Rendered {
-            bytes = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|text| sql_file::render(source, text).ok())
-                .ok_or_else(changed)?
-                .sql
-                .into_bytes();
+            let text = std::str::from_utf8(&bytes).ok();
+            let Some(rendered) = text.and_then(|text| sql_file::render(source, text).ok()) else {
+                continue;
+            };
+            bytes = rendered.sql.into_bytes();
         }
         if &digest(algorithm, &bytes) != known {
-            return Err(changed());
+            return Err(refuse(refused(at_version(version), "file-changed")));
         }
     }
     Ok(())
@@ -518,13 +520,21 @@ fn prepared(
     })
 }
 
+/// An applied file to undo.
+struct Undone {
+    run: OpaqueId,
+    file: MigrationSql,
+    /// The version a history of one row had before the file, as it was written.
+    before: Option<String>,
+}
+
 /// The applied files above a version, read back run by run from the last one.
 struct Undo {
     target: i64,
     /// Files that later runs have undone already.
     undone: usize,
-    /// The last file first, each with the run that applied it.
-    files: Vec<(OpaqueId, MigrationSql)>,
+    /// The last file first.
+    files: Vec<Undone>,
     /// The version of the last file that stays.
     left: Option<i64>,
 }
@@ -547,7 +557,13 @@ impl Undo {
             Direction::Baseline => return Some(false),
             Direction::Down => self.undone += payload.files.len(),
             Direction::Up => {
-                for file in payload.files.into_iter().rev() {
+                let mut before = one_row(&payload);
+                let mut files = vec![];
+                for file in payload.files {
+                    let after = before.as_ref().and_then(|_| digits(&file));
+                    files.push((std::mem::replace(&mut before, after), file));
+                }
+                for (before, file) in files.into_iter().rev() {
                     if self.undone > 0 {
                         self.undone -= 1;
                         continue;
@@ -557,7 +573,8 @@ impl Undo {
                         self.left = Some(version);
                         return Some(false);
                     }
-                    self.files.push((run.clone(), file));
+                    let run = run.clone();
+                    self.files.push(Undone { run, file, before });
                 }
             }
         }
@@ -566,7 +583,7 @@ impl Undo {
 
     /// The files to undo, when that leaves the history at the version asked
     /// for. The history Migra continues starts at `origin`.
-    fn files(self, origin: i64) -> Result<Vec<(OpaqueId, MigrationSql)>, Refused> {
+    fn files(self, origin: i64) -> Result<Vec<Undone>, Refused> {
         if self.target < origin {
             Err(refused(DOWN_TO, "down-beyond-origin"))
         } else if self.files.is_empty() || self.left.unwrap_or(origin) != self.target {
@@ -576,6 +593,25 @@ impl Undo {
         } else {
             Ok(self.files)
         }
+    }
+}
+
+/// The version of `file` as a history of one row gets it.
+fn digits(file: &MigrationSql) -> Option<String> {
+    (file.name.split_once('_')).map(|(version, _)| version.to_owned())
+}
+
+/// The version in the one row a run of `payload` found.
+fn one_row(payload: &MigrationFiles) -> Option<String> {
+    let Record::Advance {} = payload.source.record else {
+        return None;
+    };
+    let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
+    let at = (spec.columns.iter()).position(|column| spec.key.first() == Some(&column.name))?;
+    let rows = history_input::cells(&payload.history.rows)?;
+    match rows.first()?.get(at)? {
+        LedgerValue::Integer(version) | LedgerValue::Text(version) => Some(version.clone()),
+        _ => None,
     }
 }
 
@@ -1369,7 +1405,7 @@ impl Ground<'_> {
             }
         }
         // Without a file, a conflict names the directory.
-        let last = (undo.files.first().map(|(_, file)| &file.name))
+        let last = (undo.files.first().map(|undone| &undone.file.name))
             .or(self.directory.segments.last())
             .cloned()
             .unwrap_or_default();
@@ -1383,21 +1419,28 @@ impl Ground<'_> {
             ..
         } = &standing.continued;
         let origin = match adopted {
-            Some((_, rows)) => applied(source, spec, shape, rows).map_err(refuse)?.last(),
-            None => *baseline,
+            // An empty history had no file yet.
+            Some((_, rows)) => {
+                let applied = applied(source, spec, shape, rows).map_err(refuse)?;
+                applied.last().unwrap_or(0)
+            }
+            None => baseline.ok_or_else(corrupt)?,
         };
-        let above = undo.files(origin.ok_or_else(corrupt)?).map_err(refuse)?;
+        let above = undo.files(origin).map_err(refuse)?;
         let mut files = vec![];
-        for (index, (run, applied)) in above.iter().enumerate() {
+        for (index, undone) in above.iter().enumerate() {
+            let applied = &undone.file;
             let at = at_version(applied.version.parse().map_err(|_| corrupt())?);
             let path = self.path(&applied.name);
             let roots = project.host.roots();
             let bytes = history_wrangler::read_present(roots, &path, &at, call, publications)?
                 .ok_or_else(|| refuse(refused(&at, "file-missing")))?;
             let back = RevertedFile {
-                run_id: run.clone(),
-                version: (above.get(index + 1))
-                    .map_or_else(|| target.to_string(), |(_, file)| file.version.clone()),
+                run_id: undone.run.clone(),
+                version: undone.before.clone().unwrap_or_else(|| {
+                    (above.get(index + 1))
+                        .map_or_else(|| target.to_string(), |next| next.file.version.clone())
+                }),
             };
             files.push(reverted(source, &at, applied, &bytes, back).map_err(refuse)?);
         }
@@ -1452,7 +1495,12 @@ impl Ground<'_> {
             spec,
             rows,
             (&found, continued.baseline),
-            |version, name| read(&at_version(version), name),
+            |version, name| {
+                let (path, at) = (self.path(name), at_version(version));
+                let limit = APPLIED_LIMIT;
+                history_wrangler::read_up_to(roots, &path, &at, limit, call, publications)?
+                    .ok_or_else(|| refuse(refused(&at, "file-missing")))
+            },
             refuse,
         )?;
         let mut planned = vec![];
@@ -1913,8 +1961,10 @@ mod tests {
 
     #[test]
     fn a_recorded_file_that_changed_is_found() {
-        let source = insert(json!({"id":{"type":"version"},
-            "sum":{"type":"checksum","of":"file","algorithm":"sha256","encoding":"hex"}}));
+        let source = |of: &str| {
+            insert(json!({"id":{"type":"version"},
+                "sum":{"type":"checksum","of":of,"algorithm":"sha256","encoding":"hex"}}))
+        };
         let spec = spec(
             &[("id", LedgerScalar::Integer), ("sum", LedgerScalar::Text)],
             &["id"],
@@ -1924,9 +1974,9 @@ mod tests {
             vec![integer(version), sum]
         };
         let files = BTreeMap::from([(3, "3_x.sql".to_owned()), (4, "4_x.sql".to_owned())]);
-        let compared = |rows: &[Vec<LedgerValue>], baseline| {
+        let compare = |source: &SqlSource, text: &str, rows: &[Vec<LedgerValue>], baseline| {
             let changed = std::cell::RefCell::new(None);
-            let read = |version, _: &str| Ok(format!("file {version}").into_bytes());
+            let read = |version, _: &str| Ok(format!("{text} {version}").into_bytes());
             let refuse = |refused: Refused| {
                 *changed.borrow_mut() = Some((refused.pointer, refused.rule));
                 PortError {
@@ -1936,10 +1986,11 @@ mod tests {
                     phase: migra_core::Phase::Observation,
                 }
             };
-            let result = unchanged(&source, &spec, rows, (&files, baseline), read, refuse);
+            let result = unchanged(source, &spec, rows, (&files, baseline), read, refuse);
             assert_eq!(result.is_err(), changed.borrow().is_some());
             changed.into_inner()
         };
+        let compared = |rows: &[_], baseline| compare(&source("file"), "file", rows, baseline);
         // A file that is gone cannot be compared.
         let kept = [row("2", "any"), row("3", "file 3"), row("4", "file 4")];
         assert_eq!(compared(&kept, None), None);
@@ -1954,6 +2005,14 @@ mod tests {
             compared(&later, Some(3)),
             Some((at_version(4), "file-changed"))
         );
+        // Nor can one whose text only the earlier tool could fill in.
+        let filled = [row("4", "public 4")];
+        let mut tern = source("rendered");
+        tern.format = FileFormat::Tern;
+        let rendered = |text: &str| compare(&tern, text, &filled, None);
+        assert_eq!(rendered("public"), None);
+        assert_eq!(rendered("other"), Some((at_version(4), "file-changed")));
+        assert_eq!(rendered("{{.schema | quote}}"), None);
     }
 
     #[test]
@@ -2235,7 +2294,7 @@ mod tests {
                 .count();
             let files = undo.files(origin)?;
             let files: Vec<_> = (files.into_iter())
-                .map(|(run, file)| (file.version, run.0))
+                .map(|undone| (undone.file.version, undone.run.0))
                 .collect();
             Ok((files, read))
         };
@@ -2286,6 +2345,19 @@ mod tests {
             );
         }
         assert_eq!(undo(&[(Up, &many)], 8, 7).unwrap().0.len(), 128);
+
+        // A text column gets back what it held.
+        let mut run = payload(Up, &[8, 9]);
+        run.files[0].name = "0008_x.sql".into();
+        run.history.spec = json!({"table":"t","key":["v"],"columns":[
+            {"name":"dirty","scalar":"boolean"},{"name":"v","scalar":"text"}]});
+        run.history.rows = vec![json!({"cells":[["boolean",false],["text","0007"]]})];
+        let mut undo = Undo::new(7);
+        undo.read(&OpaqueId("run:1".into()), run).unwrap();
+        let before: Vec<_> = (undo.files.into_iter())
+            .map(|undone| undone.before.unwrap())
+            .collect();
+        assert_eq!(before, ["0008", "0007"]);
     }
 
     #[test]

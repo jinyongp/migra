@@ -606,6 +606,17 @@ pub(crate) fn read_present(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Option<Vec<u8>>, PortError> {
+    read_up_to(roots, path, pointer, CONFIG_LIMIT, call, publications)
+}
+
+pub(crate) fn read_up_to(
+    roots: &migra_host::local_roots::RegisteredLocalRoots,
+    path: &SourcePath,
+    pointer: &str,
+    limit: u64,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<Vec<u8>>, PortError> {
     use migra_platform::PlatformErrorCode::{BudgetExceeded, Missing};
     let fail = |cause: migra_platform::PlatformError| {
         publications.history_input(
@@ -619,8 +630,8 @@ pub(crate) fn read_present(
     };
     let mut context = crate::local_initialization::native(call);
     context.max_write_bytes = 0;
-    context.max_read_bytes = CONFIG_LIMIT;
-    let read = roots.source().read(native(path), CONFIG_LIMIT, context);
+    context.max_read_bytes = limit;
+    let read = roots.source().read(native(path), limit, context);
     let file = match read {
         Err(cause) if cause.code == Missing => return Ok(None),
         read => read.map_err(fail)?,
@@ -640,7 +651,7 @@ pub(crate) fn read_present(
         if chunk.end {
             break;
         }
-        if bytes.len() as u64 > CONFIG_LIMIT {
+        if bytes.len() as u64 > limit {
             return Err(publications.history_input(pointer, "file-limit"));
         }
     }
