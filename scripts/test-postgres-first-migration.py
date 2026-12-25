@@ -288,7 +288,7 @@ def main():
     if options.cases:
         everything = [FIRST_CASE, *(case for case in CASES if case != "adapter-cli")]
         return run_cases(everything if "all" in options.cases else options.cases, options)
-    test ="schema_effect_and_original_result_survive_new_sessions"
+    test = "schema_effect_and_original_result_survive_new_sessions"
     if options.inspection:
         test = "inspection::observe_explicit_targets_without_creating_authority"
     elif options.bootstrap:
