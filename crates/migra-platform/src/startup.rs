@@ -8,6 +8,15 @@ pub use crate::unix::{executable::running_image_digest as local_image_digest, ra
 #[cfg(unix)]
 pub use crate::unix::{monotonic_ns, terminal_columns};
 
+/// Runs a whole program and returns `None` when it panicked. The panic text,
+/// its source location and a backtrace may come from any dependency, so none of
+/// them is printed; the caller reports the stop in its own words. The hook must
+/// not write: another thread can panic while `run` holds the output locks.
+pub fn contain_panics<T>(run: impl FnOnce() -> T) -> Option<T> {
+    std::panic::set_hook(Box::new(|_| {}));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).ok()
+}
+
 #[cfg(windows)]
 pub fn monotonic_ns() -> u64 {
     use std::{sync::OnceLock, time::Instant};

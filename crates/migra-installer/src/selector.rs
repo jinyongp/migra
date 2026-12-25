@@ -2,7 +2,7 @@
 
 #[cfg(windows)]
 fn main() {
-    if let Ok(code) = forward() {
+    if let Some(Ok(code)) = migra_platform::startup::contain_panics(forward) {
         std::process::exit(code);
     }
     eprintln!(

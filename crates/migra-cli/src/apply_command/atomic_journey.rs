@@ -1646,6 +1646,22 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
         "{changed}"
     );
     write(&["DROP INDEX orders_total"]);
+    // A panic shows Migra's own line, never the panic text or its location.
+    let stopped = Command::new(cli.executable)
+        .args(["plan", "create", "--input", "plan.json", "--output", "json"])
+        .current_dir(cli.source)
+        .env("HOME", cli.home)
+        .env("USERPROFILE", cli.home)
+        .env("MIGRA_ATOMIC_FIXTURE_FAULT", "panic-catalog")
+        .output()
+        .unwrap();
+    assert_eq!(stopped.status.code(), Some(1), "{stopped:?}");
+    assert!(stopped.stdout.is_empty(), "{stopped:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&stopped.stderr),
+        "migra: an internal error stopped the command. Its result is unknown; \
+         check the current state before you run it again.\n"
+    );
     if d1 {
         d1_restrictions(database);
     }

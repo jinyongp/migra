@@ -6,17 +6,18 @@ use std::{
 };
 
 fn main() -> ExitCode {
-    match start() {
-        Ok(code) => ExitCode::from(code),
-        Err(()) => {
-            // Before a valid invocation/catalog exists there is no valid JSON
-            // envelope. Never synthesize correlation or echo native panic text.
-            let _ = io::stderr()
-                .lock()
-                .write_all(b"migra: command could not start.\n");
-            ExitCode::from(1)
+    // Before a valid invocation/catalog exists, and after a panic, there is no
+    // valid JSON envelope. Never synthesize correlation or echo panic text.
+    let message: &[u8] = match migra_platform::startup::contain_panics(start) {
+        Some(Ok(code)) => return ExitCode::from(code),
+        Some(Err(())) => b"migra: command could not start.\n",
+        None => {
+            b"migra: an internal error stopped the command. Its result is unknown; \
+              check the current state before you run it again.\n"
         }
-    }
+    };
+    let _ = io::stderr().lock().write_all(message);
+    ExitCode::from(1)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

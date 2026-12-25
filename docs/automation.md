@@ -13,6 +13,8 @@ Set `draft_id` from `data.resource.id`. Use `migra change show "$draft_id" --out
 
 When a command stops, read `diagnostics[]`. `code` names the kind of problem, and `message` and `parameters` name the exact reason, for example `adoption.schema-drift` in `parameters.reason.value` of a conflict. The reasons are fixed names that Migra defines. Migra never passes on the error text of a database, a library or another program; an SQL file that the server refuses is reported with the server's five-character SQLSTATE.
 
+If Migra itself fails unexpectedly, it exits with status 1, writes one line to standard error and prints no result. Check the current state, for example with `migra request show`, before you run the command again.
+
 ## Recover an original result
 
 Keep the same request ID across retries of the same operation. Retrieve the retained result with the original request ID.

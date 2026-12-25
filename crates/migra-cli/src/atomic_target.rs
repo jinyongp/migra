@@ -714,13 +714,16 @@ impl Connection<'_> {
             d1,
         )
         .map_err(|f| prepared.catalog_fault(f))?;
-        // Let a journey change the schema between the two read batches.
+        // Let a journey change the schema between the two read batches, or stop
+        // the program the way a broken dependency would.
         #[cfg(all(feature = "atomic-test-fixtures", debug_assertions))]
-        if std::env::var("MIGRA_ATOMIC_FIXTURE_FAULT").as_deref() == Ok("hold-catalog") {
-            tokio::task::spawn_blocking(fixture_gate)
+        match std::env::var("MIGRA_ATOMIC_FIXTURE_FAULT").as_deref() {
+            Ok("hold-catalog") => tokio::task::spawn_blocking(fixture_gate)
                 .await
                 .map_err(|_| corrupt(&prepared.publications))?
-                .map_err(|_| corrupt(&prepared.publications))?;
+                .map_err(|_| corrupt(&prepared.publications))?,
+            Ok("panic-catalog") => panic!("fixture dependency text"),
+            _ => {}
         }
         let second = self
             .query(batch, false)

@@ -78,16 +78,16 @@ impl Failure {
 type CommandResult = Result<(InstallerData, EffectStatus), (Failure, Option<Box<InstallerData>>)>;
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err(()) => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "migra-install: could not publish a command result."
-            );
-            ExitCode::from(1)
+    let message = match migra_platform::startup::contain_panics(run) {
+        Some(Ok(code)) => return ExitCode::from(code),
+        Some(Err(())) => "could not publish a command result.",
+        None => {
+            "an internal error stopped the command. Its result is unknown; \
+             run migra-install list before you run it again."
         }
-    }
+    };
+    let _ = writeln!(io::stderr().lock(), "migra-install: {message}");
+    ExitCode::from(1)
 }
 
 fn help_document() -> Help {
