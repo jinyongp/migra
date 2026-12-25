@@ -652,11 +652,8 @@ where
         else {
             return Err(invalid(publications));
         };
-        let ArtifactDocument::Data(snapshot) =
-            objects::document(stores, registry, state, call, publications).await?
-        else {
-            return Err(invalid(publications));
-        };
+        let (snapshot, _) =
+            crate::data_pages::read(stores, registry, state, call, publications).await?;
         let expected = [
             ("/project_id", serde_json::json!(history.project_id)),
             ("/target_id", serde_json::json!(current.selected.target)),
@@ -686,11 +683,7 @@ where
                 serde_json::json!(current.declaration.selector),
             ),
         ];
-        let columns = crate::bootstrap_plan::baseline_columns(
-            &serde_json::to_value(snapshot).map_err(|_| invalid(publications))?,
-            &expected,
-            publications,
-        )?;
+        let columns = crate::bootstrap_plan::baseline_columns(&snapshot, &expected, publications)?;
         Some((
             OpaqueId(format!("effect:baseline:{}", &plan_id.0[5..])),
             DispatchInput::Baseline(columns),

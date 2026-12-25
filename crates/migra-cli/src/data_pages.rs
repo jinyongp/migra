@@ -1,17 +1,16 @@
 //! Large `migra.data` documents saved as a small parent and ordered pages.
 //!
 //! A whole database schema can exceed the 1 MiB / 10,000 item limit of one
-//! artifact. The parent keeps every field of the document except the paged
-//! arrays, which it leaves empty, and names its pages and the digest of the
-//! whole document under `pages`. Reading joins the pages back in order and
+//! artifact, and so can one table of it. The parent keeps every field of the
+//! document except the paged values, which it leaves empty, and names its pages
+//! and the digest of the whole document under `pages`. The pages hold the JSON
+//! text of those values, cut anywhere. Reading joins it back in order and
 //! checks that digest, so a missing, reordered or foreign page is refused.
 //!
 //! References inside `migra.data` are data, not dependencies: whoever keeps
 //! the parent also keeps [`Paged::pages`], as a plan does through its
 //! published material.
-use crate::{
-    build_artifacts as objects, history_input::items, initialization_command::Publications,
-};
+use crate::{build_artifacts as objects, initialization_command::Publications};
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
     self as w,
@@ -23,12 +22,12 @@ use migra_contracts::{
 use migra_core as c;
 use migra_store::management::LocalManagementStore;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const DOMAIN: &str = "migra/data-pages/1/jcs-rfc8785-v1";
 const PAGE_KIND: &str = "migra.data_page";
-/// Each page stays well inside the artifact limits.
+/// The text of one page, which stays well inside the artifact limits.
 const PAGE_BYTES: usize = 768 * 1024;
-const PAGE_ITEMS: usize = 8_000;
 /// Enough for the 10,000 schema objects a SQLite catalog may hold.
 const MAX_PAGES: usize = 256;
 
@@ -76,76 +75,57 @@ fn digest(value: &Value, publications: &Publications) -> Result<String, PortErro
         .map_err(|_| invalid(publications))
 }
 
-/// Freeze `value` with the arrays at the `arrays` JSON pointers moved into
-/// pages. A pointer with no value is skipped.
+/// Freeze `value` with the arrays, objects and strings at the `parts` JSON
+/// pointers moved into pages. A pointer with no value is skipped.
 pub(crate) fn freeze<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     mut value: Value,
-    arrays: &[String],
+    parts: &[String],
     publications: &Publications,
 ) -> Result<Paged, PortError> {
     if value.get("pages").is_some() {
         return Err(invalid(publications));
     }
     let source = digest(&value, publications)?;
-    let too_large = || publications.error(c::ErrorCode::BudgetExceeded, "build.data-pages");
-    let mut parts = vec![];
-    for at in arrays {
-        match value.pointer_mut(at) {
-            None => {}
-            Some(Value::Array(values)) => parts.push((at.as_str(), std::mem::take(values))),
-            Some(_) => return Err(invalid(publications)),
+    let mut pages = vec![];
+    let mut finish = |parts: Vec<Value>| {
+        if pages.len() == MAX_PAGES {
+            return Err(publications.error(c::ErrorCode::BudgetExceeded, "build.data-pages"));
         }
-    }
-    // The page header, then per part its object, pointer and array.
-    let header = (
-        items(&json!({"kind":PAGE_KIND,"version":1,"source_id":source,"page":0,"parts":[]})),
-        256 + source.len(),
-    );
-    let over = |used: (usize, usize), add: (usize, usize)| {
-        header.0 + used.0 + add.0 > PAGE_ITEMS || header.1 + used.1 + add.1 > PAGE_BYTES
-    };
-    let finish = |parts: Vec<Value>, pages: &mut Vec<FrozenProtocolArtifact>| {
-        let page = json!({"kind":PAGE_KIND,"version":1,"source_id":source,
+        let page = json!({"kind":PAGE_KIND,"version":2,"source_id":source,
             "page":pages.len(),"parts":parts});
         pages.push(objects::freeze(registry, "migra.data", page, publications)?);
-        Ok::<_, PortError>(())
+        Ok(())
     };
-    let mut pages = vec![];
     let mut page: Vec<Value> = vec![];
-    let mut used = (0usize, 0usize);
-    for (at, values) in parts {
-        let opening = (4, at.len() + 32);
-        let mut chunk: Vec<Value> = vec![];
-        for element in values {
-            let size = serde_json::to_vec(&element).map_or(usize::MAX, |bytes| bytes.len() + 1);
-            let mut add = (items(&element), size);
+    let mut used = 0;
+    for at in parts {
+        let Some(part) = value.pointer_mut(at) else {
+            continue;
+        };
+        let empty = match part {
+            Value::Array(_) => json!([]),
+            Value::Object(_) => json!({}),
+            Value::String(_) => json!(""),
+            _ => return Err(invalid(publications)),
+        };
+        let part = std::mem::replace(part, empty);
+        let text = serde_json::to_string(&part).map_err(|_| invalid(publications))?;
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let (chunk, bytes) = fitting(rest, PAGE_BYTES - used);
             if chunk.is_empty() {
-                add = (add.0 + opening.0, add.1 + opening.1);
+                finish(std::mem::take(&mut page))?;
+                used = 0;
+                continue;
             }
-            if over(used, add) && (!page.is_empty() || !chunk.is_empty()) {
-                if !chunk.is_empty() {
-                    page.push(json!({"at":at,"values":std::mem::take(&mut chunk)}));
-                    add = (add.0 + opening.0, add.1 + opening.1);
-                }
-                finish(std::mem::take(&mut page), &mut pages)?;
-                used = (0, 0);
-            }
-            if over(used, add) {
-                return Err(too_large());
-            }
-            used = (used.0 + add.0, used.1 + add.1);
-            chunk.push(element);
-        }
-        if !chunk.is_empty() {
-            page.push(json!({"at":at,"values":chunk}));
+            page.push(json!({"at":at,"text":chunk}));
+            used += bytes;
+            rest = &rest[chunk.len()..];
         }
     }
     if !page.is_empty() {
-        finish(page, &mut pages)?;
-    }
-    if pages.len() > MAX_PAGES {
-        return Err(too_large());
+        finish(page)?;
     }
     value["pages"] = json!({
         "digest": source,
@@ -155,6 +135,24 @@ pub(crate) fn freeze<E: Fn(CodecFailure) -> CodecError>(
         parent: objects::freeze(registry, "migra.data", value, publications)?,
         pages,
     })
+}
+
+/// The longest start of the JSON `text` that takes at most `room` bytes as a
+/// JSON string itself, and the bytes it takes. JSON text has no control
+/// characters, so only its quotes and backslashes are escaped.
+fn fitting(text: &str, room: usize) -> (&str, usize) {
+    let mut used = 0;
+    for (at, ch) in text.char_indices() {
+        let bytes = match ch {
+            '"' | '\\' => 2,
+            _ => ch.len_utf8(),
+        };
+        if used + bytes > room {
+            return (&text[..at], used);
+        }
+        used += bytes;
+    }
+    (text, used)
 }
 
 /// Read a document frozen by [`freeze`] with its pages joined back, and the
@@ -229,7 +227,7 @@ fn paging(value: &mut Value, publications: &Publications) -> Result<Option<Pagin
     Ok(Some(Paging { source, refs }))
 }
 
-/// Append the `loaded` pages, read in the order of `paging.refs`, to the
+/// Put the `loaded` pages, read in the order of `paging.refs`, back into the
 /// parent `value` and check the whole document against its digest.
 fn merge<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
@@ -243,9 +241,11 @@ fn merge<E: Fn(CodecFailure) -> CodecError>(
         return Err(invalid(publications));
     }
     let mut pages = vec![];
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for (index, (reference, page)) in refs.iter().zip(loaded).enumerate() {
+        let version = page["version"].as_u64();
         if page["kind"] != PAGE_KIND
-            || page["version"] != 1
+            || !matches!(version, Some(1 | 2))
             || page["page"] != json!(index)
             || page["source_id"] != source.as_str()
         {
@@ -255,10 +255,16 @@ fn merge<E: Fn(CodecFailure) -> CodecError>(
             .as_array()
             .ok_or_else(|| invalid(publications))?
         {
-            let (Some(at), Some(values)) = (part["at"].as_str(), part["values"].as_array()) else {
-                return Err(invalid(publications));
-            };
-            let Some(Value::Array(target)) = value.pointer_mut(at) else {
+            let at = part["at"].as_str().ok_or_else(|| invalid(publications))?;
+            if version == Some(2) {
+                let text = part["text"].as_str().ok_or_else(|| invalid(publications))?;
+                texts.entry(at.to_owned()).or_default().push_str(text);
+                continue;
+            }
+            // Migra 0.4.0 wrote the elements of arrays.
+            let (Some(Value::Array(target)), Some(values)) =
+                (value.pointer_mut(at), part["values"].as_array())
+            else {
                 return Err(invalid(publications));
             };
             target.extend(values.iter().cloned());
@@ -269,6 +275,12 @@ fn merge<E: Fn(CodecFailure) -> CodecError>(
         }
         pages.push(frozen);
     }
+    for (at, text) in texts {
+        let part = serde_json::from_str(&text).map_err(|_| invalid(publications))?;
+        *value
+            .pointer_mut(&at)
+            .ok_or_else(|| invalid(publications))? = part;
+    }
     if digest(&value, publications)? != *source {
         return Err(invalid(publications));
     }
@@ -278,6 +290,7 @@ fn merge<E: Fn(CodecFailure) -> CodecError>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history_input::items;
     use migra_contracts::{diagnostic_archive::DiagnosticArchive, diagnostics::DiagnosticCatalog};
     use std::sync::Arc;
 
@@ -442,11 +455,9 @@ mod tests {
         assert!(refused(reordered));
         assert!(refused(loaded[..loaded.len() - 1].to_vec()));
         let mut altered = loaded.clone();
-        altered[1]["parts"][0]["values"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        assert!(refused(altered));
+        let text = &mut altered[1]["parts"][0]["text"];
+        *text = json!(text.as_str().unwrap().replacen("TEXT", "BLOB", 1));
+        assert!(altered != loaded && refused(altered));
         let (_, _, foreign) = split(&observation(1_501));
         let mut mixed = loaded.clone();
         mixed[0] = foreign[0].clone();
@@ -469,6 +480,59 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn values_larger_than_a_page_are_split() {
+        let columns: Vec<_> = (0..1_600)
+            .map(|at| json!({"name":format!("c\"{at}\\\n"),"type":"text","default":"'é'"}))
+            .collect();
+        let value = json!({"kind":"wide","catalog":{"objects":[{"columns":columns}]},
+            "map":{"a":{"b":1}},"text":"é\"\n".repeat(400_000)});
+        let parts = ["/catalog/objects", "/map", "/text", "/missing"].map(str::to_owned);
+        let paged = freeze(&registry(), value.clone(), &parts, &publications()).unwrap();
+        assert!(paged.pages.len() > 2);
+        for frozen in paged.pages.iter().chain([&paged.parent]) {
+            assert!(frozen.bytes().len() <= 1024 * 1024);
+            publishable(frozen);
+        }
+        let mut parent = data(&paged.parent);
+        let paging = paging_of(&mut parent).unwrap();
+        assert_eq!(
+            parent,
+            json!({"kind":"wide","catalog":{"objects":[]},"map":{},"text":""})
+        );
+        let loaded = paged.pages.iter().map(data).collect();
+        let joined = merge(&registry(), parent, &paging, loaded, &publications()).unwrap();
+        assert_eq!(joined.0, value);
+    }
+
+    /// Databases adopted by Migra 0.4.0 keep pages of array elements.
+    #[test]
+    fn pages_of_the_first_version_are_read() {
+        let value = observation(3);
+        let source = digest(&value, &publications()).unwrap();
+        let mut parent = value.clone();
+        let mut pages = vec![];
+        for at in ["/state/catalog/objects", "/state/catalog/columns"] {
+            let values = std::mem::take(parent.pointer_mut(at).unwrap().as_array_mut().unwrap());
+            for chunk in values.chunks(7) {
+                pages.push(json!({"kind":PAGE_KIND,"version":1,"source_id":source,
+                    "page":pages.len(),"parts":[{"at":at,"values":chunk}]}));
+            }
+        }
+        let refs = (pages.iter())
+            .map(|page| {
+                objects::freeze(&registry(), "migra.data", page.clone(), &publications())
+                    .unwrap()
+                    .artifact()
+                    .clone()
+            })
+            .collect();
+        let paging = Paging { source, refs };
+        assert!(pages.len() > 2);
+        let joined = merge(&registry(), parent, &paging, pages, &publications()).unwrap();
+        assert_eq!(joined.0, value);
     }
 
     #[test]
