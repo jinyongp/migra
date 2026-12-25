@@ -154,15 +154,20 @@ esac
     print("Deterministic USTAR, exact release binding and SHA-256 POSIX bootstrap checks passed.")
 
 
+def built_directory(args):
+    if args.built_directory is not None:
+        return args.built_directory.resolve(strict=True)
+    # Built alone, the installer selects other dependency features, and the CLI
+    # checks that follow in CI would compile the shared crates again.
+    subprocess.run([
+        "cargo", "build", "--locked", "-p", "migra-cli", "-p", "migra-installer",
+        "--features", "migra-cli/bundled-sqlite,migra-installer/bundled-sqlite",
+    ], check=True)
+    return Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
+
+
 def windows_installation(args):
-    if args.built_directory is None:
-        subprocess.run([
-            "cargo", "build", "--locked", "-p", "migra-cli", "-p", "migra-installer",
-            "--features", "migra-cli/bundled-sqlite,migra-installer/bundled-sqlite",
-        ], check=True)
-        built = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
-    else:
-        built = args.built_directory.resolve(strict=True)
+    built = built_directory(args)
     executable = built / "migra.exe"
     installer = built / "migra-install.exe"
     selector = built / "migra-selector.exe"
@@ -266,11 +271,7 @@ def main():
         parser.error("--built-directory, --version and --source must be provided together")
     if os.name == "nt":
         return windows_installation(args)
-    if args.built_directory is None:
-        subprocess.run(["cargo", "build", "--locked", "-p", "migra-installer", "--features", "bundled-sqlite"], check=True)
-        built = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")) / "debug"
-    else:
-        built = args.built_directory.resolve(strict=True)
+    built = built_directory(args)
     source = args.source or "a" * 40
     architecture = "aarch64" if platform.machine() == "arm64" else platform.machine()
     target = f"{architecture}-{'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'}"
