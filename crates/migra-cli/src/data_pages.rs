@@ -536,6 +536,25 @@ mod tests {
     }
 
     #[test]
+    fn a_record_over_the_limits_is_called_too_large() {
+        let refusal = |value| {
+            let error = objects::freeze(&registry(), "migra.data", value, &publications())
+                .err()
+                .unwrap();
+            let diagnostics = format!("{:?}", error.diagnostics);
+            (error.code, diagnostics.contains("build.artifact-size"))
+        };
+        let large = (c::ErrorCode::BudgetExceeded, true);
+        assert_eq!(
+            refusal(json!({"kind":"rows","rows":vec![1; 10_000]})),
+            large
+        );
+        assert_eq!(refusal(json!({"text":"x".repeat(1024 * 1024)})), large);
+        let damaged = (c::ErrorCode::IntegrityFailed, false);
+        assert_eq!(refusal(json!({"kind":null})), damaged);
+    }
+
+    #[test]
     fn a_reserved_pages_field_is_refused() {
         let mut value = observation(1);
         value["pages"] = json!({});

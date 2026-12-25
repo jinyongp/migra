@@ -8,7 +8,7 @@ use migra_app::{
 use migra_contracts::{
     self as w,
     codec::CodecFailure,
-    commands::{ArtifactDocument, CodecError, CodecLimits},
+    commands::{ArtifactDocument, CodecError, CodecErrorCode, CodecLimits},
     protocol::{FrozenProtocolArtifact, ProtocolCodec},
     registry::BuiltinRegistry,
     storage::{ArtifactPublication, ResourceSubject, StoreOperationResult, StoredClosure},
@@ -95,7 +95,17 @@ pub async fn document<E: Fn(CodecFailure) -> CodecError>(
     ProtocolCodec::new(registry)
         .verify_artifact(reference, &bytes, limits())
         .map(|doc| doc.value)
-        .map_err(|_| publications.error(c::ErrorCode::IntegrityFailed, "build.artifact-format"))
+        .map_err(|cause| refused(cause, "build.artifact-format", publications))
+}
+
+/// A record over the artifact limits is too large, not damaged.
+fn refused(cause: CodecError, record: &'static str, publications: &Publications) -> PortError {
+    match cause.code {
+        CodecErrorCode::ResourceLimit => {
+            publications.error(c::ErrorCode::BudgetExceeded, "build.artifact-size")
+        }
+        _ => publications.error(c::ErrorCode::IntegrityFailed, record),
+    }
 }
 
 pub fn freeze<E: Fn(CodecFailure) -> CodecError>(
@@ -121,7 +131,7 @@ pub fn freeze<E: Fn(CodecFailure) -> CodecError>(
             &doc.bytes,
             limits(),
         )
-        .map_err(|_| invalid())
+        .map_err(|cause| refused(cause, "build.artifact-format", publications))
 }
 
 pub async fn publish<E: Fn(CodecFailure) -> CodecError>(
@@ -136,7 +146,7 @@ pub async fn publish<E: Fn(CodecFailure) -> CodecError>(
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "build.artifact-closure");
     let refs = ProtocolCodec::new(registry)
         .artifact_references(record.artifact(), record.bytes(), limits())
-        .map_err(|_| invalid())?;
+        .map_err(|cause| refused(cause, "build.artifact-closure", publications))?;
     let mut closure = StoredClosure {
         root: record.artifact().clone(),
         artifacts: vec![],
@@ -261,6 +271,7 @@ pub(crate) async fn publish_fixed<E: Fn(CodecFailure) -> CodecError>(
         progress,
     } = reporting;
     let invalid = || publications.error(c::ErrorCode::IntegrityFailed, "build.candidate-closure");
+    let refuse = |cause| refused(cause, "build.candidate-closure", publications);
     let objects: BTreeMap<_, _> = fixed
         .iter()
         .map(|object| (&object.reference, object.bytes.as_slice()))
@@ -275,11 +286,11 @@ pub(crate) async fn publish_fixed<E: Fn(CodecFailure) -> CodecError>(
         let wire = w::semantic_json::artifact_ref(&reference).map_err(|_| invalid())?;
         let object = protocol
             .freeze_artifact(&wire, bytes, limits())
-            .map_err(|_| invalid())?;
+            .map_err(refuse)?;
         let mut dependencies = BTreeSet::new();
         for subject in protocol
             .artifact_references(&wire, bytes, limits())
-            .map_err(|_| invalid())?
+            .map_err(refuse)?
         {
             if let ResourceSubject::Artifact { artifact } = subject {
                 let dependency = w::raw_core::artifact(&artifact).map_err(|_| invalid())?;
