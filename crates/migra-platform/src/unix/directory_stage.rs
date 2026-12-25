@@ -152,7 +152,8 @@ impl StagedDirectory {
     }
 
     /// Reopen only the fixed two-file object stage of this original operation.
-    /// This validates native structure; the owner must still verify the exact
+    /// An interrupted operation may have left fewer or shorter files. This
+    /// validates native structure; the owner must still verify the exact
     /// expected marker and complete payload before syncing or publishing it.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn recover_owned_payload(
@@ -190,13 +191,16 @@ impl StagedDirectory {
         let mut entries = BTreeMap::new();
         let mut children = BTreeSet::new();
         for component in [b"payload".as_slice(), b"marker.json".as_slice()] {
-            let fd = fs::openat(
+            let fd = match fs::openat(
                 &directory,
                 OsStr::from_bytes(component),
                 OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
                 Mode::empty(),
-            )
-            .map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
+            ) {
+                // The operation stopped before it created this one.
+                Err(rustix::io::Errno::NOENT) => continue,
+                other => other.map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?,
+            };
             let stat =
                 fs::fstat(&fd).map_err(|e| native_error(&ctx, e, PlatformPhase::Opened, false))?;
             if stat.st_mode & 0o170000 != 0o100000

@@ -8,7 +8,10 @@ use migra_app::{
         PermitVerdict,
     },
     foundation::UseCaseContext,
-    management::{InitMapping, InitialSourceFile, publication::BlobMaterialization},
+    management::{
+        InitMapping, InitialSourceFile,
+        publication::{BlobMaterialization, unfinished},
+    },
     storage::{Absent, ExplicitOutputPort, ExplicitOutputRequest, UploadBegin, UploadChunk},
 };
 use migra_core::{
@@ -351,7 +354,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> InitialFile
                 migra_app::storage::StoreOperationObservation::Committed { ref result, .. } if matches!(result,StoreOperationResult::BlobPublished{publication} if confirmed(publication,&expected.content)) => {
                     BlobMaterialization::Observed(observed)
                 }
-                migra_app::storage::StoreOperationObservation::NotRecorded => {
+                ref observed if unfinished(observed) => {
                     let mut upload = match self
                         .blobs
                         .begin_blob(UploadBegin {

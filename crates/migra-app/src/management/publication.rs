@@ -100,6 +100,14 @@ fn confirmed_blob(value: &BlobPublish, expected: &migra_contracts::BlobRef) -> b
     value.blob == *expected
         && matches!(&value.durability, DurableCommitEvidence::Confirmed { evidence_refs, .. } if !evidence_refs.is_empty())
 }
+/// An interrupted attempt leaves its reservation without an outcome. The store
+/// continues it under the same operation, or reports that it cannot tell.
+pub fn unfinished(observed: &StoreOperationObservation) -> bool {
+    matches!(
+        observed,
+        StoreOperationObservation::NotRecorded | StoreOperationObservation::Unknown { .. }
+    )
+}
 impl RecordPublicationPlan<'_> {
     pub async fn execute(
         &self,
@@ -131,9 +139,9 @@ impl RecordPublicationPlan<'_> {
                 };
             }
         };
-        // Replay/uncertainty precedes new upload budgets, source writes and
-        // current materialization. Never reinterpret a different original kind.
-        if !matches!(observed, StoreOperationObservation::NotRecorded) {
+        // Replay precedes new upload budgets, source writes and current
+        // materialization. Never reinterpret a different original kind.
+        if !unfinished(&observed) {
             return R::Original(observed);
         }
         if self.upload_operation == self.publication_operation {
@@ -191,7 +199,7 @@ impl RecordPublicationPlan<'_> {
             StoreOperationObservation::Committed { ref result, .. } if matches!(result, StoreOperationResult::BlobPublished { publication } if confirmed_blob(publication, &expected)) => {
                 BlobMaterialization::Observed(observed)
             }
-            StoreOperationObservation::NotRecorded => {
+            ref observed if unfinished(observed) => {
                 let chunks = self.record.bytes().len().div_ceil(65_536) as u64;
                 if chunks > limit(call, "store.chunks") {
                     return R::InvalidInput(CodecErrorCode::ResourceLimit.into());

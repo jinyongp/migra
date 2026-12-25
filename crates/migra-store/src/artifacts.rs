@@ -1,8 +1,14 @@
 //! Artifact publication composes fixed byte admission, retention closure,
 //! immutable native materialization and one authoritative catalog commit.
 use crate::{
-    admission::ArtifactAdmission, blobs::LocalBlobs, bridge, catalog::CatalogChanges, closure,
-    diagnostics::*, errors::ObjectValidationError, objects::ObjectPublication,
+    admission::ArtifactAdmission,
+    blobs::{LocalBlobs, complete},
+    bridge,
+    catalog::CatalogChanges,
+    closure,
+    diagnostics::*,
+    errors::ObjectValidationError,
+    objects::ObjectPublication,
 };
 use migra_app::{
     foundation::*,
@@ -97,25 +103,42 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
                 };
             }
         };
-        if let Err(error) = self.blobs.coordinator.reserve_document(
-            &request.operation_id,
-            meaning.clone(),
-            StorageRequestDocument::ArtifactPublication {
-                operation_id: migra_contracts::OpaqueId(request.operation_id.as_str().into()),
-                artifact: bridge::artifact(&request.artifact),
-                content: bridge::blob(&request.content),
-                closure: closed.clone(),
-                expected: bridge::expected(request.expected.clone()),
-            },
-            &request.ctx,
-        ) {
+        let coordinator = &self.blobs.coordinator;
+        let original = coordinator.lookup(request.operation_id.clone(), &request.ctx);
+        // The expected revision is what the first attempt saw. Until it ends, a
+        // retry sees what that attempt or another publication left behind.
+        let repeated = matches!(original, Ok(CatalogOperationObservation::NotRecorded {}))
+            && match coordinator
+                .lookup(bridge::child(&request.operation_id, "intent"), &request.ctx)
+            {
+                Ok(CatalogOperationObservation::Committed { commit, .. }) => matches!(
+                    commit.store_result.as_deref(),
+                    Some(StoreOperationResult::RequestReserved { request: recorded })
+                        if matches!(recorded.as_ref(), StorageRequestDocument::ArtifactPublication { artifact, content, closure, .. }
+                            if *artifact == bridge::artifact(&request.artifact)
+                                && *content == bridge::blob(&request.content)
+                                && *closure == closed)
+                ),
+                Ok(_) => false,
+                Err(error) => return MutationOutcome::Rejected { error },
+            };
+        if !repeated
+            && let Err(error) = coordinator.reserve_document(
+                &request.operation_id,
+                meaning.clone(),
+                StorageRequestDocument::ArtifactPublication {
+                    operation_id: migra_contracts::OpaqueId(request.operation_id.as_str().into()),
+                    artifact: bridge::artifact(&request.artifact),
+                    content: bridge::blob(&request.content),
+                    closure: closed.clone(),
+                    expected: bridge::expected(request.expected.clone()),
+                },
+                &request.ctx,
+            )
+        {
             return MutationOutcome::Rejected { error };
         }
-        match self
-            .blobs
-            .coordinator
-            .lookup(request.operation_id.clone(), &request.ctx)
-        {
+        match original {
             Ok(CatalogOperationObservation::Committed { commit, .. }) => {
                 let Some(StoreOperationResult::ArtifactPublished { publication }) =
                     commit.store_result.map(|result| *result)
@@ -248,22 +271,25 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
         {
             return MutationOutcome::Rejected { error };
         }
-        let reservation = match self.blobs.reserve_resource(
+        let destination = match self.blobs.destination(
             &request.operation_id,
             subject.clone(),
             closure::members(&closed),
             Some(bridge::expected(request.expected)),
             &request.ctx,
         ) {
-            Ok(reservation) => reservation,
+            Ok(destination) => destination,
             Err(error) => return MutationOutcome::Rejected { error },
         };
         let mut pending = match self.blobs.bytes.begin(
             MaterializationMarker {
                 kind: MaterializationMarkerKind::MaterializationMarker,
                 format_version: 1,
-                subject: subject.clone(),
-                materialization_generation: reservation.resource.materialization_generation.clone(),
+                subject,
+                materialization_generation: destination
+                    .resource()
+                    .materialization_generation
+                    .clone(),
                 content: bridge::blob(&request.content),
                 fs_profile: wire::OpaqueId(self.blobs.bytes.profile_id().into()),
             },
@@ -281,6 +307,29 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             return MutationOutcome::Rejected { error };
         }
         let marker = pending.marker_ref().clone();
+        let object = match self.blobs.bytes.finish_and_resync(pending) {
+            ObjectPublication::Published { object } | ObjectPublication::Existing { object }
+                if matches!(object.durability, NativeDurability::Confirmed { .. }) =>
+            {
+                object
+            }
+            ObjectPublication::Rejected { error } => return MutationOutcome::Rejected { error },
+            _ => {
+                return self.blobs.coordinator.unknown_with_domain(
+                    request.operation_id,
+                    &meaning,
+                    "migra/artifact-publication/1/jcs-rfc8785-v1",
+                );
+            }
+        };
+        let reservation =
+            match self
+                .blobs
+                .settle(&request.operation_id, destination, &marker, &request.ctx)
+            {
+                Ok(reservation) => reservation,
+                Err(error) => return MutationOutcome::Rejected { error },
+            };
         let mut changes = CatalogChanges {
             pins: vec![PinCommand::Transition {
                 request: PinTransitionRequestBody {
@@ -300,52 +349,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, A: Artifact
             }),
             ..Default::default()
         };
-        if matches!(reservation.resource.state, ResourceState::Reserved { .. }) {
-            changes.resources.push(ResourceCommand::ConfirmPublication {
-                subject: subject.clone(),
-                original_operation_id: wire::OpaqueId(request.operation_id.as_str().into()),
-                expected: reservation.resource.revision,
-                materialization_evidence: vec![marker],
-            });
-        } else {
-            changes.checks.push(CatalogReadCondition {
-                key: CatalogKey::Resource { subject },
-                expected: ExpectedRevision::Exact {
-                    revision: reservation.resource.revision,
-                },
-            });
-        }
-        let meaning = match self
-            .blobs
-            .coordinator
-            .catalog
-            .meaning(&request.operation_id, &changes)
-        {
-            Ok(meaning) => meaning,
-            Err(error) => {
-                return MutationOutcome::Rejected {
-                    error: self.blobs.coordinator.error(
-                        error,
-                        Some(request.operation_id),
-                        &request.ctx,
-                    ),
-                };
-            }
-        };
-        let object = match self.blobs.bytes.finish_and_resync(pending) {
-            ObjectPublication::Published { object } | ObjectPublication::Existing { object }
-                if matches!(object.durability, NativeDurability::Confirmed { .. }) =>
-            {
-                object
-            }
-            ObjectPublication::Rejected { error } => return MutationOutcome::Rejected { error },
-            _ => {
-                return self
-                    .blobs
-                    .coordinator
-                    .unknown(request.operation_id, &meaning);
-            }
-        };
+        complete(&mut changes, &reservation.resource, marker);
         let outcome =
             self.blobs
                 .coordinator

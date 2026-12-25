@@ -5,7 +5,7 @@ use crate::{
     initialization_command::Publications, local_initialization,
 };
 use migra_app::{
-    foundation::{CallContext, MutationOutcome, PortError},
+    foundation::{CallContext, PortError},
     management::{AllocatedIdentity, IdentityPurpose, IdentitySourcePort},
     planning::{ProjectRequestRecord, ProjectRequestState, ProjectRequestWorkflow},
     storage::{
@@ -600,21 +600,17 @@ pub(crate) async fn upload(
         .await?;
     let offset = upload.progress().accepted_length;
     let Some(remaining) = bytes.get(usize::try_from(offset).map_err(|_| invalid())?..) else {
-        let _ = upload.abort().await;
         return Err(invalid());
     };
-    if !remaining.is_empty()
-        && let Err(mut error) = upload
+    // An aborted upload could never finish; one that is only dropped continues
+    // when the request is repeated.
+    if !remaining.is_empty() {
+        upload
             .append(UploadChunk {
                 offset,
                 bytes: remaining.to_vec(),
             })
-            .await
-    {
-        if let MutationOutcome::Rejected { error: cleanup } = upload.abort().await {
-            error.diagnostics.extend(cleanup.diagnostics);
-        }
-        return Err(error);
+            .await?;
     }
     let stored = build_command::effect(upload.finish().await, publications, progress)?;
     if stored.blob != *content {

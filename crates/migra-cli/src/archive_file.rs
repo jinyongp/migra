@@ -105,39 +105,37 @@ impl Archive {
                         .await?
                     {
                         StoreOperationObservation::NotRecorded => {
-                            reused.push(object.artifact().clone())
+                            reused.push(object.artifact().clone());
+                            continue;
                         }
                         StoreOperationObservation::Committed {
                             result: StoreOperationResult::ArtifactPublished { publication },
                             ..
                         } if &publication.artifact == object.artifact() => {
                             recovered.push(object.artifact().clone());
+                            continue;
                         }
                         StoreOperationObservation::Rejected { error } => return Err(error),
-                        StoreOperationObservation::Unknown { .. } => {
-                            progress.effect = Some(w::EffectStatus::Unknown);
-                            return Err(publications
-                                .error(ErrorCode::Unavailable, "artifact.original-restoration"));
-                        }
+                        // An interrupted import began this one.
+                        StoreOperationObservation::Unknown { .. } => {}
                         _ => return Err(invalid(publications)),
                     }
                 }
                 Ok(_) => return Err(invalid(publications)),
-                Err(error) if error.code == ErrorCode::NotFound => {
-                    objects::publish(
-                        stores,
-                        registry,
-                        operation,
-                        object,
-                        call,
-                        publications,
-                        progress,
-                    )
-                    .await?;
-                    recovered.push(object.artifact().clone());
-                }
+                Err(error) if error.code == ErrorCode::NotFound => {}
                 Err(error) => return Err(error),
             }
+            objects::publish(
+                stores,
+                registry,
+                operation,
+                object,
+                call,
+                publications,
+                progress,
+            )
+            .await?;
+            recovered.push(object.artifact().clone());
         }
         Ok((recovered, reused))
     }

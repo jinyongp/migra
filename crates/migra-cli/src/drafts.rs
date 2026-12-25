@@ -476,21 +476,15 @@ async fn scaffold(
         .await?;
     let offset = upload.progress().accepted_length;
     if offset > bytes.len() as u64 {
-        let _ = upload.abort().await;
         return Err(publications.error(c::ErrorCode::IntegrityFailed, "draft.scaffold-bytes"));
     }
-    if offset < bytes.len() as u64
-        && let Err(mut error) = upload
+    if offset < bytes.len() as u64 {
+        upload
             .append(UploadChunk {
                 offset,
                 bytes: bytes[offset as usize..].to_vec(),
             })
-            .await
-    {
-        if let MutationOutcome::Rejected { error: close } = upload.abort().await {
-            error.diagnostics.extend(close.diagnostics);
-        }
-        return Err(error);
+            .await?;
     }
     let blob = committed(upload.finish().await, publications, progress)?;
     if blob.blob != expected {

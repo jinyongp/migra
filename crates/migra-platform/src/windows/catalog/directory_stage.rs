@@ -70,7 +70,11 @@ impl ManagedDirectory {
         let mut written = 0u64;
         for name in ["marker.json", "payload"] {
             let units: Vec<_> = name.encode_utf16().collect();
-            let file = native::reopen_stage(&handle, &units).map_err(io)?;
+            let file = match native::reopen_stage(&handle, &units) {
+                // The operation stopped before it created this one.
+                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => continue,
+                other => other.map_err(io)?,
+            };
             if native::private_owner(&file, true).map_err(io)? != self.sid
                 || native::file_links(&file).map_err(io)? != 1
             {

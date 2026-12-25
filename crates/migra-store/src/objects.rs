@@ -543,55 +543,68 @@ impl<E: StoreDiagnostics + 'static> ObjectBytes<E> {
                 StoreDiagnosticScope::Publication,
             )
         };
-        let (stage, accepted) = match self
+        let mut stage = match self
             .root
             .stage_owned_directory(native(&call, Some(&operation_id)))
         {
-            Ok(mut stage) => {
-                for name in ["payload", "marker.json"] {
-                    stage
-                        .create_entry(StageEntry {
-                            relative: relative(name),
-                            kind: StageKind::RegularFile,
-                            private_executable: false,
-                        })
-                        .map_err(native_error)?;
-                }
+            Err(error) if error.code == PlatformErrorCode::AlreadyExists => self
+                .root
+                .recover_owned_payload_stage(native(&call, Some(&operation_id))),
+            created => created,
+        }
+        .map_err(native_error)?;
+        // An interrupted attempt may have stopped before any of these steps.
+        for name in ["payload", "marker.json"] {
+            if stage.registered_length(&relative(name)).is_err() {
                 stage
-                    .append(&relative("marker.json"), 0, &marker_bytes)
+                    .create_entry(StageEntry {
+                        relative: relative(name),
+                        kind: StageKind::RegularFile,
+                        private_executable: false,
+                    })
                     .map_err(native_error)?;
-                (stage, 0)
             }
-            Err(error) if error.code == PlatformErrorCode::AlreadyExists => {
-                let mut stage = self
-                    .root
-                    .recover_owned_payload_stage(native(&call, Some(&operation_id)))
-                    .map_err(native_error)?;
-                let payload = stage
-                    .registered_length(&relative("payload"))
-                    .map_err(native_error)?;
-                let observed = stage
-                    .read_registered(
-                        &relative("marker.json"),
-                        NativeReadRange {
-                            offset: 0,
-                            max_bytes: marker_bytes.len() as u64,
-                        },
-                    )
-                    .map_err(native_error)?;
-                if payload > length || !observed.end || observed.bytes != marker_bytes {
-                    return Err(fail(
-                        semantic(V::InvalidDescriptor),
-                        StoreDiagnosticScope::DescriptorAdmission,
-                    ));
-                }
-                // The original marker binds scope, generation and full expected
-                // digest. Only the remainder is writable. Finish verifies all
-                // bytes before registration or publication.
-                (stage, payload)
-            }
-            Err(error) => return Err(native_error(error)),
-        };
+        }
+        let accepted = stage
+            .registered_length(&relative("payload"))
+            .map_err(native_error)?;
+        let marked = stage
+            .registered_length(&relative("marker.json"))
+            .map_err(native_error)?;
+        let mut written = vec![];
+        if marked > 0 {
+            written = stage
+                .read_registered(
+                    &relative("marker.json"),
+                    NativeReadRange {
+                        offset: 0,
+                        max_bytes: marker_bytes.len() as u64,
+                    },
+                )
+                .map_err(native_error)?
+                .bytes;
+        }
+        // The original marker binds scope, generation and full expected digest.
+        // Only the remainder is writable. Finish verifies all bytes before
+        // registration or publication.
+        if accepted > length
+            || marked != written.len() as u64
+            || !marker_bytes.starts_with(&written)
+        {
+            return Err(fail(
+                semantic(V::InvalidDescriptor),
+                StoreDiagnosticScope::DescriptorAdmission,
+            ));
+        }
+        if written.len() < marker_bytes.len() {
+            stage
+                .append(
+                    &relative("marker.json"),
+                    marked,
+                    &marker_bytes[written.len()..],
+                )
+                .map_err(native_error)?;
+        }
         Ok(PendingObject {
             stage,
             root: Arc::clone(&self.root),

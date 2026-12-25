@@ -305,14 +305,17 @@ impl Fixture {
         }
     }
     fn payload_path(&self) -> PathBuf {
+        self.directory(b"object-").join("payload")
+    }
+    fn stage_path(&self) -> PathBuf {
+        self.directory(b".migra-owned-tree-")
+    }
+    fn directory(&self, prefix: &[u8]) -> PathBuf {
         std::fs::read_dir(&self.path)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .find(|path| {
-                path.is_dir() && path.file_name().unwrap().as_bytes().starts_with(b"object-")
-            })
+            .find(|path| path.is_dir() && path.file_name().unwrap().as_bytes().starts_with(prefix))
             .unwrap()
-            .join("payload")
     }
 }
 impl Drop for Fixture {
@@ -427,6 +430,50 @@ fn exact_chunks_replay_without_rewriting_and_guard_outlives_publication() {
         )
         .unwrap();
     assert_eq!(read(&mut reader).unwrap().bytes, b"abcd");
+}
+
+#[test]
+fn an_attempt_stopped_while_it_set_its_stage_up_continues() {
+    let steps: [fn(&std::path::Path); 5] = [
+        |stage| {
+            std::fs::remove_file(stage.join("payload")).unwrap();
+            std::fs::remove_file(stage.join("marker.json")).unwrap();
+        },
+        |stage| std::fs::remove_file(stage.join("marker.json")).unwrap(),
+        |stage| std::fs::write(stage.join("marker.json"), b"").unwrap(),
+        |stage| {
+            let marker = std::fs::read(stage.join("marker.json")).unwrap();
+            std::fs::write(stage.join("marker.json"), &marker[..10]).unwrap();
+        },
+        |_| {},
+    ];
+    for stop in steps {
+        let fixture = Fixture::new();
+        let marker = fixture.marker(b"abcd", "generation-1");
+        let begin = || {
+            fixture
+                .bytes
+                .begin(marker.clone(), operation("original"), call())
+        };
+        drop(begin().unwrap());
+        stop(&fixture.stage_path());
+        let mut pending = begin().unwrap();
+        assert_eq!(pending.append(0, b"abcd").unwrap(), 4);
+        assert!(matches!(
+            pending.finish(),
+            ObjectPublication::Published { .. }
+        ));
+    }
+    let fixture = Fixture::new();
+    let marker = fixture.marker(b"abcd", "generation-1");
+    let begin = || {
+        fixture
+            .bytes
+            .begin(marker.clone(), operation("original"), call())
+    };
+    drop(begin().unwrap());
+    std::fs::write(fixture.stage_path().join("marker.json"), b"other").unwrap();
+    assert!(begin().is_err());
 }
 
 #[test]

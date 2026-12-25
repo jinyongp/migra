@@ -1356,31 +1356,34 @@ fn frozen_sources_replay_and_read_without_the_worktree_and_reuse_with_independen
     })
     .unwrap();
     let protocol = wire::protocol::ProtocolCodec::new(&registry);
-    let artifacts = Arc::new(LocalArtifacts::new(
-        fixture.blobs.clone(),
-        ProtocolArtifactAdmission {
-            codec: &protocol,
-            errors: |_: wire::commands::CodecError| PortError {
-                code: core::ErrorCode::IntegrityFailed,
-                diagnostics: vec![],
-                retry: core::Retry::Never,
-                phase: core::Phase::BeforeDispatch,
+    let artifacts_of = |fixture: &Fixture| {
+        Arc::new(LocalArtifacts::new(
+            fixture.blobs.clone(),
+            ProtocolArtifactAdmission {
+                codec: &protocol,
+                errors: |_: wire::commands::CodecError| PortError {
+                    code: core::ErrorCode::IntegrityFailed,
+                    diagnostics: vec![],
+                    retry: core::Retry::Never,
+                    phase: core::Phase::BeforeDispatch,
+                },
             },
-        },
-    ));
-    let snapshots = SourceSnapshots::new(
-        fixture.blobs.clone(),
-        artifacts.clone(),
+        ))
+    };
+    let artifacts = artifacts_of(&fixture);
+    let source = Arc::new(source);
+    let roots = || {
         [(
             StandardScalars.identity("source-root".into()).unwrap(),
             SourceRootBinding {
                 project_id: StandardScalars.identity("project".into()).unwrap(),
                 worktree_id: StandardScalars.identity("worktree".into()).unwrap(),
-                directory: Arc::new(source),
+                directory: source.clone(),
             },
-        )],
-    )
-    .unwrap();
+        )]
+    };
+    let snapshots =
+        SourceSnapshots::new(fixture.blobs.clone(), artifacts.clone(), roots()).unwrap();
     let request = |id: &str| SourceSnapshotRequest {
         operation_id: operation(id),
         project_id: StandardScalars.identity("project".into()).unwrap(),
@@ -1400,6 +1403,37 @@ fn frozen_sources_replay_and_read_without_the_worktree_and_reuse_with_independen
         MutationOutcome::Committed { value, .. } => value,
         outcome => panic!("capture failed: {outcome:?}"),
     };
+    // A capture stopped after it reserved its list and before it kept the
+    // bytes. It continues, unless the source has other bytes by then.
+    let list = codec::canonical_json(
+        "migra/source_snapshot/1/jcs-rfc8785-v1",
+        &serde_json::json!({
+            "kind":"migra.source_snapshot", "format_version":1, "entries":first.entries,
+            "closure_digest":first.closure_digest, "consistency":first.consistency,
+            "source_root":first.source_root,
+        }),
+    )
+    .unwrap();
+    assert_eq!(list.digest, first.manifest.digest);
+    let phase = codec::canonical_json(
+        "migra/storage-child/1/jcs-rfc8785-v1",
+        &serde_json::json!({"operation":"capture-stopped", "phase":"prepared"}),
+    )
+    .unwrap();
+    let phase = format!("storage:{}", &phase.digest.0[7..]);
+    for (reserved, continues) in [(list.bytes.as_slice(), true), (b"another list", false)] {
+        let stopped = Fixture::new();
+        drop(stopped.begin(&phase, reserved));
+        let snapshots =
+            SourceSnapshots::new(stopped.blobs.clone(), artifacts_of(&stopped), roots()).unwrap();
+        match ready(snapshots.capture(request("capture-stopped"))) {
+            MutationOutcome::Committed { value, .. } if continues => {
+                assert_eq!(value.manifest, first.manifest)
+            }
+            MutationOutcome::Unknown { .. } if !continues => {}
+            outcome => panic!("continued as {outcome:?}"),
+        }
+    }
     let second = match ready(snapshots.capture(request("capture-independent"))) {
         MutationOutcome::Committed { value, .. } => value,
         outcome => panic!("reuse failed: {outcome:?}"),
@@ -1639,6 +1673,7 @@ fn directory(path: &Path) -> ManagedDirectory {
         .unwrap_or_else(|_| panic!("supported private local filesystem required"))
 }
 struct Fixture {
+    coordinator: Arc<StoreCoordinator<SqliteView, Diagnostics>>,
     blobs: Arc<LocalBlobs<SqliteView, Diagnostics>>,
     objects: Arc<ObjectBytes<Diagnostics>>,
     session: Arc<CatalogSession<SqliteView>>,
@@ -1783,8 +1818,9 @@ impl Fixture {
             authority,
         ));
         let objects = Arc::new(ObjectBytes::new(objects, diagnostics));
-        let blobs = LocalBlobs::new(coordinator, objects.clone()).unwrap();
+        let blobs = LocalBlobs::new(coordinator.clone(), objects.clone()).unwrap();
         Self {
+            coordinator,
             blobs: Arc::new(blobs),
             objects,
             session,
@@ -1969,6 +2005,143 @@ fn dropped_partial_upload_is_unknown_and_original_can_finish() {
     }))
     .unwrap();
     finish(retry);
+}
+
+#[test]
+fn another_operation_finishes_the_reservation_an_interrupted_one_left() {
+    let fixture = Fixture::new();
+    let bytes = b"complete";
+    let publish = |id: &str| {
+        let mut upload = fixture.begin(id, bytes);
+        let offset = upload.progress().accepted_length;
+        ready(upload.append(UploadChunk {
+            offset,
+            bytes: bytes[offset as usize..].to_vec(),
+        }))
+        .unwrap();
+        finish(upload)
+    };
+    let mut upload = fixture.begin("interrupted", bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: b"com".to_vec(),
+    }))
+    .unwrap();
+    drop(upload);
+    let (other, revision) = publish("other");
+    // The interrupted operation keeps its own prefix, pin and receipt.
+    let (original, original_revision) = publish("interrupted");
+    assert_eq!(original.blob, other.blob);
+    assert_ne!(original.publication_pin, other.publication_pin);
+    assert_ne!(original_revision, revision);
+    assert_eq!(finish(fixture.begin("other", bytes)), (other, revision));
+
+    // An aborted upload never finishes itself, and still blocks nobody.
+    let bytes = b"aborted";
+    assert!(matches!(
+        ready(fixture.begin("aborted", bytes).abort()),
+        MutationOutcome::Committed { .. } | MutationOutcome::Unchanged { .. }
+    ));
+    let mut upload = fixture.begin("after-abort", bytes);
+    ready(upload.append(UploadChunk {
+        offset: 0,
+        bytes: bytes.to_vec(),
+    }))
+    .unwrap();
+    finish(upload);
+}
+
+#[test]
+fn an_interrupted_artifact_is_finished_by_its_operation_or_by_another() {
+    let fixture = Fixture::new();
+    let registry = wire::registry::BuiltinRegistry::load(|failure| wire::commands::CodecError {
+        code: failure.code,
+        diagnostics: vec![],
+    })
+    .unwrap();
+    let protocol = wire::protocol::ProtocolCodec::new(&registry);
+    let artifacts = LocalArtifacts::new(
+        fixture.blobs.clone(),
+        ProtocolArtifactAdmission {
+            codec: &protocol,
+            errors: |_: wire::commands::CodecError| PortError {
+                code: core::ErrorCode::IntegrityFailed,
+                diagnostics: vec![],
+                retry: core::Retry::Never,
+                phase: core::Phase::BeforeDispatch,
+            },
+        },
+    );
+    for (name, publishers) in [
+        ("same", vec!["same"]),
+        ("other", vec!["other-operation", "other"]),
+    ] {
+        let document = codec::canonical_json(
+            "migra/environment_record/1/jcs-rfc8785-v1",
+            &serde_json::json!({
+                "kind":"migra.environment_record","format_revision":1,"id":name,
+                "state":{"type":"active","name":name,"binding_ids":[]},
+            }),
+        )
+        .unwrap();
+        let mut upload = fixture.begin(&format!("{name}-bytes"), &document.bytes);
+        ready(upload.append(UploadChunk {
+            offset: 0,
+            bytes: document.bytes.clone(),
+        }))
+        .unwrap();
+        let (backing, _) = finish(upload);
+        let root = wire::ArtifactRef {
+            kind: "migra.environment_record".into(),
+            format_revision: 1,
+            digest: document.digest,
+            byte_length: wire::UInt64Decimal(document.bytes.len().to_string()),
+        };
+        let closure = closure::seal(StoredClosure {
+            root: root.clone(),
+            artifacts: vec![],
+            blobs: vec![backing.blob],
+            runtimes: vec![],
+            protected_dependencies: vec![],
+            digest: codec::sha256(b""),
+        })
+        .unwrap();
+        // Every attempt after the first sees the reservation that is there now.
+        let expected = || {
+            fixture
+                .coordinator
+                .artifact_publication_expected(&closure, &call())
+                .unwrap()
+        };
+        let publish = |id: &str, ctx| {
+            ready(artifacts.publish(ArtifactPublishRequest {
+                operation_id: operation(id),
+                artifact: wire::raw_core::artifact(&root).unwrap(),
+                content: blob(&document.bytes),
+                closure: closure.clone(),
+                expected: expected(),
+                ctx,
+            }))
+        };
+        let before = expected();
+        let mut stopped = call();
+        stopped
+            .budget
+            .limits
+            .insert(StandardScalars.name("store.write_bytes".into()).unwrap(), 1);
+        assert!(matches!(
+            publish(name, stopped),
+            MutationOutcome::Rejected { .. }
+        ));
+        assert_ne!(expected(), before, "the stopped attempt left a reservation");
+        for id in publishers {
+            assert!(matches!(
+                publish(id, call()),
+                MutationOutcome::Committed { value, .. } | MutationOutcome::Unchanged { value, .. }
+                    if value.artifact == root
+            ));
+        }
+    }
 }
 
 #[test]

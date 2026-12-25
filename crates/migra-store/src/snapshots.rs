@@ -505,6 +505,9 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                     result: StoreOperationResult::BlobPublished { publication: value },
                     revision,
                 }),
+                // The attempt stopped before it kept the bytes of its list.
+                // Read the source again; the reservation takes only that list.
+                Ok(MutationOutcome::Unknown { .. }) => Ok(StoreOperationObservation::NotRecorded),
                 _ => return unknown(),
             };
         }
@@ -939,17 +942,9 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static, S: Artifact
                 }
                 Ok(CatalogOperationObservation::NotRecorded {}) => match &current {
                     None => ExpectedRevision::Absent {},
-                    Some(row)
-                        if matches!(
-                            row.state,
-                            ResourceState::Deleted { .. } | ResourceState::NotMaterialized { .. }
-                        ) =>
-                    {
-                        ExpectedRevision::Exact {
-                            revision: row.revision.clone(),
-                        }
-                    }
-                    _ => return unknown(),
+                    Some(row) => ExpectedRevision::Exact {
+                        revision: row.revision.clone(),
+                    },
                 },
                 _ => return unknown(),
             };

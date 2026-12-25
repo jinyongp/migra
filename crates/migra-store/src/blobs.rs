@@ -29,11 +29,55 @@ pub(crate) struct Reservation {
     pub(crate) resource: ResourceRecord,
     pub(crate) pin: PinRecord,
 }
+/// The reservation a publication writes its bytes for.
+pub(crate) enum Destination {
+    Own(Box<Reservation>),
+    /// Another operation reserved the resource and has not finished.
+    Left(Box<ResourceRecord>),
+}
+impl Destination {
+    pub(crate) fn resource(&self) -> &ResourceRecord {
+        match self {
+            Self::Own(reservation) => &reservation.resource,
+            Self::Left(resource) => resource,
+        }
+    }
+}
+/// The catalog keeps the name of the operation that made the reservation.
+fn confirmation(resource: &ResourceRecord, marker: wire::ArtifactRef) -> Option<ResourceCommand> {
+    let ResourceState::Reserved { operation_id } = &resource.state else {
+        return None;
+    };
+    Some(ResourceCommand::ConfirmPublication {
+        subject: resource.subject.clone(),
+        original_operation_id: operation_id.clone(),
+        expected: resource.revision.clone(),
+        materialization_evidence: vec![marker],
+    })
+}
+/// Records the published bytes: the operation's reservation ends, or the bytes
+/// it reused are still the ones it saw.
+pub(crate) fn complete(
+    changes: &mut CatalogChanges,
+    resource: &ResourceRecord,
+    marker: wire::ArtifactRef,
+) {
+    match confirmation(resource, marker) {
+        Some(command) => changes.resources.push(command),
+        None => changes.checks.push(CatalogReadCondition {
+            key: CatalogKey::Resource {
+                subject: resource.subject.clone(),
+            },
+            expected: ExpectedRevision::Exact {
+                revision: resource.revision.clone(),
+            },
+        }),
+    }
+}
 struct Upload<V, E: StoreDiagnostics> {
-    coordinator: Arc<StoreCoordinator<V, E>>,
-    bytes: Arc<ObjectBytes<E>>,
+    blobs: LocalBlobs<V, E>,
     pending: PendingObject<E>,
-    reservation: Reservation,
+    destination: Destination,
     operation: core::OperationId,
     call: CallContext,
 }
@@ -238,11 +282,15 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
         let current = self
             .current(&subject, call)?
             .ok_or_else(|| self.uncertain(operation, call))?;
-        if current.materialization_generation != row.materialization_generation
-            || current.revision != row.revision
-            || !matches!(&current.state, ResourceState::Available {})
-                && !matches!(&current.state, ResourceState::Reserved { operation_id } if *operation_id == id(operation))
-        {
+        // Another operation may have finished this reservation with the same bytes.
+        let usable = match &current.state {
+            ResourceState::Available {} => true,
+            ResourceState::Reserved { operation_id } => {
+                *operation_id == id(operation) && current.revision == row.revision
+            }
+            _ => false,
+        };
+        if !usable || current.materialization_generation != row.materialization_generation {
             return Err(self.fail(
                 CatalogErrorCode::Conflict,
                 "The original blob reservation changed.",
@@ -254,6 +302,64 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
             resource: current,
             pin,
         })
+    }
+    /// Reserves the resource, or accepts the reservation an interrupted
+    /// operation left: whoever has the same bytes can finish it.
+    pub(crate) fn destination(
+        &self,
+        operation: &core::OperationId,
+        subject: ResourceSubject,
+        members: Vec<ResourceSubject>,
+        expected: Option<ExpectedRevision>,
+        call: &CallContext,
+    ) -> Result<Destination, PortError> {
+        let left = self.current(&subject, call)?.filter(|row| {
+            matches!(&row.state, ResourceState::Reserved { operation_id } if *operation_id != id(operation))
+        });
+        match left {
+            Some(row) if row.closure_members != members => Err(self.fail(
+                CatalogErrorCode::Conflict,
+                "The original materialization belongs to a different closure.",
+                operation,
+                call,
+            )),
+            Some(row) => Ok(Destination::Left(Box::new(row))),
+            None => self
+                .reserve_resource(operation, subject, members, expected, call)
+                .map(|reservation| Destination::Own(Box::new(reservation))),
+        }
+    }
+    /// The operation's own reservation once the bytes are published. A
+    /// reservation left by another operation is confirmed first, so that
+    /// operation finds the bytes available when it returns.
+    pub(crate) fn settle(
+        &self,
+        operation: &core::OperationId,
+        destination: Destination,
+        marker: &wire::ArtifactRef,
+        call: &CallContext,
+    ) -> Result<Reservation, PortError> {
+        let row = match destination {
+            Destination::Own(reservation) => return Ok(*reservation),
+            Destination::Left(row) => *row,
+        };
+        let phase = format!("finish-left:{}", row.materialization_generation.0);
+        let changes = CatalogChanges {
+            resources: confirmation(&row, marker.clone()).into_iter().collect(),
+            ..Default::default()
+        };
+        match self
+            .coordinator
+            .catalog
+            .execute(bridge::child(operation, &phase), changes, call)
+        {
+            CatalogCommitOutcome::Committed { .. } | CatalogCommitOutcome::Unchanged { .. } => {}
+            CatalogCommitOutcome::Rejected { error } => {
+                return Err(self.coordinator.error(error, Some(operation.clone()), call));
+            }
+            CatalogCommitOutcome::Unknown { .. } => return Err(self.uncertain(operation, call)),
+        }
+        self.reserve_resource(operation, row.subject, row.closure_members, None, call)
     }
     /// Reconcile already published original bytes. This explicit mutating
     /// recovery path never asks the producer to run again and never creates a
@@ -420,7 +526,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 CatalogOperationObservation::NotRecorded {} => {}
                 _ => return Err(self.uncertain(&request.operation_id, &request.ctx)),
             }
-            let reservation = self.reserve_resource(
+            let destination = self.destination(
                 &request.operation_id,
                 ResourceSubject::Blob {
                     blob: expected.clone(),
@@ -429,11 +535,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 None,
                 &request.ctx,
             )?;
+            let resource = destination.resource();
             let marker = MaterializationMarker {
                 kind: MaterializationMarkerKind::MaterializationMarker,
                 format_version: 1,
-                subject: reservation.resource.subject.clone(),
-                materialization_generation: reservation.resource.materialization_generation.clone(),
+                subject: resource.subject.clone(),
+                materialization_generation: resource.materialization_generation.clone(),
                 content: expected,
                 fs_profile: wire::OpaqueId(self.bytes.profile_id().into()),
             };
@@ -441,10 +548,12 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
                 self.bytes
                     .begin(marker, request.operation_id.clone(), request.ctx.clone())?;
             Ok(Box::new(Upload {
-                coordinator: self.coordinator.clone(),
-                bytes: self.bytes.clone(),
+                blobs: LocalBlobs {
+                    coordinator: self.coordinator.clone(),
+                    bytes: self.bytes.clone(),
+                },
                 pending,
-                reservation,
+                destination,
                 operation: request.operation_id,
                 call: request.ctx,
             }) as Box<dyn BlobUpload>)
@@ -500,15 +609,6 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> LocalBlobs<
 }
 
 impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> Upload<V, E> {
-    fn finish_changes(&self) -> CatalogChanges {
-        let marker = self.pending.marker_ref().clone();
-        Self::completion_changes(
-            &self.operation,
-            &self.reservation,
-            marker,
-            self.bytes.profile_id(),
-        )
-    }
     fn completion_changes(
         operation: &core::OperationId,
         reservation: &Reservation,
@@ -540,23 +640,7 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> Upload<V, E
             }),
             ..Default::default()
         };
-        if matches!(reservation.resource.state, ResourceState::Reserved { .. }) {
-            changes.resources.push(ResourceCommand::ConfirmPublication {
-                subject: reservation.resource.subject.clone(),
-                original_operation_id: id(operation),
-                expected: reservation.resource.revision.clone(),
-                materialization_evidence: vec![marker],
-            });
-        } else {
-            changes.checks.push(CatalogReadCondition {
-                key: CatalogKey::Resource {
-                    subject: reservation.resource.subject.clone(),
-                },
-                expected: ExpectedRevision::Exact {
-                    revision: reservation.resource.revision.clone(),
-                },
-            });
-        }
+        complete(&mut changes, &reservation.resource, marker);
         changes
     }
 }
@@ -575,61 +659,51 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> BlobUpload 
     }
     fn finish(self: Box<Self>) -> PortFuture<'static, MutationOutcome<BlobPublish>> {
         Box::pin(async move {
-            let changes = self.finish_changes();
-            let meaning = match self.coordinator.catalog.meaning(&self.operation, &changes) {
+            let Self {
+                blobs,
+                pending,
+                destination,
+                operation,
+                call,
+            } = *self;
+            let coordinator = &blobs.coordinator;
+            let marker = pending.marker_ref().clone();
+            let mut intended = CatalogChanges::default();
+            complete(&mut intended, destination.resource(), marker.clone());
+            let meaning = match coordinator.catalog.meaning(&operation, &intended) {
                 Ok(meaning) => meaning,
                 Err(error) => {
                     return MutationOutcome::Rejected {
-                        error: self
-                            .coordinator
-                            .error(error, Some(self.operation), &self.call),
+                        error: coordinator.error(error, Some(operation), &call),
                     };
                 }
             };
-            let marker = self.pending.marker_ref().clone();
-            let object = match self.pending.finish() {
+            let object = match blobs.bytes.finish_and_resync(pending) {
                 ObjectPublication::Published { object }
+                | ObjectPublication::Existing { object }
                     if matches!(object.durability, NativeDurability::Confirmed { .. }) =>
                 {
                     object
                 }
-                ObjectPublication::Published { object }
-                | ObjectPublication::Existing { object } => {
-                    drop(object);
-                    match self.bytes.resync_existing(
-                        self.reservation.resource.subject.clone(),
-                        self.reservation.resource.materialization_generation.clone(),
-                        marker,
-                        self.operation.clone(),
-                        self.call.clone(),
-                    ) {
-                        Ok(object) => object,
-                        Err(_) => return self.coordinator.unknown(self.operation, &meaning),
-                    }
-                }
-                ObjectPublication::Unknown { .. } => match self.bytes.resync_existing(
-                    self.reservation.resource.subject.clone(),
-                    self.reservation.resource.materialization_generation.clone(),
-                    marker,
-                    self.operation.clone(),
-                    self.call.clone(),
-                ) {
-                    Ok(object) => object,
-                    Err(_) => return self.coordinator.unknown(self.operation, &meaning),
-                },
                 ObjectPublication::Rejected { error } => {
                     return MutationOutcome::Rejected { error };
                 }
+                _ => return coordinator.unknown(operation, &meaning),
             };
-            if !matches!(object.durability, NativeDurability::Confirmed { .. }) {
-                return self.coordinator.unknown(self.operation, &meaning);
-            }
-            let result = self
-                .coordinator
-                .run(self.operation, changes, &self.call, |result| match result {
-                    StoreOperationResult::BlobPublished { publication } => Some(publication),
-                    _ => None,
-                });
+            let reservation = match blobs.settle(&operation, destination, &marker, &call) {
+                Ok(reservation) => reservation,
+                Err(error) => return MutationOutcome::Rejected { error },
+            };
+            let changes = Self::completion_changes(
+                &operation,
+                &reservation,
+                marker,
+                blobs.bytes.profile_id(),
+            );
+            let result = coordinator.run(operation, changes, &call, |result| match result {
+                StoreOperationResult::BlobPublished { publication } => Some(publication),
+                _ => None,
+            });
             // Keep the actual native writer barrier through catalog completion.
             drop(object);
             result
@@ -641,22 +715,28 @@ impl<V: CatalogView + Send + 'static, E: StoreDiagnostics + 'static> BlobUpload 
                 operation_id: id(&self.operation),
                 reason_code: "original-upload-retained".into(),
             };
-            let changes = CatalogChanges {
-                checks: vec![CatalogReadCondition {
+            let checks = match &self.destination {
+                Destination::Own(reservation) => vec![CatalogReadCondition {
                     key: CatalogKey::Pin {
-                        id: self.reservation.pin.id.clone(),
+                        id: reservation.pin.id.clone(),
                     },
                     expected: ExpectedRevision::Exact {
-                        revision: self.reservation.pin.revision.clone(),
+                        revision: reservation.pin.revision.clone(),
                     },
                 }],
+                // Nothing of this operation is in the catalog yet.
+                Destination::Left(_) => vec![],
+            };
+            let changes = CatalogChanges {
+                checks,
                 store_result: Some(CatalogResultTemplate::Fixed {
                     result: Box::new(StoreOperationResult::StagingAborted { disposition }),
                 }),
                 ..Default::default()
             };
             // Retention is deliberate: Drop/abort cannot assert final-name absence.
-            self.coordinator
+            self.blobs
+                .coordinator
                 .run(self.operation, changes, &self.call, |result| match result {
                     StoreOperationResult::StagingAborted { disposition } => Some(disposition),
                     _ => None,

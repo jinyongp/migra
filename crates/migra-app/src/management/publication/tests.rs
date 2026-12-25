@@ -508,20 +508,37 @@ fn original_artifact_precedes_new_write_budgets_and_original_blob_is_not_resent(
     assert!(store.bytes.lock().unwrap().is_empty());
 }
 #[test]
-fn uncertain_blob_observation_or_finish_and_wrong_progress_stop_without_publish_or_abort() {
+fn an_interrupted_upload_continues_under_its_original_operation() {
     let record = record();
     let plan = plan(&record);
-    for scenario in [
-        Scenario::UnknownBlob,
-        Scenario::UnknownFinish,
-        Scenario::WrongProgress,
-    ] {
+    let store = MemoryArtifacts::new(Scenario::UnknownBlob, &plan);
+    assert!(matches!(
+        ready(plan.execute(&store, &call())),
+        RecordPublicationOutcome::ArtifactSubmitted {
+            original: MutationOutcome::Committed { .. },
+            blob,
+        } if matches!(*blob, BlobMaterialization::Finished(_))
+    ));
+    assert_eq!(
+        *store.log.lock().unwrap(),
+        [
+            "lookup-artifact",
+            "lookup-blob",
+            "begin",
+            "append",
+            "finish",
+            "publish"
+        ]
+    );
+}
+#[test]
+fn uncertain_finish_and_wrong_progress_stop_without_publish_or_abort() {
+    let record = record();
+    let plan = plan(&record);
+    for scenario in [Scenario::UnknownFinish, Scenario::WrongProgress] {
         let store = MemoryArtifacts::new(scenario, &plan);
         let result = ready(plan.execute(&store, &call()));
         match result {
-            RecordPublicationOutcome::BlobStopped(BlobMaterialization::Observed(
-                crate::storage::StoreOperationObservation::Unknown { operation_id, .. },
-            )) => assert_eq!(operation_id.as_str(), "blob-op"),
             RecordPublicationOutcome::BlobStopped(BlobMaterialization::Finished(
                 MutationOutcome::Unknown { reconcile_key, .. },
             )) => assert_eq!(reconcile_key.request_id.as_str(), "req-original"),
