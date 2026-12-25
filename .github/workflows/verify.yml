@@ -2,8 +2,9 @@ name: Verify migra
 run-name: ${{ inputs.request-id && format('migra-verify-{0}', inputs.request-id) || format('Verify {0}', github.ref_name) }}
 
 on:
+  # A release moves develop to a commit that main has already verified.
   push:
-    branches: [develop, main]
+    branches: [main]
   pull_request:
     branches: [develop, main]
   workflow_dispatch:
@@ -17,13 +18,20 @@ permissions:
 
 concurrency:
   group: migra-verify-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  # The journeys start the CLI hundreds of times. Light optimization makes them
+  # about four times faster and costs far less than that in the build.
+  CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+  CARGO_PROFILE_TEST_OPT_LEVEL: '1'
   RUST_BACKTRACE: '1'
+
+# The jobs keep compiled dependencies between runs. The release workflow and the
+# release candidate below always build everything from source.
 
 jobs:
   homebrew:
@@ -40,6 +48,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sh scripts/check-contracts.sh
 
   native:
@@ -81,6 +92,9 @@ jobs:
             sdk=$(xcrun --show-sdk-path)
             printf 'SDKROOT=%s\n' "$sdk" >> "$GITHUB_ENV"
           fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test platform contracts
         env:
           MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY: "1"
@@ -107,15 +121,15 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: python3 scripts/test-atomic-targets.py --d1-local
 
   postgres:
     name: PostgreSQL ${{ matrix.major }} integration
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -125,6 +139,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Pull the fixture database
         env:
           MAJOR: ${{ matrix.major }}
@@ -132,14 +149,7 @@ jobs:
       - name: Run live journeys with pinned release fixtures
         env:
           MAJOR: ${{ matrix.major }}
-        run: |
-          fixture=scripts/test-postgres-first-migration.py
-          python3 "$fixture" --major "$MAJOR"
-          for journey in inspection bootstrap script sql-files apply-cli adoption adopt-existing cli-journey sql-files-cli \
-              sql-baseline-cli sql-rows-cli scope-cli scope-removal scope-removal-cli atomic-cli squash-cli rewrite \
-              scenario-cli; do
-            python3 "$fixture" --major "$MAJOR" "--$journey"
-          done
+        run: python3 scripts/test-postgres-first-migration.py --major "$MAJOR" --cases all
 
   installation:
     name: Offline installer and adapter integration (${{ matrix.runner }})
@@ -154,6 +164,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: python3 scripts/test-native-installation.py
       - run: python3 scripts/test-postgres-first-migration.py --adapter-cli
       - run: python3 scripts/test-run-history.py
@@ -162,9 +175,6 @@ jobs:
     name: macOS installer and PostgreSQL integration (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -173,6 +183,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify offline installation and selection
         run: |
           SDKROOT=$(xcrun --show-sdk-path)
@@ -192,9 +206,6 @@ jobs:
     name: Windows installer and PostgreSQL integration (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -203,6 +214,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify offline installation and selection
         run: python scripts/test-native-installation.py --packaging
       - name: Exercise the registered external adapter
@@ -223,10 +238,8 @@ jobs:
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $expanded
           $bin = Join-Path $expanded 'pgsql/bin'
-          foreach ($journey in '--cli-journey', '--sql-files-cli') {
-            python scripts/test-postgres-first-migration.py --native-bin $bin --major 18 $journey
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          python scripts/test-postgres-first-migration.py --native-bin $bin --major 18 --cases cli-journey sql-files-cli
+          exit $LASTEXITCODE
 
   release-plan:
     name: Releaseway candidate plan

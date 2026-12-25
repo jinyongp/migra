@@ -327,9 +327,10 @@ Asset redirects are followed only to GitHub asset hosts, within four requests in
 
 GitHub Actions workflows ([.github/workflows](.github/workflows)) as configured:
 
-- `verify.yml` runs on pushes and pull requests to `develop` and `main`: contract
-  checks, native builds and tests, installers, PostgreSQL integration, a release
-  candidate build, and the Homebrew tap check.
+- `verify.yml` runs on pushes to `main` and on pull requests to `develop` and `main`:
+  contract checks, native builds and tests, installers, PostgreSQL integration, a
+  release candidate build, and the Homebrew tap check. A new push replaces the run
+  of the one before. Test jobs reuse compiled dependencies; release builds never do.
 - `release.yml`, `pages.yml`, and `homebrew.yml` are manual; the last two take a
   published release tag. Release builds and verifies the six targets and publishes
   through Releaseway only when its `publish` input is set;
