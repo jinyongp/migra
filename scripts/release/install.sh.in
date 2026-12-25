@@ -9,7 +9,10 @@ update=false
 [ "$#" -ne 0 ] || activate=true
 install_root= bin_dir= revision= assets_dir=
 
+# The tools used here run without their own error text; each failure is reported
+# with one of the messages below.
 fail() { printf '%s\n' "migra bootstrap  $*" >&2; exit 2; }
+unavailable() { printf '%s\n' "migra bootstrap  $*" >&2; exit 8; }
 progress() { printf '%s\n' "$*" >&2; }
 
 while [ "$#" -gt 0 ]; do
@@ -44,8 +47,8 @@ case "$(uname -s)" in
   *) fail "This release has no POSIX installer for this OS." ;;
 esac
 umask 077
-staging_root=$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P) || fail "Could not locate the staging directory."
-work=$(mktemp -d "$staging_root/migra.XXXXXXXX") || fail "Could not create a private staging directory."
+staging_root=$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || fail "Could not locate the staging directory."
+work=$(mktemp -d "$staging_root/migra.XXXXXXXX" 2>/dev/null) || fail "Could not create a private staging directory."
 trap 'rm -rf -- "$work"' 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -54,28 +57,39 @@ fetch() {
   upload=$1 local_name=$2 expected=$3 limit=$4
   file=$work/$local_name
   if [ -n "$assets_dir" ]; then
-    [ -f "$assets_dir/$upload" ] || fail "An exact local release asset is missing."
+    [ -f "$assets_dir/$upload" ] && [ -r "$assets_dir/$upload" ] ||
+      fail "An exact local release asset is missing or unreadable."
     local_bytes=$(wc -c < "$assets_dir/$upload" | tr -d '[:space:]')
     [ "$local_bytes" = "$limit" ] || fail "A local release asset has the wrong length."
-    cp -- "$assets_dir/$upload" "$file"
+    cp -- "$assets_dir/$upload" "$file" 2>/dev/null || fail "Could not copy a local release asset."
   else
-    transfer=--silent
-    case "$upload" in *.tar) [ ! -t 2 ] || transfer=--progress-bar ;; esac
-    curl "$transfer" --fail --show-error --location --proto '=https' --proto-redir '=https' \
+    case "$upload" in
+      *.tar) [ ! -t 2 ] || progress "  Downloading $upload ($(((limit + 500000) / 1000000)) MB)" ;;
+    esac
+    code=0
+    curl --silent --fail --location --proto '=https' --proto-redir '=https' \
       --max-time 180 --max-filesize "$limit" --output "$file" \
-      "https://github.com/$repository/releases/download/v$version/$upload" || {
-        code=$?
-        progress "  Download failed for $upload"
-        exit "$code"
-      }
+      "https://github.com/$repository/releases/download/v$version/$upload" 2>/dev/null || code=$?
+    case "$code" in
+      0) ;;
+      5|6|7) unavailable "Could not connect to GitHub to download $upload. Check the network connection." ;;
+      22) unavailable "GitHub did not provide $upload. Try again later." ;;
+      23) fail "Could not write $upload to the staging directory." ;;
+      28) unavailable "The download of $upload took too long. Check the network connection." ;;
+      35|51|58|60|77|83|90|91) unavailable "Could not verify a secure connection to download $upload." ;;
+      63) fail "A release asset has the wrong length." ;;
+      126|127) fail "The download needs curl. Install curl first." ;;
+      *) unavailable "The download of $upload did not complete. Check the network connection." ;;
+    esac
   fi
   bytes=$(wc -c < "$file" | tr -d '[:space:]')
   [ "$bytes" = "$limit" ] || fail "A release asset has the wrong length."
   if command -v sha256sum >/dev/null 2>&1; then
-    digest=$(sha256sum < "$file")
+    digest=$(sha256sum < "$file" 2>/dev/null) || digest=
   else
-    digest=$(shasum -a 256 < "$file")
+    digest=$(shasum -a 256 < "$file" 2>/dev/null) || digest=
   fi
+  [ -n "$digest" ] || fail "Could not compute a SHA-256 digest. Install sha256sum or shasum first."
   [ "${digest%% *}" = "$expected" ] || fail "A release asset failed its digest check."
 }
 
@@ -91,7 +105,9 @@ case "$target" in
 esac
 progress "  SHA-256 verified"
 
-chmod 700 "$work/$installer"
+chmod 700 "$work/$installer" 2>/dev/null || fail "Could not make the installer executable."
+"$work/$installer" --version >/dev/null 2>&1 ||
+  fail "The installer cannot run here. Check that this system is supported and that TMPDIR allows running programs."
 set -- install --bundle "$work/bundle.json" --bundle-sha256 "$bundle_digest" --no-input --api-version 1
 [ "$activate" = false ] || set -- "$@" --activate
 [ "$update" = false ] || set -- "$@" --update

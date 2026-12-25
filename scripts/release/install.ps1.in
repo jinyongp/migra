@@ -30,36 +30,38 @@ $platform = if ($IsLinux) { 'Linux' } elseif ($IsMacOS) { 'macOS' } else { 'Wind
 $archLabel = if ($arch -eq 'aarch64') { 'ARM64' } else { 'x86_64' }
 
 $windows = -not ($IsLinux -or $IsMacOS)
-$stagingRoot = if ($windows) {
-    [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-} else {
-    $temp = [IO.Path]::GetTempPath()
-    $physical = & sh -c 'CDPATH= cd -P -- "$1" && pwd -P' migra-staging $temp
-    if ($LASTEXITCODE) { throw 'Could not locate the staging directory.' }
-    $physical
-}
-if (-not $stagingRoot) { throw 'Could not locate a private staging directory.' }
-$work = Join-Path $stagingRoot ('migra-stage-' + [Guid]::NewGuid().ToString('N'))
-if ($windows) {
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-    $security = [Security.AccessControl.DirectorySecurity]::new()
-    $security.SetOwner($user)
-    $security.SetAccessRuleProtection($true, $false)
-    foreach ($sid in @($user, $system)) {
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-            $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-        $security.AddAccessRule($rule)
-    }
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-        $null = [IO.Directory]::CreateDirectory($work, $security)
-    } else {
-        $null = [IO.FileSystemAclExtensions]::CreateDirectory($security, $work)
-    }
-} else {
-    $null = [IO.Directory]::CreateDirectory($work)
-}
+# An in-memory run shares the caller's variables; never remove a path of theirs.
+$work = $null
 try {
+    $stagingRoot = if ($windows) {
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    } else {
+        $temp = [IO.Path]::GetTempPath()
+        $physical = & sh -c 'CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P' migra-staging $temp
+        if ($LASTEXITCODE) { throw 'Could not locate the staging directory.' }
+        $physical
+    }
+    if (-not $stagingRoot) { throw 'Could not locate a private staging directory.' }
+    $work = Join-Path $stagingRoot ('migra-stage-' + [Guid]::NewGuid().ToString('N'))
+    if ($windows) {
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $security = [Security.AccessControl.DirectorySecurity]::new()
+        $security.SetOwner($user)
+        $security.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @($user, $system)) {
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $security.AddAccessRule($rule)
+        }
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $null = [IO.Directory]::CreateDirectory($work, $security)
+        } else {
+            $null = [IO.FileSystemAclExtensions]::CreateDirectory($security, $work)
+        }
+    } else {
+        $null = [IO.Directory]::CreateDirectory($work)
+    }
     if ($IsLinux -or $IsMacOS) { & chmod 700 $work; if ($LASTEXITCODE) { throw 'Could not restrict staging permissions.' } }
     function Get-Sha256([string] $Path) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
@@ -76,14 +78,30 @@ try {
         $file = Join-Path $work $Name
         if ($AssetsDir) {
             $source = Join-Path $AssetsDir $Upload
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'An exact local asset is missing.' }
             if ((Get-Item -LiteralPath $source).Length -ne $Limit) { throw 'An exact local asset has the wrong length.' }
             Copy-Item -LiteralPath $source -Destination $file
         } else {
             $uri = "https://github.com/$repository/releases/download/v$fixedVersion/$Upload"
             $curl = if ($IsLinux -or $IsMacOS) { 'curl' } else { 'curl.exe' }
-            $transfer = if ($Upload.EndsWith('.tar') -and -not [Console]::IsErrorRedirected) { '--progress-bar' } else { '--silent' }
-            & $curl $transfer --fail --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize $Limit --output $file $uri
-            if ($LASTEXITCODE) { throw "Download failed for $Upload." }
+            if (-not (Get-Command $curl -CommandType Application -ErrorAction SilentlyContinue)) {
+                throw 'The download needs curl. Install curl first.'
+            }
+            if ($Upload.EndsWith('.tar') -and -not [Console]::IsErrorRedirected) {
+                [Console]::Error.WriteLine("  Downloading $Upload ($([Math]::Round($Limit / 1000000)) MB)")
+            }
+            # Without --show-error curl reports a failure by its exit code only.
+            & $curl --silent --fail --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize $Limit --output $file $uri
+            switch ($LASTEXITCODE) {
+                0 { }
+                { $_ -in 5, 6, 7 } { throw "Could not connect to GitHub to download $Upload. Check the network connection." }
+                22 { throw "GitHub did not provide $Upload. Try again later." }
+                23 { throw "Could not write $Upload to the staging directory." }
+                28 { throw "The download of $Upload took too long. Check the network connection." }
+                { $_ -in 35, 51, 58, 60, 77, 83, 90, 91 } { throw "Could not verify a secure connection to download $Upload." }
+                63 { throw 'A release asset has the wrong length.' }
+                default { throw "The download of $Upload did not complete. Check the network connection." }
+            }
         }
         if ((Get-Item -LiteralPath $file).Length -ne $Limit -or
             (Get-Sha256 $file) -cne $Expected) {
@@ -116,10 +134,16 @@ try {
     if ($Update) { [Console]::Error.WriteLine('  Updating the default version') }
     elseif ($chooseDefault) { [Console]::Error.WriteLine('  Installing and selecting the default version') }
     else { [Console]::Error.WriteLine('  Installing this version') }
+    $null = & $binary --version 2>$null
+    if ($LASTEXITCODE) { throw 'The installer cannot run here. Check that this system is supported.' }
     & $binary @arguments
     $code = $LASTEXITCODE
+} catch {
+    # Only the messages of this script are shown, not those of PowerShell or .NET.
+    if ($_.Exception.WasThrownFromThrowStatement) { throw }
+    throw 'An unexpected system error stopped the installation.'
 } finally {
-    Remove-Item -LiteralPath $work -Force -Recurse
+    if ($work) { Remove-Item -LiteralPath $work -Force -Recurse -ErrorAction SilentlyContinue }
 }
 if ($PSCommandPath) { exit $code }
 $global:LASTEXITCODE = $code
