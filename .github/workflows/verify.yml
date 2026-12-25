@@ -43,6 +43,9 @@ jobs:
     name: Contracts, schemas, architecture and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    env: # Nearly all of this job is compilation.
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,6 +158,9 @@ jobs:
     name: Offline installer and adapter integration (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    env: # Most of this job is compilation.
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+      CARGO_PROFILE_TEST_OPT_LEVEL: '0'
     strategy:
       fail-fast: false
       matrix:
