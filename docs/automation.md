@@ -17,7 +17,7 @@ If Migra itself fails unexpectedly, it exits with status 1, writes one line to s
 
 ## Recover an original result
 
-Keep the same request ID across retries of the same operation. If a command was killed or its output was lost, run it again with the same ID. Migra finishes what the first attempt left, or returns the original result. An `apply` that had already started its change is never started twice: the repeated command exits with status 6, and `migra run reconcile` looks for the result in the database.
+Keep the same request ID across retries of the same operation. If a command was killed or its output was lost, run it again with the same ID. Migra finishes what the first attempt left, or returns the original result. An `apply` that had already started its change is never started twice: the repeated command exits with status 6, and `migra run reconcile` looks for the result in the database. An `apply` that stopped before that can also go on with `migra run resume "$run_id"`, or end with `migra run cancel "$run_id"`. A run that waits for a runner stops `run resume` with `run.queued-for-runner`, because the runner takes it.
 
 A request ID belongs to one project in one Migra home, so projects that share a host can use the same IDs. A pipeline that starts with a new home reads the history from the database. [Continue a project in another place](continuing.md)
 

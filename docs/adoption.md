@@ -265,7 +265,7 @@ Apply runs the statements one at a time in one `READ COMMITTED` transaction, rec
 
 The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
 
-A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. `migra run wait "$run_id" --until completed` waits 30 seconds, or up to 59 with `--wait-timeout 59s`, so repeat it for a longer file.
+A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. An `apply --detach` that the busy runner does not confirm within 3 seconds exits with status 6, and its run stays queued: `migra request show "$request_id"` has its run ID. `migra run wait "$run_id" --until completed` waits 30 seconds, or up to 59 with `--wait-timeout 59s`, so repeat it for a longer file.
 
 ### Apply several files at once
 

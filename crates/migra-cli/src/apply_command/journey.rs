@@ -1076,7 +1076,42 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(verified["condition_status"], "satisfied");
     assert_eq!(verified["effect_status"], "none");
     assert_eq!(verified["data"]["gate"]["checks"][0]["status"], "satisfied");
-    let applied = cli.invoke(&["apply", "--plan", plan_id, "--request-id", "journey-apply"]);
+    let shown = cli.invoke(&[
+        "policy",
+        "show",
+        "--target",
+        target_id,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ]);
+    assert_eq!(shown["data"]["decisions"][0]["result"], "allow", "{shown}");
+    let apply = ["apply", "--plan", plan_id, "--request-id", "journey-apply"];
+    let applied = if mode == Journey::Complete {
+        // Every finding of this plan is satisfied, so there is none to waive.
+        assert_eq!(cli.invoke(&["waiver", "list"])["data"]["items"], json!([]));
+        let refused = cli.invoke_status(
+            &[
+                "waiver",
+                "request",
+                "--plan-id",
+                plan_id,
+                "--finding",
+                "target.identity_scope_and_profile",
+                "--justification",
+                "Nothing to waive.",
+                "--expires-at",
+                "2099-01-01T00:00:00Z",
+            ],
+            2,
+        );
+        assert!(refused.to_string().contains("waiver.finding"), "{refused}");
+        let run = stop_reserved(&cli, &apply, "journey-apply");
+        cli.invoke(&["run", "resume", &run])
+    } else {
+        cli.invoke(&apply)
+    };
     if mode == Journey::Squash {
         check_squash_retirement(
             &cli,
@@ -1142,6 +1177,13 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     })).unwrap()).unwrap();
     let planned = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
     let plan_id = planned["data"]["plan"]["id"].as_str().unwrap();
+    fs::write(&request, serde_json::to_vec(&json!({
+        "api_version":1,"command":["plan","create"],"request_id":"journey-cancelled-plan",
+        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate["data"]["candidate"]}},
+            "selection":{"type":"scalar","selection":selection},"check":false},
+    })).unwrap()).unwrap();
+    let other = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
+    let other_plan = other["data"]["plan"]["id"].as_str().unwrap();
     let mut worker = WorkerProcess(
         Command::new(&binary)
             .args(["worker", "serve", "--runner", runner, "--output", "json"])
@@ -1176,6 +1218,18 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         "--request-id",
         "journey-detached",
     ];
+    // The change waits for this table, so the runner is busy with it.
+    let endpoint = fixture_endpoint(address, "migra_fixture");
+    let credentials = (
+        &*fs::read(files.join("password")).unwrap(),
+        &*fs::read(files.join("ca.der")).unwrap(),
+        major,
+    );
+    let mut blocking = fixture_run(&endpoint, credentials, "BEGIN").await;
+    let limit = Instant::now() + Duration::from_secs(30);
+    let table = "CREATE TABLE public.cli_worker_table ()";
+    let table = blocking.prepare(table, &[], limit).await.unwrap();
+    blocking.execute(&table, &[], limit).await.unwrap();
     let detached = cli.output(&detach);
     if !detached.status.success() {
         fs::remove_file(&enrollment).unwrap();
@@ -1193,6 +1247,46 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     assert_eq!(accepted["effect_status"], "none");
     let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
     hold_project_catalog(&home, std::time::Duration::from_secs(4));
+    let waiting = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
+         WHERE wait_event_type = 'Lock' AND query LIKE '%cli_worker_table%'";
+    until(&endpoint, credentials, waiting, &mut worker.0).await;
+    // A busy runner does not take the run in time, so it stays queued.
+    let unconfirmed = cli.invoke_status(
+        &[
+            "apply",
+            "--plan",
+            other_plan,
+            "--detach",
+            "--runner",
+            runner,
+            "--request-id",
+            "journey-cancelled",
+        ],
+        6,
+    );
+    assert!(
+        unconfirmed
+            .to_string()
+            .contains("worker.original-acceptance"),
+        "{unconfirmed}"
+    );
+    let queued = cli.invoke(&["request", "show", "journey-cancelled"]);
+    let queued = queued["data"]["run_id"].as_str().unwrap();
+    let refused = cli.invoke_status(&["run", "resume", queued], 4);
+    assert!(
+        refused.to_string().contains("run.queued-for-runner"),
+        "{refused}"
+    );
+    for _ in 0..2 {
+        let cancelled = cli.invoke(&["run", "cancel", queued, "--wait"]);
+        assert_eq!(
+            cancelled["data"]["run"]["status"], "cancelled",
+            "{cancelled}"
+        );
+        assert_eq!(cancelled["data"]["confirmed_terminal"], true, "{cancelled}");
+    }
+    let release = blocking.prepare("ROLLBACK", &[], limit).await.unwrap();
+    blocking.execute(&release, &[], limit).await.unwrap();
     let wait = cli.output(&["run", "wait", run_id, "--until", "completed"]);
     if !wait.status.success() {
         let worker_status = worker.0.try_wait().unwrap();
@@ -1261,6 +1355,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let published = cli.invoke(&publish);
     assert_eq!(published["data"]["resource"]["lifecycle"], "published");
     assert_eq!(cli.invoke(&publish)["data"]["replayed"], true);
+    assert_eq!(
+        cli.invoke(&["squash", "show", manifest_id])["data"],
+        published["data"]["resource"]
+    );
     assert_eq!(cli.invoke(&squash_command)["data"], squash["data"]);
     let restore = [
         "squash",
@@ -1907,6 +2005,45 @@ fn check_external_writer(cli: &FixtureCli<'_>, source: &Path) {
 /// worker meets a busy catalog and must retry the still reserved run instead of
 /// dropping it; slow runners hit the same contention by chance.
 fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
+    let mut connection = project_catalog(home);
+    let lock = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    std::thread::sleep(duration);
+    lock.rollback().unwrap();
+}
+
+/// Starts `command` and kills it once its run is reserved, before the run can
+/// go on. Gives back the run.
+fn stop_reserved(cli: &FixtureCli<'_>, command: &[&str], request: &str) -> String {
+    let mut catalog = project_catalog(cli.home);
+    let runs = |catalog: &rusqlite::Connection| -> i64 {
+        let sql = "SELECT count(*) FROM catalog_rows \
+             WHERE instr(record, CAST('migra.run.run:' AS BLOB)) > 0";
+        catalog.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    let before = runs(&catalog);
+    let mut child = cli.start(command);
+    while runs(&catalog) == before {
+        assert!(child.try_wait().unwrap().is_none(), "ended without a run");
+    }
+    // The run needs the catalog before it sends anything to the database.
+    let lock = catalog
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    lock.rollback().unwrap();
+    let run = cli.invoke(&["request", "show", request])["data"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let shown = cli.invoke(&["run", "show", &run]);
+    assert_eq!(shown["data"]["run"]["status"], "accepted", "{shown}");
+    run
+}
+
+fn project_catalog(home: &Path) -> rusqlite::Connection {
     let catalogs: Vec<_> = fs::read_dir(home.join(".migra"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1920,7 +2057,7 @@ fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
     };
     // Open it the way the catalog does: closing a connection that does not
     // persist the WAL deletes the WAL and shared memory under the worker.
-    let mut connection = rusqlite::Connection::open_with_flags(
+    let connection = rusqlite::Connection::open_with_flags(
         catalog,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -1939,11 +2076,7 @@ fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
     connection
         .busy_timeout(std::time::Duration::from_secs(30))
         .unwrap();
-    let lock = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    std::thread::sleep(duration);
-    lock.rollback().unwrap();
+    connection
 }
 
 struct WorkerProcess(std::process::Child);

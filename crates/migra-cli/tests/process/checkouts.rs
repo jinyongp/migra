@@ -5,12 +5,12 @@ use serde_json::Value;
 const CONFIG: &str = "migra.toml";
 const LOCK: &str = "migra.lock.json";
 
-struct Machine(Project);
+pub(super) struct Machine(Project);
 impl Machine {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Project::new())
     }
-    fn folder(&self, name: &str) -> PathBuf {
+    pub(super) fn folder(&self, name: &str) -> PathBuf {
         let path = self.0.0.join(name);
         fs::create_dir_all(&path).unwrap();
         path
@@ -40,12 +40,12 @@ fn migra(folder: &Path, home: &Path, arguments: &[&str]) -> (i32, Value) {
     });
     (output.status.code().unwrap(), value)
 }
-fn done(folder: &Path, home: &Path, arguments: &[&str]) -> Value {
+pub(super) fn done(folder: &Path, home: &Path, arguments: &[&str]) -> Value {
     let (code, value) = migra(folder, home, arguments);
     assert_eq!(code, 0, "{arguments:?}: {value}");
     value
 }
-fn refused(folder: &Path, home: &Path, arguments: &[&str], reason: &str) -> Value {
+pub(super) fn refused(folder: &Path, home: &Path, arguments: &[&str], reason: &str) -> Value {
     let (code, value) = migra(folder, home, arguments);
     assert_ne!(code, 0, "{arguments:?}: {value}");
     assert_eq!(value["effect_status"], "none", "{value}");

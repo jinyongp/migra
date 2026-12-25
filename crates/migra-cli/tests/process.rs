@@ -27,6 +27,9 @@ mod checkouts;
 #[cfg(all(feature = "native-local", target_arch = "x86_64"))]
 #[path = "process/runtime_pin_fixture.rs"]
 mod runtime_pin_fixture;
+#[cfg(feature = "native-local")]
+#[path = "process/waivers.rs"]
+mod waivers;
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

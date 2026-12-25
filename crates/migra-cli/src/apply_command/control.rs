@@ -51,6 +51,16 @@ where
         )
         .await;
     }
+    let assignment = crate::worker_command::original_assignment(
+        registry,
+        stores,
+        run_id,
+        &context.call,
+        publications,
+    );
+    if assignment.await?.is_some() {
+        return Err(publications.error(ErrorCode::Conflict, "run.queued-for-runner"));
+    }
     let request = ApplyInput {
         plan: PlanRefInput::Stored {
             plan_id: original.run.plan_id,
