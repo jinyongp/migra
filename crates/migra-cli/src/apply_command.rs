@@ -10,8 +10,8 @@ use migra_adapter_postgres::{
     guard::DatabaseGuard,
     ledger::{
         AbsentColumnWitness, AuthorityIdentity, BootstrapFailure, LedgerMutation,
-        LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome, ReverseHistory, ScopedEffectOrigin,
-        ScopedLedgerTarget,
+        LedgerPreparation, LedgerRecordKey, LedgerWriteOutcome, ReverseHistory, RunEvidence,
+        ScopedEffectOrigin, ScopedLedgerTarget,
     },
     payload::{PayloadClass, PayloadCodec},
     sql::SqlBuildLimits,
@@ -35,7 +35,7 @@ use migra_host::{
     local_authorization::LocalAuthorizationFault,
 };
 use migra_store::management::LocalManagementStore;
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 const EFFECT_MEANING: &str = "migra/execution_request_meaning/1/jcs-rfc8785-v1";
 
@@ -112,7 +112,6 @@ where
     let request_key: c::RequestId = w::raw_core::identity(&request_id)
         .map_err(|_| publications.error(ErrorCode::InvalidInput, "apply.request-id"))?;
     crate::environment_mutation::link(publications, &request_key, None, None);
-    let run_id = run_store::run_id(&request_id);
     // An approval does not change what is asked for.
     let body = ApplyInput {
         allow_data_loss: None,
@@ -154,9 +153,9 @@ where
         )
         .await;
     }
-    let existing = run_store::read(registry, stores, &run_id, call, publications).await?;
+    let existing = run_store::of_request(registry, stores, &request_id, call, publications).await?;
     if let Some(original) = &existing {
-        if original.run.meaning_digest != meaning || original.run.request_id != request_id {
+        if original.run.meaning_digest != meaning {
             return Err(publications.error(ErrorCode::Conflict, "apply.request-meaning"));
         }
         if queue || !matches!(original.run.state, x::RetainedRunState::Reserved {}) {
@@ -220,6 +219,10 @@ where
     }
     let (Nullable::Value(summary), Nullable::Value(core)) = (view.summary, view.core) else {
         return Err(publications.error(ErrorCode::InvalidInput, "apply.single-plan-required"));
+    };
+    let run_id = match &existing {
+        Some(original) => original.run.run_id.clone(),
+        None => run_store::run_id(&request_id, &summary.r#ref),
     };
     if core.policy.kind == crate::atomic_target::OBSERVATION {
         if request.detach || worker.is_some() {
@@ -397,9 +400,9 @@ where
     let profile = &execution.admission_target.profile;
     let roots = host.roots();
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
-    if runtime.project_lock != lock.record.payload
-        || lock_command::file_status(roots, &runtime.project_lock, call, publications)?
-            != w::ConditionStatus::Satisfied
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
+    if runtime.project_lock != *locked
         || !lock.document.profiles.contains(profile)
         || runtime.providers != [profile.descriptor.clone(), profile.runtime_manifest.clone()]
     {
@@ -758,6 +761,7 @@ where
             guard,
             crate::reverse_plan::ReverseExecution {
                 target: &observed.target,
+                scope: &observed.management_scope,
                 operation: &operation,
                 authority_revision: &observed.authority_revision,
             },
@@ -1183,6 +1187,18 @@ where
                 request: request_key,
                 effect_id,
             },
+            async |kept, deadline| {
+                crate::run_import::gather(
+                    registry,
+                    stores,
+                    &run,
+                    kept,
+                    deadline,
+                    call,
+                    publications,
+                )
+                .await
+            },
             publications,
         )
         .await
@@ -1345,20 +1361,8 @@ fn freeze_receipt<E: Fn(CodecFailure) -> CodecError>(
     revision: Option<i64>,
     publications: &Publications,
 ) -> Result<w::protocol::FrozenProtocolArtifact, PortError> {
-    let value = serde_json::to_value(x::PlanRunReceipt {
-        kind: x::PlanRunReceiptKind::Receipt,
-        format_revision: 1,
-        request_id: run.request_id.clone(),
-        meaning_digest: run.meaning_digest.clone(),
-        plan: run.plan.clone(),
-        runtime: run.runtime.clone(),
-        run_id: run.run_id.clone(),
-        attempt_id: run.attempt_id.clone(),
-        effect_id: run.effect_id.clone(),
-        authority_revision: revision.map(|value| w::UInt64Decimal(value.to_string())),
-        authority_bootstrap: None,
-    })
-    .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.receipt"))?;
+    let value = serde_json::to_value(run_store::receipt(run, revision, None))
+        .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "apply.receipt"))?;
     objects::freeze(registry, "migra.plan_run_receipt", value, publications)
 }
 
@@ -1423,6 +1427,12 @@ async fn dispatch(
     binding: TargetBinding,
     statement: DispatchStatement,
     effect: DispatchEffect<'_>,
+    // What the run leaves in the database, given the committed runs without a
+    // record there and the documents that are there.
+    evidence: impl AsyncFnOnce(
+        (Vec<String>, HashSet<String>),
+        Instant,
+    ) -> Result<RunEvidence, PortError>,
     publications: &Publications,
 ) -> Result<(), PortError> {
     let DispatchEffect {
@@ -1448,6 +1458,21 @@ async fn dispatch(
             DispatchStatement::SqlFile(run) => run.not_started("history-in-use", publications),
             _ => publications.error(ErrorCode::Conflict, "apply.guard-busy"),
         });
+    };
+    let kept = (guarded.kept_runs(deadline).await)
+        .map_err(|failure| crate::run_import::failed(failure, publications))?;
+    let evidence = match kept {
+        Some((committed, documents)) => {
+            let created = crate::run_import::created(&prepared.codec, &committed.created)
+                .ok_or_else(|| publications.error(ErrorCode::IntegrityFailed, "history.evidence"))?
+                .run_id;
+            let earlier: Vec<_> = std::iter::once(created.as_str().to_owned())
+                .chain(committed.effects)
+                .filter(|id| !committed.recorded.contains(id))
+                .collect();
+            Some(evidence((earlier, documents), deadline).await?)
+        }
+        None => None,
     };
     let mutation = original_mutation(
         &binding,
@@ -1631,6 +1656,10 @@ async fn dispatch(
                             }
                         }
                     }
+                }
+                // An SQL file is checked for writes outside its scope first.
+                if let Some(evidence) = &evidence {
+                    let _ = transaction.keep_evidence(evidence, deadline).await;
                 }
                 match transaction.commit(deadline).await {
                     LedgerWriteOutcome::Committed(receipt) => receipt,

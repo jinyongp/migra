@@ -8,13 +8,13 @@ use migra_app::{
     storage::{ProjectRecordBatch, ProjectRecordRead, ProjectRecordWrite},
 };
 use migra_contracts::{
-    self as w, EffectStatus, Nullable, OpaqueId,
+    self as w, ArtifactRef, EffectStatus, Nullable, OpaqueId,
     cli::{OutputAvailability, RunData, RunStatus, RunSummary},
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     domain as d,
-    execution::{PlanRunReceipt, RetainedRun, RetainedRunState},
-    protocol::ProtocolCodec,
+    execution::{PlanRunReceipt, PlanRunReceiptKind, RetainedRun, RetainedRunState},
+    protocol::{FrozenProtocolArtifact, ProtocolCodec},
     registry::BuiltinRegistry,
     storage::{ProjectReadCondition, ProjectRecord, ProjectRecordKey},
 };
@@ -39,12 +39,26 @@ pub(crate) fn status_label(status: RunStatus) -> &'static str {
     }
 }
 
-pub(crate) fn run_id(request: &OpaqueId) -> OpaqueId {
+/// The ID of the run that `request` starts for `plan`. Other Migra homes can use
+/// the same request ID for another database, and a home can continue both.
+pub(crate) fn run_id(request: &OpaqueId, plan: &ArtifactRef) -> OpaqueId {
+    request_run_id(&OpaqueId(format!("{}\0{}", request.0, plan.digest.0)))
+}
+
+/// The ID from the request alone, as Migra 0.5.0 and older made it for every
+/// run. A prune, which stays in this home, still has it.
+pub(crate) fn request_run_id(request: &OpaqueId) -> OpaqueId {
     OpaqueId(format!(
         "run:{}",
         &w::codec::sha256(request.0.as_bytes()).0[7..]
     ))
 }
+
+pub(crate) fn has_own_id(run: &RetainedRun) -> bool {
+    run.run_id == run_id(&run.request_id, &run.plan)
+        || run.run_id == request_run_id(&run.request_id)
+}
+
 fn run_key(id: &OpaqueId) -> ProjectRecordKey {
     ProjectRecordKey::ArtifactNamedRef {
         name: format!("migra.run.{}", id.0),
@@ -139,11 +153,51 @@ pub(crate) async fn read_row<E: Fn(CodecFailure) -> CodecError>(
     if decoded.contract != row.schema
         || row.key != run_key(&run.run_id)
         || run.project_id.0 != stores.project_id().as_str()
-        || run_id(&run.request_id) != run.run_id
+        || !has_own_id(&run)
     {
         return Err(invalid());
     }
     Ok(StoredRun { row, run: *run })
+}
+
+/// The run that this home started for `request`.
+pub(crate) async fn of_request<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    request: &OpaqueId,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<StoredRun>, PortError> {
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.retained-state");
+    let Some(row) = request_row(stores, request, call).await? else {
+        return Ok(None);
+    };
+    let ArtifactDocument::ProjectRequest(record) =
+        objects::document(stores, registry, &row.payload, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    if !matches!(&record.workflow, d::ProjectRequestWorkflow::Management { command_id } if command_id.0 == "apply")
+    {
+        return Ok(None);
+    }
+    let run = match record.state {
+        d::ProjectRequestState::Prepared { closure, .. } => closure,
+        d::ProjectRequestState::Completed { result, .. } => match *result {
+            d::ProjectRequestResult::Management { result } => result,
+            _ => return Err(invalid()),
+        },
+        _ => return Err(invalid()),
+    };
+    let ArtifactDocument::RetainedRun(run) =
+        objects::document(stores, registry, &run, call, publications).await?
+    else {
+        return Err(invalid());
+    };
+    (read(registry, stores, &run.run_id, call, publications).await?)
+        .filter(|stored| &stored.run.request_id == request)
+        .ok_or_else(invalid)
+        .map(Some)
 }
 
 pub(crate) async fn project<E: Fn(CodecFailure) -> CodecError>(
@@ -319,7 +373,7 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
         progress,
     } = reporting;
     let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.record-publication");
-    if run.project_id.0 != stores.project_id().as_str() || run_id(&run.request_id) != run.run_id {
+    if run.project_id.0 != stores.project_id().as_str() || !has_own_id(run) {
         return Err(invalid());
     }
     match original {
@@ -334,26 +388,9 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
         }
         _ => {}
     }
-    let operation = w::raw_core::identity(&run.run_id).map_err(|_| invalid())?;
     let mut retained = run.clone();
     retained.previous = original.map(|record| record.row.payload.clone());
-    let frozen = objects::freeze(
-        registry,
-        "migra.retained_run",
-        serde_json::to_value(&retained).map_err(|_| invalid())?,
-        publications,
-    )?;
-    let request_key = ProjectRecordKey::RequestReceipt {
-        id: run.request_id.clone(),
-    };
-    let request = stores
-        .projects
-        .read(ProjectRecordRead {
-            project_id: stores.project_id().clone(),
-            key: request_key.clone(),
-            ctx: call.clone(),
-        })
-        .await?;
+    let request = request_row(stores, &run.request_id, call).await?;
     let (record_revision, request_revision) = match (original, request) {
         (None, None) => (c::ExpectedRevision::Absent, c::ExpectedRevision::Absent),
         (Some(original), Some(row)) => {
@@ -380,6 +417,174 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
         }
         _ => return Err(publications.error(ErrorCode::Conflict, "run.request-history")),
     };
+    let activation = if new_activation {
+        Some(activation::expected(registry, stores, run, call, publications).await?)
+    } else {
+        None
+    };
+    write(
+        registry,
+        stores,
+        retained,
+        Expected {
+            run: record_revision,
+            request: Some(request_revision),
+            activation,
+            plan: None,
+        },
+        additional_fences,
+        progress.reporting(call, publications),
+    )
+    .await
+}
+
+/// Records that the run of another Migra home committed, as the database it
+/// changed says. A run that is committed or unsettled here stays as it is:
+/// `run reconcile` settles it.
+pub(crate) async fn import<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    mut run: RetainedRun,
+    plan: Option<&FrozenProtocolArtifact>,
+    reporting: crate::environment_outcome::OperationContext<'_>,
+) -> Result<(), PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.record-publication");
+    let settled = |run: &RetainedRun| {
+        uncertain(&run.state) || matches!(run.state, RetainedRunState::Committed { .. })
+    };
+    let exact = |row: &ProjectRecord| {
+        w::raw_core::revision(&row.revision)
+            .map(|revision| c::ExpectedRevision::Exact { revision })
+            .map_err(|_| invalid())
+    };
+    let local = read(registry, stores, &run.run_id, call, publications).await?;
+    if local.as_ref().is_some_and(|local| settled(&local.run)) {
+        return Ok(());
+    }
+    run.previous = local.as_ref().map(|local| local.row.payload.clone());
+    // The same request ID can belong to another command here. It keeps it.
+    let request = match request_row(stores, &run.request_id, call).await? {
+        None => Some(c::ExpectedRevision::Absent),
+        Some(row) => {
+            let ArtifactDocument::ProjectRequest(prior) =
+                objects::document(stores, registry, &row.payload, call, publications).await?
+            else {
+                return Err(invalid());
+            };
+            let same = match &prior.state {
+                d::ProjectRequestState::Prepared { closure, .. } => {
+                    Some(closure) == run.previous.as_ref()
+                }
+                d::ProjectRequestState::Completed { result, .. } => matches!(&**result,
+                    d::ProjectRequestResult::Management { result } if Some(result) == run.previous.as_ref()),
+                _ => false,
+            };
+            same.then(|| exact(&row)).transpose()?
+        }
+    };
+    let activation = activation::vacant(registry, stores, &run, call, publications).await?;
+    let id = run.run_id.clone();
+    let expected = Expected {
+        run: match &local {
+            None => c::ExpectedRevision::Absent,
+            Some(local) => exact(&local.row)?,
+        },
+        request,
+        activation,
+        plan,
+    };
+    let result = write(
+        registry,
+        stores,
+        run,
+        expected,
+        vec![],
+        progress.reporting(call, publications),
+    )
+    .await;
+    match result {
+        Err(error) if error.code == ErrorCode::Conflict => {
+            // Another command imported it first.
+            read(registry, stores, &id, call, publications)
+                .await?
+                .filter(|winner| settled(&winner.run))
+                .map(|_| ())
+                .ok_or(error)
+        }
+        result => result.map(|_| ()),
+    }
+}
+
+pub(crate) fn receipt(
+    run: &RetainedRun,
+    revision: Option<i64>,
+    bootstrap: Option<w::ArtifactRef>,
+) -> PlanRunReceipt {
+    PlanRunReceipt {
+        kind: PlanRunReceiptKind::Receipt,
+        format_revision: 1,
+        request_id: run.request_id.clone(),
+        meaning_digest: run.meaning_digest.clone(),
+        plan: run.plan.clone(),
+        runtime: run.runtime.clone(),
+        run_id: run.run_id.clone(),
+        attempt_id: run.attempt_id.clone(),
+        effect_id: run.effect_id.clone(),
+        authority_revision: revision.map(|value| w::UInt64Decimal(value.to_string())),
+        authority_bootstrap: bootstrap,
+    }
+}
+
+async fn request_row(
+    stores: &LocalManagementStore,
+    id: &OpaqueId,
+    call: &CallContext,
+) -> Result<Option<ProjectRecord>, PortError> {
+    stores
+        .projects
+        .read(ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: ProjectRecordKey::RequestReceipt { id: id.clone() },
+            ctx: call.clone(),
+        })
+        .await
+}
+
+/// The rows that one state of a run changes together. `None` leaves a row out.
+struct Expected<'a> {
+    run: c::ExpectedRevision,
+    request: Option<c::ExpectedRevision>,
+    activation: Option<c::ExpectedRevision>,
+    /// The record of the run's plan, which is not here yet.
+    plan: Option<&'a FrozenProtocolArtifact>,
+}
+
+async fn write<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    run: RetainedRun,
+    expected: Expected<'_>,
+    additional_fences: Vec<ProjectReadCondition>,
+    reporting: crate::environment_outcome::OperationContext<'_>,
+) -> Result<StoredRun, PortError> {
+    let crate::environment_outcome::OperationContext {
+        call,
+        publications,
+        progress,
+    } = reporting;
+    let invalid = || publications.error(ErrorCode::IntegrityFailed, "run.record-publication");
+    let operation = w::raw_core::identity(&run.run_id).map_err(|_| invalid())?;
+    let frozen = objects::freeze(
+        registry,
+        "migra.retained_run",
+        serde_json::to_value(&run).map_err(|_| invalid())?,
+        publications,
+    )?;
     let projected = match run.state {
         RetainedRunState::Reserved {}
         | RetainedRunState::Dispatching {}
@@ -418,19 +623,32 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
     // A competing invocation must hit the row CAS, even if both writers chose
     // the same timestamp and exact next state.
     let write = objects::address(&write, "run-writer", call.correlation_id.as_str());
-    let mut documents = vec![
-        (run_key(&run.run_id), &frozen, record_revision),
-        (request_key, &request, request_revision),
-    ];
-    let activation;
-    if new_activation {
-        activation = activation::freeze(registry, run, publications)?;
-        documents.push((
+    let activation = activation::freeze(registry, &run, publications)?;
+    let documents: Vec<_> = [
+        (run_key(&run.run_id), &frozen, Some(expected.run)),
+        (
+            ProjectRecordKey::RequestReceipt {
+                id: run.request_id.clone(),
+            },
+            &request,
+            expected.request,
+        ),
+        (
             activation::key(&run.plan_id),
             &activation,
-            activation::expected(registry, stores, run, call, publications).await?,
-        ));
-    }
+            expected.activation,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, document, expected)| Some((key, document, expected?)))
+    .chain(expected.plan.map(|plan| {
+        let key = crate::plan_command::key(&run.plan_id);
+        (key, plan, c::ExpectedRevision::Absent)
+    }))
+    .collect();
+    let written: Vec<_> = (documents.iter())
+        .map(|(key, document, _)| (key.clone(), document.artifact().clone()))
+        .collect();
     let mut writes = Vec::with_capacity(documents.len());
     for (key, document, expected) in documents {
         objects::publish(
@@ -481,24 +699,15 @@ async fn store_with_activation<E: Fn(CodecFailure) -> CodecError>(
         publications,
         progress,
     )?;
-    let mut rows = result.records.into_iter();
-    let row = rows.next().ok_or_else(invalid)?;
-    let request_row = rows.next().ok_or_else(invalid)?;
-    let anchor = rows.next();
-    if row.key != run_key(&run.run_id)
-        || row.payload != *frozen.artifact()
-        || request_row.key
-            != (ProjectRecordKey::RequestReceipt {
-                id: run.request_id.clone(),
-            })
-        || request_row.payload != *request.artifact()
-        || anchor.is_some() != new_activation
-        || anchor.is_some_and(|row| row.key != activation::key(&run.plan_id))
-        || rows.next().is_some()
+    let rows = result.records;
+    if rows.len() != written.len()
+        || (rows.iter().zip(&written))
+            .any(|(row, (key, payload))| row.key != *key || row.payload != *payload)
     {
         return Err(invalid());
     }
-    Ok(StoredRun { row, run: retained })
+    let row = rows.into_iter().next().ok_or_else(invalid)?;
+    Ok(StoredRun { row, run })
 }
 
 pub(crate) fn text_lines(view: &RunData) -> Vec<crate::text::Detail> {

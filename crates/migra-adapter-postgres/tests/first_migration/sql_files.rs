@@ -431,6 +431,7 @@ async fn scenario(fixture: Fixture) {
                 required_schemas: &harness.schemas,
                 mode: BootstrapMode::Create,
                 adoption: None,
+                evidence: None,
             },
             metadata,
             async { Ok(()) },

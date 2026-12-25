@@ -111,6 +111,24 @@ async fn indexed<E: Fn(CodecFailure) -> CodecError>(
     Ok(None)
 }
 
+/// The revision at which the plan of `run` can still name its run. `None` when
+/// it names one already, or when another plan of this home has the ID.
+pub(super) async fn vacant<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    run: &RetainedRun,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Option<c::ExpectedRevision>, PortError> {
+    match expected(registry, stores, run, call, publications).await {
+        Ok(revision) => Ok(Some(revision)),
+        Err(error) if matches!(error.code, ErrorCode::Conflict | ErrorCode::IntegrityFailed) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) async fn expected<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,

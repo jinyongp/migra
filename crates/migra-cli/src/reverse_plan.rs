@@ -53,12 +53,12 @@ struct Version {
 pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    selected: &RegisteredSelection,
+    (history, extent): (&w::HistoryKey, &ArtifactRef),
     intent: &PlanIntentInput,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Original, PortError> {
-    let mut versions = versions(registry, stores, selected, call, publications).await?;
+    let mut versions = versions(registry, stores, history, extent, call, publications).await?;
     let latest = versions
         .pop()
         .ok_or_else(|| publications.error(ErrorCode::NotFound, "reverse.original-effect"))?;
@@ -82,7 +82,8 @@ pub(crate) async fn original<E: Fn(CodecFailure) -> CodecError>(
 async fn versions<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    selected: &RegisteredSelection,
+    history: &w::HistoryKey,
+    extent: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<Vec<Version>, PortError> {
@@ -124,20 +125,7 @@ async fn versions<E: Fn(CodecFailure) -> CodecError>(
             else {
                 return Err(conflict(publications));
             };
-            let w::BindingIdentity::DatabaseGraph {
-                history,
-                scope_revision,
-                ..
-            } = &execution.admission_target.identity
-            else {
-                continue;
-            };
-            if history.scope_id != selected.selected.scope
-                || history.graph_id != selected.selected.graph
-                || *scope_revision != selected.scope.revision
-                || execution.admission_target.binding != selected.target.payload
-                || execution.admission_target.binding_revision != selected.target.revision
-            {
+            if !crate::squash_history::changes(&plan, &execution, history, extent) {
                 continue;
             }
             if plan.project_id.0 != stores.project_id().as_str()
@@ -199,34 +187,22 @@ async fn versions<E: Fn(CodecFailure) -> CodecError>(
 pub(crate) async fn retained_base<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
-    selected: &RegisteredSelection,
-    observed: &plan_observation::TargetObservation,
+    (history, extent): (&w::HistoryKey, &ArtifactRef),
     base: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<migra_adapter_postgres::ledger::ScopedEffectOrigin, PortError> {
-    let versions = versions(registry, stores, selected, call, publications).await?;
-    let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
-    else {
-        return Err(publications.error(ErrorCode::Unavailable, "plan.base-authority"));
-    };
-    let c::ObservedTargetIdentity::Database {
-        physical_target_id,
-        target_incarnation: Some(incarnation),
-        authority_presence: c::AuthorityPresence::Present,
-    } = value.as_ref()
-    else {
-        return Err(publications.error(ErrorCode::Unavailable, "plan.base-authority"));
-    };
+    let versions = versions(registry, stores, history, extent, call, publications).await?;
     let conflict = || publications.error(ErrorCode::Conflict, "plan.base-candidate-not-current");
-    let latest = versions.last().filter(|latest| {
-        latest.run.run.effect_id.is_some()
-            && matches!(latest.manifest.intent, d::PlanIntent::Forward { .. } | d::PlanIntent::Adopt { .. })
-            && matches!(&latest.execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { history, .. }
-                if history.project_id.0 == stores.project_id().as_str()
-                    && history.physical_target_id.0 == physical_target_id.as_str()
-                    && history.target_incarnation.0 == incarnation.as_str())
-    }).ok_or_else(conflict)?;
+    let latest = (versions.last())
+        .filter(|latest| {
+            latest.run.run.effect_id.is_some()
+                && matches!(
+                    latest.manifest.intent,
+                    d::PlanIntent::Forward { .. } | d::PlanIntent::Adopt { .. }
+                )
+        })
+        .ok_or_else(conflict)?;
     if latest.manifest.candidate != *base {
         let [package] = latest.manifest.guard_contracts.as_slice() else {
             return Err(conflict());
@@ -324,10 +300,6 @@ async fn original_intent<E: Fn(CodecFailure) -> CodecError>(
                 };
                 let matches_previous = versions.last().is_some_and(|version| {
                     version.revision.checked_add(1) == Some(latest.revision)
-                        && same_history(
-                            &version.execution.admission_target.identity,
-                            &latest.execution.admission_target.identity,
-                        )
                         && (selected == version.run.run.plan
                             || selected == version.manifest.candidate)
                 });
@@ -361,9 +333,12 @@ async fn original_intent<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
-fn same_history(left: &w::BindingIdentity, right: &w::BindingIdentity) -> bool {
-    matches!((left, right), (w::BindingIdentity::DatabaseGraph { history: left, scope_revision: left_scope, .. },
-        w::BindingIdentity::DatabaseGraph { history: right, scope_revision: right_scope, .. }) if left == right && left_scope == right_scope)
+/// Whether both name the same resource at the same version of the same graph.
+fn same_resource(left: &x::TargetBinding, right: &x::TargetBinding) -> bool {
+    matches!((&left.identity, &right.identity), (w::BindingIdentity::DatabaseGraph { history: left, graph_revision: left_graph, .. },
+        w::BindingIdentity::DatabaseGraph { history: right, graph_revision: right_graph, .. }) if left == right && left_graph == right_graph)
+        && left.resource_name == right.resource_name
+        && left.profile == right.profile
 }
 
 pub(crate) struct ReverseObservation<'a> {
@@ -505,6 +480,7 @@ where
 
 pub(crate) struct ReverseExecution<'a> {
     pub target: &'a x::TargetBinding,
+    pub scope: &'a ArtifactRef,
     pub operation: &'a crate::plan_lowering::TableOperation,
     pub authority_revision: &'a w::UInt64Decimal,
 }
@@ -525,6 +501,7 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
 > {
     let ReverseExecution {
         target,
+        scope,
         operation,
         authority_revision,
     } = execution;
@@ -560,7 +537,9 @@ pub(crate) async fn execution_witness<E: Fn(CodecFailure) -> CodecError>(
     let (manifest, execution) =
         crate::squash_history::fixed_plan(registry, stores, &source.run.plan, call, publications)
             .await?;
-    if execution.admission_target != *target || manifest.bindings.len() != 1 {
+    if !same_resource(&execution.admission_target, target)
+        || !matches!(manifest.bindings.as_slice(), [binding] if &binding.selector.value == scope)
+    {
         return Err(bad());
     }
     let ArtifactDocument::Data(witness) =

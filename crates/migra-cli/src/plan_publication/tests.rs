@@ -874,7 +874,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
         kind: x::RetainedRunKind::Run,
         format_revision: 1,
         project_id: OpaqueId(stores.project_id().as_str().into()),
-        run_id: run_store::run_id(&request_id),
+        run_id: run_store::run_id(&request_id, &plan.r#ref),
         request_id,
         meaning_digest: w::codec::canonical_json(
             MEANING,
@@ -901,7 +901,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     );
     let mut detached = run.clone();
     detached.request_id = OpaqueId("fixture-detached".into());
-    detached.run_id = run_store::run_id(&detached.request_id);
+    detached.run_id = run_store::run_id(&detached.request_id, &detached.plan);
     detached.attempt_id = OpaqueId("fixture-worker-attempt".into());
     detached.meaning_digest = w::codec::canonical_json(MEANING, &serde_json::json!({
         "command":"apply","project_id":stores.project_id().as_str(),
@@ -1027,7 +1027,7 @@ async fn exercise_original_run<E: Fn(CodecFailure) -> CodecError>(
     ));
     let mut cancelled = run.clone();
     cancelled.request_id = OpaqueId("fixture-pre-dispatch-cancel".into());
-    cancelled.run_id = run_store::run_id(&cancelled.request_id);
+    cancelled.run_id = run_store::run_id(&cancelled.request_id, &cancelled.plan);
     cancelled.attempt_id = OpaqueId("fixture-cancel-attempt".into());
     let before_cancel = must(
         run_store::store(

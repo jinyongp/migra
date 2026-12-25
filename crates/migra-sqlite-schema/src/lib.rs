@@ -3,6 +3,7 @@
 
 pub mod catalog;
 mod ddl;
+pub mod evidence;
 pub mod external_file;
 pub mod journal;
 pub mod ledger;
@@ -21,7 +22,7 @@ pub const MAX_VALUE_BYTES: usize = 512 * 1024;
 /// One serialized D1 REST request.
 pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Statement {
     pub sql: String,
     pub params: Vec<String>,

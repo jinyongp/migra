@@ -29,6 +29,7 @@ use std::{
 
 mod adapter;
 mod credentials;
+pub(crate) mod evidence;
 pub(crate) mod external_file;
 pub(crate) mod plan;
 pub(crate) mod profile;
@@ -84,6 +85,8 @@ struct Prepared {
     policy: Policy,
     reference: w::ArtifactRef,
     owner: Owner,
+    /// The authority recorded another identity than its SQLite file has now.
+    relocated: bool,
     issuer: HandleIssuer,
     publications: Publications,
 }
@@ -117,6 +120,47 @@ fn conflict(publications: &Publications, reason: &'static str) -> PortError {
 
 fn corrupt(publications: &Publications) -> PortError {
     error(publications, ErrorCode::IntegrityFailed)
+}
+
+fn fault(publications: &Publications, failure: Failure) -> PortError {
+    let (code, reason) = match failure {
+        Failure::Denied => (ErrorCode::Denied, "atomic.target"),
+        Failure::Limit => (ErrorCode::BudgetExceeded, "atomic.target"),
+        // The batch carries guards on the state it was built for.
+        Failure::RolledBack => (ErrorCode::Conflict, "apply.guard-precondition"),
+        Failure::InvalidResult => (ErrorCode::IntegrityFailed, "atomic.target"),
+        Failure::Busy => (ErrorCode::Unavailable, "connection.database-busy"),
+        Failure::BeforeDispatch | Failure::Indeterminate => {
+            (ErrorCode::Unavailable, "connection.database")
+        }
+    };
+    publications.error(code, reason)
+}
+
+/// The identity that the authority in an SQLite file recorded, if it is the one
+/// of `owner`. The identity of the file itself changes when it is moved or
+/// restored, or when another Migra home uses it. Its history stays the same.
+fn recorded_physical(
+    sqlite: &dyn migra_sqlite_schema::Transport,
+    owner: &Owner,
+) -> Result<Option<String>, Failure> {
+    let read = |statement| sqlite.query(&[statement], false, Duration::from_secs(3));
+    let present = read(Statement::sql(
+        "SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name = '_migra_head'",
+    ))?;
+    if present.iter().all(Vec::is_empty) {
+        return Ok(None);
+    }
+    let rows = read(journal::head())?.pop().unwrap_or_default();
+    let recorded = (journal::decode::<Head>(rows)?.pop())
+        .and_then(|head| serde_json::from_str::<Owner>(&head.owner).ok());
+    Ok(recorded.and_then(|recorded| {
+        let same = Owner {
+            physical: recorded.physical.clone(),
+            ..owner.clone()
+        };
+        (recorded == same).then_some(recorded.physical)
+    }))
 }
 
 fn policy_key(
@@ -315,13 +359,21 @@ impl Prepared {
             w::codec::canonical_json("migra/sqlite-target-identity/1/jcs-rfc8785-v1", &identity)
                 .map_err(|_| invalid())?
                 .digest;
-        let owner = Owner {
+        let mut owner = Owner {
             physical: format!("{adapter}:{}", &digest.0[7..]),
             incarnation: policy.incarnation.0.clone(),
             project: project.as_str().into(),
             scope: registration.selected.scope.0.clone(),
             graph: policy.graph_id.0.clone(),
         };
+        let mut relocated = false;
+        if let Backend::Sqlite(sqlite) = &backend
+            && let Some(physical) = recorded_physical(sqlite.as_ref(), &owner)
+                .map_err(|failure| fault(publications, failure))?
+        {
+            relocated = physical != owner.physical;
+            owner.physical = physical;
+        }
         Ok(Self {
             backend,
             state,
@@ -334,6 +386,7 @@ impl Prepared {
             policy,
             reference,
             owner,
+            relocated,
             issuer: HandleIssuer::create(),
             publications: publications.clone(),
         })
@@ -602,18 +655,7 @@ impl Prepared {
     }
 
     fn fault(&self, failure: Failure) -> PortError {
-        let (code, reason) = match failure {
-            Failure::Denied => (ErrorCode::Denied, "atomic.target"),
-            Failure::Limit => (ErrorCode::BudgetExceeded, "atomic.target"),
-            // The batch carries guards on the state it was built for.
-            Failure::RolledBack => (ErrorCode::Conflict, "apply.guard-precondition"),
-            Failure::InvalidResult => (ErrorCode::IntegrityFailed, "atomic.target"),
-            Failure::Busy => (ErrorCode::Unavailable, "connection.database-busy"),
-            Failure::BeforeDispatch | Failure::Indeterminate => {
-                (ErrorCode::Unavailable, "connection.database")
-            }
-        };
-        self.publications.error(code, reason)
+        fault(&self.publications, failure)
     }
 
     fn head(&self, rows: Option<Vec<migra_sqlite_schema::Row>>) -> Option<Head> {

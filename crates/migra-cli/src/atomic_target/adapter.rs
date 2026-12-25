@@ -19,6 +19,8 @@ pub(super) struct Fixed<'a> {
     pub known_authority: Option<i64>,
     /// A fixed migration file of an adopted external tool.
     pub external_file: Option<&'a super::external_file::Loaded>,
+    /// What the run that creates the authority leaves with it.
+    pub evidence: Vec<Statement>,
 }
 
 /// The fixed baseline a version 2 bootstrap compares inside its transaction.
@@ -149,6 +151,20 @@ pub(super) fn receipt(
         authority_revision: Some(w::UInt64Decimal(authority.to_string())),
         authority_bootstrap: bootstrap,
     }
+}
+
+/// The authority revision and the digest of the receipt that `row` committed.
+pub(super) fn committed_receipt(row: &journal::Committed) -> Option<(i64, w::Digest)> {
+    let Terminal::Committed { receipt } = serde_json::from_str(&row.result).ok()? else {
+        return None;
+    };
+    let mut receipt: x::PlanRunReceipt = serde_json::from_str(&receipt).ok()?;
+    let revision: i64 = row.result_revision.parse().ok()?;
+    receipt.authority_revision = Some(w::UInt64Decimal(revision.to_string()));
+    Some((
+        revision,
+        reference("migra.plan_run_receipt", &receipt)?.digest,
+    ))
 }
 
 impl Adapter<'_> {
@@ -938,8 +954,9 @@ impl Adapter<'_> {
             }
             None => journal::bootstrap(owner, wire, self.prepared.is_d1()),
         };
-        let result = connection.query(sql, true).await;
-        match result {
+        let mut sql = sql;
+        sql.extend(fixed.evidence.iter().cloned());
+        match connection.query(sql, true).await {
             Err(Failure::RolledBack) if adoption.is_some() => Err(drift()),
             // Refused before dispatch: nothing was sent.
             Err(Failure::Limit) if adoption.is_some() => Err(self
@@ -967,7 +984,7 @@ impl Adapter<'_> {
         }
     }
 
-    fn bootstrap_record(&self, head: &Head) -> Result<BootstrapRecord, PortError> {
+    pub(super) fn bootstrap_record(&self, head: &Head) -> Result<BootstrapRecord, PortError> {
         let wire = serde_json::from_str(&head.bootstrap).map_err(|_| self.invalid())?;
         w::raw_core::bootstrap_record(&wire, MEANING, &mut budget()).map_err(|_| self.invalid())
     }

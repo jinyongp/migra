@@ -78,36 +78,24 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
     let (first, first_execution) = fixed_plan(registry, stores, from, call, publications).await?;
     let (last, last_execution) = fixed_plan(registry, stores, to, call, publications).await?;
     let identity = &first_execution.admission_target.identity;
-    let w::BindingIdentity::DatabaseGraph {
-        history,
-        scope_revision,
-        ..
-    } = identity
-    else {
+    let w::BindingIdentity::DatabaseGraph { history, .. } = identity else {
         return Err(incomplete(publications));
     };
+    let divergent = || publications.error(ErrorCode::Conflict, "squash.divergent-history");
+    let [binding] = first.bindings.as_slice() else {
+        return Err(divergent());
+    };
+    let extent = &binding.selector.value;
     if !matches!(first.intent, d::PlanIntent::Forward { .. })
         || !matches!(last.intent, d::PlanIntent::Forward { .. })
-        || !matches!(&last_execution.admission_target.identity, w::BindingIdentity::DatabaseGraph {
-        history: later_history, scope_revision: later_scope, ..
-    } if later_history == history && later_scope == scope_revision)
+        || !changes(&last, &last_execution, history, extent)
         || first_execution.admission_target.profile != last_execution.admission_target.profile
-        || first.bindings.len() != 1
-        || last.bindings.len() != 1
-        || first.bindings[0].selector.value != last.bindings[0].selector.value
-        || (!scope.is_empty() && scope != [first.bindings[0].selector.value.clone()])
+        || (!scope.is_empty() && scope != std::slice::from_ref(extent))
     {
-        return Err(publications.error(ErrorCode::Conflict, "squash.divergent-history"));
+        return Err(divergent());
     }
-    let (source_revision, by_revision) = read_history(
-        registry,
-        stores,
-        history,
-        scope_revision,
-        call,
-        publications,
-    )
-    .await?;
+    let (source_revision, by_revision) =
+        read_history(registry, stores, history, extent, call, publications).await?;
     let revisions = by_revision
         .iter()
         .map(|(revision, original)| (*revision, &original.plan))
@@ -121,8 +109,6 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
         !matches!(original.manifest.intent, d::PlanIntent::Forward { .. })
             || original.execution.admission_target.profile
                 != first_execution.admission_target.profile
-            || original.manifest.bindings.len() != 1
-            || original.manifest.bindings[0].selector.value != first.bindings[0].selector.value
     }) {
         return Err(publications.error(ErrorCode::Conflict, "squash.range-boundary"));
     }
@@ -133,11 +119,25 @@ pub(crate) async fn range<E: Fn(CodecFailure) -> CodecError>(
     })
 }
 
+/// Whether a plan changed the scope with this extent in this history. Each Migra
+/// home registers the database and the scope on its own, so the registration
+/// that the plan was made with does not matter.
+pub(crate) fn changes(
+    plan: &d::BoundPlanManifest,
+    execution: &x::ExecutionManifest,
+    history: &HistoryKey,
+    extent: &ArtifactRef,
+) -> bool {
+    matches!(&execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { history: changed, .. }
+        if changed == history)
+        && matches!(plan.bindings.as_slice(), [binding] if &binding.selector.value == extent)
+}
+
 pub(crate) async fn read_history<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
     history: &HistoryKey,
-    scope_revision: &Revision,
+    extent: &ArtifactRef,
     call: &CallContext,
     publications: &Publications,
 ) -> Result<(Revision, BTreeMap<u64, Original>), PortError> {
@@ -195,9 +195,7 @@ pub(crate) async fn read_history<E: Fn(CodecFailure) -> CodecError>(
             };
             let (manifest, execution) =
                 fixed_plan(registry, stores, &stored.run.plan, call, publications).await?;
-            if !matches!(&execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { history: candidate, scope_revision: revision, .. }
-                if candidate == history && revision == scope_revision)
-            {
+            if !changes(&manifest, &execution, history, extent) {
                 continue;
             }
             if execution.runtime_closure != record.runtime {

@@ -256,6 +256,8 @@ fn allowed_external(owner: &str, dev: bool) -> &'static [&'static str] {
             "ureq",
             "semver",
             "sha2",
+            // The evidence of runs is stored compressed in the managed database.
+            "flate2",
             // Wrangler configuration and migration discovery for D1 adoption.
             "jsonc-parser",
             "globset",
@@ -405,14 +407,17 @@ fn declaration_errors(metadata: &Value) -> Vec<String> {
                     errors.push(format!("unreviewed external dependency: {edge}"));
                 }
                 if name == "migra-cli"
-                    && matches!(dependency_name, "rustls" | "ureq" | "semver" | "sha2")
+                    && matches!(
+                        dependency_name,
+                        "rustls" | "ureq" | "semver" | "sha2" | "flate2"
+                    )
                     && (dependency["target"]
                         != r#"cfg(any(target_os = "linux", target_os = "macos", windows))"#
                         || dependency["optional"] != true
                         || dependency["uses_default_features"] != false)
                 {
                     errors.push(format!(
-                        "update dependency exceeds its reviewed native scope: {edge}"
+                        "native command dependency exceeds its reviewed scope: {edge}"
                     ));
                 }
                 if name == "migra-cli"

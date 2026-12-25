@@ -1247,6 +1247,22 @@ impl PreparedLedgerMutation<'_> {
         }
         result
     }
+    /// Commits `evidence` with this change.
+    pub async fn keep_evidence(
+        &mut self,
+        evidence: &RunEvidence,
+        deadline: Instant,
+    ) -> Result<(), DriverFailure> {
+        if let Some(error) = &self.execution_failure {
+            return Err(error.clone());
+        }
+        let result =
+            super::evidence::keep(&mut self.transaction.transaction, evidence, deadline).await;
+        if let Err(error) = &result {
+            self.execution_failure = Some(error.clone());
+        }
+        result
+    }
     async fn write(&mut self, deadline: Instant) -> Result<(), DriverFailure> {
         let request = &self.original;
         let (namespace, left, right) = request.key.parts();

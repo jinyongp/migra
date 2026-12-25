@@ -6,7 +6,7 @@ use crate::{
     history::AdoptionExpectation,
     ledger::{
         AuthorityBootstrapOutcome, BootstrapDestination, BootstrapFailure, BootstrapMetadata,
-        BootstrapMode,
+        BootstrapMode, RunEvidence,
     },
 };
 use migra_contracts::{
@@ -29,6 +29,8 @@ pub struct BootstrapPreparation {
     /// Business schema and ledgers fixed by an adoption plan. Required exactly
     /// when the manifest carries an adoption premise.
     pub adoption: Option<AdoptionExpectation>,
+    /// What this run leaves in the database for other Migra homes.
+    pub evidence: Option<RunEvidence>,
 }
 
 pub fn bootstrap_credential_purpose(
@@ -233,6 +235,7 @@ impl<'a> PostgresBootstrapper<'a> {
                     required_schemas: &registered_scope.schemas,
                     mode,
                     adoption: prepared.adoption.as_ref(),
+                    evidence: prepared.evidence.as_ref(),
                 },
                 self.metadata.clone(),
                 async {

@@ -96,7 +96,7 @@ async fn data<E: Fn(CodecFailure) -> CodecError>(
         .map(|(value, _)| value)
 }
 
-fn history_key(owner: &Owner) -> w::HistoryKey {
+pub(super) fn history_key(owner: &Owner) -> w::HistoryKey {
     w::HistoryKey {
         physical_target_id: OpaqueId(owner.physical.clone()),
         target_incarnation: OpaqueId(owner.incarnation.clone()),

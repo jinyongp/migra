@@ -563,6 +563,7 @@ async fn bootstrap_scenario(fixture: Fixture) {
         authority_format: w::raw_core::schema(&wire_format).unwrap(),
         mode,
         adoption: None,
+        evidence: None,
     };
     let create = PostgresBootstrapper::new(
         &observer,

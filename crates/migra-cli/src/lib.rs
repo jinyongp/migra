@@ -115,7 +115,9 @@ mod restore_plan;
 #[cfg(migra_native_local)]
 mod reverse_plan;
 #[cfg(migra_native_local)]
+mod run_evidence;
 #[cfg(migra_native_local)]
+mod run_import;
 #[cfg(migra_native_local)]
 mod run_store;
 #[cfg(migra_native_local)]

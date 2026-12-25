@@ -302,6 +302,12 @@ where
         publications,
     )
     .await?;
+    let reader = crate::run_evidence::Reader {
+        requested: selection,
+        registration: &admitted,
+    };
+    let database =
+        crate::run_import::complete(command_project, reader, publications, progress).await?;
     let route = crate::execution_profile::route(&admitted.connection);
     if let PlanIntentInput::AdoptExisting {
         history_manifests,
@@ -507,13 +513,34 @@ where
         )
         .await;
     }
+    let scope = build_artifacts::freeze(
+        registry,
+        "migra.data",
+        serde_json::to_value(&admitted.declaration.selector)
+            .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "plan.scope"))?,
+        publications,
+    )?;
+    let history = |physical_target_id, target_incarnation| w::HistoryKey {
+        physical_target_id,
+        target_incarnation,
+        project_id: w::OpaqueId(stores.project_id().as_str().into()),
+        scope_id: admitted.selected.scope.clone(),
+        graph_id: admitted.selected.graph.clone(),
+    };
     let (to, original, adoption) = match &input.intent {
         PlanIntentInput::Forward { to } => (to.clone(), None, None),
         intent @ (PlanIntentInput::Down { .. } | PlanIntentInput::Revert { .. }) => {
+            let database = database.ok_or_else(|| {
+                publications.error(ErrorCode::NotFound, "reverse.original-effect")
+            })?;
+            let key = history(
+                w::OpaqueId(database.observed_physical_target_id.as_str().into()),
+                w::OpaqueId(database.intended_incarnation.as_str().into()),
+            );
             let original = crate::reverse_plan::original(
                 registry,
                 stores,
-                &admitted,
+                (&key, scope.artifact()),
                 intent,
                 call,
                 publications,
@@ -723,10 +750,9 @@ where
         return Err(publications.error(ErrorCode::IntegrityFailed, "squash.bootstrap-closure"));
     }
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
-    if candidate.lock != lock.record.payload
-        || lock_command::file_status(roots, &lock.record.payload, call, publications)?
-            != w::ConditionStatus::Satisfied
-    {
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
+    if candidate.lock != *locked {
         return Err(publications.error(ErrorCode::Conflict, "plan.candidate-lock"));
     }
     let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
@@ -801,13 +827,6 @@ where
     {
         return Err(publications.error(ErrorCode::IntegrityFailed, "plan.target-selection"));
     }
-    let scope = build_artifacts::freeze(
-        registry,
-        "migra.data",
-        serde_json::to_value(&admitted.declaration.selector)
-            .map_err(|_| publications.error(ErrorCode::IntegrityFailed, "plan.scope"))?,
-        publications,
-    )?;
     let operation = crate::plan_lowering::lower(
         registry,
         stores,
@@ -845,13 +864,7 @@ where
     .await?;
     let (physical_target_id, target_incarnation) =
         crate::plan_observation::identity(&observed, publications)?;
-    let key = w::HistoryKey {
-        physical_target_id,
-        target_incarnation,
-        project_id: w::OpaqueId(stores.project_id().as_str().into()),
-        scope_id: admitted.selected.scope.clone(),
-        graph_id: admitted.selected.graph.clone(),
-    };
+    let key = history(physical_target_id, target_incarnation);
     // An adopted live ledger belongs to its earlier tool, never to a forward
     // operation.
     if let (Some(operation), None, None) = (&operation, &original, &adoption) {
@@ -878,8 +891,7 @@ where
         let base = crate::reverse_plan::retained_base(
             registry,
             stores,
-            &admitted,
-            &observed,
+            (&key, scope.artifact()),
             base,
             call,
             publications,

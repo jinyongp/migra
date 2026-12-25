@@ -29,7 +29,6 @@ run, write = UPDATE["run"], UPDATE["write"]
 
 PROJECT, SCOPE, GRAPH = "postgres-package", "orders", "main"
 PROFILE = "postgres-tcp-v1"
-DATABASE = ("-U", "migra_fixture", "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1")
 # The same query as in docs/postgresql.md.
 PHYSICAL_TARGET = r"""
 SELECT 'postgresql:' || encode(sha256(
@@ -73,6 +72,12 @@ DROP TABLE {{.schema}}.notes;
     "006_tail.sql": "ALTER TABLE orders ADD COLUMN tail int;\n",
     "007_never.sql": "SELECT 1;\n",
 }
+FILE_SOURCE = dict(
+    kind="migra.sql_source", format_revision=1, source_id="tern", directory="tern", format="tern",
+    record=dict(type="advance"),
+    values=dict(schema=dict(type="identifier", value="public"), label=dict(type="text", value=LABEL)))
+LABELS = dict(kind="create_table", table=dict(schema="public", name="labels"),
+              columns=[dict(name="id", scalar="int64", nullable=False)])
 
 
 def reference(domain, kind, value):
@@ -82,23 +87,132 @@ def reference(domain, kind, value):
                 digest="sha256:" + sha256(domain.encode() + b"\0" + data).hexdigest())
 
 
+class Operator:
+    """One Migra home and one project folder that use a database of the fixture."""
+
+    def __init__(self, home, project, directory, address, execute, database="migra_fixture"):
+        self.home, self.project, self.directory = home, project, directory
+        self.host, self.port = address.split(":")
+        self.execute, self.database = execute, database
+        self.binary = home / ".local/bin/migra"
+        self.env = dict(os.environ, HOME=str(home))
+
+    def cli(self, *arguments, expected=0):
+        return json.loads(run([self.binary, *arguments, "--no-input", "--output", "json"],
+                              self.env, self.project, expected))["data"]
+
+    def sql(self, statement):
+        return self.execute("psql", "-U", "migra_fixture", "-d", self.database, "-v", "ON_ERROR_STOP=1",
+                            "-XAt", "-c", statement).strip()
+
+    def create(self, version):
+        """Start the project, pin the CLI and describe the database."""
+        self.cli("init", "--project-id", PROJECT)
+        lock = self.cli("lock", "check", "--cli", expected=5)
+        self.cli("lock", "update", "--cli", version, "--if-revision", lock["lock_revision"])
+        (self.project / "migra.toml").write_text(f"""kind = "migra.project"
+project_id = "{PROJECT}"
+store_ref = "local"
+sources = [{{ id = "draft", file = "change.toml" }}]
+graphs = [{{ id = "{GRAPH}", source_refs = ["draft"] }}]
+environments = []
+[[scopes]]
+id = "{SCOPE}"
+adapter = "postgresql"
+selector = {{ type = "postgresql.schemas", version = 1, names = ["public"] }}
+[[connections]]
+id = "orders-db"
+adapter = "postgresql"
+endpoint = {{ kind = "tcp_database", host = "localhost", port = {self.port}, database = "{self.database}", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "orders-ca" }} }}
+credential = {{ kind = "provider", provider = "local", reference = "orders-password" }}
+""", encoding="utf-8")
+
+    def register(self):
+        """What each Migra home needs of its own: a target and its connection policy."""
+        [self.profile] = [entry for entry in json.loads((self.project / "migra.lock.json").read_bytes())["profiles"]
+                          if entry["profile_id"] == PROFILE]
+        target_id = self.cli("target", "register", "Orders", "--adapter", "postgresql", "--connection-ref",
+                             "orders-db", "--scope-ref", SCOPE)["resource"]["id"]
+        self.target = self.cli("target", "show", target_id)
+        self.selection = dict(target=target_id, scope=SCOPE, graph=GRAPH)
+        self.select = ("--target", target_id, "--scope", SCOPE, "--graph", GRAPH)
+        key = reference("migra/connection-policy-path/1/jcs-rfc8785-v1", "key",
+                        dict(project=PROJECT, target=target_id, scope=SCOPE))["digest"].removeprefix("sha256:")
+        self.policy = self.home / ".migra/connection-policies" / key
+        (self.policy / "credentials").mkdir(mode=0o700, parents=True)
+        for path in (self.policy.parent, self.policy, self.policy / "credentials"):
+            path.chmod(0o700)
+        for name, source in [("ca.der", "ca.der"), ("credentials/password", "password")]:
+            (self.policy / name).write_bytes((self.directory / source).read_bytes())
+            (self.policy / name).chmod(0o600)
+
+    def connect(self, identity, **grant):
+        authority = (self.directory / "ca.der").read_bytes()
+        (self.policy / "policy.json").unlink(missing_ok=True)
+        write(self.policy / "policy.json", dict(
+            project_id=PROJECT, scope_id=SCOPE,
+            target=dict(
+                registered_target_id=self.selection["target"], binding=self.target["record_ref"],
+                binding_revision=self.target["revision"], profile=self.profile,
+                requested_scope=reference("migra/data/1/jcs-rfc8785-v1", "migra.data", dict(
+                    type="postgresql.schemas", version=1, names=["public"])),
+                expected_identity=dict(kind="database", physical_target_id=self.sql(PHYSICAL_TARGET), **identity)),
+            address=self.host, trust_ref="orders-ca", secret_ref="orders-password", credential_provider_id="local",
+            certificate_authority=dict(digest="sha256:" + sha256(authority).hexdigest(),
+                                       byte_length=str(len(authority))),
+            secret_provider=self.profile["runtime_manifest"],
+            minimum_server_version=int(self.sql("SHOW server_version_num")) // 10000 * 10000,
+            valid_until="2099-01-01T00:00:00Z", **grant))
+
+    def connect_managed(self):
+        self.connect(dict(authority_presence="present", target_incarnation="orders-1"), dispatch_graphs=[GRAPH])
+
+    def continue_history(self):
+        """Let the SQL files record themselves in tern's table."""
+        write(self.policy / "sql-file-policy.json", dict(
+            format_revision=1, target_binding=self.target["record_ref"], target_revision=self.target["revision"],
+            graph_id=GRAPH, valid_until="2099-01-01T00:00:00Z",
+            ledger=dict(schema="public", table="schema_version")))
+
+    def adopt(self):
+        self.connect(dict(authority_presence="absent"), bootstrap=dict(graph_id=GRAPH, incarnation="orders-1"))
+        write(self.project / "history.json", dict(
+            kind="migra.external_history_table_map", format_revision=1, source_id="tern",
+            table=dict(schema="public", name="schema_version"), layout="checkpoint",
+            columns=dict(key=["version"])))
+        adoption = self.cli("plan", "create", "--adopt-existing", "--history-table-map", "history.json",
+                            *self.select, "--request-id", "adopt-orders")["plan"]["id"]
+        self.cli("plan", "show", adoption)
+        applied = self.cli("apply", "--plan", adoption, "--request-id", "apply-adopt")
+        assert applied["run"]["status"] == "succeeded"
+        self.connect_managed()
+
+    def build_change(self, payload):
+        """Build the change in change.toml with this payload."""
+        write(self.project / "payload.json", payload)
+        (self.project / "change.toml").write_text(CHANGE, encoding="utf-8")
+        draft = self.cli("change", "new", "--name", "Labels", "--source-file", "change.toml")["resource"]["id"]
+        return self.cli("change", "build", draft,
+                        "--if-revision", self.cli("change", "show", draft)["revision"])["candidate"]
+
+    def plan(self, request, intent):
+        write(self.project / f"{request}.json", dict(
+            api_version=1, command=["plan", "create"], request_id=request,
+            body=dict(intent=intent, selection=dict(type="scalar", selection=self.selection))))
+        return self.cli("plan", "create", "--input", f"{request}.json")["plan"]["id"]
+
+    def plan_forward(self, candidate, request):
+        return self.plan(request, dict(type="forward", to=dict(type="exact", artifact=candidate)))
+
+
 def journey(candidate, directory, address, execute):
-    host, port = address.split(":")
+    port = address.split(":")[1]
     user, project = directory / "home", directory / "project"
     for path in (user, project):
         path.mkdir(mode=0o700)
-    env = dict(os.environ, HOME=str(user))
+    operator = Operator(user, project, directory, address, execute)
+    cli, sql, binary, env = operator.cli, operator.sql, operator.binary, operator.env
     run(["sh", candidate / "install.sh", "--activate", "--assets-dir", candidate], env, project)
-    binary = user / ".local/bin/migra"
-    version = json.loads((candidate / "update.json").read_bytes())["version"]
-
-    def cli(*arguments, expected=0):
-        return json.loads(run([binary, *arguments, "--no-input", "--output", "json"],
-                              env, project, expected))["data"]
-
-    def sql(statement):
-        return execute("psql", *DATABASE, "-XAt", "-c", statement).strip()
-
     program = tern_program(directory)
 
     def tern(database, last, files=project / "tern", expected=0):
@@ -142,80 +256,12 @@ label = {LABEL}
                 "INSERT INTO public.orders VALUES (1, 'before adoption')")
     tern("migra_fixture", 2)
 
-    cli("init", "--project-id", PROJECT)
-    cli("lock", "update", "--cli", version, "--if-revision", cli("lock", "check", "--cli", expected=5)["lock_revision"])
-    [profile] = [entry for entry in json.loads((project / "migra.lock.json").read_bytes())["profiles"]
-                 if entry["profile_id"] == PROFILE]
-    (project / "migra.toml").write_text(f"""kind = "migra.project"
-project_id = "{PROJECT}"
-store_ref = "local"
-sources = [{{ id = "draft", file = "change.toml" }}]
-graphs = [{{ id = "{GRAPH}", source_refs = ["draft"] }}]
-environments = []
-[[scopes]]
-id = "{SCOPE}"
-adapter = "postgresql"
-selector = {{ type = "postgresql.schemas", version = 1, names = ["public"] }}
-[[connections]]
-id = "orders-db"
-adapter = "postgresql"
-endpoint = {{ kind = "tcp_database", host = "localhost", port = {port}, database = "migra_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "orders-ca" }} }}
-credential = {{ kind = "provider", provider = "local", reference = "orders-password" }}
-""", encoding="utf-8")
-    target_id = cli("target", "register", "Orders", "--adapter", "postgresql", "--connection-ref", "orders-db",
-                    "--scope-ref", SCOPE)["resource"]["id"]
-    target = cli("target", "show", target_id)
-
-    key = reference("migra/connection-policy-path/1/jcs-rfc8785-v1", "key",
-                    dict(project=PROJECT, target=target_id, scope=SCOPE))["digest"].removeprefix("sha256:")
-    policy = user / ".migra/connection-policies" / key
-    (policy / "credentials").mkdir(mode=0o700, parents=True)
-    for path in (policy.parent, policy, policy / "credentials"):
-        path.chmod(0o700)
-    authority = (directory / "ca.der").read_bytes()
-    for name, content in [("ca.der", authority),
-                          ("credentials/password", (directory / "password").read_bytes())]:
-        (policy / name).write_bytes(content)
-        (policy / name).chmod(0o600)
-
-    def connect(identity, **grant):
-        (policy / "policy.json").unlink(missing_ok=True)
-        write(policy / "policy.json", dict(
-            project_id=PROJECT, scope_id=SCOPE,
-            target=dict(
-                registered_target_id=target_id, binding=target["record_ref"],
-                binding_revision=target["revision"], profile=profile,
-                requested_scope=reference("migra/data/1/jcs-rfc8785-v1", "migra.data", dict(
-                    type="postgresql.schemas", version=1, names=["public"])),
-                expected_identity=dict(kind="database", physical_target_id=sql(PHYSICAL_TARGET), **identity)),
-            address=host, trust_ref="orders-ca", secret_ref="orders-password", credential_provider_id="local",
-            certificate_authority=dict(digest="sha256:" + sha256(authority).hexdigest(),
-                                       byte_length=str(len(authority))),
-            secret_provider=profile["runtime_manifest"],
-            minimum_server_version=int(sql("SHOW server_version_num")) // 10000 * 10000,
-            valid_until="2099-01-01T00:00:00Z", **grant))
-
-    select = ("--target", target_id, "--scope", SCOPE, "--graph", GRAPH)
-    connect(dict(authority_presence="absent"), bootstrap=dict(graph_id=GRAPH, incarnation="orders-1"))
-    write(project / "history.json", dict(
-        kind="migra.external_history_table_map", format_revision=1, source_id="tern",
-        table=dict(schema="public", name="schema_version"), layout="checkpoint", columns=dict(key=["version"])))
-    adoption = cli("plan", "create", "--adopt-existing", "--history-table-map", "history.json", *select,
-                   "--request-id", "adopt-orders")["plan"]["id"]
-    cli("plan", "show", adoption)
-    assert cli("apply", "--plan", adoption, "--request-id", "apply-adopt")["run"]["status"] == "succeeded"
-
-    connect(dict(authority_presence="present", target_incarnation="orders-1"), dispatch_graphs=[GRAPH])
-    (project / "change.toml").write_text(CHANGE, encoding="utf-8")
-    write(project / "payload.json", dict(kind="create_table", table=dict(schema="public", name="labels"),
-                                        columns=[dict(name="id", scalar="int64", nullable=False)]))
-    draft = cli("change", "new", "--name", "Labels", "--source-file", "change.toml")["resource"]["id"]
-    candidate_id = cli("change", "build", draft, "--if-revision", cli("change", "show", draft)["revision"])["candidate"]
-    write(project / "forward.json", dict(
-        api_version=1, command=["plan", "create"], request_id="plan-labels",
-        body=dict(intent=dict(type="forward", to=dict(type="exact", artifact=candidate_id)),
-                  selection=dict(type="scalar", selection=dict(target=target_id, scope=SCOPE, graph=GRAPH)))))
-    change = cli("plan", "create", "--input", "forward.json")["plan"]["id"]
+    operator.create(json.loads((candidate / "update.json").read_bytes())["version"])
+    operator.register()
+    operator.adopt()
+    select = operator.select
+    labels = operator.build_change(LABELS)
+    change = operator.plan_forward(labels, "plan-labels")
     applied = cli("apply", "--plan", change, "--request-id", "apply-labels")
     assert applied["run"]["status"] == "succeeded"
     assert cli("apply", "--plan", change, "--request-id", "apply-labels")["run"]["id"] == applied["run"]["id"]
@@ -226,13 +272,8 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
     assert all(entry["status"] == "satisfied" for entry in live["coverage"]), live["coverage"]
 
     # tern's next files, recorded where tern looks.
-    write(project / "files.json", dict(
-        kind="migra.sql_source", format_revision=1, source_id="tern", directory="tern", format="tern",
-        record=dict(type="advance"),
-        values=dict(schema=dict(type="identifier", value="public"), label=dict(type="text", value=LABEL))))
-    write(policy / "sql-file-policy.json", dict(
-        format_revision=1, target_binding=target["record_ref"], target_revision=target["revision"], graph_id=GRAPH,
-        valid_until="2099-01-01T00:00:00Z", ledger=dict(schema="public", table="schema_version")))
+    write(project / "files.json", FILE_SOURCE)
+    operator.continue_history()
 
     def plan(name, request, *through, expected=0):
         planned = cli("plan", "create", "--sql-source", "files.json", "--sql-next", name, *through, *select,

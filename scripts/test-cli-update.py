@@ -118,9 +118,18 @@ def legacy_lock(cli, project, version="0.2.1"):
     return project / "migra.lock.json"
 
 
-def legacy_project(cli, project, state, data_directory, lock):
-    profile = next(profile for profile in json.loads(lock.read_bytes())["profiles"]
-                   if profile["adapter_id"] == "migra.sqlite")
+class SqliteFile:
+    """How the project and the connection policies name the database."""
+    adapter, profile = "migra.sqlite", "sqlite-local-v1"
+    connection = """endpoint = { kind = "local_database", path = "target.sqlite", profile_ref = "sqlite-local-v1" }
+credential = { kind = "none" }"""
+
+    @staticmethod
+    def endpoint(database, policy):
+        return dict(kind="sqlite", root=str(database.parent), file=file_key(database))
+
+
+def legacy_project(cli, project, state, data_directory, lock, kind=SqliteFile):
     (project / "migra.toml").write_text(f"""kind = "migra.project"
 project_id = "{PROJECT}"
 store_ref = "local"
@@ -129,40 +138,18 @@ graphs = [{{ id = "{GRAPH}", source_refs = ["draft"] }}]
 environments = []
 [[scopes]]
 id = "{SCOPE}"
-adapter = "migra.sqlite"
+adapter = "{kind.adapter}"
 selector = {{ type = "sqlite.database", version = 1, payload = {{ file = "database.json", bindings = {{}} }} }}
 [[connections]]
 id = "sqlite"
-adapter = "migra.sqlite"
-endpoint = {{ kind = "local_database", path = "target.sqlite", profile_ref = "sqlite-local-v1" }}
-credential = {{ kind = "none" }}
+adapter = "{kind.adapter}"
+{kind.connection}
 """, encoding="utf-8")
     write(project / "database.json", {})
-    target = cli("target", "register", "Upgrade fixture", "--adapter", "migra.sqlite",
-                 "--connection-ref", "sqlite", "--scope-ref", SCOPE, "--request-id", "legacy-target")["resource"]
-    [catalog] = state.glob("project-*.sqlite")
-    [(record,)] = sql(catalog, """
-        SELECT record FROM catalog_rows
-        WHERE json_extract(CAST(record AS TEXT), '$.revision') = ?
-          AND json_extract(CAST(record AS TEXT), '$.body.payload.kind') = 'migra.target_record'
-    """, (target["revision"],))
-    binding = json.loads(record)["body"]["payload"]
     database = data_directory / "target.sqlite"
     database.touch(mode=0o600)
-    data = json.dumps(dict(project=PROJECT, target=target["id"], scope=SCOPE),
-                      sort_keys=True, separators=(",", ":")).encode()
-    key = sha256(b"migra/connection-policy-path/1/jcs-rfc8785-v1\0" + data).hexdigest()
-    connection = state / "connection-policies"
-    connection.mkdir(mode=0o700)
-    policy = connection / key
-    policy.mkdir(mode=0o700)
-    write(policy / "atomic-policy.json", dict(
-        format_revision=1, profile=profile, target_binding=binding, target_revision=target["revision"],
-        graph_id=GRAPH, incarnation="upgrade-generation", valid_until="2099-01-01T00:00:00Z",
-        initialize=True, write=True, endpoint=dict(kind="sqlite", root=str(data_directory), file=file_key(database)),
-    ))
-    selection = dict(target=target["id"], scope=SCOPE, graph=GRAPH)
-    inspected = cli("inspect", "--target", target["id"], "--scope", SCOPE, "--graph", GRAPH)
+    selection = register_database(cli, state, database, lock, kind)
+    inspected = cli("inspect", "--target", selection["target"], "--scope", SCOPE, "--graph", GRAPH)
     baseline = plan(cli, project, selection, "legacy-baseline", dict(
         type="baseline", state=inspected["observation_ref"],
         management_scope=inspected["selection"]["selection"]["resolved_extent"], initialize_authority=True,
@@ -173,6 +160,34 @@ credential = {{ kind = "none" }}
                                         columns=[dict(name="id", type="integer")], primary_key="id"))
     draft = cli("change", "new", "--name", "Verify update", "--source-file", "change.toml")["resource"]["id"]
     return database, selection, draft
+
+
+def register_database(cli, state, database, lock, kind=SqliteFile, request="legacy-target"):
+    """What each Migra home needs to use the database: a target and its connection policy."""
+    [profile] = [profile for profile in json.loads(lock.read_bytes())["profiles"]
+                 if profile["profile_id"] == kind.profile]
+    target = cli("target", "register", request, "--adapter", kind.adapter,
+                 "--connection-ref", "sqlite", "--scope-ref", SCOPE, "--request-id", request)["resource"]
+    [catalog] = state.glob("project-*.sqlite")
+    [(record,)] = sql(catalog, """
+        SELECT record FROM catalog_rows
+        WHERE json_extract(CAST(record AS TEXT), '$.revision') = ?
+          AND json_extract(CAST(record AS TEXT), '$.body.payload.kind') = 'migra.target_record'
+    """, (target["revision"],))
+    binding = json.loads(record)["body"]["payload"]
+    data = json.dumps(dict(project=PROJECT, target=target["id"], scope=SCOPE),
+                      sort_keys=True, separators=(",", ":")).encode()
+    key = sha256(b"migra/connection-policy-path/1/jcs-rfc8785-v1\0" + data).hexdigest()
+    connection = state / "connection-policies"
+    connection.mkdir(mode=0o700, exist_ok=True)
+    policy = connection / key
+    policy.mkdir(mode=0o700)
+    write(policy / "atomic-policy.json", dict(
+        format_revision=1, profile=profile, target_binding=binding, target_revision=target["revision"],
+        graph_id=GRAPH, incarnation="upgrade-generation", valid_until="2099-01-01T00:00:00Z",
+        initialize=True, write=True, endpoint=kind.endpoint(database, policy),
+    ))
+    return dict(target=target["id"], scope=SCOPE, graph=GRAPH)
 
 
 def plan(cli, project, selection, request, intent):

@@ -1,8 +1,9 @@
-//! Observe one explicit authority without publishing artifacts or mutating its ledger.
+//! Observe one explicit authority without mutating its ledger. The runs of other
+//! Migra homes are imported from it first.
 use crate::{
-    build_artifacts as objects, history_query, history_table::Continuation,
-    initialization_command::Publications, local_project_session::ProjectCommand, plan_observation,
-    run_store, state_query,
+    build_artifacts as objects, environment_outcome::Progress, history_query,
+    history_table::Continuation, initialization_command::Publications,
+    local_project_session::ProjectCommand, plan_observation, run_store, state_query,
 };
 use migra_adapter_postgres::ledger::ScopedEffectOrigin;
 use migra_app::{
@@ -60,6 +61,15 @@ struct History {
 }
 
 impl History {
+    /// The scope changed after the latest run, which therefore left other
+    /// schemas.
+    fn before_scope_change(&self) -> bool {
+        self.head.as_ref().is_some_and(|head| {
+            !u64::try_from(head.origin.revision)
+                .is_ok_and(|revision| Some(revision) > self.scope_changed)
+        })
+    }
+
     /// The latest external file and its authority revision.
     fn external_file(&self) -> Option<(u64, &ArtifactRef)> {
         (self.external_files.last_key_value()).map(|(revision, (_, file))| (*revision, file))
@@ -101,6 +111,13 @@ where
         publications,
     )
     .await?;
+    let reader = crate::run_evidence::Reader {
+        requested: &filter.selection,
+        registration: &registered,
+    };
+    let missing = crate::run_import::pull(project, reader, publications, &mut Progress::default())
+        .await?
+        .missing;
     let atomic = crate::execution_profile::route(&registered.connection).is_atomic();
     let (registered, extent, profile, observed) = if atomic {
         let (extent, profile, observed) =
@@ -145,19 +162,25 @@ where
             graph_id: registered.selected.graph.clone(),
         });
     let mut history = match &key {
-        Some(key) => {
-            read_history(
-                registry,
-                stores,
-                call,
-                key,
-                Some(&registered.scope.revision),
-                publications,
-            )
-            .await?
-        }
+        Some(key) => read_history(registry, stores, call, key, publications).await?,
         None => History::default(),
     };
+    // A change of the scope that is not planned yet fails the check of the
+    // scope below.
+    if history.before_scope_change() {
+        history.head = None;
+    }
+    for run in missing {
+        // Nothing here says what it changed, so no state is settled.
+        history.uncertain.push(None);
+        history.failed.push(CheckResult {
+            code: "history.run-missing".into(),
+            status: ConditionStatus::Unknown,
+            subject_ref: run.0,
+            evidence_refs: vec![],
+            diagnostics: vec![],
+        });
+    }
     let checks = state_query::observation_checks(&observed);
     // A complete observation with a settled head either proves the recorded
     // schema (current) or shows it changed (drift). An adoption baseline
@@ -506,12 +529,24 @@ pub(crate) async fn last_committed_authority<E: Fn(CodecFailure) -> CodecError>(
     key: &HistoryKey,
     publications: &Publications,
 ) -> Result<Option<i64>, PortError> {
-    Ok(
-        read_history(registry, stores, call, key, None, publications)
-            .await?
-            .head
-            .map(|head| head.origin.revision),
-    )
+    Ok(read_history(registry, stores, call, key, publications)
+        .await?
+        .head
+        .map(|head| head.origin.revision))
+}
+
+/// The latest run that is committed in the history of `key`.
+pub(crate) async fn last_committed_run<E: Fn(CodecFailure) -> CodecError>(
+    registry: &BuiltinRegistry<E>,
+    stores: &LocalManagementStore,
+    call: &CallContext,
+    key: &HistoryKey,
+    publications: &Publications,
+) -> Result<Option<OpaqueId>, PortError> {
+    Ok(read_history(registry, stores, call, key, publications)
+        .await?
+        .head
+        .map(|head| OpaqueId(head.origin.run.as_str().into())))
 }
 
 /// Where the external history of `key` comes from, if it has one: the evidence
@@ -523,11 +558,9 @@ pub(crate) async fn origin_ref<E: Fn(CodecFailure) -> CodecError>(
     key: &HistoryKey,
     publications: &Publications,
 ) -> Result<Option<w::ArtifactRef>, PortError> {
-    Ok(
-        read_history(registry, stores, call, key, None, publications)
-            .await?
-            .origin(),
-    )
+    Ok(read_history(registry, stores, call, key, publications)
+        .await?
+        .origin())
 }
 
 /// What a plan for the next external file of a history continues.
@@ -558,12 +591,8 @@ pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
     key: &HistoryKey,
     publications: &Publications,
 ) -> Result<FileHistory, PortError> {
-    let history = read_history(registry, stores, call, key, None, publications).await?;
-    // A change of the scope after the latest run leaves other schemas.
-    let last = history.head.as_ref().filter(|head| {
-        u64::try_from(head.origin.revision)
-            .is_ok_and(|revision| Some(revision) > history.scope_changed)
-    });
+    let history = read_history(registry, stores, call, key, publications).await?;
+    let last = (history.head.as_ref()).filter(|_| !history.before_scope_change());
     Ok(FileHistory {
         adopted_last: last.is_some_and(|head| {
             history
@@ -588,7 +617,6 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
     stores: &LocalManagementStore,
     call: &CallContext,
     key: &HistoryKey,
-    scope_revision: Option<&Revision>,
     publications: &Publications,
 ) -> Result<History, PortError> {
     let mut result = History::default();
@@ -628,12 +656,8 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
             let [binding] = plan.bindings.as_slice() else {
                 return Err(invalid());
             };
-            let historical_scope = match &binding.identity {
-                w::BindingIdentity::DatabaseGraph {
-                    history,
-                    scope_revision,
-                    ..
-                } if history == key => scope_revision,
+            match &binding.identity {
+                w::BindingIdentity::DatabaseGraph { history, .. } if history == key => {}
                 identity => {
                     if let RetainedRunState::Committed { receipt } = &run.state
                         && is_scope_of(identity, key)
@@ -645,7 +669,7 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     }
                     continue;
                 }
-            };
+            }
             // The committed baseline of an adopted incarnation names its evidence.
             if let (
                 RetainedRunState::Committed { .. },
@@ -708,9 +732,7 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     evidence_refs: vec![stored.row.payload],
                     diagnostics: vec![],
                 }),
-                RetainedRunState::Committed { receipt }
-                    if scope_revision.is_none_or(|expected| historical_scope == expected) =>
-                {
+                RetainedRunState::Committed { receipt } => {
                     if let Some(head) =
                         read_head(registry, stores, call, run, &plan, receipt, publications).await?
                     {

@@ -143,13 +143,10 @@ pub(super) async fn pin<E: Fn(CodecFailure) -> CodecError>(
 ) -> Result<Pinned, PortError> {
     let fail = |code| error(publications, code);
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
     if !builtin(profile) || !lock.document.profiles.contains(profile) {
         return Err(conflict(publications, "lock.profile-identity"));
-    }
-    if lock_command::file_status(roots, &lock.record.payload, call, publications)?
-        != w::ConditionStatus::Satisfied
-    {
-        return Err(conflict(publications, "lock.worktree-file"));
     }
     let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
     if !lock_command::supports_profile(&runtime.version().reader_profiles, profile)

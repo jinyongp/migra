@@ -217,6 +217,7 @@ async fn scenario(fixture: Fixture) {
         required_schemas: &schemas,
         mode,
         adoption: None,
+        evidence: None,
     };
     assert!(matches!(
         writer
@@ -237,6 +238,7 @@ async fn scenario(fixture: Fixture) {
                     required_schemas: &["missing_scope".into()],
                     mode: BootstrapMode::Create,
                     adoption: None,
+                    evidence: None,
                 },
                 bootstrap.clone(),
                 async { Ok(()) },

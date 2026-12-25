@@ -919,15 +919,13 @@ where
             .checks
             .iter()
             .all(|check| check.status == ConditionStatus::Satisfied);
-    let prefix = match (eligible, history, revision) {
-        (true, Some(history), Some(revision)) => {
-            let scope: w::Revision = serde_json::from_value(state["scope_revision"].clone())
-                .map_err(|_| invalid(publications))?;
+    let prefix = match (eligible, history, revision, &selection.resolved_extent) {
+        (true, Some(history), Some(revision), Nullable::Value(extent)) => {
             let (generation, receipts) = squash_history::read_history(
                 registry,
                 stores,
                 &history,
-                &scope,
+                extent,
                 call,
                 publications,
             )
@@ -941,7 +939,7 @@ where
                 .first()
                 .ok_or_else(|| invalid(publications))?;
             let at_source_start = history == range.history
-                && matches!(&first.execution.admission_target.identity, w::BindingIdentity::DatabaseGraph { scope_revision, .. } if scope_revision == &scope)
+                && squash_history::changes(&first.manifest, &first.execution, &history, extent)
                 && first
                     .record
                     .authority_revision

@@ -44,8 +44,11 @@ migra change new --name 'Add order labels'
 
 `init` creates `migra.toml` and `migra.lock.json`. Look for `Draft created` and open the TOML file at the printed path.
 
+Commit both files. In another clone, run `migra init` without options to go on with the same project.
+
 ## Guides
 
+- [Continue in another folder, computer or CI container](docs/continuing.md)
 - [PostgreSQL environments, plans, and bootstrap](docs/postgresql.md)
 - [SQLite and Cloudflare D1 targets](docs/sqlite-d1.md)
 - [Automation, retries, and database fixtures](docs/automation.md)

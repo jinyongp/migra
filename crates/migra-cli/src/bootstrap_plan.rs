@@ -368,14 +368,16 @@ where
     }
     let physical = physical_target_id.clone();
     let inspected_target = policy.target.clone();
-    let run_id = run_store::run_id(request_id);
+    let run_id = match original {
+        Some(original) => original.run.run_id.clone(),
+        None => run_store::run_id(request_id, &plan.plan),
+    };
     let operation = w::raw_core::identity(&run_id).map_err(|_| invalid())?;
     let mut run = if let Some(original) = original {
         if original.run.plan != plan.plan
             || original.run.runtime != execution.runtime_closure
             || &original.run.request_id != request_id
             || &original.run.meaning_digest != meaning
-            || original.run.run_id != run_id
             || if recovering {
                 !run_store::uncertain(&original.run.state)
             } else {
@@ -415,19 +417,7 @@ where
     let receipt = objects::freeze(
         registry,
         "migra.plan_run_receipt",
-        json!(x::PlanRunReceipt {
-            kind: x::PlanRunReceiptKind::Receipt,
-            format_revision: 1,
-            request_id: run.request_id.clone(),
-            meaning_digest: run.meaning_digest.clone(),
-            plan: run.plan.clone(),
-            runtime: run.runtime.clone(),
-            run_id: run.run_id.clone(),
-            attempt_id: run.attempt_id.clone(),
-            effect_id: run.effect_id.clone(),
-            authority_revision: Some(w::UInt64Decimal("1".into())),
-            authority_bootstrap: Some(plan.policy.clone()),
-        }),
+        json!(run_store::receipt(&run, Some(1), Some(plan.policy.clone()))),
         publications,
     )?;
     let bootstrap_record = w::raw_core::bootstrap_record(
@@ -498,6 +488,7 @@ where
         &issue,
     )
     .map_err(|error| issue(error, call))?;
+    let evidence = crate::run_import::first(registry, stores, &run, call, publications).await?;
     let bootstrapper = PostgresBootstrapper::new(
         &inspector,
         BootstrapPreparation {
@@ -518,6 +509,7 @@ where
                 allowed,
                 others: vec![],
             }),
+            evidence: Some(evidence),
         },
         &protocol,
         &manifest_bytes,
@@ -736,10 +728,9 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
         publications,
     )?;
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
-    if !lock.document.profiles.contains(&profile)
-        || lock_command::file_status(roots, &lock.record.payload, call, publications)?
-            != w::ConditionStatus::Satisfied
-    {
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, roots, locked, call, publications)?;
+    if !lock.document.profiles.contains(&profile) {
         return Err(publications.error(ErrorCode::Conflict, "baseline.locked-profile"));
     }
     let runtime = match mode {

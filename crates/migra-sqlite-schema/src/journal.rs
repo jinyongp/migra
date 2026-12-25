@@ -1,4 +1,4 @@
-use crate::{Object, Row, Statement, Witness};
+use crate::{Object, Row, Statement, Witness, evidence};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -94,8 +94,14 @@ pub fn user_objects(objects: &[Object], d1: bool) -> impl Iterator<Item = &Objec
     objects.iter().filter(move |object| {
         !object.name.starts_with("sqlite_")
             && !(d1 && object.name == "_cf_KV")
-            && ![HEAD, "_migra_run", "_migra_request", "_migra_guard"]
-                .contains(&object.name.as_str())
+            && ![
+                HEAD,
+                "_migra_run",
+                "_migra_request",
+                "_migra_guard",
+                evidence::TABLE,
+            ]
+            .contains(&object.name.as_str())
     })
 }
 
@@ -105,8 +111,11 @@ pub fn has_authority(objects: &[Object]) -> Option<bool> {
         ("_migra_run", CREATE_RUN),
         ("_migra_request", CREATE_REQUEST),
         ("_migra_guard", CREATE_GUARD),
+        // Migra 0.5.0 and older did not make this one.
+        (evidence::TABLE, evidence::CREATE),
     ];
     let mut count = 0;
+    let mut evidence = 0;
     for (name, definition) in expected {
         if let Some(object) = objects
             .iter()
@@ -118,12 +127,16 @@ pub fn has_authority(objects: &[Object]) -> Option<bool> {
             {
                 return None;
             }
-            count += 1;
+            if name == evidence::TABLE {
+                evidence = 1;
+            } else {
+                count += 1;
+            }
         }
     }
-    match count {
-        0 => Some(false),
-        4 => Some(true),
+    match (count, evidence) {
+        (0, 0) => Some(false),
+        (4, _) => Some(true),
         _ => None,
     }
 }
@@ -274,6 +287,35 @@ pub fn alias(owner: &str, minimum: i64, request: &str, meaning: &str, id: &str) 
         Statement::sql(TICK),
         unguard(),
     ]
+}
+
+/// Run statements of [`evidence::add`] in the database of `owner`.
+pub fn keep(owner: &str, minimum: i64, statements: Vec<Statement>) -> Vec<Statement> {
+    let mut batch = vec![assert_sql(
+        OWNER_AT_OR_ABOVE,
+        vec![owner.into(), minimum.to_string()],
+    )];
+    batch.extend(statements);
+    batch.push(unguard());
+    batch
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Committed {
+    pub id: String,
+    pub result: String,
+    pub result_revision: String,
+}
+
+/// The results of the runs `ids`.
+pub fn results(ids: &[String]) -> Statement {
+    let marks = vec!["?"; ids.len()].join(", ");
+    Statement::new(
+        format!(
+            "SELECT id, result, CAST(result_revision AS TEXT) AS result_revision FROM _migra_run WHERE result IS NOT NULL AND id IN ({marks})"
+        ),
+        ids.to_vec(),
+    )
 }
 
 pub fn reserve(

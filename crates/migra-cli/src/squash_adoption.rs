@@ -6,7 +6,7 @@ use crate::{
 use migra_adapter_postgres::ledger::OriginalTable;
 use migra_app::foundation::{CallContext, PortError};
 use migra_contracts::{
-    self as w, ArtifactRef, HistoryKey, OpaqueId, Revision, UInt64Decimal,
+    self as w, ArtifactRef, HistoryKey, OpaqueId, UInt64Decimal,
     cli::SquashLifecycle,
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
@@ -26,7 +26,6 @@ pub(crate) struct Adoption {
     pub fence: ProjectReadCondition,
     pub candidate: ArtifactRef,
     pub history: HistoryKey,
-    pub scope_revision: Revision,
     pub profile: d::FixedRuntimeProfileRef,
     pub scope: ArtifactRef,
     pub authority_revision: UInt64Decimal,
@@ -78,11 +77,6 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
         .authority_revision
         .clone()
         .ok_or_else(|| conflict(publications))?;
-    let w::BindingIdentity::DatabaseGraph { scope_revision, .. } =
-        &last.execution.admission_target.identity
-    else {
-        return Err(conflict(publications));
-    };
     let scope = last
         .manifest
         .bindings
@@ -123,8 +117,8 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
             || observed.management_scope != scope
             || observed.reverse_table.is_some()
             || original.record.effect_id.as_ref() != Some(effect_id)
-            || !matches!(&observed.target.identity, w::BindingIdentity::DatabaseGraph { history, scope_revision: source_scope, .. }
-                if history == &range.history && source_scope == scope_revision)
+            || !matches!(&observed.target.identity, w::BindingIdentity::DatabaseGraph { history, .. }
+                if history == &range.history)
         {
             return Err(conflict(publications));
         }
@@ -142,7 +136,6 @@ pub(crate) async fn read<E: Fn(CodecFailure) -> CodecError>(
         fence: crate::plan_publication::exact(saved.catalog.key, saved.catalog.revision),
         candidate: last.manifest.candidate.clone(),
         history: range.history,
-        scope_revision: scope_revision.clone(),
         profile: last.execution.admission_target.profile.clone(),
         scope,
         authority_revision,
@@ -182,8 +175,8 @@ pub(crate) async fn execution<E: Fn(CodecFailure) -> CodecError>(
         || &found.authority_revision != revision
         || &found.candidate != candidate
         || found.profile != target.profile
-        || !matches!(&target.identity, w::BindingIdentity::DatabaseGraph { history, scope_revision, .. }
-            if history == &found.history && scope_revision == &found.scope_revision)
+        || !matches!(&target.identity, w::BindingIdentity::DatabaseGraph { history, .. }
+            if history == &found.history)
     {
         return Err(conflict(publications));
     }
@@ -221,7 +214,6 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
         if physical_target_id.as_str() == original.history.physical_target_id.0 && incarnation.as_str() == original.history.target_incarnation.0)
         || selected.selected.scope != original.history.scope_id
         || selected.selected.graph != original.history.graph_id
-        || selected.scope.revision != original.scope_revision
         || profile != &original.profile
         || extent != &original.scope
         || observed

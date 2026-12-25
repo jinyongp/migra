@@ -63,7 +63,7 @@ Migra resolves the project and its lock relative to that file. A missing or inva
 
 ### Authorize the connection
 
-The database owner authorizes one target and scope with files in the project's host state, which is `~/.migra` unless the project was set up elsewhere. Keep every directory at mode `0700` and every file at `0600`, and keep them outside the checkout.
+The database owner authorizes one target and scope with files in the project's host state, which is `~/.migra` unless the project was set up elsewhere. Keep every directory at mode `0700` and every file at `0600`, and keep them outside the checkout. Each home that uses the database needs its own; see [Continue a database from another home](continuing.md#continue-a-database-from-another-home).
 
 | File in `connection-policies/<key>/` | Contents |
 | --- | --- |

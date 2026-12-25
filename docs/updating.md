@@ -6,6 +6,8 @@ If you installed with the official script, run `migra update` from any directory
 
 After the update, continue in the same checkout. A compatible CLI can create new plans with your existing `migra.lock.json`. Each plan records the exact runtime that created it. Plans, runs and workers keep their original execution requirements and retained resources. Only the version that created a plan can start it, so create a new plan for one that was not applied before the update.
 
+Migra 0.5.0 and older kept the history of a database only in the home that changed it. The next `apply` from that home records it in the database, and from then on you can [continue from another folder or home](continuing.md#databases-that-an-older-migra-manages). After that, older versions cannot change a SQLite or D1 database, so update every home that uses it first.
+
 If an update was interrupted, run `migra update` again. Migra checks for an interrupted selection before looking for a newer release. An unsupported storage format blocks the selection change and requires a compatible release.
 
 ## Update from v0.2.1

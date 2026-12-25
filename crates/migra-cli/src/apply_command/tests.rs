@@ -58,6 +58,13 @@ fn conflict_reason(result: &serde_json::Value) -> &str {
         .unwrap_or_else(|| panic!("{result}"))
 }
 
+async fn no_evidence(
+    _: (Vec<String>, HashSet<String>),
+    _: Instant,
+) -> Result<RunEvidence, PortError> {
+    Ok(RunEvidence::default())
+}
+
 fn id<T>(value: &str) -> Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }
@@ -278,6 +285,7 @@ async fn foreground(case: ForegroundCase) {
                     required_schemas: &schemas,
                     mode: BootstrapMode::Create,
                     adoption: None,
+                    evidence: None,
                 },
                 bootstrap,
                 async { Ok(()) },
@@ -458,15 +466,16 @@ async fn foreground(case: ForegroundCase) {
     let now = clock(&publications).unwrap();
     let request_id = OpaqueId("foreground-original".into());
     let effect_id = OpaqueId("foreground-original-effect".into());
+    let plan = artifact(serde_json::json!("fixed plan")).0;
     let run = x::RetainedRun {
         kind: x::RetainedRunKind::Run,
         format_revision: 1,
         project_id: OpaqueId("fixture-project".into()),
-        run_id: run_store::run_id(&request_id),
+        run_id: run_store::run_id(&request_id, &plan),
         request_id,
         meaning_digest: w::codec::sha256(b"fixed apply request"),
         plan_id: OpaqueId("fixed-plan".into()),
-        plan: artifact(serde_json::json!("fixed plan")).0,
+        plan,
         runtime: wire_runtime,
         effect_id: Some(effect_id.clone()),
         attempt_id: OpaqueId("foreground-attempt".into()),
@@ -541,6 +550,7 @@ async fn foreground(case: ForegroundCase) {
                     request: id(&run.request_id.0),
                     effect_id: effect_id.clone(),
                 },
+                no_evidence,
                 &publications,
             )
             .await,
@@ -647,7 +657,7 @@ async fn foreground(case: ForegroundCase) {
         };
         let mut metadata_run = run.clone();
         metadata_run.request_id = OpaqueId("fixture-adopt-apply".into());
-        metadata_run.run_id = run_store::run_id(&metadata_run.request_id);
+        metadata_run.run_id = run_store::run_id(&metadata_run.request_id, &metadata_run.plan);
         metadata_run.attempt_id = OpaqueId("fixture-adopt-attempt".into());
         let metadata_effect = OpaqueId("fixture-adopt-effect".into());
         metadata_run.effect_id = Some(metadata_effect.clone());
@@ -675,6 +685,7 @@ async fn foreground(case: ForegroundCase) {
                     request: id(&metadata_run.request_id.0),
                     effect_id: metadata_effect.clone(),
                 },
+                no_evidence,
                 &publications,
             )
             .await
@@ -689,7 +700,7 @@ async fn foreground(case: ForegroundCase) {
 
     let mut reverse = run.clone();
     reverse.request_id = OpaqueId("fixture-reverse-apply".into());
-    reverse.run_id = run_store::run_id(&reverse.request_id);
+    reverse.run_id = run_store::run_id(&reverse.request_id, &reverse.plan);
     reverse.attempt_id = OpaqueId("fixture-reverse-attempt".into());
     let reverse_effect = OpaqueId("fixture-reverse-effect".into());
     reverse.effect_id = Some(reverse_effect.clone());
@@ -726,6 +737,7 @@ async fn foreground(case: ForegroundCase) {
                 request: id(&reverse.request_id.0),
                 effect_id: reverse_effect.clone(),
             },
+            no_evidence,
             &publications,
         )
         .await
@@ -812,7 +824,7 @@ async fn foreground(case: ForegroundCase) {
         .expect("exact column precondition");
     let mut column = run.clone();
     column.request_id = OpaqueId("fixture-add-column".into());
-    column.run_id = run_store::run_id(&column.request_id);
+    column.run_id = run_store::run_id(&column.request_id, &column.plan);
     column.attempt_id = OpaqueId("fixture-column-attempt".into());
     let column_effect = OpaqueId("fixture-column-effect".into());
     column.effect_id = Some(column_effect.clone());
@@ -843,6 +855,7 @@ async fn foreground(case: ForegroundCase) {
                 request: id(&column.request_id.0),
                 effect_id: column_effect.clone(),
             },
+            no_evidence,
             &publications,
         )
         .await
@@ -910,7 +923,7 @@ async fn foreground(case: ForegroundCase) {
 
     let mut rollback = column.clone();
     rollback.request_id = OpaqueId("fixture-reverse-column".into());
-    rollback.run_id = run_store::run_id(&rollback.request_id);
+    rollback.run_id = run_store::run_id(&rollback.request_id, &rollback.plan);
     rollback.attempt_id = OpaqueId("fixture-reverse-column-attempt".into());
     let rollback_effect = OpaqueId("fixture-reverse-column-effect".into());
     rollback.effect_id = Some(rollback_effect.clone());
@@ -946,6 +959,7 @@ async fn foreground(case: ForegroundCase) {
                 request: id(&rollback.request_id.0),
                 effect_id: rollback_effect.clone(),
             },
+            no_evidence,
             &publications,
         )
         .await
@@ -1006,7 +1020,7 @@ async fn foreground(case: ForegroundCase) {
     }}});
     let mut baseline = run.clone();
     baseline.request_id = OpaqueId("fixture-existing-baseline".into());
-    baseline.run_id = run_store::run_id(&baseline.request_id);
+    baseline.run_id = run_store::run_id(&baseline.request_id, &baseline.plan);
     baseline.attempt_id = OpaqueId("fixture-existing-baseline-attempt".into());
     let baseline_effect = OpaqueId("fixture-existing-baseline-effect".into());
     baseline.effect_id = Some(baseline_effect.clone());
@@ -1034,6 +1048,7 @@ async fn foreground(case: ForegroundCase) {
                 request: id(&baseline.request_id.0),
                 effect_id: baseline_effect.clone(),
             },
+            no_evidence,
             &publications,
         )
         .await
@@ -1237,7 +1252,7 @@ async fn foreground(case: ForegroundCase) {
             .absent_relations = vec![("public".into(), table_name.to_owned())];
         let mut run = run.clone();
         run.request_id = OpaqueId(format!("fixture-restore:{table_name}"));
-        run.run_id = run_store::run_id(&run.request_id);
+        run.run_id = run_store::run_id(&run.request_id, &run.plan);
         let effect = OpaqueId(format!("fixture-restore-effect:{table_name}"));
         run.effect_id = Some(effect.clone());
         let receipt = must(
@@ -1255,6 +1270,7 @@ async fn foreground(case: ForegroundCase) {
                 request: id(&run.request_id.0),
                 effect_id: effect,
             },
+            no_evidence,
             &publications,
         )
         .await

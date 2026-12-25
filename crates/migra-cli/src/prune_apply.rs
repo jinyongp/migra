@@ -222,7 +222,7 @@ where
     P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
 {
     let PruneRequest { plan, request } = request_input;
-    let run = crate::run_store::run_id(plan);
+    let run = crate::run_store::request_run_id(plan);
     let request = request
         .get_or_insert_with(|| {
             let identity = format!("{}\0{}", stores.project_id().as_str(), plan.0);
@@ -370,10 +370,9 @@ where
         return Err(bad());
     };
     let lock = lock_command::read_lock(registry, host.roots(), stores, call, publications).await?;
-    if runtime.project_lock != lock.record.payload
-        || lock_command::file_status(host.roots(), &runtime.project_lock, call, publications)?
-            != w::ConditionStatus::Satisfied
-    {
+    let locked = &lock.record.payload;
+    crate::lock_file::check(registry, stores, host.roots(), locked, call, publications)?;
+    if runtime.project_lock != *locked {
         return Err(publications.error(ErrorCode::Conflict, "prune.runtime-lock"));
     }
     let active = lock_command::active_runtime(host.roots(), &lock.document, call, publications)?;
@@ -461,7 +460,7 @@ pub(crate) async fn show<E: Fn(CodecFailure) -> CodecError>(
     );
     if marker["kind"] != "migra.prune_preparation"
         || marker["project_id"] != stores.project_id().as_str()
-        || crate::run_store::run_id(&plan) != *run
+        || crate::run_store::request_run_id(&plan) != *run
     {
         return Err(invalid(publications));
     }
@@ -483,7 +482,7 @@ pub(crate) async fn request_view<E: Fn(CodecFailure) -> CodecError>(
         return Err(invalid(publications));
     };
     let plan = OpaqueId(operation_id.as_str().into());
-    let run = crate::run_store::run_id(&plan);
+    let run = crate::run_store::request_run_id(&plan);
     let result = completed(registry, stores, &run, &plan, call, publications).await?;
     let at = migra_host::clock::observe()
         .map_err(|_| publications.error(ErrorCode::Unavailable, "prune.clock"))?;

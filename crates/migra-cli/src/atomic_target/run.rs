@@ -53,6 +53,7 @@ impl Bound {
                 adoption: self.adoption.as_deref(),
                 known_authority: self.known_authority,
                 external_file: self.external_file.as_deref(),
+                evidence: vec![],
                 absence: match &input.core.intent {
                     d::PlanIntent::Baseline { state, .. } => Some(state),
                     _ => None,
@@ -666,7 +667,6 @@ where
     } = *project;
     let ctx = &context.call;
     let invalid = || corrupt(publications);
-    let run_id = run_store::run_id(input.request_id);
     let auth = bound.prepared.issue(context);
     bound.prepared.authorize(ctx, &auth, &context.actor, true)?;
     let mut run = if let Some(original) = input.original {
@@ -680,6 +680,7 @@ where
             _ => return Err(invalid()),
         };
         let at = now(publications)?;
+        let run_id = run_store::run_id(input.request_id, &input.summary.r#ref);
         x::RetainedRun {
             kind: x::RetainedRunKind::Run,
             format_revision: 1,
@@ -907,8 +908,19 @@ where
     }
     let adapter = bound.adapter(&input, &run);
     let ticket = if let Some(unit) = &bound.unit {
-        let setup = reserve(&bound, &adapter, &auth, context, &run, unit, publications).await;
-        match setup {
+        let setup = async {
+            evidence::keep(
+                project,
+                &bound.prepared,
+                &auth,
+                bound.target(publications)?,
+                &run,
+                bound.known_authority,
+            )
+            .await?;
+            reserve(&bound, &adapter, &auth, context, &run, unit, publications).await
+        };
+        match setup.await {
             Ok(value) => Some(value),
             Err(error) if error.retry == c::Retry::ReconcileFirst => return Err(error),
             Err(error) => {
@@ -936,6 +948,11 @@ where
         }
     } else {
         None
+    };
+    let first = if bound.unit.is_none() {
+        evidence::first(project, &run, publications).await?
+    } else {
+        vec![]
     };
     let (subject, access) = match &bound.unit {
         Some(unit) => (
@@ -990,7 +1007,10 @@ where
         Err(error) => return Err(error),
     };
     progress.effect = Some(EffectStatus::Unknown);
-    let adapter = bound.adapter(&input, &run);
+    let mut adapter = bound.adapter(&input, &run);
+    if let Some(fixed) = &mut adapter.fixed {
+        fixed.evidence = first;
+    }
     let result = if let (Some(unit), Some(ticket)) = (&bound.unit, &ticket) {
         let observation = w::raw_core::artifact(&input.core.policy).map_err(|_| invalid())?;
         match adapter

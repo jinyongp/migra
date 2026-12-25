@@ -522,6 +522,11 @@ fn apply(cli: &FixtureCli<'_>, plan: &str, id: &str, fault: Option<&str>) -> Com
     child
 }
 
+fn run_of(cli: &FixtureCli, request: &str) -> OpaqueId {
+    let shown = cli.invoke(&["request", "show", request]);
+    OpaqueId(shown["data"]["run_id"].as_str().expect("a run").into())
+}
+
 fn result(output: std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(
@@ -682,7 +687,7 @@ fn exercise(
         .unwrap();
     private_file(&gate.join("continue"), b"");
     assert_eq!(result(alias)["data"]["run"]["status"], "accepted");
-    let origin = run_store::run_id(&OpaqueId("rollback-apply".into()));
+    let origin = run_of(cli, "rollback-apply");
     let alias_request = cli.invoke(&["request", "show", "early-alias"]);
     assert_eq!(alias_request["data"]["run_id"], origin.0, "{alias_request}");
     let admitted = database
@@ -741,7 +746,7 @@ fn exercise(
     let gate = cli.source.join("reply-gate");
     private_dir(&gate);
     let child = await_gate(apply(cli, &lost, "lost-apply", Some("drop-reply")), &gate);
-    let original_id = run_store::run_id(&OpaqueId("lost-apply".into()));
+    let original_id = run_of(cli, "lost-apply");
     let pending = cli.invoke(&["run", "reconcile", &original_id.0]);
     assert_eq!(pending["data"]["run"]["status"], "unknown", "{pending}");
     assert_eq!(
@@ -802,7 +807,7 @@ fn exercise(
     child.kill().unwrap();
     let killed = child.wait_with_output().unwrap();
     assert!(!killed.status.success() && killed.stdout.is_empty());
-    let index_run = run_store::run_id(&OpaqueId("exit-before-reply".into()));
+    let index_run = run_of(cli, "exit-before-reply");
     let indexed = cli.invoke(&["run", "reconcile", &index_run.0]);
     assert_eq!(indexed["data"]["run"]["status"], "succeeded", "{indexed}");
     assert!(indexed["data"]["receipt_ref"].is_object());
@@ -889,6 +894,7 @@ fn exercise(
                 Statement::sql("DROP TABLE _migra_request"),
                 Statement::sql("DROP TABLE _migra_run"),
                 Statement::sql("DROP TABLE _migra_guard"),
+                Statement::sql("DROP TABLE _migra_evidence"),
                 Statement::sql("DROP TABLE _migra_head"),
             ],
             true,
@@ -2148,7 +2154,7 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
     ]);
     assert_eq!(ledger_state(), "current");
     // Only Migra metadata was written.
-    assert_eq!(authority(), 4);
+    assert_eq!(authority(), 5);
     assert_eq!(rows(), 2);
     let again = plan("adopt-again");
     assert_eq!(again.status.code(), Some(4));

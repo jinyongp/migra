@@ -169,6 +169,11 @@ where
     if &selected.scope.revision != to_scope_revision {
         return Err(publications.error(ErrorCode::Conflict, "scope.registered-revision"));
     }
+    let reader = crate::run_evidence::Reader {
+        requested: input,
+        registration: &selected,
+    };
+    crate::run_import::complete(command_project, reader, publications, progress).await?;
     let admitted = bootstrap_plan::admit(
         registry,
         stores,

@@ -659,11 +659,15 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                 let invalid =
                     || publications.error(c::ErrorCode::IntegrityFailed, "request.original-run");
                 let request_id = OpaqueId(target.as_str().into());
-                let run_id = crate::run_store::run_id(&request_id);
-                let original =
-                    crate::run_store::read(registry, &stores, &run_id, call, publications)
-                        .await?
-                        .ok_or_else(invalid)?;
+                let original = crate::run_store::of_request(
+                    registry,
+                    &stores,
+                    &request_id,
+                    call,
+                    publications,
+                )
+                .await?
+                .ok_or_else(invalid)?;
                 let meaning = w::semantic_json::digest(&entry.record.meaning_digest, DOMAIN)
                     .map_err(|_| invalid())?;
                 let original_artifact = match &entry.record.state {
@@ -676,8 +680,7 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                     ProjectRequestState::Prepared { closure, .. } => closure,
                     _ => return Err(invalid()),
                 };
-                if original.run.request_id != request_id
-                    || original.run.meaning_digest != meaning
+                if original.run.meaning_digest != meaning
                     || w::semantic_json::artifact_ref(original_artifact).map_err(|_| invalid())?
                         != original.row.payload
                 {
@@ -716,7 +719,7 @@ async fn project_request<E: Fn(CodecFailure) -> CodecError>(
                         format!("project:{}", owner.project_id().as_str()),
                         format!("plan:{}", run.plan_id.0),
                     ],
-                    run_id: Nullable::Value(run_id),
+                    run_id: Nullable::Value(run.id),
                     receipt_ref: view.receipt_ref,
                     disposition,
                     observed_at: w::foundation::Timestamp(observed.utc.as_str().into()),

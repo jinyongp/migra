@@ -587,6 +587,7 @@ async fn scenario(fixture: Fixture) {
                         required_schemas: schemas,
                         mode: BootstrapMode::Create,
                         adoption: Some(&expectation),
+                        evidence: None,
                     },
                     metadata,
                     async { Ok(()) },

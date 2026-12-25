@@ -13,10 +13,12 @@ use migra_app::execution::{
 use migra_app::foundation::PortError;
 use std::{future::Future, time::Instant};
 use tokio_postgres::types::{ToSql, Type};
+mod evidence;
 mod outside;
 mod records;
 pub(crate) mod scope_admission;
 mod scope_history;
+pub use evidence::{CommittedRuns, RecordedRun, RunEvidence};
 pub use records::*;
 pub use scope_admission::{ScopeAdmission, ScopeTransitionObservation};
 
@@ -84,6 +86,8 @@ pub struct BootstrapDestination<'a> {
     pub mode: BootstrapMode,
     /// Adoption premise compared under the guard before any write.
     pub adoption: Option<&'a crate::history::AdoptionExpectation>,
+    /// Committed with the authority.
+    pub evidence: Option<&'a RunEvidence>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootstrapMode {
@@ -452,6 +456,15 @@ impl DatabaseGuard {
             deadline,
         )
         .await
+        {
+            return AuthorityBootstrapOutcome::Unknown {
+                original,
+                failure: BootstrapFailure::Driver(error),
+            };
+        }
+        if let Some(evidence) = destination.evidence
+            && let Err(error) =
+                evidence::keep(&mut transaction.transaction, evidence, deadline).await
         {
             return AuthorityBootstrapOutcome::Unknown {
                 original,
