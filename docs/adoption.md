@@ -334,7 +334,7 @@ Until the run is settled, `migra status --live` reports the schema and the histo
 
 ### Continue with the next file
 
-Plan the next file the same way. After a plan was applied, planning compares the database with what its last file left: the history table with the new record in it, and the business schema with its owners and privileges. When Migra changed the database in another way after the file, the plan fixes the schema as it is now.
+Plan the next file the same way. After a plan was applied, planning compares the database with what its last file left: the history table with the new record in it, and the business schema with its owners and privileges. When Migra changed the database or the scope in another way after the file, the plan fixes the schema as it is now.
 
 - `history-drift`: the history table is not what Migra left. The earlier tool applied a file of its own, or a row was changed.
 - `schema-drift`: something else changed the schema.

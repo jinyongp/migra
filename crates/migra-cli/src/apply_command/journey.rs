@@ -689,6 +689,14 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     if mode == Journey::SqlFiles {
         return;
     }
+    let target_record = async |id| {
+        let read = ProjectRecordRead {
+            project_id: stores.project_id().clone(),
+            key: ProjectRecordKey::Target { id },
+            ctx: call.clone(),
+        };
+        must(stores.projects.read(read).await, &publications).unwrap()
+    };
     if let Journey::SqlBaseline(kept) = mode {
         let fresh = SelectionInput {
             target: Some(OpaqueId(second_target.into())),
@@ -702,6 +710,17 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             kept,
         )
         .await;
+        if kept == Kept::RowPerFile {
+            check_scope_change(
+                &cli,
+                (&files, &state),
+                (address, major),
+                primary_schemas,
+                &profile,
+                target_record,
+            )
+            .await;
+        }
         return;
     }
     if mode == Journey::AtomicPair {
@@ -724,69 +743,20 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         return;
     }
     if mode == Journey::ScopeRemoval {
-        let configuration = source.join("migra.toml");
-        let contents = fs::read_to_string(&configuration).unwrap();
-        let primary_scope = json!(primary_schemas).to_string();
-        fs::write(
-            &configuration,
-            contents.replacen(&primary_scope, r#"["public"]"#, 1),
-        )
-        .unwrap();
-        let registered = cli.invoke(&[
-            "target",
-            "register",
-            "Reduced schema scope",
-            "--adapter",
-            "postgresql",
-            "--connection-ref",
-            "fixture",
-            "--scope-ref",
-            "fixture-scope",
-        ]);
-        let target = registered["data"]["resource"]["id"].as_str().unwrap();
-        let revision = &registered["data"]["resource"]["scope_snapshots"][0]["revision"];
-        assert!(revision.is_string());
-        let row = must(
-            stores
-                .projects
-                .read(ProjectRecordRead {
-                    project_id: stores.project_id().clone(),
-                    key: ProjectRecordKey::Target {
-                        id: OpaqueId(target.into()),
-                    },
-                    ctx: call.clone(),
-                })
-                .await,
-            &publications,
-        )
-        .unwrap();
-        let selected = SelectionInput {
-            target: Some(OpaqueId(target.into())),
-            scope: Some(OpaqueId("fixture-scope".into())),
-            ..Default::default()
-        };
-        initialize_authority(
-            (&files, &state),
-            (address, major, "migra_fixture"),
-            (&row, &profile, &selected),
+        let (plan, selected, revision) = plan_scope_change(
             &cli,
-            Authority::Existing,
-            &["public"],
+            (&files, &state),
+            (address, major),
+            ("fixture", "migra_fixture"),
+            (primary_schemas, &["public"]),
+            &profile,
+            target_record,
         )
         .await;
-        let input = source.join("contract-scope.json");
-        fs::write(&input, serde_json::to_vec(&json!({
-            "api_version":1, "command":["plan","create"], "request_id":"journey-contract-scope",
-            "body":{"intent":{"type":"scope","scope":"fixture-scope","to_scope_revision":revision},
-                "selection":{"type":"scalar","selection":selected}},
-        })).unwrap()).unwrap();
-        let planned = cli.invoke(&["plan", "create", "--input", input.to_str().unwrap()]);
-        assert_eq!(planned["data"]["plan"]["intent"], "scope");
-        let plan = planned["data"]["plan"]["id"].as_str().unwrap();
         let apply = [
             "apply",
             "--plan",
-            plan,
+            &plan,
             "--request-id",
             "journey-contract-scope-apply",
         ];
@@ -807,10 +777,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             },
         );
         assert_eq!(status["authority_state"], "initialized");
-        assert_eq!(
-            &status["selection"]["selection"]["scope_revision"],
-            revision
-        );
+        assert_eq!(status["selection"]["selection"]["scope_revision"], revision);
         return;
     }
     let warehouse = cli.invoke(&[
@@ -4481,6 +4448,127 @@ async fn check_sql_baseline(
         cli.invoke(&[&narrow[..], &["--allow-data-loss"]].concat());
         recorded(103).await;
     }
+}
+
+/// SQL files go on after Migra changed the scope they work in.
+async fn check_scope_change(
+    cli: &FixtureCli<'_>,
+    (files, state): (&Path, &Path),
+    (address, major): (SocketAddrV4, u16),
+    schemas: &[&str],
+    profile: &d::FixedRuntimeProfileRef,
+    read: impl AsyncFn(OpaqueId) -> s::ProjectRecord,
+) {
+    let ca = fs::read(files.join("ca.der")).unwrap();
+    let password = fs::read(files.join("password")).unwrap();
+    let credentials = (password.as_slice(), ca.as_slice(), major);
+    let endpoint = fixture_endpoint(address, "migra_second_fixture");
+    fixture_run(&endpoint, credentials, "CREATE SCHEMA added").await;
+    let (id, selected, _) = plan_scope_change(
+        cli,
+        (files, state),
+        (address, major),
+        ("second-fixture", "migra_second_fixture"),
+        (schemas, &["public", "added"]),
+        profile,
+        read,
+    )
+    .await;
+    let changed = cli.invoke(&["apply", "--plan", &id, "--request-id", "change-scope"]);
+    assert_eq!(changed["data"]["run"]["status"], "succeeded", "{changed}");
+    allow_history(
+        &policy_directory(state, &selected),
+        "public",
+        "schema_version",
+    );
+    let target = &selected.target.as_ref().unwrap().0;
+    for (file, basis) in [("103_note.sql", "observed"), ("104_added.sql", "last_file")] {
+        let sql = "CREATE TABLE added.kept (id integer);\n";
+        fs::write(cli.source.join("tool/104_added.sql"), sql).unwrap();
+        let planned = cli.invoke(&[
+            "plan",
+            "create",
+            "--sql-source",
+            "tool-files.json",
+            "--sql-next",
+            file,
+            "--target",
+            target,
+            "--scope",
+            "fixture-scope",
+            "--graph",
+            "fixture-graph",
+            "--request-id",
+            &format!("plan-{file}"),
+        ]);
+        let plan = planned["data"]["plan"]["id"].as_str().unwrap();
+        let shown = cli.invoke(&["plan", "show", plan]);
+        assert_eq!(shown["data"]["sql_files"]["schema_basis"], basis, "{shown}");
+        let applied = cli.invoke(&["apply", "--plan", plan, "--request-id", file]);
+        assert_eq!(applied["data"]["run"]["status"], "succeeded", "{applied}");
+    }
+}
+
+/// Change the schemas of `fixture-scope` and plan it for the database of
+/// `connection`. Gives the plan, the new selection and the scope revision.
+async fn plan_scope_change(
+    cli: &FixtureCli<'_>,
+    directories: (&Path, &Path),
+    (address, major): (SocketAddrV4, u16),
+    (connection, database): (&str, &str),
+    (from, to): (&[&str], &[&str]),
+    profile: &d::FixedRuntimeProfileRef,
+    read: impl AsyncFn(OpaqueId) -> s::ProjectRecord,
+) -> (String, SelectionInput, Value) {
+    let configuration = cli.source.join("migra.toml");
+    let contents = fs::read_to_string(&configuration).unwrap();
+    let (from, names) = (json!(from).to_string(), json!(to).to_string());
+    fs::write(&configuration, contents.replacen(&from, &names, 1)).unwrap();
+    let registered = cli.invoke(&[
+        "target",
+        "register",
+        "Changed schema scope",
+        "--adapter",
+        "postgresql",
+        "--connection-ref",
+        connection,
+        "--scope-ref",
+        "fixture-scope",
+    ]);
+    let target = OpaqueId(
+        registered["data"]["resource"]["id"]
+            .as_str()
+            .unwrap()
+            .into(),
+    );
+    let revision = registered["data"]["resource"]["scope_snapshots"][0]["revision"].clone();
+    assert!(revision.is_string());
+    let row = read(target.clone()).await;
+    let selected = SelectionInput {
+        target: Some(target),
+        scope: Some(OpaqueId("fixture-scope".into())),
+        ..Default::default()
+    };
+    initialize_authority(
+        directories,
+        (address, major, database),
+        (&row, profile, &selected),
+        cli,
+        Authority::Existing,
+        to,
+    )
+    .await;
+    let input = cli.source.join("change-scope.json");
+    let document = json!({
+        "api_version":1, "command":["plan","create"], "request_id":"journey-change-scope",
+        "body":{"intent":{"type":"scope","scope":"fixture-scope","to_scope_revision":revision},
+            "selection":{"type":"scalar","selection":selected}},
+    });
+    fs::write(&input, serde_json::to_vec(&document).unwrap()).unwrap();
+    let planned = cli.invoke(&["plan", "create", "--input", input.to_str().unwrap()]);
+    assert_eq!(planned["data"]["plan"]["intent"], "scope");
+    let plan = planned["data"]["plan"]["id"].as_str().unwrap().to_owned();
+    (plan, selected, revision)
 }
 
 async fn initialize_baseline(
