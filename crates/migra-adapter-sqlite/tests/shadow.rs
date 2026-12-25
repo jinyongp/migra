@@ -91,7 +91,6 @@ fn other_statements_are_refused_before_effects() {
         ("PRAGMA foreign_keys;", Reason::Kind),
         ("PRAGMA quick_check;", Reason::Kind),
         ("PRAGMA foreign_key_check;", Reason::Kind),
-        ("REPLACE INTO t VALUES (1);", Reason::Kind),
         ("INSERT INTO t VALUES (?);", Reason::Parameter),
         ("INSERT INTO t VALUES (:a);", Reason::Parameter),
         ("INSERT INTO t VALUES (1) RETURNING a;", Reason::Rows),
@@ -395,37 +394,72 @@ PRAGMA defer_foreign_keys = OFF;",
     assert!(report.checked.is_empty());
 }
 
-#[test]
-fn deferred_foreign_keys_are_checked_when_turned_off() {
-    let mut shadow = shadow(&[
-        table("parent", "CREATE TABLE parent (id INTEGER PRIMARY KEY)"),
+/// A parent and a child whose rows only the target has.
+fn family() -> Shadow {
+    shadow(&[
+        table(
+            "parent",
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+        ),
         table(
             "child",
-            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parent(id))",
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER NOT NULL REFERENCES parent(id))",
         ),
-    ]);
-    let file = "PRAGMA defer_foreign_keys = ON;\nINSERT INTO child VALUES (1, 9);\nPRAGMA defer_foreign_keys = OFF;\nINSERT INTO parent VALUES (9);";
+    ])
+}
+
+#[test]
+fn constraints_that_depend_on_rows_are_left_to_the_target() {
+    let mut shadow = family();
+    for file in [
+        "INSERT INTO child VALUES (1, 9);",
+        "INSERT INTO child VALUES (1, (SELECT id FROM parent WHERE name = 'x'));",
+        "PRAGMA defer_foreign_keys = ON;\nINSERT INTO child VALUES (1, 9);",
+        "PRAGMA defer_foreign_keys = ON;\nINSERT INTO child VALUES (1, 9);\nPRAGMA defer_foreign_keys = OFF;\nUPDATE child SET id = 2;",
+    ] {
+        let report = shadow.apply(file.as_bytes(), &[]).unwrap();
+        // The batch still checks the table on the target.
+        assert_eq!(report.checked, ["child"], "{file}");
+    }
+    // What does not depend on rows is still refused here.
+    for file in [
+        "INSERT INTO parent VALUES (1, json('{'));",
+        "INSERT INTO parent VALUES (1);",
+        // It would end the transaction of the whole file.
+        "INSERT OR ROLLBACK INTO child VALUES (1, NULL);",
+    ] {
+        assert_eq!(
+            refused(&mut shadow, file, &[]).reason,
+            Reason::Engine,
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_with_clause_does_not_hide_the_statement_after_it() {
+    let mut shadow = family();
+    let file = "REPLACE INTO child VALUES (1, 1);
+WITH p AS (SELECT id FROM parent) UPDATE child SET parent = (SELECT id FROM p);
+with p(\"as\") as (select (1)) delete from child;
+WITH RECURSIVE a(x) AS NOT MATERIALIZED (VALUES (1) UNION ALL SELECT x + 1 FROM a WHERE x < 3), b AS (SELECT x FROM a) INSERT INTO child SELECT x, x FROM b;";
+    let report = shadow.apply(file.as_bytes(), &[]).unwrap();
+    let kinds: Vec<_> = report.statements.iter().map(|s| s.kind).collect();
     assert_eq!(
-        refused(&mut shadow, file, &[]),
-        FileRefusal {
-            reason: Reason::ForeignKey,
-            position: at(3, 1)
-        }
+        kinds,
+        [Kind::Insert, Kind::Update, Kind::Delete, Kind::Insert]
     );
-    // `foreign_keys = OFF` has no effect inside the file's transaction.
-    assert_eq!(
-        refused(
-            &mut shadow,
-            "PRAGMA foreign_keys = OFF;\nINSERT INTO child VALUES (1, 9);",
-            &[]
-        )
-        .reason,
-        Reason::ForeignKey
-    );
-    // Fixed before the end, the deferred violation passes.
-    shadow
-        .apply(b"PRAGMA defer_foreign_keys = ON;\nINSERT INTO child VALUES (1, 9);\nINSERT INTO parent VALUES (9);", &[])
-        .unwrap();
+    for (file, reason) in [
+        ("WITH p AS (SELECT 1) SELECT * FROM p;", Reason::Kind),
+        (
+            "WITH p AS (SELECT 1) UPDATE child SET id = 1 RETURNING id;",
+            Reason::Rows,
+        ),
+        ("WITH p AS (SELECT 1) DELETE FROM parent;", Reason::Denied),
+    ] {
+        let refusal = refused(&mut shadow, file, &["parent"]);
+        assert_eq!(refusal.reason, reason, "{file}");
+    }
 }
 
 #[test]

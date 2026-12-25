@@ -3,8 +3,9 @@
 //!
 //! Each file runs in one transaction with foreign keys on. Statements are
 //! prepared one at a time and run before the next is read, so later statements
-//! see earlier DDL. The text sent to a target is the exact span SQLite
-//! prepared; a file that the engine would read differently is refused.
+//! see earlier DDL. Rows they write are not kept: the shadow has the schema of
+//! the target and not its rows. The text sent to a target is the exact span
+//! SQLite prepared; a file that the engine would read differently is refused.
 use fallible_iterator::FallibleIterator;
 use migra_sqlite_schema::{
     Statement,
@@ -107,7 +108,6 @@ pub enum Reason {
     Denied,
     /// DML that returns rows.
     Rows,
-    ForeignKey,
     /// The file's statements ran past the replay's instruction budget.
     Budget,
     /// The engine refused the statement or the commit.
@@ -405,10 +405,34 @@ fn flag(token: Option<&Token>) -> Option<bool> {
     }
 }
 
+/// Where the statement after a `WITH` clause starts. SQLite has parsed the
+/// clause, so that is the first word after one of its outer parentheses that
+/// is not the `AS` of a column list.
+fn after_with(tokens: &[&Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Punct('(') => depth += 1,
+            Token::Punct(')') => {
+                depth = depth.checked_sub(1)?;
+                let next = tokens.get(index + 1).copied();
+                if depth == 0 && matches!(next, Some(Token::Word(_))) && !word(next, "as") {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn classify(tokens: &[Token]) -> Option<Kind> {
     let mut body: Vec<&Token> = tokens.iter().collect();
     if body.last() == Some(&&Token::Punct(';')) {
         body.pop();
+    }
+    if word(body.first().copied(), "with") {
+        body.drain(..after_with(&body)?);
     }
     let at = |i: usize| body.get(i).copied();
     let kind = if word(at(0), "create") {
@@ -443,7 +467,7 @@ fn classify(tokens: &[Token]) -> Option<Kind> {
             _ if word(at(1), "trigger") => Kind::DropTrigger,
             _ => return None,
         }
-    } else if word(at(0), "insert") {
+    } else if word(at(0), "insert") || word(at(0), "replace") {
         Kind::Insert
     } else if word(at(0), "update") {
         Kind::Update
@@ -497,7 +521,6 @@ fn refusal(reason: Reason, position: Option<Position>) -> FileRefusal {
 fn engine_reason(error: &rusqlite::Error) -> Reason {
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::AuthorizationForStatementDenied) => Reason::Denied,
-        Some(rusqlite::ErrorCode::ConstraintViolation) => Reason::ForeignKey,
         Some(rusqlite::ErrorCode::OperationInterrupted) => Reason::Budget,
         _ => Reason::Engine,
     }
@@ -770,13 +793,41 @@ impl Shadow {
             .collect())
     }
 
-    fn violations(&self) -> Result<bool, ShadowError> {
-        self.connection
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map(|count| count > 0)
-            .map_err(|_| ShadowError::Engine)
+    /// Run one statement of a file. The shadow has the schema but none of the
+    /// target's rows, so a constraint that fails here may hold there. A
+    /// statement that writes rows is undone again, and the batch on the
+    /// target decides its constraints.
+    fn execute(&self, mut statement: rusqlite::Statement<'_>, kind: Kind) -> Result<(), Reason> {
+        let rows = matches!(kind, Kind::Insert | Kind::Update | Kind::Delete);
+        let control = |sql| {
+            self.connection
+                .execute_batch(sql)
+                .map_err(|_| Reason::Engine)
+        };
+        if rows {
+            control("SAVEPOINT rows")?;
+        }
+        self.business(true);
+        let executed = statement.execute([]);
+        self.business(false);
+        drop(statement);
+        // `OR ROLLBACK` ends the whole transaction and the savepoint with it.
+        let undone = rows && !self.connection.is_autocommit();
+        if undone {
+            control("ROLLBACK TO rows; RELEASE rows")?;
+        }
+        match executed {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::ExecuteReturnedResults) => Err(Reason::Rows),
+            Err(error)
+                if undone
+                    && error.sqlite_error_code()
+                        == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(engine_reason(&error)),
+        }
     }
 
     /// Replay one file in its own transaction. `protected` names the ledgers
@@ -845,7 +896,7 @@ impl Shadow {
             self.business(true);
             let prepared = batch.next();
             self.business(false);
-            let mut statement = match prepared {
+            let statement = match prepared {
                 Ok(Some(statement)) => statement,
                 Ok(None) => break,
                 Err(error) => return Err(refusal(engine_reason(&error), here)),
@@ -902,20 +953,9 @@ impl Shadow {
                 let parent = dropped_table(&parsed).ok_or_else(|| fail(Reason::Kind))?;
                 cascades.extend(self.cascades(&parent, &existing, at).map_err(schema)?);
             }
-            self.business(true);
-            let executed = statement.execute([]);
-            self.business(false);
-            drop(statement);
-            match executed {
-                Ok(_) => {}
-                Err(rusqlite::Error::ExecuteReturnedResults) => return Err(fail(Reason::Rows)),
-                Err(error) => return Err(fail(engine_reason(&error))),
-            }
+            self.execute(statement, kind).map_err(fail)?;
             let mut checked = vec![];
             if kind == Kind::DeferForeignKeys(false) {
-                if self.violations().map_err(schema)? {
-                    return Err(fail(Reason::ForeignKey));
-                }
                 checked = self.checked(&definitions).map_err(schema)?;
             }
             statements.push(FileStatement {

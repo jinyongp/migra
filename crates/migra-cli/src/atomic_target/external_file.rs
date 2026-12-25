@@ -356,7 +356,6 @@ fn refusal_rule(reason: shadow::Reason) -> &'static str {
         Reason::Protected => "file-protected-name",
         Reason::Denied => "file-denied",
         Reason::Rows => "file-returns-rows",
-        Reason::ForeignKey => "file-foreign-key",
         Reason::Budget => "file-budget",
         Reason::Engine => "file-engine",
         Reason::Schema => "file-schema",
