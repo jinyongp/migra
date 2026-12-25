@@ -120,11 +120,13 @@ label = {LABEL}
                                    capture_output=True, text=True, timeout=60)
         assert completed.returncode == expected, completed.stdout + completed.stderr
 
+    held = (" FROM pg_locks WHERE locktype = 'advisory' AND granted"
+            f" AND (classid::bigint << 32) | objid::bigint = {TERN_LOCK}")
+
     def lock_taken():
         """Wait until one of the two tools is at work."""
         for _ in range(100):
-            if sql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted"
-                   f" AND (classid::bigint << 32) | objid::bigint = {TERN_LOCK}") == "1":
+            if sql("SELECT count(*)" + held) == "1":
                 return
             time.sleep(0.1)
         raise AssertionError("no tool took tern's lock")
@@ -241,12 +243,12 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
         return sql("SELECT version FROM public.schema_version")
 
     # Migra leaves the history alone while tern works on a file, here one that
-    # fails in the end.
+    # goes on until the check is done and then fails.
     failing = directory / "failing"
     failing.mkdir()
     for name in ("001_seen.sql", "002_two.sql"):
         (failing / name).write_text(FILES[name], encoding="utf-8")
-    (failing / "003_notes.sql").write_text("SELECT pg_sleep(5);\nSELECT 1 / 0;\n", encoding="utf-8")
+    (failing / "003_notes.sql").write_text("SELECT pg_sleep(50);\n", encoding="utf-8")
     first, second = plan("003_notes.sql", "plan-busy"), plan("003_notes.sql", "plan-notes")
     with ThreadPoolExecutor(1) as tools:
         working = tools.submit(tern, "migra_fixture", 3, failing, 1)
@@ -254,6 +256,7 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
         busy = run([binary, "apply", "--plan", first, "--request-id", "apply-busy", "--no-input",
                     "--output", "json"], env, project, 4)
         assert b"history-in-use (object: public.schema_version)" in busy, busy
+        assert sql("SELECT pg_cancel_backend(pid)" + held) == "t"
         working.result()
         assert version() == "2"
         assert cli("apply", "--plan", second, "--request-id", "apply-notes")["run"]["status"] == "succeeded"
