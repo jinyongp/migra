@@ -4476,6 +4476,11 @@ async fn check_scope_change(
     .await;
     let changed = cli.invoke(&["apply", "--plan", &id, "--request-id", "change-scope"]);
     assert_eq!(changed["data"]["run"]["status"], "succeeded", "{changed}");
+    // Nothing recorded what the new schemas hold.
+    let graph = Some(OpaqueId("fixture-graph".into()));
+    let selected = SelectionInput { graph, ..selected };
+    let history = inspect_live_status(cli, &selected)["external_history"].clone();
+    assert_eq!(history["schema_state"], "unknown", "{history}");
     allow_history(
         &policy_directory(state, &selected),
         "public",

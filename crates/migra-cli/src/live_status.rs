@@ -51,9 +51,9 @@ struct History {
     baseline: Option<ArtifactRef>,
     /// Something other than a baseline of Migra's own was committed.
     changed: bool,
-    /// The authority revision of the latest run committed for the same schemas
-    /// but outside this history: a change of the scope or of another graph.
-    beside: Option<u64>,
+    /// The authority revision of the latest change of the scope, which works on
+    /// the same schemas but belongs to no graph.
+    scope_changed: Option<u64>,
     /// The committed runs of external files by authority revision, with the
     /// payload each plan fixed.
     external_files: BTreeMap<u64, (OpaqueId, ArtifactRef)>,
@@ -63,14 +63,6 @@ impl History {
     /// The latest external file and its authority revision.
     fn external_file(&self) -> Option<(u64, &ArtifactRef)> {
         (self.external_files.last_key_value()).map(|(revision, (_, file))| (*revision, file))
-    }
-
-    /// The latest run, unless something beside it may have changed the schemas
-    /// since.
-    fn last(&self) -> Option<&Head> {
-        (self.head.as_ref()).filter(|head| {
-            u64::try_from(head.origin.revision).is_ok_and(|revision| Some(revision) > self.beside)
-        })
     }
 
     /// Where the external history comes from.
@@ -175,7 +167,6 @@ where
             .iter()
             .all(|(_, status)| *status == ConditionStatus::Satisfied);
     let head_frontier = history.head.as_ref().map(|head| head.frontier.is_some());
-    let changed_beside = history.head.is_some() && history.last().is_none();
     // A committed external file at the head left the schema: a Wrangler plan
     // fixed it, and an SQL file marked it in the database.
     let file_head = matches!(
@@ -361,10 +352,6 @@ where
                     None => Schema::Unknown,
                 },
                 _ => Schema::Unknown,
-            };
-            let schema_state = match schema_state {
-                Schema::Drift if head_frontier == Some(false) && changed_beside => Schema::Unknown,
-                state => state,
             };
             // After a committed file, its prefix is the fixed run.
             let wrangler_rows = history
@@ -572,7 +559,11 @@ pub(crate) async fn external_file_history<E: Fn(CodecFailure) -> CodecError>(
     publications: &Publications,
 ) -> Result<FileHistory, PortError> {
     let history = read_history(registry, stores, call, key, None, publications).await?;
-    let last = history.last();
+    // A change of the scope after the latest run leaves other schemas.
+    let last = history.head.as_ref().filter(|head| {
+        u64::try_from(head.origin.revision)
+            .is_ok_and(|revision| Some(revision) > history.scope_changed)
+    });
     Ok(FileHistory {
         adopted_last: last.is_some_and(|head| {
             history
@@ -644,15 +635,13 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
                     ..
                 } if history == key => scope_revision,
                 identity => {
-                    // A baseline changes nothing.
                     if let RetainedRunState::Committed { receipt } = &run.state
-                        && !matches!(plan.intent, w::domain::PlanIntent::Baseline { .. })
-                        && same_schemas(identity, key)
+                        && is_scope_of(identity, key)
                     {
                         let revision =
                             committed_revision(registry, stores, call, run, receipt, publications)
                                 .await?;
-                        result.beside = result.beside.max(revision);
+                        result.scope_changed = result.scope_changed.max(revision);
                     }
                     continue;
                 }
@@ -752,31 +741,21 @@ async fn read_history<E: Fn(CodecFailure) -> CodecError>(
     Ok(result)
 }
 
-/// Whether a plan bound to `identity` works on the schemas of `key`.
-fn same_schemas(identity: &w::BindingIdentity, key: &HistoryKey) -> bool {
-    let (physical, incarnation, project, scope) = match identity {
-        w::BindingIdentity::DatabaseGraph { history, .. } => (
-            &history.physical_target_id,
-            &history.target_incarnation,
-            &history.project_id,
-            &history.scope_id,
-        ),
-        w::BindingIdentity::DatabaseScope {
-            physical_target_id,
-            incarnation,
-            project_id,
-            scope_id,
-            ..
-        } => (physical_target_id, incarnation, project_id, scope_id),
-        _ => return false,
-    };
-    (physical, incarnation, project, scope)
+/// Whether a plan bound to `identity` changes the scope that `key` belongs to.
+fn is_scope_of(identity: &w::BindingIdentity, key: &HistoryKey) -> bool {
+    matches!(identity, w::BindingIdentity::DatabaseScope {
+        physical_target_id,
+        incarnation,
+        project_id,
+        scope_id,
+        ..
+    } if (physical_target_id, incarnation, project_id, scope_id)
         == (
             &key.physical_target_id,
             &key.target_incarnation,
             &key.project_id,
             &key.scope_id,
-        )
+        ))
 }
 
 /// The authority revision a committed run left, if it changed anything.
@@ -852,37 +831,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_scope_and_all_its_graphs_share_schemas() {
-        let key = |scope: &str, graph: &str| HistoryKey {
+    fn only_a_change_of_its_own_scope_concerns_a_history() {
+        let key = HistoryKey {
             physical_target_id: OpaqueId("database".into()),
             target_incarnation: OpaqueId("first".into()),
             project_id: OpaqueId("project".into()),
-            scope_id: OpaqueId(scope.into()),
-            graph_id: OpaqueId(graph.into()),
+            scope_id: OpaqueId("orders".into()),
+            graph_id: OpaqueId("main".into()),
         };
-        let revision = || Revision("1".into());
-        let graph = |scope, graph| w::BindingIdentity::DatabaseGraph {
-            history: key(scope, graph),
-            scope_revision: revision(),
-            graph_revision: revision(),
-        };
-        let whole = |scope: &str, incarnation: &str| w::BindingIdentity::DatabaseScope {
-            physical_target_id: OpaqueId("database".into()),
-            incarnation: OpaqueId(incarnation.into()),
-            project_id: OpaqueId("project".into()),
-            scope_id: OpaqueId(scope.into()),
-            scope_revision: revision(),
-            graphs: vec![],
-        };
-        for (identity, shared) in [
-            (graph("orders", "other"), true),
-            (whole("orders", "first"), true),
-            (graph("billing", "main"), false),
-            (whole("billing", "first"), false),
-            (whole("orders", "second"), false),
+        for (scope, incarnation, concerned) in [
+            ("orders", "first", true),
+            ("billing", "first", false),
+            ("orders", "second", false),
         ] {
-            let found = same_schemas(&identity, &key("orders", "main"));
-            assert_eq!(found, shared, "{identity:?}");
+            let identity = w::BindingIdentity::DatabaseScope {
+                physical_target_id: key.physical_target_id.clone(),
+                incarnation: OpaqueId(incarnation.into()),
+                project_id: key.project_id.clone(),
+                scope_id: OpaqueId(scope.into()),
+                scope_revision: Revision("1".into()),
+                graphs: vec![],
+            };
+            assert_eq!(is_scope_of(&identity, &key), concerned, "{identity:?}");
         }
     }
 }
