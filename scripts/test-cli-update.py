@@ -23,6 +23,8 @@ RELEASES = {
               "sha256:b028bb37e15c236a19fd5fdd3c4133b103f4b3dbcad9c31e4af5c3930addb3c7"),
     "0.3.0": ("sha256:61548690afaa0f535d4b569241398d05e7de6da56965742b2781ac107c915b7f",
               "sha256:c2b11c9f5ed367d29b77664a088afa4461589c4f0ad26ca4aa4d1986595d0f98"),
+    "0.4.0": ("sha256:4f63f81f2c559bdca233feaa42026b1c0f7aed82468539bdaee06502e7f8d2bc",
+              "sha256:a0f2258160b3c9f6048864043615d8ce7f3dc7355b2f41916bb1fd37b3fb4dd9"),
 }
 BUNDLE_PIN, RELEASED_IMAGE = RELEASES["0.2.1"]
 PROJECT, SCOPE, GRAPH = "upgrade-fixture", "database", "migration-graph"
