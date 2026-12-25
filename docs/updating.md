@@ -4,7 +4,7 @@ If you installed with Homebrew, run `brew upgrade jinyongp/tap/migra`.
 
 If you installed with the official script, run `migra update` from any directory. It selects the current stable release using your existing installation directories.
 
-After the update, continue in the same checkout. A compatible CLI can create new plans with your existing `migra.lock.json`. Each plan records the exact runtime that created it. Plans, runs and workers keep their original execution requirements and retained resources.
+After the update, continue in the same checkout. A compatible CLI can create new plans with your existing `migra.lock.json`. Each plan records the exact runtime that created it. Plans, runs and workers keep their original execution requirements and retained resources. Only the version that created a plan can start it, so create a new plan for one that was not applied before the update.
 
 If an update was interrupted, run `migra update` again. Migra checks for an interrupted selection before looking for a newer release. An unsupported storage format blocks the selection change and requires a compatible release.
 
