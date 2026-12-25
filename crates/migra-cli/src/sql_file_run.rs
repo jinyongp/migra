@@ -490,7 +490,12 @@ impl RunFile {
                     ],
                 );
             }
-            SqlFileFailure::Driver(failure) => return driver(failure, publications),
+            SqlFileFailure::Driver(failure) => {
+                if failure.code == DriverFailureCode::BudgetExceeded {
+                    return publications.error(ErrorCode::BudgetExceeded, "apply.sql-output");
+                }
+                return driver(failure, publications);
+            }
             SqlFileFailure::Refused(refusal) => match refusal {
                 FileRefusal::OutsideDefinition => ("definition-outside-scope", None),
                 FileRefusal::OutsideRelation(name) => ("write-outside-scope", Some(name)),

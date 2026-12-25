@@ -195,6 +195,11 @@ impl RecordedValue {
                 let number = |text: &str| text.trim().parse::<i64>().ok();
                 number(text).is_some() && number(text) == number(stored)
             }
+            // The server took this text as a boolean, so its start is enough.
+            (Self::Text(text), LedgerValue::Boolean(stored)) => {
+                let text = text.trim().to_ascii_lowercase();
+                (text.starts_with(['t', 'y', '1']) || text == "on") == *stored
+            }
             (Self::Bytes(bytes), LedgerValue::Blob(stored)) => {
                 stored.len() == bytes.len() * 2
                     && bytes
@@ -323,11 +328,14 @@ const WRITES: &str = "SELECT pg_catalog.concat_ws(' ', \
      pg_catalog.pg_stat_get_xact_tuples_inserted($1), \
      pg_catalog.pg_stat_get_xact_tuples_updated($1), \
      pg_catalog.pg_stat_get_xact_tuples_deleted($1))";
-/// Constraints a transaction checks at once although they can wait.
+/// Constraints a transaction checks at once although they can wait, in every
+/// schema whose constraints this role can name.
 const IMMEDIATE: &str = "SELECT 'SET CONSTRAINTS ' || pg_catalog.string_agg(DISTINCT \
      pg_catalog.format('%I.%I', n.nspname, c.conname), ', ') || ' IMMEDIATE' \
      FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid = c.connamespace \
-     WHERE c.condeferrable AND NOT c.condeferred AND n.nspname = ANY($1)";
+     WHERE c.condeferrable AND NOT c.condeferred \
+       AND (n.nspname = ANY($1) OR pg_catalog.has_schema_privilege(n.oid, 'USAGE')) \
+       AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)";
 const TOOL_LOCK: &str = "SELECT pg_catalog.pg_try_advisory_xact_lock($1)";
 const STRINGS: &str = "SELECT pg_catalog.current_setting('standard_conforming_strings') = 'on'";
 const READ_STATE: &str = r#"SELECT record FROM "_migra"."records"
@@ -497,11 +505,13 @@ impl FileGuard {
                 quoted(schema),
                 quoted(table)
             );
-            match transaction.run(&lock, deadline).await {
-                Err(failure) if failure.sqlstate.as_deref() == Some("55P03") => {
-                    return Ok(Taken::Busy);
-                }
-                result => result?,
+            if let Err(failure) = transaction.run(&lock, deadline).await {
+                return match failure.sqlstate.as_deref() {
+                    Some("55P03") => Ok(Taken::Busy),
+                    // The table or its schema is gone, or is no table any more.
+                    Some("42P01" | "3F000" | "42809") => Ok(Taken::Changed),
+                    _ => Err(failure),
+                };
             }
         }
         if !history::unchanged(transaction, schemas, &adopted, deadline).await? {
@@ -955,6 +965,19 @@ mod tests {
             vec![row("4", false), row("4", false)],
         ] {
             assert!(!explained(&advance, &at, &before, &after), "{after:?}");
+        }
+        for (text, applied) in [("t", true), ("TRUE", true), ("on", true), ("0", false)] {
+            let record = FileRecord::Insert {
+                columns: vec![
+                    ("version".into(), RecordedValue::Text("4".into())),
+                    ("dirty".into(), RecordedValue::Text(text.into())),
+                ],
+            };
+            assert!(explained(&record, &at, &[], &[row("4", applied)]), "{text}");
+            assert!(
+                !explained(&record, &at, &[], &[row("4", !applied)]),
+                "{text}"
+            );
         }
 
         let insert = FileRecord::Insert {

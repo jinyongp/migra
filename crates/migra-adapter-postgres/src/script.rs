@@ -41,7 +41,8 @@ pub enum RefusalReason {
     TextSetting,
     /// Creates, drops or renames a schema. Registered schemas always exist.
     Schema,
-    /// Roles, databases, extensions and servers, which no schema contains.
+    /// Roles and all they own, databases, extensions, subscriptions and servers,
+    /// which no schema contains.
     OutsideScope,
 }
 
@@ -137,6 +138,13 @@ pub fn check(sql: &str) -> Option<CheckQuery> {
         statement.push(token, sql);
     }
     let tokens = statement.tokens;
+    // The names of functions are looked up as they are written, so `U&"…"`
+    // would hide one.
+    let escaped =
+        |token: &Token| token.kind == Kind::Name && !sql[token.span.clone()].starts_with('"');
+    if tokens.iter().any(escaped) {
+        return None;
+    }
     let symbol = |at: Option<usize>, symbol| {
         at.and_then(|at| tokens.get(at))
             .is_some_and(|token| token.kind == Kind::Symbol(symbol))
@@ -149,12 +157,14 @@ pub fn check(sql: &str) -> Option<CheckQuery> {
     match word(0).as_str() {
         "SELECT" => {}
         "WITH" => {
-            // The statement behind the last clause.
+            // The statement behind the last clause. SELECT is reserved, so it can
+            // also follow the names of a SEARCH or CYCLE clause.
             let main = (1..tokens.len())
-                .filter(|at| tokens[*at].top && symbol(at.checked_sub(1), b')'))
-                .map(word)
-                .find(|word| {
-                    changes(word) || matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE")
+                .filter(|at| tokens[*at].top)
+                .map(|at| (word(at), symbol(at.checked_sub(1), b')')))
+                .find_map(|(word, closed)| {
+                    let other = changes(&word) || matches!(word.as_str(), "VALUES" | "TABLE");
+                    (word == "SELECT" || closed && other).then_some(word)
                 })?;
             let clause = |at: &usize| {
                 symbol(at.checked_sub(1), b'(')
@@ -177,8 +187,8 @@ pub fn check(sql: &str) -> Option<CheckQuery> {
             match tokens[at].kind {
                 Kind::Word => Some(text.to_ascii_lowercase()),
                 Kind::Name => {
-                    let (_, name) = text.split_once('"')?;
-                    Some(name.strip_suffix('"')?.replace("\"\"", "\""))
+                    let name = text.strip_prefix('"')?.strip_suffix('"')?;
+                    Some(name.replace("\"\"", "\""))
                 }
                 _ => None,
             }
@@ -315,9 +325,11 @@ impl Statement {
             ["ALTER", "SCHEMA", rest @ ..] if rest.contains(&"RENAME") => RefusalReason::Schema,
             [
                 "CREATE" | "ALTER" | "DROP",
-                "ROLE" | "USER" | "GROUP" | "EXTENSION" | "SERVER" | "DATABASE" | "TABLESPACE",
+                "ROLE" | "USER" | "GROUP" | "EXTENSION" | "SERVER" | "DATABASE" | "TABLESPACE"
+                | "SUBSCRIPTION",
                 ..,
-            ] => RefusalReason::OutsideScope,
+            ]
+            | ["DROP" | "REASSIGN", "OWNED", ..] => RefusalReason::OutsideScope,
             [
                 verb @ ("GRANT" | "REVOKE" | "COMMENT" | "SECURITY"),
                 rest @ ..,
@@ -777,6 +789,9 @@ mod tests {
                     "GRANT SET ON PARAMETER work_mem TO reader",
                     "REVOKE USAGE ON FOREIGN SERVER s FROM reader",
                     "COMMENT ON ROLE a IS 'x'",
+                    "REASSIGN OWNED BY a TO b",
+                    "DROP OWNED BY a",
+                    "ALTER SUBSCRIPTION s DISABLE",
                 ],
             ),
         ] {
@@ -819,6 +834,13 @@ mod tests {
                  SELECT count(delete.update) = 1 FROM delete",
                 &["as", "count"],
             ),
+            // The main query follows the names of these clauses.
+            (
+                "WITH RECURSIVE t(id, parent) AS (SELECT 1, 2 UNION ALL SELECT id, parent FROM t) \
+                 SEARCH DEPTH FIRST BY id SET ord CYCLE id SET looped USING path \
+                 SELECT NOT EXISTS (SELECT FROM t WHERE looped)",
+                &["as", "exists", "t"],
+            ),
         ] {
             let found = check(sql).unwrap_or_else(|| panic!("{sql}"));
             assert_eq!(found.functions, functions, "{sql}");
@@ -839,6 +861,7 @@ mod tests {
             "WITH a AS (SELECT 1) VALUES (true)",
             "WITH a AS (DELETE FROM t RETURNING 1) SELECT true FROM a",
             "WITH a AS NOT MATERIALIZED (insert INTO t VALUES (1) RETURNING 1) SELECT true",
+            "SELECT U&\"pg\\005fadvisory_lock\"(1) IS NULL",
             &long,
         ] {
             assert_eq!(check(sql), None, "{sql}");

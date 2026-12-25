@@ -291,7 +291,10 @@ impl PgTransaction<'_> {
                 .map_err(|_| fail(DriverFailureCode::InvalidReply, DriverStage::Executing))?;
             Ok(())
         };
-        let ran = self.each(sql, boolean, read, deadline).await?;
+        // A second row already says that the result is not one boolean. A limit in
+        // the query, unlike one on the rows to fetch, keeps parallel workers.
+        let sql = format!("SELECT * FROM (\n{sql}\n) AS answer LIMIT 2");
+        let ran = self.each(&sql, boolean, read, deadline).await?;
         Ok(match (ran, rows, value) {
             (true, 1, Some(true)) => CheckAnswer::True,
             (true, 1, Some(false)) => CheckAnswer::False,

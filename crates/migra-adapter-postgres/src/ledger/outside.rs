@@ -2,13 +2,29 @@
 //!
 //! A catalog row a transaction changed has another `xmin`, and the relation
 //! locks it took stay until it ends. The first shows definitions, the second
-//! shows rows, also when a function or a trigger wrote them.
+//! shows rows, also when a function or a trigger wrote them. Changes to roles
+//! and to the settings of a database keep the lock on their catalog too.
 //!
-//! Not seen: roles, databases and other objects of the whole server, comments
-//! on anything but relations, a sequence moved inside a savepoint that was
-//! rolled back, and work done over another connection. A definition another
-//! session commits in the meantime looks like a change of this transaction.
+//! Not seen: a subscription, a user mapping or a grant on another database made
+//! inside a function, comments on anything but relations, a sequence moved
+//! inside a savepoint that was rolled back, and work done over another
+//! connection. A definition another session commits in the meantime looks like a
+//! change of this transaction.
 use super::*;
+
+/// The definition of a relation. Its row has another `xmin` as well after a
+/// session refreshed, truncated or reindexed it, and a transaction that did so
+/// itself holds a lock.
+const RELATION_DEFINITION: &str = "x.relname, x.relnamespace, x.reloftype, x.relowner, x.relam, \
+     x.reltablespace, x.relpersistence, x.relkind, x.relnatts, x.relchecks, x.relrowsecurity, \
+     x.relforcerowsecurity, x.relreplident, x.relispartition, x.relacl, x.reloptions, \
+     x.relpartbound";
+/// Catalogs of the whole server whose changes keep their lock.
+const SHARED: &str = "'pg_catalog.pg_authid'::pg_catalog.regclass, \
+     'pg_catalog.pg_auth_members'::pg_catalog.regclass, \
+     'pg_catalog.pg_database'::pg_catalog.regclass, \
+     'pg_catalog.pg_db_role_setting'::pg_catalog.regclass, \
+     'pg_catalog.pg_tablespace'::pg_catalog.regclass";
 
 /// Schemas a file may change: the registered ones, and the ones the server
 /// fills itself.
@@ -131,6 +147,13 @@ const ROWS: &[(&str, &str, &str)] = &[
         "x.defaclnamespace NOT IN (TABLE inside)",
     ),
     // These belong to no schema.
+    (
+        "pg_database",
+        "x.oid",
+        "x.datname = pg_catalog.current_database()",
+    ),
+    ("pg_tablespace", "x.oid", "true"),
+    ("pg_parameter_acl", "x.oid", "true"),
     ("pg_extension", "x.oid", "true"),
     ("pg_cast", "x.oid", "true"),
     ("pg_transform", "x.oid", "true"),
@@ -161,8 +184,12 @@ fn fingerprint_sql() -> String {
     let rows: Vec<_> = ROWS
         .iter()
         .map(|(catalog, identity, outside)| {
+            let version = match *catalog {
+                "pg_class" => RELATION_DEFINITION,
+                _ => "x.xmin",
+            };
             format!(
-                "SELECT pg_catalog.concat_ws(' ', '{catalog}', {identity}, x.xmin) \
+                "SELECT pg_catalog.concat_ws(' ', '{catalog}', {identity}, {version}) \
                  FROM pg_catalog.{catalog} x WHERE {outside}"
             )
         })
@@ -206,15 +233,16 @@ fn written_sql() -> String {
          LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation \
          LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE l.locktype = 'relation' AND l.pid = pg_catalog.pg_backend_pid() \
-           AND l.database = (SELECT d.oid FROM pg_catalog.pg_database d \
-             WHERE d.datname = pg_catalog.current_database()) \
            AND l.mode NOT IN ('AccessShareLock', 'RowShareLock') \
-           AND l.relation <> ALL($2) \
-           AND NOT (l.relation = ANY($5) AND l.mode = 'RowExclusiveLock') \
-           AND CASE WHEN l.relation = ANY($3) \
-             THEN l.relation <> $4 OR l.mode <> 'ShareRowExclusiveLock' \
-             ELSE c.relkind IN ('r', 'p', 'm', 'S', 'f', 'v') \
-               AND c.relnamespace NOT IN (TABLE inside) END \
+           AND CASE WHEN l.database = 0 THEN l.relation IN ({SHARED}) \
+             ELSE l.database = (SELECT d.oid FROM pg_catalog.pg_database d \
+                 WHERE d.datname = pg_catalog.current_database()) \
+               AND l.relation <> ALL($2) \
+               AND NOT (l.relation = ANY($5) AND l.mode = 'RowExclusiveLock') \
+               AND CASE WHEN l.relation = ANY($3) \
+                 THEN l.relation <> $4 OR l.mode <> 'ShareRowExclusiveLock' \
+                 ELSE c.relkind IN ('r', 'p', 'm', 'S', 'f', 'v') \
+                   AND c.relnamespace NOT IN (TABLE inside) END END \
          ORDER BY 1 DESC, 2 LIMIT 1"
     )
 }

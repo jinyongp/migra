@@ -34,6 +34,8 @@ const SETUP: &[&str] = &[
     "INSERT INTO public.items VALUES (1)",
     "CREATE TABLE other.t (id integer PRIMARY KEY)",
     "CREATE SEQUENCE other.s",
+    "CREATE MATERIALIZED VIEW other.counted AS SELECT 1 AS id",
+    "CREATE TABLE other.cache (id integer PRIMARY KEY)",
     "CREATE FUNCTION other.touch() RETURNS integer LANGUAGE plpgsql \
      AS $$BEGIN INSERT INTO other.t VALUES (1); RETURN 1; END$$",
     "CREATE FUNCTION other.log() RETURNS trigger LANGUAGE plpgsql \
@@ -481,6 +483,31 @@ async fn scenario(fixture: Fixture) {
             &["DO $$BEGIN CREATE SCHEMA more; END$$"],
             definition.clone(),
         ),
+        // Roles and the database belong to no schema.
+        (
+            &["DO $$BEGIN CREATE ROLE left_over; END$$"],
+            relation("pg_catalog.pg_auth_members"),
+        ),
+        (
+            &["DO $$BEGIN ALTER ROLE migra_fixture CONNECTION LIMIT 99; END$$"],
+            relation("pg_catalog.pg_authid"),
+        ),
+        (
+            &["DO $$BEGIN ALTER ROLE migra_fixture SET work_mem = '8MB'; END$$"],
+            relation("pg_catalog.pg_db_role_setting"),
+        ),
+        (
+            &["DO $$BEGIN REVOKE TEMP ON DATABASE migra_fixture FROM PUBLIC; END$$"],
+            definition.clone(),
+        ),
+        (
+            &["DO $$BEGIN GRANT CREATE ON TABLESPACE pg_default TO PUBLIC; END$$"],
+            definition.clone(),
+        ),
+        (
+            &["DO $$BEGIN GRANT SET ON PARAMETER work_mem TO PUBLIC; END$$"],
+            definition.clone(),
+        ),
         (
             &["UPDATE ops.schema_version SET version = 4"],
             written("ops.schema_version"),
@@ -629,6 +656,16 @@ async fn scenario(fixture: Fixture) {
             "UPDATE ops.schema_version SET version = 3",
         ),
         (
+            "history-gone",
+            "ALTER TABLE ops.schema_version RENAME TO gone",
+            "ALTER TABLE ops.gone RENAME TO schema_version",
+        ),
+        (
+            "history-schema-gone",
+            "ALTER SCHEMA ops RENAME TO gone",
+            "ALTER SCHEMA gone RENAME TO ops",
+        ),
+        (
             "strings",
             "ALTER ROLE migra_fixture SET standard_conforming_strings = off",
             "ALTER ROLE migra_fixture RESET standard_conforming_strings",
@@ -686,7 +723,8 @@ async fn scenario(fixture: Fixture) {
          current_setting('row_security') AS security, current_setting('search_path') AS path",
         "SELECT gen_random_uuid(), 1::numeric, '{}'::json, ARRAY[1], point(1, 2), \
          NULL::public.items, now(), 8, 9, 10, 11, 12, 13, 14, 15, 16, 17",
-        // Another session changes the row while this waits.
+        // Another session changes the row while this waits, and fills relations
+        // outside the schemas again, which changes none of their definitions.
         "SELECT pg_advisory_xact_lock(7)",
         "UPDATE items SET id = id + 1",
         "CREATE TABLE app.extra (id serial PRIMARY KEY)",
@@ -710,13 +748,16 @@ async fn scenario(fixture: Fixture) {
         while !truth(&mut other, waiting, deadline).await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        run(&mut other, "UPDATE public.items SET id = 10", deadline).await;
-        run(
-            &mut other,
+        for sql in [
+            "UPDATE public.items SET id = 10",
+            "REFRESH MATERIALIZED VIEW other.counted",
+            "TRUNCATE other.cache",
+            "REINDEX TABLE other.cache",
+            "VACUUM FULL other.cache",
             "DO $$BEGIN PERFORM pg_advisory_unlock(7); END$$",
-            deadline,
-        )
-        .await;
+        ] {
+            run(&mut other, sql, deadline).await;
+        }
     });
     let attempt = harness
         .attempt("file-4", 1, &before, &advance, &statements, limit)
@@ -872,8 +913,14 @@ async fn checks(harness: &mut Harness<'_>, admin: &mut PgSession) {
         ("SELECT 1", CheckAnswer::Shape),
         ("SELECT true, true", CheckAnswer::Shape),
         ("SELECT true FROM items", CheckAnswer::Shape),
+        // More rows than a session takes. Two are enough to say so.
+        (
+            "SELECT true FROM generate_series(1, 9999) a, generate_series(1, 9999) b",
+            CheckAnswer::Shape,
+        ),
         ("SELECT true FROM items WHERE key = 'c'", CheckAnswer::Shape),
-        ("SELECT true INTO made", CheckAnswer::Shape),
+        ("SELECT true INTO made", rejected("42601")),
+        ("SELECT false -- not yet", CheckAnswer::False),
         ("SELECT \"hidden\"()", CheckAnswer::VolatileFunction),
         ("SELECT missing FROM items", rejected("42703")),
         ("SELECT ok FROM behind", rejected("25006")),
@@ -1247,6 +1294,14 @@ async fn ranges(harness: &Harness<'_>, admin: &mut PgSession, history: &LedgerOb
             FileStep::Deferred,
             "23503",
         ),
+        // Also a constraint outside the schemas that guards a table inside.
+        (
+            "deferred-outside",
+            "SET CONSTRAINTS ALL DEFERRED",
+            "DELETE FROM items",
+            FileStep::Statement(0),
+            "23503",
+        ),
     ] {
         run(
             admin,
@@ -1254,6 +1309,8 @@ async fn ranges(harness: &Harness<'_>, admin: &mut PgSession, history: &LedgerOb
              AS ENUM ('old'); CREATE TABLE public.moods (m public.mood); \
              CREATE TABLE public.child (id integer UNIQUE DEFERRABLE, \
                item integer REFERENCES public.items DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TABLE other.child (item integer REFERENCES public.items DEFERRABLE); \
+             INSERT INTO other.child SELECT id FROM public.items; \
              END IF; END$$",
             deadline,
         )

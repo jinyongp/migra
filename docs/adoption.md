@@ -250,17 +250,18 @@ migra apply --plan "$plan_id" --request-id labels-007
 
 `plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`).
 
-Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `CREATE` or `DROP SCHEMA`, and changes to roles, databases, extensions and servers. The refusal names the statement and its line.
+Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `LISTEN`, `DISCARD` and `DEALLOCATE`, making, renaming or dropping a schema, and changes to roles, databases, extensions, subscriptions and servers. `CREATE SCHEMA IF NOT EXISTS` may stay for a schema that is there. The refusal names the statement and its line.
 
 Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The file runs with the rights of the connection's role, which also needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
 
 - a statement fails (`migra.execution.sql_statement_failed` with the file, its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - a [check of your own](#check-the-data-around-a-file) does not return `true`
-- the file changes a definition or writes a table or sequence outside the registered schemas, also through a function or a trigger
+- the file changes a definition or writes a table or sequence outside the registered schemas, or changes a role or the database, also through a function, a trigger or a `DO` block
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
 - the earlier tool holds its lock, another Migra run is at work in the database, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
 - the file runs longer than its time, 300 seconds unless `--sql-timeout-seconds` says otherwise, up to 3600 (`apply.sql-timeout`)
+- the statements return about 128 MiB of rows and notices, or one of more than 1 MiB, or leave a schema too large to read (`apply.sql-output`)
 
 The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
 
@@ -314,7 +315,7 @@ A check cannot change anything. It runs read-only and is undone afterwards, so a
 - Checks take no locks. Another session can still add a wrong row after a check, so keep constraints for rules that always hold.
 - An `after` check sees the data the file left, but not its temporary tables or settings.
 - Migra looks for the exact file name. If a check is missing from `plan show`, look for a typing error in the name of its file.
-- A volatile function behind a view, an operator or a cast is run. It cannot write to the database, but it can take a session lock or act outside the database.
+- A volatile function behind a view, an operator, a cast or a column that is really a function, as in `orders.total`, is run. It cannot write to the database, but it can take a session lock or act outside the database.
 
 ### When the result is unknown
 
@@ -416,7 +417,9 @@ The file runs under the same rules as any other, and it, the baseline's version 
 - Work outside the database is not rolled back or seen, such as `dblink` or a foreign server.
 - `setval` and `nextval` are not undone by a rollback.
 - A function in SQL that writes a table counts as a write even when the file only declares a cursor over it.
-- If another session changes definitions outside the registered schemas while the file runs, Migra cannot tell them from the file's and may refuse it. Create a new plan.
+- A file is not refused for a subscription, a user mapping or a grant on another database that it makes inside a function or a `DO` block, or for a comment on anything but a table, view or sequence outside the registered schemas.
+- If another session changes definitions or rebuilds a table or index outside the registered schemas, or makes a large object, while the file runs, Migra cannot tell that from the file's work and may refuse it. Create a new plan.
+- With `advance`, the history holds only the last version. A file that turns up below it later, such as 008 after 009 was applied, counts as applied and never runs. tern itself refuses a directory in which a number is missing.
 - A tool that takes no advisory lock can read the history before the file and record the same version after it. Do not run both at once, or name the lock in `lock`.
 
 ## What the plan fixes and apply checks
