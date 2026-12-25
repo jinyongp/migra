@@ -49,7 +49,7 @@ esac
 umask 077
 staging_root=$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || fail "Could not locate the staging directory."
 work=$(mktemp -d "$staging_root/migra.XXXXXXXX" 2>/dev/null) || fail "Could not create a private staging directory."
-trap 'rm -rf -- "$work"' 0
+trap 'rm -rf -- "$work" 2>/dev/null' 0
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -59,7 +59,7 @@ fetch() {
   if [ -n "$assets_dir" ]; then
     [ -f "$assets_dir/$upload" ] && [ -r "$assets_dir/$upload" ] ||
       fail "An exact local release asset is missing or unreadable."
-    local_bytes=$(wc -c < "$assets_dir/$upload" | tr -d '[:space:]')
+    local_bytes=$(wc -c 2>/dev/null < "$assets_dir/$upload" | tr -d '[:space:]')
     [ "$local_bytes" = "$limit" ] || fail "A local release asset has the wrong length."
     cp -- "$assets_dir/$upload" "$file" 2>/dev/null || fail "Could not copy a local release asset."
   else
@@ -82,7 +82,8 @@ fetch() {
       *) unavailable "The download of $upload did not complete. Check the network connection." ;;
     esac
   fi
-  bytes=$(wc -c < "$file" | tr -d '[:space:]')
+  # The redirection order also hides the shell's text about a missing file.
+  bytes=$(wc -c 2>/dev/null < "$file" | tr -d '[:space:]')
   [ "$bytes" = "$limit" ] || fail "A release asset has the wrong length."
   if command -v sha256sum >/dev/null 2>&1; then
     digest=$(sha256sum < "$file" 2>/dev/null) || digest=

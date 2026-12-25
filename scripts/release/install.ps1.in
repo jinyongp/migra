@@ -62,7 +62,7 @@ try {
     } else {
         $null = [IO.Directory]::CreateDirectory($work)
     }
-    if ($IsLinux -or $IsMacOS) { & chmod 700 $work; if ($LASTEXITCODE) { throw 'Could not restrict staging permissions.' } }
+    if ($IsLinux -or $IsMacOS) { & chmod 700 $work 2>$null; if ($LASTEXITCODE) { throw 'Could not restrict staging permissions.' } }
     function Get-Sha256([string] $Path) {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         $inputStream = $null
@@ -123,7 +123,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $work $installer) -Destination $executable
         $executable
     } else { Join-Path $work $installer }
-    if ($IsLinux -or $IsMacOS) { & chmod 700 $binary; if ($LASTEXITCODE) { throw 'Could not make the installer executable.' } }
+    if ($IsLinux -or $IsMacOS) { & chmod 700 $binary 2>$null; if ($LASTEXITCODE) { throw 'Could not make the installer executable.' } }
     $arguments = @('install', '--bundle', (Join-Path $work 'bundle.json'),
         '--bundle-sha256', $bundleDigest, '--no-input', '--api-version', '1')
     if ($chooseDefault) { $arguments += '--activate' }

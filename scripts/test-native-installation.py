@@ -117,7 +117,9 @@ esac
         assert all(line not in powershell.stdout for line in progress), powershell.stdout
         print("PowerShell in-memory bootstrap passed on the native Unix installer fixture.")
 
-    # A failed download is reported in the script's own words, never in curl's.
+    # A failed download is reported in the script's own words, never in those of
+    # curl or the shell. Code 0 stands for a download that left no file.
+    foreign = (b"raw tool text", b"No such file", b"Cannot find path")
     refused_home = home / "download-refused"
     refused_home.mkdir(mode=0o700)
     commands = [["sh", shell]]
@@ -125,14 +127,15 @@ esac
         commands.append(["pwsh", "-NoProfile", "-NonInteractive", "-File", files / "install.ps1"])
     for command in commands:
         for code, text in ((6, b"Could not connect to GitHub"), (22, b"GitHub did not provide"),
-                           (28, b"took too long"), (60, b"secure connection"), (18, b"did not complete")):
+                           (28, b"took too long"), (60, b"secure connection"), (18, b"did not complete"),
+                           (0, b"")):
             refused = subprocess.run(
                 command, env={**env, "HOME": str(refused_home), "NO_COLOR": "1", "FIXTURE_CURL_EXIT": str(code)},
                 capture_output=True, timeout=180)
             assert refused.returncode != 0 and not refused.stdout, (code, refused.stdout, refused.stderr)
             # PowerShell wraps a long message and starts each line with a bar.
             said = b" ".join(refused.stderr.replace(b"|", b" ").split())
-            assert text in said and b"raw tool text" not in said, (code, refused.stderr)
+            assert text in said and not any(raw in said for raw in foreign), (code, refused.stderr)
             assert not (refused_home / ".migra").exists()
 
     checksum = files / f"migra-install-{target}"
