@@ -8,7 +8,8 @@ use migra_adapter_postgres::{
     guard::DatabaseGuard,
     inspection::{
         BootstrapPreparation, InspectionFailure, InspectionRegistration, PostgresBootstrapper,
-        PostgresInspector, RegisteredScope, bootstrap_credential_purpose, credential_purpose,
+        PostgresInspector, RegisteredScope, SchemaCapture, bootstrap_credential_purpose,
+        credential_purpose,
     },
     ledger::{
         AuthorityIdentity, BootstrapMode, LedgerMutation, LedgerPreparation, LedgerRecordKey,
@@ -356,7 +357,8 @@ fn observe_explicit_targets_without_creating_authority() {
             physical_target_id: id("other-database"), target_incarnation: None,
             authority_presence: AuthorityPresence::Absent,
         });
-        let mismatch = observer.inspect_database(request(wrong.clone(), true), true).await.unwrap();
+        let columns = SchemaCapture::CatalogAndColumns;
+        let mismatch = observer.inspect_database(request(wrong.clone(), true), columns).await.unwrap();
         assert!(mismatch.relation_columns.is_none());
         let mismatch = mismatch.observation;
         assert_eq!(mismatch.target, wrong);
@@ -389,7 +391,7 @@ fn observe_explicit_targets_without_creating_authority() {
             let statement = session.prepare(sql, &[], deadline).await.unwrap();
             session.execute(&statement, &[], deadline).await.unwrap();
         }
-        let captured = observer.inspect_database(request(again, true), true).await.unwrap();
+        let captured = observer.inspect_database(request(again, true), columns).await.unwrap();
         let inventory = captured.relation_columns.unwrap();
         assert_eq!(inventory["public"]["fixture_inventory"]["columns"]["unit"]["type"], "int8");
         assert_eq!(inventory["public"]["fixture_inventory"]["columns"]["title"]["has_default"], true);

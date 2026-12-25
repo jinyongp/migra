@@ -279,7 +279,7 @@ impl Harness<'_> {
                     include_scope: true,
                     requested_facts: vec![],
                 },
-                true,
+                SchemaCapture::Catalog,
             )
             .await
             .unwrap()

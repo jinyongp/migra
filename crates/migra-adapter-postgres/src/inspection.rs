@@ -145,6 +145,15 @@ pub struct PostgresInspector<'a> {
     issue: &'a DiagnosticsPublisher<'a>,
 }
 
+/// What an inspection reads of the registered schemas.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SchemaCapture {
+    Nothing,
+    Catalog,
+    /// Also the relations with their columns, which are limited to 512.
+    CatalogAndColumns,
+}
+
 /// PostgreSQL's CAS revision and the inspected scope come from the same read
 /// transaction as the physical identity. No absent or ambiguous authority
 /// contributes a revision.
@@ -152,7 +161,7 @@ pub struct PostgresInspection {
     pub observation: Inspection,
     pub authority_revision: Option<i64>,
     pub relation_columns: Option<serde_json::Value>,
-    /// Business schema evidence from `catalog`, read with `relation_columns`.
+    /// Business schema evidence from `catalog`.
     pub catalog: Option<serde_json::Value>,
 }
 
@@ -327,7 +336,7 @@ impl<'a> PostgresInspector<'a> {
         &self,
         request: InspectRequest<'_>,
         credential: &mut Option<CredentialLease<'_>>,
-        capture_relation_columns: bool,
+        capture: SchemaCapture,
         require_private_bootstrap: bool,
     ) -> Result<PostgresInspection, PortError> {
         use InspectionFailure as F;
@@ -446,7 +455,7 @@ impl<'a> PostgresInspector<'a> {
                     .scope
                     .as_ref()
                     .map_or(&[], |scope| scope.absent_relations.as_slice()),
-                capture_relation_columns,
+                capture,
                 require_private_bootstrap,
             },
             self.records,
@@ -570,28 +579,28 @@ impl PostgresInspector<'_> {
         &'a self,
         request: InspectRequest<'a>,
     ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
-        self.inspect_database(request, false)
+        self.inspect_database(request, SchemaCapture::Nothing)
     }
 
     pub fn inspect_database<'a>(
         &'a self,
         request: InspectRequest<'a>,
-        capture_relation_columns: bool,
+        capture: SchemaCapture,
     ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
-        self.inspect_selected(request, capture_relation_columns, false)
+        self.inspect_selected(request, capture, false)
     }
 
     pub fn inspect_bootstrap<'a>(
         &'a self,
         request: InspectRequest<'a>,
     ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
-        self.inspect_selected(request, false, true)
+        self.inspect_selected(request, SchemaCapture::Nothing, true)
     }
 
     fn inspect_selected<'a>(
         &'a self,
         mut request: InspectRequest<'a>,
-        capture_relation_columns: bool,
+        capture: SchemaCapture,
         require_private_bootstrap: bool,
     ) -> PortFuture<'a, Result<PostgresInspection, PortError>> {
         Box::pin(async move {
@@ -608,12 +617,7 @@ impl PostgresInspector<'_> {
             }
             let mut lease = request.credential.take();
             let observed = self
-                .observe(
-                    request,
-                    &mut lease,
-                    capture_relation_columns,
-                    require_private_bootstrap,
-                )
+                .observe(request, &mut lease, capture, require_private_bootstrap)
                 .await;
             let Some(lease) = lease else {
                 return observed;

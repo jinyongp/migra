@@ -230,7 +230,7 @@ pub(crate) async fn observe_postgres<E, S, P>(
     stores: &LocalManagementStore,
     context: &UseCaseContext,
     selection: &SelectionInput,
-    capture_relation_columns: bool,
+    extent: plan_observation::ObservationExtent,
     publications: &Publications,
 ) -> Result<
     (
@@ -263,7 +263,7 @@ where
             host,
         },
         registration,
-        capture_relation_columns,
+        extent,
         publications,
     )
     .await
@@ -272,7 +272,7 @@ where
 pub(crate) async fn observe_registered_postgres<E, S, P>(
     project: &crate::local_project_session::ProjectCommand<'_, E, S, P>,
     registration: plan_selection::RegisteredSelection,
-    capture_relation_columns: bool,
+    extent: plan_observation::ObservationExtent,
     publications: &Publications,
 ) -> Result<
     (
@@ -305,11 +305,7 @@ where
             profile: &profile,
         },
         None,
-        if capture_relation_columns {
-            plan_observation::ObservationExtent::RelationColumns
-        } else {
-            plan_observation::ObservationExtent::RegisteredScope
-        },
+        extent,
         &context.call,
         publications,
     )
@@ -536,7 +532,7 @@ where
             stores,
             context,
             &input.selection,
-            false,
+            plan_observation::ObservationExtent::RegisteredScope,
             publications,
         )
         .await?;
@@ -707,7 +703,11 @@ where
     let (registration, scope, profile, observation) = observe_registered_postgres(
         &project,
         registration,
-        input.coverage.iter().any(|layer| layer == RELATION_COLUMNS),
+        if input.coverage.iter().any(|layer| layer == RELATION_COLUMNS) {
+            plan_observation::ObservationExtent::RelationColumns
+        } else {
+            plan_observation::ObservationExtent::RegisteredScope
+        },
         publications,
     )
     .await?;

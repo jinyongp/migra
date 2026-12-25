@@ -642,7 +642,7 @@ where
         stores,
         context,
         &declaration.selection,
-        false,
+        crate::plan_observation::ObservationExtent::RegisteredScope,
         publications,
     )
     .await?;

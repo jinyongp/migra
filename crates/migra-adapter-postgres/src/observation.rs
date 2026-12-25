@@ -1,6 +1,7 @@
 //! Read a single explicit PostgreSQL database through its original session.
 use crate::{
     driver::*,
+    inspection::SchemaCapture,
     ledger::{AuthorityMetadataObservation, observe_metadata},
     record_codec::PostgresRecordCodec,
 };
@@ -279,7 +280,7 @@ pub(crate) struct ScopeObservation<'a> {
         &'a migra_app::execution::ArtifactRef,
     )>,
     pub(crate) absent_relations: &'a [(String, String)],
-    pub(crate) capture_relation_columns: bool,
+    pub(crate) capture: SchemaCapture,
     pub(crate) require_private_bootstrap: bool,
 }
 
@@ -294,7 +295,7 @@ pub(crate) async fn read(
         schemas: scope,
         authority_context,
         absent_relations,
-        capture_relation_columns,
+        capture,
         require_private_bootstrap,
     } = selected;
     let original_pid = session.facts().backend_pid;
@@ -316,14 +317,15 @@ pub(crate) async fn read(
     };
     let mut required_relations_absent =
         relations_absent(&mut transaction, absent_relations, deadline).await?;
-    let (relation_columns, catalog) =
-        match (scope.filter(|_| capture_relation_columns), scope_matches) {
-            (Some(schemas), Some(true)) => (
-                Some(relation_columns(&mut transaction, schemas, deadline).await?),
-                Some(crate::catalog::snapshot(&mut transaction, schemas, deadline).await?),
-            ),
-            _ => (None, None),
-        };
+    let (mut columns, mut catalog) = (None, None);
+    if let (Some(schemas), Some(true)) = (scope, scope_matches) {
+        if capture == SchemaCapture::CatalogAndColumns {
+            columns = Some(relation_columns(&mut transaction, schemas, deadline).await?);
+        }
+        if capture != SchemaCapture::Nothing {
+            catalog = Some(crate::catalog::snapshot(&mut transaction, schemas, deadline).await?);
+        }
+    }
     let observed = observe_metadata(&mut transaction, deadline).await;
     let (authority, incarnation, authority_revision) = match observed {
         Ok(AuthorityMetadataObservation::AbsentNamespace) => {
@@ -370,7 +372,7 @@ pub(crate) async fn read(
         authority_revision,
         scope_matches,
         required_relations_absent,
-        relation_columns,
+        relation_columns: columns,
         catalog,
     })
 }

@@ -230,7 +230,7 @@ The Migra guard does not stop other tools. Keep the database stable from plannin
 
 If apply reports `adoption.schema-drift`, something changed in between. Find the change, decide whether it belongs in the baseline, and create a new plan.
 
-The tables, views and materialized views of the selected schemas can have at most 512 columns together, where each sequence counts as three. Planning fails for a larger scope; split it into smaller scopes.
+The tables, views and materialized views of the selected schemas can have at most 512 columns together, where each sequence counts as three. Planning fails for a larger scope; split it into smaller scopes. SQL files applied after the adoption may go beyond this limit.
 
 To import another tool's migration history with the adoption, see [Import existing migration history](adoption.md). To run that tool's next SQL file afterwards, see [Apply PostgreSQL SQL files](adoption.md#apply-postgresql-sql-files).
 

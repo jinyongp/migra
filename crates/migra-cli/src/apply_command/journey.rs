@@ -4458,6 +4458,28 @@ async fn check_sql_baseline(
              AND applied_at > now() - interval '10 minutes'"
         );
         assert_eq!(fixture_count(&endpoint, credentials, &same).await, 2);
+    } else {
+        // More columns than an adoption reads.
+        let columns: Vec<_> = (0..300).map(|at| format!("c{at} integer")).collect();
+        let columns = columns.join(", ");
+        let wide = format!(
+            "CREATE TABLE wide ({columns});\nCREATE TABLE wider ({columns});\n\
+             ---- create above / drop below ----\nDROP TABLE wide, wider;\n"
+        );
+        write("tool/104_wide.sql", &wide);
+        let range = [
+            "--sql-next",
+            "103_note.sql",
+            "--sql-through",
+            "104_wide.sql",
+        ];
+        apply(&plan(fresh, &range, "wide-plan", 0), "wide");
+        let history = inspect_live_status(cli, fresh)["external_history"].clone();
+        assert_eq!(history["schema_state"], "current", "{history}");
+        let (id, _) = undoing("103", "narrow-plan", &[("104", "wide", "103")]);
+        let narrow = ["apply", "--plan", &id, "--request-id", "narrow"];
+        cli.invoke(&[&narrow[..], &["--allow-data-loss"]].concat());
+        recorded(103).await;
     }
 }
 

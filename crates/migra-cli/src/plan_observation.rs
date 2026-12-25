@@ -6,8 +6,8 @@ use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{DriverLimits, Endpoint, ServerRequirement, TlsTrust},
     inspection::{
-        InspectionRegistration, PostgresInspector, RegisteredScope, bootstrap_credential_purpose,
-        credential_purpose,
+        InspectionRegistration, PostgresInspector, RegisteredScope, SchemaCapture,
+        bootstrap_credential_purpose, credential_purpose,
     },
     record_codec::PostgresRecordCodec,
 };
@@ -39,16 +39,21 @@ pub(crate) struct TargetObservation {
     pub policy: w::ArtifactRef,
     pub credential_observation: serde_json::Value,
     pub relation_columns: Option<serde_json::Value>,
-    /// Business schema evidence, read together with `relation_columns`.
+    /// Business schema evidence.
     pub catalog: Option<serde_json::Value>,
 }
 
 pub(crate) enum ObservationExtent {
     RegisteredScope,
     PrivateBootstrap,
+    Catalog,
+    /// The catalog, and the relations with their columns.
     RelationColumns,
     Authority,
-    AbsentRelation { schema: String, table: String },
+    AbsentRelation {
+        schema: String,
+        table: String,
+    },
 }
 
 struct CredentialRead {
@@ -684,12 +689,12 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     let inspection = if matches!(extent, ObservationExtent::PrivateBootstrap) {
         inspector.inspect_bootstrap(request).await?
     } else {
-        inspector
-            .inspect_database(
-                request,
-                matches!(extent, ObservationExtent::RelationColumns),
-            )
-            .await?
+        let capture = match extent {
+            ObservationExtent::Catalog => SchemaCapture::Catalog,
+            ObservationExtent::RelationColumns => SchemaCapture::CatalogAndColumns,
+            _ => SchemaCapture::Nothing,
+        };
+        inspector.inspect_database(request, capture).await?
     };
     let corrupt = || publications.error(ErrorCode::IntegrityFailed, "plan.credential-evidence");
     let credential_observation = read

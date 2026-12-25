@@ -104,7 +104,8 @@ where
             crate::atomic_target::read::observe(project, &registered, publications).await?;
         (registered, extent, profile, observed)
     } else {
-        state_query::observe_registered_postgres(project, registered, false, publications).await?
+        let extent = plan_observation::ObservationExtent::RegisteredScope;
+        state_query::observe_registered_postgres(project, registered, extent, publications).await?
     };
     let (physical, incarnation, authority) = match &observed.inspection.actual_identity {
         c::IdentityObservation::Observed { value, .. } => match value.as_ref() {
@@ -266,8 +267,9 @@ where
                     .filter(|catalog| !catalog.is_null());
             registered
         } else {
+            let extent = plan_observation::ObservationExtent::Catalog;
             let (registered, _, _, observation) =
-                state_query::observe_registered_postgres(project, registered, true, publications)
+                state_query::observe_registered_postgres(project, registered, extent, publications)
                     .await?;
             live_catalog = observation.catalog;
             registered

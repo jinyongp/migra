@@ -1589,7 +1589,7 @@ where
             profile: &admitted.profile,
         },
         None,
-        plan_observation::ObservationExtent::RelationColumns,
+        plan_observation::ObservationExtent::Catalog,
         call,
         publications,
     )

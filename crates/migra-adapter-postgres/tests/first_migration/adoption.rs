@@ -262,11 +262,11 @@ async fn scenario(fixture: Fixture) {
                 include_scope: true,
                 requested_facts: vec![],
             },
-            true,
+            SchemaCapture::Catalog,
         )
         .await
         .unwrap();
-    let snapshot = inspected.catalog.expect("catalog with relation columns");
+    let snapshot = inspected.catalog.expect("a catalog");
     assert_eq!(snapshot["server_major"], u64::from(fixture.major));
     assert_eq!(snapshot["unsupported"], serde_json::json!([]));
     // Stored evidence cannot carry JSON null.
@@ -548,7 +548,7 @@ async fn scenario(fixture: Fixture) {
                 include_scope: true,
                 requested_facts: vec![],
             },
-            true,
+            SchemaCapture::Catalog,
         )
         .await
         .unwrap()
