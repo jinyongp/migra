@@ -143,12 +143,13 @@ pub(super) async fn pin<E: Fn(CodecFailure) -> CodecError>(
 ) -> Result<Pinned, PortError> {
     let fail = |code| error(publications, code);
     let lock = lock_command::read_lock(registry, roots, stores, call, publications).await?;
-    if !builtin(profile)
-        || !lock.document.profiles.contains(profile)
-        || lock_command::file_status(roots, &lock.record.payload, call, publications)?
-            != w::ConditionStatus::Satisfied
+    if !builtin(profile) || !lock.document.profiles.contains(profile) {
+        return Err(conflict(publications, "lock.profile-identity"));
+    }
+    if lock_command::file_status(roots, &lock.record.payload, call, publications)?
+        != w::ConditionStatus::Satisfied
     {
-        return Err(fail(ErrorCode::Conflict));
+        return Err(conflict(publications, "lock.worktree-file"));
     }
     let runtime = lock_command::active_runtime(roots, &lock.document, call, publications)?;
     if !lock_command::supports_profile(&runtime.version().reader_profiles, profile)
@@ -457,8 +458,11 @@ where
             else {
                 return Err(error(publications, ErrorCode::Unsupported));
             };
-            if goal.context != expected || goal.lock != pinned.lock.record.payload {
-                return Err(error(publications, ErrorCode::Conflict));
+            if goal.context != expected {
+                return Err(conflict(publications, "plan.candidate-graph"));
+            }
+            if goal.lock != pinned.lock.record.payload {
+                return Err(conflict(publications, "plan.candidate-lock"));
             }
             let ArtifactDocument::Ir(recipe) =
                 objects::document(stores, registry, &goal.ir, call, publications).await?
@@ -516,13 +520,17 @@ where
             let (saved, pages) =
                 crate::data_pages::read(stores, registry, state, call, publications).await?;
             material.extend(pages);
-            if saved.get("target") != Some(&role)
-                || saved["state"]["authority_presence"] != "absent"
-                || saved["state"]["objects"]
-                    .as_array()
-                    .is_none_or(|items| !items.is_empty())
+            if saved.get("target") != Some(&role) {
+                return Err(conflict(publications, "target.registration-changed"));
+            }
+            if saved["state"]["authority_presence"] != "absent" {
+                return Err(conflict(publications, "baseline.authority-present"));
+            }
+            if saved["state"]["objects"]
+                .as_array()
+                .is_none_or(|items| !items.is_empty())
             {
-                return Err(error(publications, ErrorCode::Conflict));
+                return Err(conflict(publications, "target.not-empty"));
             }
             let intent = baseline(registry, state, management_scope, publications)?;
             (
@@ -546,10 +554,11 @@ where
             let role = read::marker(&prepared, selected, scope.artifact());
             let (saved, observation_pages) =
                 crate::data_pages::read(stores, registry, state, call, publications).await?;
-            if saved.get("target") != Some(&role)
-                || saved["state"]["authority_presence"] != "absent"
-            {
-                return Err(error(publications, ErrorCode::Conflict));
+            if saved.get("target") != Some(&role) {
+                return Err(conflict(publications, "target.registration-changed"));
+            }
+            if saved["state"]["authority_presence"] != "absent" {
+                return Err(conflict(publications, "adoption.authority-present"));
             }
             let catalog: migra_sqlite_schema::catalog::Catalog =
                 serde_json::from_value(saved["state"][crate::state_query::CATALOG].clone())
@@ -701,10 +710,19 @@ where
             .head
             .as_ref()
             .and_then(Head::revisions)
-            .ok_or_else(|| error(publications, ErrorCode::Conflict))?
+            .ok_or_else(|| conflict(publications, "plan.authority-initialization-required"))?
             .schema
     } else {
-        return Err(error(publications, ErrorCode::Conflict));
+        return Err(conflict(
+            publications,
+            match (initialize, &snapshot.head) {
+                (true, Some(_)) => "baseline.authority-present",
+                (true, None) => "target.not-empty",
+                (false, None) => "plan.authority-initialization-required",
+                // The schema does not allow the operation as it was built.
+                (false, Some(_)) => "plan.schema-precondition",
+            },
+        ));
     };
     let observed = Evidence {
         owner: prepared.owner.clone(),

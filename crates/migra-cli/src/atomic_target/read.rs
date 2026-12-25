@@ -240,7 +240,7 @@ where
         _ => return Err(corrupt(publications)),
     };
     if presence != snapshot.head.is_some() {
-        return Err(error(publications, ErrorCode::Conflict));
+        return Err(conflict(publications, "inspect.authority-changed"));
     }
     let document = json!({"kind":"sqlite_observation","version":1,
         "target":marker(&prepared, selected, scope.artifact()), "state":state,

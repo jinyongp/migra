@@ -114,7 +114,6 @@ where
     let call = &context.call;
     let core = input.core;
     let invalid = || corrupt(publications);
-    let conflict = || error(publications, ErrorCode::Conflict);
     let BoundSelectionView::Database { selection } = &input.summary.selection else {
         return Err(invalid());
     };
@@ -199,7 +198,7 @@ where
                         None => Nullable::Null,
                     })
     {
-        return Err(conflict());
+        return Err(conflict(publications, "apply.binding-revision"));
     }
     let scope = plan::extent(registry, &selected, publications)?
         .artifact()
@@ -216,7 +215,7 @@ where
         || !recovering && prepared.reference.digest != observation.policy_digest
         || prepared.policy.profile != observation.target.profile
     {
-        return Err(conflict());
+        return Err(conflict(publications, "target.registration-changed"));
     }
     let profile = &observation.target.profile;
     let (lock, descriptor) = if recovering {
@@ -240,7 +239,7 @@ where
         if !original.profiles.contains(profile)
             || !lock_command::supports_profile(&release.version().reader_profiles, profile)
         {
-            return Err(conflict());
+            return Err(conflict(publications, "run.original-runtime"));
         }
         (
             None,
@@ -249,7 +248,7 @@ where
     } else {
         let pinned = plan::pin(registry, stores, host.roots(), profile, call, publications).await?;
         if runtime.project_lock != pinned.lock.record.payload {
-            return Err(conflict());
+            return Err(conflict(publications, "apply.original-runtime"));
         }
         lock_command::verify_execution_runtime(&pinned.runtime, &runtime, publications)?;
         (Some(pinned.lock.record), pinned.descriptor)
@@ -261,7 +260,7 @@ where
             .providers
             .contains(&observation.target.profile.runtime_manifest)
     {
-        return Err(conflict());
+        return Err(conflict(publications, "apply.original-runtime"));
     }
     let target = crate::apply_command::target_binding(&observation.target, publications)?;
     prepared.validate_target(&target)?;
@@ -833,7 +832,7 @@ where
     };
     if replay {
         if reserved.run.meaning_digest != run.meaning_digest {
-            return Err(error(publications, ErrorCode::Conflict));
+            return Err(conflict(publications, "apply.request-meaning"));
         }
         if reserved.run.request_id != run.request_id {
             if !bound.observation.initialize_authority {
@@ -868,7 +867,7 @@ where
                         true
                     }
                     (x::RetainedRunState::Rejected { .. }, None) => false,
-                    _ => return Err(error(publications, ErrorCode::Conflict)),
+                    _ => return Err(conflict(publications, "run.original-authority")),
                 };
                 if in_target {
                     let (admitted, ..) =
@@ -1088,7 +1087,7 @@ async fn admit(
         .await?
         .head
         .and_then(|head| head.revisions())
-        .ok_or_else(|| error(publications, ErrorCode::Conflict))?;
+        .ok_or_else(|| conflict(publications, "plan.authority-initialization-required"))?;
     let run_id = w::raw_core::identity(&run.run_id).map_err(|_| invalid())?;
     let activation_id = StandardScalars
         .identity(format!("activation:{}", &run.run_id.0[4..]))
@@ -1147,7 +1146,7 @@ async fn reserve(
     let (admission, run_revision, authority) =
         admit(bound, adapter, auth, context, publications).await?;
     if admission.run_id.as_str() != run.run_id.0 {
-        return Err(error(publications, ErrorCode::Conflict));
+        return Err(conflict(publications, "apply.plan-already-activated"));
     }
     let attempt = AtomicAttempt {
         run_id: admission.run_id.clone(),

@@ -420,12 +420,22 @@ credential = {credential}
     } else {
         let file = databases.join("target.sqlite");
         fs::rename(&file, databases.join("original.sqlite")).unwrap();
+        let missing = result(cli.output(&inspect));
+        assert_eq!(
+            missing["diagnostics"][0]["message"],
+            "The requested observation connection.database is unavailable.",
+            "{missing}"
+        );
         private_file(&file, &[]);
         assert_eq!(fs::metadata(&file).unwrap().len(), 0);
     }
     let mismatched = cli.output(&inspect);
     assert!(!mismatched.status.success());
-    assert_eq!(result(mismatched)["effect_status"], "none");
+    let mismatched = result(mismatched);
+    assert_eq!(mismatched["effect_status"], "none");
+    if !d1 {
+        assert_eq!(conflict_reason(&mismatched), "target.identity-mismatch");
+    }
 }
 
 const CHANGE: &str = r#"kind = "migra.change"
@@ -575,6 +585,7 @@ fn exercise(
         let success = nonempty.status.success();
         let outcome = result(nonempty);
         assert!(!success && outcome["effect_status"] == "none", "{outcome}");
+        assert_eq!(conflict_reason(&outcome), "target.not-empty");
         database
             .query(&[Statement::sql("DROP TABLE _cf_KV")], true, RAW)
             .unwrap();
@@ -758,7 +769,9 @@ fn exercise(
     );
     let reused = apply(cli, &right, "lost-apply", None).output().unwrap();
     assert!(!reused.status.success());
-    assert_eq!(result(reused)["effect_status"], "none");
+    let reused = result(reused);
+    assert_eq!(reused["effect_status"], "none");
+    assert_eq!(conflict_reason(&reused), "apply.request-meaning");
     let index = plan(
         json!({"kind":"create_index","table":table,"index":"fixture_index","columns":["recovered"]}),
         "index-plan",
@@ -852,6 +865,7 @@ fn exercise(
     let success = stale.status.success();
     let outcome = result(stale);
     assert!(!success && outcome["effect_status"] == "none", "{outcome}");
+    assert_eq!(conflict_reason(&outcome), "atomic.history-regressed");
     assert_eq!(state(), (0, 0, vec![]));
     database
         .query(

@@ -48,6 +48,15 @@ The owner configures `atomic-policy.json` in the project's registered host state
 - For SQLite, set `endpoint.kind` to `sqlite`. Set `root` to the approved absolute local directory and `file` to the native identity of the existing owner-only database file. The registered relative path resolves under that directory. Use `DELETE` or `WAL` journal mode and give SQLite access to its journal files in the database directory. Read-only WAL connections can also create `-wal` and `-shm` files there. [SQLite WAL permissions](https://sqlite.org/wal.html#read_only_databases)
 - For D1, set `endpoint.kind` to `d1` and include the `database` object with the Cloudflare `account_id` and `database_id`. Bind `provider` and `reference` to the matching connection credential. In the same private policy directory, store the account and database IDs in `d1.json` and the bearer token in the owner-only `d1.token`. Scope the token to the account with D1 Read for inspection and reconciliation, or D1 Write for initialization and apply. Migra authorizes token access separately for the fixed target, profile, and operation. Before each REST batch, it checks that the credential lease and token file still match. A new invocation can read a replacement token. Keep credential files outside the checkout. [Cloudflare API token permissions](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/)
 
+If Migra cannot use the database, the diagnostic names what to check:
+
+| Name | Check |
+| --- | --- |
+| `connection.database` | For SQLite, the file exists under `root` and only its owner can open it. For D1, Cloudflare is reachable and accepts the token, `account_id` and `database_id`. |
+| `connection.database-busy` | No other program holds a lock on the SQLite file. |
+| `target.identity-mismatch` | `file` is the native identity of the file at that path. A replaced file has another one. |
+| `target.registration-changed` | `target_binding`, `target_revision` and `profile` match the current registration. |
+
 ## Initialize and apply
 
 1. Inspect the selected target with `migra inspect --target "$target_id" --scope orders-db --graph "$graph_id" --output json`. For an empty database, use `data.observation_ref` as `state` and `data.selection.selection.resolved_extent` as `management_scope` in a `plan create --input` request. Set the scalar selection to the same target, scope, and graph and use the `baseline` intent with `initialize_authority: true`. Review and apply that plan to create Migra's history.

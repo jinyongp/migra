@@ -111,6 +111,10 @@ fn error(publications: &Publications, code: ErrorCode) -> PortError {
     publications.error(code, "atomic.target")
 }
 
+fn conflict(publications: &Publications, reason: &'static str) -> PortError {
+    publications.error(ErrorCode::Conflict, reason)
+}
+
 fn corrupt(publications: &Publications) -> PortError {
     error(publications, ErrorCode::IntegrityFailed)
 }
@@ -233,31 +237,29 @@ impl Prepared {
                         }
                     })
                     .collect::<Result<_, _>>()?;
+                let unopened = |cause: migra_platform::PlatformError| {
+                    publications.error(
+                        crate::local_errors::native(&cause.code),
+                        "connection.database",
+                    )
+                };
                 let directory = Directory::open(RootOpen {
                     path: native_path(root.as_os_str()),
                     mode: RootMode::ExistingReadWrite,
                     ctx: crate::local_initialization::native(call),
                 })
-                .map_err(|cause| error(publications, crate::local_errors::native(&cause.code)))?;
-                let mut directory = ManagedDirectory::admit(directory, &ctx).map_err(|cause| {
-                    error(publications, crate::local_errors::native(&cause.code))
-                })?;
+                .map_err(unopened)?;
+                let mut directory = ManagedDirectory::admit(directory, &ctx).map_err(unopened)?;
                 if !parents.is_empty() {
                     let child = directory
                         .open_directory(migra_platform::RelativePath { segments: parents }, &ctx)
-                        .map_err(|cause| {
-                            error(publications, crate::local_errors::native(&cause.code))
-                        })?;
-                    directory = ManagedDirectory::admit(child, &ctx).map_err(|cause| {
-                        error(publications, crate::local_errors::native(&cause.code))
-                    })?;
+                        .map_err(unopened)?;
+                    directory = ManagedDirectory::admit(child, &ctx).map_err(unopened)?;
                 }
                 let directory = Arc::new(directory);
-                let opened = directory.sqlite_target(name, &ctx).map_err(|cause| {
-                    error(publications, crate::local_errors::native(&cause.code))
-                })?;
+                let opened = directory.sqlite_target(name, &ctx).map_err(unopened)?;
                 if opened.identity() != file {
-                    return Err(error(publications, ErrorCode::Conflict));
+                    return Err(conflict(publications, "target.identity-mismatch"));
                 }
                 #[cfg(windows)]
                 let created = opened.creation_time;
@@ -380,7 +382,7 @@ impl Prepared {
             || target.binding_revision
                 != w::raw_core::revision(&self.policy.target_revision).map_err(|_| invalid())?
         {
-            return Err(error(&self.publications, ErrorCode::Conflict));
+            return Err(conflict(&self.publications, "target.registration-changed"));
         }
         Ok(())
     }
@@ -394,7 +396,7 @@ impl Prepared {
             || target.profile
                 != w::raw_core::runtime_profile(&self.policy.profile).map_err(|_| invalid())?
         {
-            return Err(error(&self.publications, ErrorCode::Conflict));
+            return Err(conflict(&self.publications, "target.registration-changed"));
         }
         Ok(())
     }
@@ -600,16 +602,18 @@ impl Prepared {
     }
 
     fn fault(&self, failure: Failure) -> PortError {
-        error(
-            &self.publications,
-            match failure {
-                Failure::Denied => ErrorCode::Denied,
-                Failure::Limit => ErrorCode::BudgetExceeded,
-                Failure::RolledBack => ErrorCode::Conflict,
-                Failure::InvalidResult => ErrorCode::IntegrityFailed,
-                _ => ErrorCode::Unavailable,
-            },
-        )
+        let (code, reason) = match failure {
+            Failure::Denied => (ErrorCode::Denied, "atomic.target"),
+            Failure::Limit => (ErrorCode::BudgetExceeded, "atomic.target"),
+            // The batch carries guards on the state it was built for.
+            Failure::RolledBack => (ErrorCode::Conflict, "apply.guard-precondition"),
+            Failure::InvalidResult => (ErrorCode::IntegrityFailed, "atomic.target"),
+            Failure::Busy => (ErrorCode::Unavailable, "connection.database-busy"),
+            Failure::BeforeDispatch | Failure::Indeterminate => {
+                (ErrorCode::Unavailable, "connection.database")
+            }
+        };
+        self.publications.error(code, reason)
     }
 
     fn head(&self, rows: Option<Vec<migra_sqlite_schema::Row>>) -> Option<Head> {

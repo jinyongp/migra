@@ -74,10 +74,6 @@ struct Fixed {
     approved: bool,
 }
 
-fn conflict(publications: &Publications, label: &'static str) -> PortError {
-    publications.error(ErrorCode::Conflict, label)
-}
-
 fn invalid_at(publications: &Publications, pointer: &str, rule: &'static str) -> PortError {
     publications.history_input(pointer, rule)
 }

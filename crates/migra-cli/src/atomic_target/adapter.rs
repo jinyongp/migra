@@ -155,8 +155,8 @@ impl Adapter<'_> {
     fn invalid(&self) -> PortError {
         corrupt(&self.prepared.publications)
     }
-    fn conflict(&self) -> PortError {
-        error(&self.prepared.publications, ErrorCode::Conflict)
+    fn conflict(&self, reason: &'static str) -> PortError {
+        conflict(&self.prepared.publications, reason)
     }
 
     fn stamp(&self) -> Result<ObservationStamp, PortError> {
@@ -291,7 +291,7 @@ impl Adapter<'_> {
                     )
                     .map_err(|_| self.invalid())?,
                     revisions: versions,
-                    error: self.conflict(),
+                    error: self.conflict("apply.transaction-rejected"),
                 },
             )))),
         }
@@ -354,7 +354,7 @@ impl Adapter<'_> {
             .map_err(|_| self.invalid())?;
         let minimum = fixed.known_authority.unwrap_or(1);
         if expected < minimum {
-            return Err(self.conflict());
+            return Err(self.conflict("atomic.history-regressed"));
         }
         let owner = serde_json::to_string(&self.prepared.owner).map_err(|_| self.invalid())?;
         let request_id = binding.request_id.as_str();
@@ -375,7 +375,7 @@ impl Adapter<'_> {
                     if original.meaning.as_deref() != Some(&meaning.0)
                         || self.admission(&original)?.binding.plan != binding.plan
                     {
-                        return Err(self.conflict());
+                        return Err(self.conflict("apply.request-meaning"));
                     }
                     return self
                         .snapshot(&head, &original, false)
@@ -423,7 +423,7 @@ impl Adapter<'_> {
                 let (head, original) = self
                     .one(Lookup::Request(request_id), &mut connection)
                     .await?;
-                let original = original.ok_or_else(|| self.conflict())?;
+                let original = original.ok_or_else(|| self.conflict("run.original-authority"))?;
                 let admission = self.admission(&original)?;
                 if admission.binding != *binding
                     || admission.run_id != intent.attempt.run_id
@@ -432,7 +432,7 @@ impl Adapter<'_> {
                         != Some(intent.attempt.effect_id.as_str())
                     || fixed.run.attempt_id.0 != intent.attempt.attempt_id.as_str()
                 {
-                    return Err(self.conflict());
+                    return Err(self.conflict("run.original-identity"));
                 }
                 let wire =
                     Reservation::new(reservation_request_id, reservation_meaning_digest, intent)
@@ -440,7 +440,7 @@ impl Adapter<'_> {
                 let reservation = serde_json::to_string(&wire).map_err(|_| self.invalid())?;
                 if let Some(stored) = &original.reservation {
                     if stored != &reservation {
-                        return Err(self.conflict());
+                        return Err(self.conflict("run.original-identity"));
                     }
                     return self
                         .snapshot(&head, &original, true)
@@ -487,12 +487,12 @@ impl Adapter<'_> {
                     || ticket.reservation_request_id != *reservation_request_id
                     || ticket.reservation_meaning_digest != *reservation_meaning_digest
                 {
-                    return Err(self.conflict());
+                    return Err(self.conflict("run.original-identity"));
                 }
             } else if row.meaning.as_deref() != Some(&meaning.0)
                 || self.admission(&row)?.binding.plan != binding.plan
             {
-                return Err(self.conflict());
+                return Err(self.conflict("apply.request-meaning"));
             }
             let result = self.snapshot(&head, &row, reserved)?;
             return Ok(if aliased || outcome.is_err() {
@@ -502,7 +502,8 @@ impl Adapter<'_> {
             });
         }
         match outcome {
-            Err(Failure::RolledBack | Failure::Busy) => Err(self.conflict()),
+            Err(Failure::RolledBack) => Err(self.conflict("apply.guard-precondition")),
+            Err(Failure::Busy) => Err(self.conflict("apply.guard-busy")),
             Err(failure @ (Failure::Denied | Failure::Limit | Failure::BeforeDispatch)) => {
                 Err(self.prepared.fault(failure))
             }
@@ -546,11 +547,11 @@ impl Adapter<'_> {
             || ticket.intent.unit_digest != unit.template_digest
             || &ticket.intent.attempt.effect_id != effect_id
         {
-            return Err(self.conflict());
+            return Err(self.conflict("run.original-identity"));
         }
         let id = ticket.admission.run_id.as_str();
         let (_, row) = self.one(Lookup::Run(id), &mut connection).await?;
-        let row = row.ok_or_else(|| self.conflict())?;
+        let row = row.ok_or_else(|| self.conflict("run.original-authority"))?;
         let original = self.ticket(&row)?;
         if original.admission != ticket.admission
             || original.intent != ticket.intent
@@ -559,7 +560,7 @@ impl Adapter<'_> {
             || original.reservation_request_id != ticket.reservation_request_id
             || original.reservation_meaning_digest != ticket.reservation_meaning_digest
         {
-            return Err(self.conflict());
+            return Err(self.conflict("run.original-identity"));
         }
         if let Some(result) = self.terminal(&row)? {
             return self.outcome(result, true);
@@ -722,7 +723,7 @@ impl TargetInspector for Adapter<'_> {
                     != w::raw_core::runtime_profile(&self.prepared.policy.profile)
                         .map_err(|_| self.invalid())?
             {
-                return Err(self.conflict());
+                return Err(self.conflict("target.registration-changed"));
             }
             let mut connection = self.prepared.connect(
                 AtomicCall {
@@ -768,7 +769,7 @@ impl TargetInspector for Adapter<'_> {
             } else {
                 CheckResult::Unsatisfied {
                     stamp: stamp.clone(),
-                    diagnostics: vec![],
+                    diagnostics: self.conflict("target.identity-mismatch").diagnostics,
                 }
             };
             Ok(Inspection {
@@ -837,7 +838,7 @@ impl Adapter<'_> {
                 != w::raw_core::artifact(expected_absence).map_err(|_| self.invalid())?
             || !matches!(request.expected_authority, c::ExpectedRevision::Absent)
         {
-            return Err(self.conflict());
+            return Err(self.conflict("baseline.original-binding"));
         }
         let stamp = self.stamp()?;
         let mut connection = self.prepared.connect(
@@ -861,7 +862,7 @@ impl Adapter<'_> {
         if let Some(head) = snapshot.head {
             let record = self.bootstrap_record(&head)?;
             if record.binding != binding {
-                return Err(self.conflict());
+                return Err(self.conflict("baseline.authority-present"));
             }
             return Ok(BootstrapReport::Existing {
                 creation_receipt: record.creation_receipt.clone(),
@@ -893,7 +894,7 @@ impl Adapter<'_> {
                     .next()
                     .is_some()
                 {
-                    return Err(self.conflict());
+                    return Err(self.conflict("target.not-empty"));
                 }
             }
         }
@@ -1110,7 +1111,7 @@ impl Adapter<'_> {
                 let expected = w::semantic_json::digest(meaning_digest, MEANING)
                     .map_err(|_| self.invalid())?;
                 if row.meaning.as_deref() != Some(&expected.0) {
-                    return Err(self.conflict());
+                    return Err(self.conflict("apply.request-meaning"));
                 }
             }
             let admission = self.admission(&row)?;
@@ -1125,12 +1126,12 @@ impl Adapter<'_> {
                     AuthorityLookup::Reservation { meaning_digest, .. }
                         if &ticket.reservation_meaning_digest != meaning_digest =>
                     {
-                        return Err(self.conflict());
+                        return Err(self.conflict("run.original-identity"));
                     }
                     AuthorityLookup::Effect { effect_id, .. }
                         if &ticket.intent.attempt.effect_id != effect_id =>
                     {
-                        return Err(self.conflict());
+                        return Err(self.conflict("run.original-identity"));
                     }
                     _ => {}
                 }

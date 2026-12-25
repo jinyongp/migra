@@ -37,7 +37,6 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
     } = reporting;
     let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
     let invalid = || corrupt(publications);
-    let conflict = || error(publications, ErrorCode::Conflict);
     let mut selected = Vec::new();
     // Native profiles that this exact release also lists.
     for entry in crate::execution_profile::enrollments() {
@@ -52,7 +51,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
                 json!({"kind":"migra.builtin_profile","profile":id,"version":1}),
             )?;
             if declared.revision != 1 || declared.digest != runtime.artifact().digest {
-                return Err(conflict());
+                return Err(conflict(publications, "lock.release-identity"));
             }
             selected.push((entry, runtime));
         }
@@ -154,7 +153,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             .find(|item| item.name == entry.name)
         {
             if original != &entry {
-                return Err(conflict());
+                return Err(conflict(publications, "lock.schema-identity"));
             }
         } else {
             lock.schemas.documents.push(entry);
@@ -166,7 +165,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             .find(|root| root.id == reference.id && root.revision == reference.revision)
         {
             if root != reference {
-                return Err(conflict());
+                return Err(conflict(publications, "lock.schema-identity"));
             }
         } else {
             lock.schemas.roots.push(reference.clone());
@@ -209,7 +208,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
             locked.adapter_id == profile.adapter_id && locked.profile_id == profile.profile_id
         }) {
             if locked != &profile {
-                return Err(conflict());
+                return Err(conflict(publications, "lock.profile-identity"));
             }
         } else {
             lock.profiles.push(profile.clone());
@@ -233,7 +232,7 @@ pub(crate) async fn enroll<E: Fn(CodecFailure) -> CodecError>(
                 || original.payload_schema != registration.payload_schema
                 || !original.required_capabilities.is_empty()
             {
-                return Err(conflict());
+                return Err(conflict(publications, "lock.operation-identity"));
             }
             registration.profiles.clone_from(&original.profiles);
         }
