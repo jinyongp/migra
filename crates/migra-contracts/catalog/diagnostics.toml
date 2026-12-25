@@ -1032,8 +1032,8 @@ parameters = {}
 group = "conflict"
 owner = "migra-store"
 summary = "A conditional storage transition conflicts with current state"
-template = "The storage transition conflicts with current state."
-parameters = {}
+template = "The request conflicts with the current state ({reason})."
+parameters = { reason = "label" }
 
 [diagnostics."migra.storage.request_invalid"]
 group = "input"
@@ -1079,8 +1079,8 @@ parameters = { budget = "label" }
 group = "storage"
 retry_policy = "stop_and_inspect"
 summary = "A storage descriptor, marker or source snapshot is inconsistent"
-template = "The storage observation does not match its required content or identity."
-parameters = {}
+template = "The record {record} does not match its required content or identity."
+parameters = { record = "label" }
 
 [diagnostics."migra.storage.protection_not_live"]
 group = "storage"
@@ -1288,8 +1288,8 @@ parameters = {}
 [diagnostics."migra.observation.unavailable"]
 group = "observation"
 summary = "Requested original subject observation cannot currently be obtained"
-template = "The requested observation is unavailable."
-parameters = {}
+template = "The requested observation {subject} is unavailable."
+parameters = { subject = "label" }
 
 [diagnostics."migra.observation.coverage_incomplete"]
 group = "observation"
@@ -1364,8 +1364,8 @@ parameters = {}
 [diagnostics."migra.internal.unexpected"]
 group = "internal"
 summary = "An unexpected internal failure interrupted the requested contract"
-template = "An unexpected internal failure interrupted the command."
-parameters = {}
+template = "An unexpected internal failure interrupted the command at {boundary}."
+parameters = { boundary = "label" }
 
 [diagnostics."migra.internal.invalid_result"]
 group = "internal"
@@ -1481,14 +1481,14 @@ source_namespace = "planning_diagnostic"
 source_code = "observation_unavailable"
 predicate = "original_observation_unavailable"
 target = "migra.observation.unavailable"
-parameter_sources = {}
+parameter_sources = { subject = "declared_dependency" }
 
 [[legacy_mappings]]
 source_namespace = "planning_diagnostic"
 source_code = "internal_error"
 predicate = "unexpected_internal_failure"
 target = "migra.internal.unexpected"
-parameter_sources = {}
+parameter_sources = { boundary = "declared_operation" }
 
 [[legacy_mappings]]
 source_namespace = "planning_diagnostic"

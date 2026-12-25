@@ -482,6 +482,10 @@ fn init_process_creates_project_and_restores_original_after_user_edit() {
         reply["diagnostics"][0]["code"],
         "migra.storage.transition_conflict"
     );
+    assert_eq!(
+        reply["diagnostics"][0]["message"],
+        "The request conflicts with the current state (lock.expected-revision)."
+    );
 
     let unavailable = run_with_home(
         &source,

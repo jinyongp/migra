@@ -247,6 +247,18 @@ mod tests {
         assert!(archive.export(&changed).is_err());
         assert!(DiagnosticArchive::new(8, 65536).export(&values).is_err());
     }
+    /// Retained runs and requests keep the wording of the release that wrote
+    /// them. Before 0.4.0 a conflict had no reason parameter.
+    #[test]
+    fn a_retained_record_with_the_wording_of_an_older_release_stays_readable() {
+        let mut old = record("older-release");
+        old.code = w::DiagnosticCode("migra.storage.transition_conflict".into());
+        old.message = "The storage transition conflicts with current state.".into();
+        old.parameters.clear();
+        let archive = DiagnosticArchive::new(8, 65536);
+        let values = archive.import(std::slice::from_ref(&old)).unwrap();
+        assert_eq!(archive.export(&values).unwrap(), [old]);
+    }
     #[test]
     fn exhaustion_invalid_locations_and_reserved_fields_do_not_retain_a_partial_batch() {
         let a = record("first");

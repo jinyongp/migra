@@ -1506,8 +1506,10 @@
     "migra.internal.unexpected": {
       "group": "internal",
       "summary": "An unexpected internal failure interrupted the requested contract",
-      "template": "An unexpected internal failure interrupted the command.",
-      "parameters": {}
+      "template": "An unexpected internal failure interrupted the command at {boundary}.",
+      "parameters": {
+        "boundary": "label"
+      }
     },
     "migra.observation.coverage_incomplete": {
       "group": "observation",
@@ -1548,8 +1550,10 @@
     "migra.observation.unavailable": {
       "group": "observation",
       "summary": "Requested original subject observation cannot currently be obtained",
-      "template": "The requested observation is unavailable.",
-      "parameters": {}
+      "template": "The requested observation {subject} is unavailable.",
+      "parameters": {
+        "subject": "label"
+      }
     },
     "migra.platform.object_identity_changed": {
       "group": "conflict",
@@ -1926,8 +1930,10 @@
     "migra.storage.record_inconsistent": {
       "group": "storage",
       "summary": "A storage descriptor, marker or source snapshot is inconsistent",
-      "template": "The storage observation does not match its required content or identity.",
-      "parameters": {},
+      "template": "The record {record} does not match its required content or identity.",
+      "parameters": {
+        "record": "label"
+      },
       "retry_policy": "stop_and_inspect"
     },
     "migra.storage.request_invalid": {
@@ -1959,8 +1965,10 @@
     "migra.storage.transition_conflict": {
       "group": "conflict",
       "summary": "A conditional storage transition conflicts with current state",
-      "template": "The storage transition conflicts with current state.",
-      "parameters": {},
+      "template": "The request conflicts with the current state ({reason}).",
+      "parameters": {
+        "reason": "label"
+      },
       "owner": "migra-store"
     },
     "migra.wait.cancelled": {
@@ -2112,14 +2120,18 @@
       "source_code": "observation_unavailable",
       "predicate": "original_observation_unavailable",
       "target": "migra.observation.unavailable",
-      "parameter_sources": {}
+      "parameter_sources": {
+        "subject": "declared_dependency"
+      }
     },
     {
       "source_namespace": "planning_diagnostic",
       "source_code": "internal_error",
       "predicate": "unexpected_internal_failure",
       "target": "migra.internal.unexpected",
-      "parameter_sources": {}
+      "parameter_sources": {
+        "boundary": "declared_operation"
+      }
     },
     {
       "source_namespace": "planning_diagnostic",

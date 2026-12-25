@@ -237,44 +237,17 @@ impl Publications {
     }
     pub(crate) fn error(&self, code: c::ErrorCode, label: &'static str) -> PortError {
         let (diagnostic, parameter) = match code {
-            c::ErrorCode::Denied => ("migra.authority.denied", Some("action")),
-            c::ErrorCode::Conflict => ("migra.storage.transition_conflict", None),
-            c::ErrorCode::InvalidInput => ("migra.storage.request_invalid", Some("request")),
-            c::ErrorCode::Unsupported => {
-                ("migra.platform.unsupported_guarantee", Some("guarantee"))
-            }
-            c::ErrorCode::Internal => ("migra.internal.unexpected", None),
-            c::ErrorCode::IntegrityFailed => ("migra.storage.record_inconsistent", None),
-            c::ErrorCode::BudgetExceeded => ("migra.storage.budget_exceeded", Some("budget")),
-            c::ErrorCode::NotFound => ("migra.observation.unavailable", None),
-            _ => ("migra.dependency.unavailable", Some("dependency")),
+            c::ErrorCode::Denied => ("migra.authority.denied", "action"),
+            c::ErrorCode::Conflict => ("migra.storage.transition_conflict", "reason"),
+            c::ErrorCode::InvalidInput => ("migra.storage.request_invalid", "request"),
+            c::ErrorCode::Unsupported => ("migra.platform.unsupported_guarantee", "guarantee"),
+            c::ErrorCode::Internal => ("migra.internal.unexpected", "boundary"),
+            c::ErrorCode::IntegrityFailed => ("migra.storage.record_inconsistent", "record"),
+            c::ErrorCode::BudgetExceeded => ("migra.storage.budget_exceeded", "budget"),
+            c::ErrorCode::NotFound => ("migra.observation.unavailable", "subject"),
+            _ => ("migra.dependency.unavailable", "dependency"),
         };
-        issued(
-            &self.catalog,
-            &self.archive,
-            self.facts.clone(),
-            diagnostic,
-            parameter
-                .map(|parameter| {
-                    (
-                        parameter.into(),
-                        DiagnosticParameterValue::TextSafe {
-                            value: label.into(),
-                        },
-                    )
-                })
-                .into_iter()
-                .collect(),
-            code,
-            self.error_phase,
-        )
-        .unwrap_or_else(|_| {
-            self.failed.store(true, Ordering::Release);
-            PortError {
-                code,
-                ..self.fallback.clone()
-            }
-        })
+        self.issue_text(diagnostic, code, &[(parameter, label)])
     }
     /// An external history input value breaks a document rule. `input` is
     /// the JSON pointer of the value inside the request.

@@ -254,7 +254,10 @@ impl InvocationDiagnostics {
                     Retry::AfterInput,
                     "migra-platform",
                 ),
-                Native::Internal => ("migra.internal.unexpected", Retry::Never, "migra-platform"),
+                Native::Internal => {
+                    parameters = text("boundary", "explicit_input");
+                    ("migra.internal.unexpected", Retry::Never, "migra-platform")
+                }
             },
             InputIssue::Document(issue) => {
                 use migra_authoring::AuthoringBoundaryFailure as A;
@@ -291,7 +294,10 @@ impl InvocationDiagnostics {
                         parameters = text("schema", "authored_document");
                         ("migra.input.schema_mismatch", Retry::AfterInput)
                     }
-                    _ => ("migra.internal.unexpected", Retry::Never),
+                    _ => {
+                        parameters = text("boundary", "authored_document");
+                        ("migra.internal.unexpected", Retry::Never)
+                    }
                 };
                 (code, retry, "migra-authoring")
             }
@@ -318,15 +324,28 @@ impl InvocationDiagnostics {
         match &error.cause {
             AdmissionCause::Codec(cause) => Ok(self.codec(cause.clone(), boundary)?.diagnostics),
             AdmissionCause::Input(issue) => self.input(issue),
-            AdmissionCause::Assessment(cause) => Ok(vec![self.issue(
-                match cause {
-                    classifier::AssessmentError::InvalidPolicy => "migra.internal.unexpected",
-                    classifier::AssessmentError::InvalidFacts(_) => "migra.internal.invalid_result",
-                },
-                BTreeMap::new(),
-                Retry::Never,
-                "migra-cli",
-            )?]),
+            AdmissionCause::Assessment(cause) => {
+                let (code, parameters) = match cause {
+                    classifier::AssessmentError::InvalidPolicy => (
+                        "migra.internal.unexpected",
+                        BTreeMap::from([(
+                            "boundary".into(),
+                            DiagnosticParameterValue::TextSafe {
+                                value: "assessment.policy".into(),
+                            },
+                        )]),
+                    ),
+                    classifier::AssessmentError::InvalidFacts(_) => {
+                        ("migra.internal.invalid_result", BTreeMap::new())
+                    }
+                };
+                Ok(vec![self.issue(
+                    code,
+                    parameters,
+                    Retry::Never,
+                    "migra-cli",
+                )?])
+            }
         }
     }
 }

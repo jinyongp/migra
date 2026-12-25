@@ -1603,6 +1603,16 @@ fn adopt_existing(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport, 
             4,
         );
         assert_eq!(drifted["effect_status"], "none");
+        // The guide tells users to look for this reason.
+        let reason = &drifted["diagnostics"][0];
+        assert_eq!(
+            reason["parameters"]["reason"]["value"], "adoption.schema-drift",
+            "{drifted}"
+        );
+        assert_eq!(
+            reason["message"],
+            "The request conflicts with the current state (adoption.schema-drift).",
+        );
         assert_eq!(authority(), 0);
         write(&revert.split("; ").collect::<Vec<_>>());
     }

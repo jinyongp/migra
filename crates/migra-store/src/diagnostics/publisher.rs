@@ -100,7 +100,7 @@ fn projection(source: &StoreFailureSource) -> Projection {
             N::AlreadyExists => (
                 ErrorCode::Conflict,
                 "migra.storage.transition_conflict",
-                None,
+                Some(("reason", "store.native-object")),
             ),
             N::IdentityChanged => (
                 ErrorCode::Conflict,
@@ -125,9 +125,13 @@ fn projection(source: &StoreFailureSource) -> Projection {
             N::Corrupt => (
                 ErrorCode::IntegrityFailed,
                 "migra.storage.record_inconsistent",
-                None,
+                Some(("record", "store.native-object")),
             ),
-            N::Internal => (ErrorCode::Internal, "migra.internal.unexpected", None),
+            N::Internal => (
+                ErrorCode::Internal,
+                "migra.internal.unexpected",
+                Some(("boundary", "store.native")),
+            ),
         },
         StoreFailureSource::Catalog(error) => match error.code {
             K::Invalid => (
@@ -153,7 +157,7 @@ fn projection(source: &StoreFailureSource) -> Projection {
             K::Conflict => (
                 ErrorCode::Conflict,
                 "migra.storage.transition_conflict",
-                None,
+                Some(("reason", "store.catalog-revision")),
             ),
             K::IdentityChanged => (
                 ErrorCode::Conflict,
@@ -176,7 +180,11 @@ fn projection(source: &StoreFailureSource) -> Projection {
                 "migra.storage.catalog_unavailable",
                 None,
             ),
-            K::Internal => (ErrorCode::Internal, "migra.internal.unexpected", None),
+            K::Internal => (
+                ErrorCode::Internal,
+                "migra.internal.unexpected",
+                Some(("boundary", "store.catalog")),
+            ),
         },
         StoreFailureSource::Validation(error) => match error {
             O::InvalidDescriptor | O::InvalidOffset { .. } | O::InvalidChunkRange => (
@@ -192,7 +200,7 @@ fn projection(source: &StoreFailureSource) -> Projection {
             O::GenerationMismatch { .. } | O::ReplayBytesDiffer | O::UploadPoisoned => (
                 ErrorCode::Conflict,
                 "migra.storage.transition_conflict",
-                None,
+                Some(("reason", "store.upload")),
             ),
             O::BudgetExceeded => (
                 ErrorCode::BudgetExceeded,
@@ -210,7 +218,7 @@ fn projection(source: &StoreFailureSource) -> Projection {
             | O::LengthOutsideDescriptor { .. } => (
                 ErrorCode::IntegrityFailed,
                 "migra.storage.record_inconsistent",
-                None,
+                Some(("record", "store.object")),
             ),
         },
         StoreFailureSource::SourceValidation(error) => match error {
@@ -252,7 +260,7 @@ fn projection(source: &StoreFailureSource) -> Projection {
             | S::SnapshotRootMismatch => (
                 ErrorCode::IntegrityFailed,
                 "migra.storage.record_inconsistent",
-                None,
+                Some(("record", "source.snapshot")),
             ),
         },
     };
