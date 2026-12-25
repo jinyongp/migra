@@ -138,6 +138,19 @@ After the first plan has been applied, replace the policy: remove `bootstrap`, l
 "dispatch_graphs": ["main"]
 ```
 
+If Migra cannot use the connection, the diagnostic names what to check:
+
+| Name | Check |
+| --- | --- |
+| `connection.server` | The server answers at `address` and the connection's port, and `ca.der` signed the certificate for `host`. |
+| `connection.certificate-authority` | `ca.der` holds one DER certificate. |
+| `connection.sign-in` | The user, `credentials/password` and the server's `pg_hba.conf`. |
+| `connection.database` | The database exists and the user may connect to it. |
+| `connection.server-version` | The server is at least `minimum_server_version` and has the same major version. |
+| `target.identity-mismatch` | `expected_identity` names this database and its current Migra history. |
+| `baseline.authority-present` | Migra already manages this database, but `expected_identity` still says `absent`. |
+| `target.schema-missing` | Every registered schema exists. |
+
 ## Review and apply a fixed plan
 
 Before running a live migration, prepare the following.

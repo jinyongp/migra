@@ -487,15 +487,8 @@ where
             .map(|stamp| stamp.utc)
             .map_err(|_| invalid())
     };
-    let issue = |failure: migra_adapter_postgres::inspection::InspectionFailure,
-                 _: &CallContext| {
-        let detail = match failure {
-            migra_adapter_postgres::inspection::InspectionFailure::AdoptionDrift => {
-                "adoption.schema-drift"
-            }
-            _ => "baseline.postgresql",
-        };
-        publications.error(failure.code(), detail)
+    let issue = |failure, _: &CallContext| {
+        plan_observation::inspection_error(publications, failure, "baseline.postgresql")
     };
     let inspector = PostgresInspector::new(
         prepared.registration,
@@ -1359,23 +1352,11 @@ where
         publications,
     )
     .await?;
-    for result in [
-        &observed.inspection.identity,
-        &observed.inspection.scope,
-        &observed.inspection.profile_eligibility,
-    ] {
-        match result {
-            c::CheckResult::Satisfied { .. } => {}
-            c::CheckResult::Unsatisfied { .. } => {
-                return Err(publications.error(ErrorCode::Conflict, "baseline.current-authority"));
-            }
-            _ => {
-                return Err(
-                    publications.error(ErrorCode::Unavailable, "baseline.current-authority")
-                );
-            }
-        }
-    }
+    plan_observation::require_admitted(
+        &observed.inspection,
+        "baseline.current-authority",
+        publications,
+    )?;
     let c::IdentityObservation::Observed { value, .. } = &observed.inspection.actual_identity
     else {
         return Err(invalid());

@@ -48,6 +48,16 @@ mod journey;
 #[path = "atomic_journey.rs"]
 mod atomic_journey;
 
+/// Why a refused command says it found a conflict.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[track_caller]
+fn conflict_reason(result: &serde_json::Value) -> &str {
+    let diagnostic = &result["diagnostics"][0];
+    diagnostic["parameters"]["reason"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"))
+}
+
 fn id<T>(value: &str) -> Id<T> {
     StandardScalars.identity(value.into()).unwrap()
 }

@@ -1688,8 +1688,9 @@ pub(crate) fn postgres_error(
     failure: DriverFailure,
     site: &'static str,
 ) -> PortError {
-    publications.error(
-        migra_adapter_postgres::inspection::InspectionFailure::Driver(failure).code(),
+    plan_observation::inspection_error(
+        publications,
+        migra_adapter_postgres::inspection::InspectionFailure::Driver(failure),
         site,
     )
 }

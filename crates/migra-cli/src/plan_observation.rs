@@ -4,10 +4,11 @@ use crate::{
 };
 use migra_adapter_postgres::{
     crypto::builtin_provider,
-    driver::{DriverLimits, Endpoint, ServerRequirement, TlsTrust},
+    driver::{DriverFailureCode, DriverLimits, DriverStage, Endpoint, ServerRequirement, TlsTrust},
+    history::LedgerRefusal,
     inspection::{
-        InspectionRegistration, PostgresInspector, RegisteredScope, SchemaCapture,
-        bootstrap_credential_purpose, credential_purpose,
+        InspectionFailure, InspectionRegistration, PostgresInspector, RegisteredScope,
+        SchemaCapture, bootstrap_credential_purpose, credential_purpose,
     },
     record_codec::PostgresRecordCodec,
 };
@@ -239,7 +240,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         builtin_provider(),
     )
     .map_err(|error| {
-        failure(migra_adapter_postgres::inspection::InspectionFailure::Driver(error).code())
+        crate::apply_command::postgres_error(publications, error, "plan.connection-policy")
     })?;
     let credential_directory = Arc::new(policy.credential_directory(call).map_err(failure)?);
     let credential_path_entries = crate::local_initialization::native(call).max_entries;
@@ -557,9 +558,8 @@ pub(crate) async fn ledger_report<S: AuthorizationSource + 'static>(
             .map(|stamp| stamp.utc)
             .map_err(|_| publications.error(ErrorCode::Unavailable, "plan.clock"))
     };
-    let issue = |error: migra_adapter_postgres::inspection::InspectionFailure, _: &CallContext| {
-        publications.error(error.code(), "plan.postgresql-ledger")
-    };
+    let issue =
+        |error, _: &CallContext| inspection_error(publications, error, "plan.postgresql-ledger");
     let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
         .map_err(|error| issue(error, &call))?;
     inspector
@@ -580,25 +580,105 @@ pub(crate) async fn ledger_report<S: AuthorizationSource + 'static>(
         .await
 }
 
+/// Name what stopped a PostgreSQL inspection. `site` names what the command was
+/// doing and stands for a failure that has no name of its own.
+pub(crate) fn inspection_error(
+    publications: &Publications,
+    failure: InspectionFailure,
+    site: &'static str,
+) -> PortError {
+    publications.error(failure.code(), reason(&failure).unwrap_or(site))
+}
+
+fn reason(failure: &InspectionFailure) -> Option<&'static str> {
+    use {DriverFailureCode as Code, InspectionFailure as F};
+    Some(match failure {
+        F::BindingMismatch | F::ScopeMismatch => "target.registration-changed",
+        F::IdentityMismatch => "target.identity-mismatch",
+        F::ScopeUnavailable => "target.schema-missing",
+        F::RelationPresent => "target.relation-exists",
+        F::DestinationInUse => "target.not-empty",
+        F::AuthorityConflict => "baseline.authority-present",
+        F::GuardBusy => "apply.guard-busy",
+        F::AdoptionDrift => "adoption.schema-drift",
+        F::LedgerRefused(refusal) => match refusal {
+            LedgerRefusal::Missing => "adoption.ledger-missing",
+            LedgerRefusal::ColumnType | LedgerRefusal::NotPlainTable => "adoption.ledger-shape",
+            LedgerRefusal::Location => "adoption.ledger-not-allowed",
+            LedgerRefusal::RowSecurity => "adoption.ledger-row-security",
+        },
+        F::Driver(failure) if failure.code == Code::InvalidTrust => {
+            "connection.certificate-authority"
+        }
+        F::Driver(failure) if failure.stage == DriverStage::Connecting => {
+            match (failure.code, failure.sqlstate.as_deref()) {
+                (Code::UnsupportedServer, _) => "connection.server-version",
+                (Code::ServerRejected, Some(state)) if state.starts_with("28") => {
+                    "connection.sign-in"
+                }
+                (Code::ServerRejected, Some("3D000" | "42501")) => "connection.database",
+                (Code::ServerRejected | Code::TransportOrProtocol | Code::Deadline, _) => {
+                    "connection.server"
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Require that every admission check of the observed database holds. A check
+/// that knows why it does not hold keeps its reason; `site` names the others.
+pub(crate) fn require_admitted(
+    inspection: &Inspection,
+    site: &'static str,
+    publications: &Publications,
+) -> Result<(), PortError> {
+    let checks = [
+        &inspection.identity,
+        &inspection.scope,
+        &inspection.profile_eligibility,
+    ];
+    let Some(failed) = checks
+        .into_iter()
+        .find(|check| !matches!(check, CheckResult::Satisfied { .. }))
+    else {
+        return Ok(());
+    };
+    let mut error = publications.error(
+        if matches!(failed, CheckResult::Unsatisfied { .. }) {
+            ErrorCode::Conflict
+        } else {
+            ErrorCode::Unavailable
+        },
+        site,
+    );
+    if let Some(known) = checks.into_iter().find_map(|check| match check {
+        CheckResult::Unsatisfied { diagnostics, .. }
+        | CheckResult::Unknown { diagnostics, .. }
+        | CheckResult::NotChecked { diagnostics }
+            if !diagnostics.is_empty() =>
+        {
+            Some(diagnostics)
+        }
+        _ => None,
+    }) {
+        error.diagnostics.clone_from(known);
+    }
+    Err(error)
+}
+
 /// The identity of the observed database, once every admission check holds and
 /// it has Migra's authority.
 pub(crate) fn identity(
     observed: &TargetObservation,
     publications: &Publications,
 ) -> Result<(w::OpaqueId, w::OpaqueId), PortError> {
-    for result in [
-        &observed.inspection.identity,
-        &observed.inspection.scope,
-        &observed.inspection.profile_eligibility,
-    ] {
-        match result {
-            CheckResult::Satisfied { .. } => {}
-            CheckResult::Unsatisfied { .. } => {
-                return Err(publications.error(ErrorCode::Conflict, "plan.target-observation"));
-            }
-            _ => return Err(publications.error(ErrorCode::Unavailable, "plan.target-observation")),
-        }
-    }
+    require_admitted(
+        &observed.inspection,
+        "plan.target-observation",
+        publications,
+    )?;
     match &observed.inspection.actual_identity {
         IdentityObservation::Observed { value, .. } => match value.as_ref() {
             ObservedTargetIdentity::Database {
@@ -669,8 +749,8 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
             .map(|stamp| stamp.utc)
             .map_err(|_| publications.error(ErrorCode::Unavailable, "plan.clock"))
     };
-    let issue = |error: migra_adapter_postgres::inspection::InspectionFailure, _: &CallContext| {
-        publications.error(error.code(), "plan.postgresql-observation")
+    let issue = |error, _: &CallContext| {
+        inspection_error(publications, error, "plan.postgresql-observation")
     };
     let inspector = PostgresInspector::new(registration, &*authority, &codec, &time, &issue)
         .map_err(|error| issue(error, &call))?;
@@ -785,10 +865,7 @@ pub(crate) async fn scope_history_matches<S: AuthorizationSource + 'static>(
     )
     .await?;
     let failure = |cause, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(cause).code(),
-            "plan.scope-history",
-        )
+        crate::apply_command::postgres_error(publications, cause, "plan.scope-history")
     };
     let target = crate::apply_command::scoped_target(&prepared).ok_or_else(conflict)?;
     let (mut session, deadline) = crate::apply_command::connect(&prepared, lease, &failure).await?;
@@ -846,10 +923,7 @@ pub(crate) async fn observe_absent_column<S: AuthorizationSource + 'static>(
     )
     .await?;
     let failure = |cause, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(cause).code(),
-            "plan.column-observation",
-        )
+        crate::apply_command::postgres_error(publications, cause, "plan.column-observation")
     };
     let target = crate::apply_command::scoped_target(&admitted).ok_or_else(conflict)?;
     let (mut session, deadline) = crate::apply_command::connect(&admitted, lease, &failure).await?;

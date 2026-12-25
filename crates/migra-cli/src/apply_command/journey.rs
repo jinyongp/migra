@@ -2701,6 +2701,7 @@ fn check_interleaved_scopes(
     );
     let still_present = cli.invoke_status(&plan_args, 4);
     assert_eq!(still_present["effect_status"], "none");
+    assert_eq!(conflict_reason(&still_present), "target.relation-exists");
 
     apply(
         "scope-primary-before-unattributed",
@@ -3202,6 +3203,19 @@ async fn initialize_authority(
         // A ledger outside the registered schemas needs the operator's allowance.
         let unallowed = cli.invoke_status(&strings(&mapped("journey-adopt-unallowed")), 3);
         assert_eq!(unallowed["effect_status"], "partial", "{unallowed}");
+        assert_eq!(
+            unallowed["diagnostics"][0]["parameters"]["action"]["value"],
+            "adoption.ledger-not-allowed",
+            "{unallowed}"
+        );
+        // A wrong password reads differently from a server out of reach.
+        fs::write(secrets.join("password"), "not-the-password").unwrap();
+        let refused = cli.invoke_status(&strings(&mapped("journey-adopt-sign-in")), 8);
+        assert_eq!(
+            refused["diagnostics"][0]["parameters"]["dependency"]["value"], "connection.sign-in",
+            "{refused}"
+        );
+        fs::write(secrets.join("password"), &password).unwrap();
         assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
         private_file(
             &policy.join("external-history-policy.json"),
@@ -4094,10 +4108,9 @@ async fn initialize_authority(
             write(next, "SELECT 1;\n");
             cli.invoke(&strings(&sql_plan(next, "journey-range-next")));
         }
-        assert_eq!(
-            cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4)["effect_status"],
-            "none"
-        );
+        let again = cli.invoke_status(&strings(&adopt("journey-adopt-again")), 4);
+        assert_eq!(again["effect_status"], "none");
+        assert_eq!(conflict_reason(&again), "adoption.authority-present");
     } else {
         // An empty database is initialized, not adopted.
         assert_eq!(

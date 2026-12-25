@@ -82,7 +82,12 @@ pub enum InspectionFailure {
     FactBudget,
     IdentityMismatch,
     IdentityUnavailable,
+    /// A registered schema does not exist.
     ScopeUnavailable,
+    /// A relation the command would create exists.
+    RelationPresent,
+    /// The database is not the private, unused one a bootstrap needs.
+    DestinationInUse,
     BootstrapNotAdmitted,
     BootstrapDenied,
     AuthorityConflict,
@@ -100,7 +105,9 @@ impl InspectionFailure {
             Self::BindingMismatch
             | Self::ScopeMismatch
             | Self::IdentityMismatch
-            | Self::ScopeUnavailable => ErrorCode::Conflict,
+            | Self::ScopeUnavailable
+            | Self::RelationPresent
+            | Self::DestinationInUse => ErrorCode::Conflict,
             Self::BootstrapNotAdmitted | Self::AuthorityConflict | Self::GuardBusy => {
                 ErrorCode::Conflict
             }
@@ -475,7 +482,12 @@ impl<'a> PostgresInspector<'a> {
             match observation {
                 Ok(observed) => {
                     if !observed.required_relations_absent {
-                        return Err((self.issue)(F::ScopeUnavailable, &call));
+                        let failure = if require_private_bootstrap {
+                            F::DestinationInUse
+                        } else {
+                            F::RelationPresent
+                        };
+                        return Err((self.issue)(failure, &call));
                     }
                     let actual = ObservedTargetIdentity::Database {
                         physical_target_id: observed.physical,
@@ -493,6 +505,10 @@ impl<'a> PostgresInspector<'a> {
                         Match::Mismatch => CheckResult::Unsatisfied {
                             stamp: stamp.clone(),
                             diagnostics: (self.issue)(F::IdentityMismatch, &call).diagnostics,
+                        },
+                        Match::Initialized => CheckResult::Unsatisfied {
+                            stamp: stamp.clone(),
+                            diagnostics: (self.issue)(F::AuthorityConflict, &call).diagnostics,
                         },
                         Match::Unknown => CheckResult::Unknown {
                             stamp: stamp.clone(),
@@ -830,6 +846,8 @@ enum Match {
     NotChecked,
     Same,
     Mismatch,
+    /// The expected database, which Migra manages although it should not yet.
+    Initialized,
     Unknown,
 }
 fn compare_identity(
@@ -863,7 +881,11 @@ fn compare_identity(
         return Match::Unknown;
     }
     if *expected_authority != AuthorityPresence::Unknown && expected_authority != actual_authority {
-        return Match::Mismatch;
+        return if *actual_authority == AuthorityPresence::Present {
+            Match::Initialized
+        } else {
+            Match::Mismatch
+        };
     }
     match (expected_incarnation, actual_incarnation) {
         (Some(expected), Some(actual)) if expected != actual => Match::Mismatch,
@@ -894,7 +916,8 @@ mod tests {
         let bound = database(AuthorityPresence::Present, Some("first"));
         let replaced = database(AuthorityPresence::Present, Some("second"));
         assert_eq!(compare_identity(Some(&absent), &unknown), Match::Unknown);
-        assert_eq!(compare_identity(Some(&absent), &bound), Match::Mismatch);
+        assert_eq!(compare_identity(Some(&absent), &bound), Match::Initialized);
+        assert_eq!(compare_identity(Some(&bound), &absent), Match::Mismatch);
         assert_eq!(compare_identity(Some(&bound), &replaced), Match::Mismatch);
         assert_eq!(compare_identity(Some(&bound), &bound), Match::Same);
     }

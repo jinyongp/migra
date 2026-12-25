@@ -433,10 +433,7 @@ where
     )
     .await?;
     let issue = |error, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(error).code(),
-            "reverse.postgresql-observation",
-        )
+        crate::apply_command::postgres_error(publications, error, "reverse.postgresql-observation")
     };
     let (mut session, deadline) = crate::apply_command::connect(&prepared, lease, &issue).await?;
     if origin.revision < observed_revision {

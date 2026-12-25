@@ -256,7 +256,9 @@ impl<'a> PostgresBootstrapper<'a> {
             AuthorityBootstrapOutcome::IdentityMismatch => {
                 return Err(issue(F::IdentityMismatch, &call));
             }
-            AuthorityBootstrapOutcome::ScopeMismatch => return Err(issue(F::ScopeMismatch, &call)),
+            AuthorityBootstrapOutcome::ScopeMismatch => {
+                return Err(issue(F::ScopeUnavailable, &call));
+            }
             AuthorityBootstrapOutcome::AdoptionDrift => return Err(issue(F::AdoptionDrift, &call)),
             AuthorityBootstrapOutcome::Conflict => return Err(issue(F::AuthorityConflict, &call)),
             AuthorityBootstrapOutcome::AuthorityMissing

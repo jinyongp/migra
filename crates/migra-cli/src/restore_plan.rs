@@ -157,19 +157,7 @@ where
         publications,
     )
     .await?;
-    for check in [
-        &observed.inspection.identity,
-        &observed.inspection.scope,
-        &observed.inspection.profile_eligibility,
-    ] {
-        match check {
-            c::CheckResult::Satisfied { .. } => {}
-            c::CheckResult::Unsatisfied { .. } => {
-                return Err(publications.error(ErrorCode::Conflict, "restore.destination"));
-            }
-            _ => return Err(publications.error(ErrorCode::Unavailable, "restore.destination")),
-        }
-    }
+    plan_observation::require_admitted(&observed.inspection, "restore.destination", publications)?;
     if observed.authority_revision.is_none() {
         return Err(publications.error(ErrorCode::Conflict, "restore.authority-required"));
     }

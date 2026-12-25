@@ -779,7 +779,10 @@ where
     for ((request, spec), ledger) in requests.iter().zip(&specs).zip(observed) {
         let pointer = &request.pointer;
         let ledger = ledger.map_err(|refusal| match refusal {
-            Refusal::Missing | Refusal::Column | Refusal::ColumnType => {
+            Refusal::Missing => {
+                publications.error(migra_core::ErrorCode::Conflict, "adoption.ledger-missing")
+            }
+            Refusal::Column | Refusal::ColumnType => {
                 publications.error(migra_core::ErrorCode::Conflict, "adoption.ledger-shape")
             }
             Refusal::NotPlainTable => {

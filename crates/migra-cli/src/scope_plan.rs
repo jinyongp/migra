@@ -258,10 +258,7 @@ where
     };
     scope_context.graph_id = None;
     let error = |cause, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(cause).code(),
-            "scope.postgresql-observation",
-        )
+        crate::apply_command::postgres_error(publications, cause, "scope.postgresql-observation")
     };
     let (mut session, deadline) = crate::apply_command::connect(&probe, lease, &error).await?;
     let target =

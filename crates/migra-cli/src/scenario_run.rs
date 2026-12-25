@@ -693,10 +693,7 @@ where
         target_incarnation: incarnation.clone(),
     };
     let failure = |fault, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(fault).code(),
-            "test.fixture-isolation",
-        )
+        apply_command::postgres_error(publications, fault, "test.fixture-isolation")
     };
     let scope = apply_command::scoped_target(&prepared).ok_or_else(denied)?;
     let (mut postgres, deadline) = apply_command::connect(&prepared, credentials, &failure).await?;

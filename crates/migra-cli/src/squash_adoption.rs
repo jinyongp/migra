@@ -248,10 +248,7 @@ pub(crate) async fn observe<S: AuthorizationSource + 'static>(
     )
     .await?;
     let error = |fault, _: &CallContext| {
-        publications.error(
-            migra_adapter_postgres::inspection::InspectionFailure::Driver(fault).code(),
-            "squash.adopt-observation",
-        )
+        crate::apply_command::postgres_error(publications, fault, "squash.adopt-observation")
     };
     let (mut session, deadline) = crate::apply_command::connect(&prepared, lease, &error).await?;
     let tables = original
