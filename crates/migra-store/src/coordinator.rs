@@ -63,6 +63,57 @@ impl<V: CatalogView + Send, E: StoreDiagnostics> StoreCoordinator<V, E> {
         }
     }
 
+    /// The closure to publish an artifact with when its members do not follow
+    /// from its content: the members it was stored with, or else `proposed`.
+    pub fn stored_closure_or(
+        &self,
+        proposed: StoredClosure,
+        call: &CallContext,
+    ) -> Result<StoredClosure, PortError> {
+        let subject = ResourceSubject::Artifact {
+            artifact: proposed.root.clone(),
+        };
+        let Some(current) = self.current_resource(&subject, call)? else {
+            return Ok(proposed);
+        };
+        if !matches!(
+            current.state,
+            ResourceState::Available {} | ResourceState::Reserved { .. }
+        ) {
+            return Ok(proposed);
+        }
+        let mut stored = StoredClosure {
+            artifacts: vec![],
+            blobs: vec![],
+            runtimes: vec![],
+            protected_dependencies: vec![],
+            ..proposed
+        };
+        for member in current.closure_members {
+            match member {
+                ResourceSubject::Artifact { artifact } => stored.artifacts.push(artifact),
+                ResourceSubject::Blob { blob } => stored.blobs.push(blob),
+                ResourceSubject::RuntimeBytes { requirement } => stored.runtimes.push(requirement),
+                _ => {
+                    return Err(self.invalid(
+                        CatalogErrorCode::Corrupt,
+                        "The existing artifact retains an unsupported resource.",
+                        None,
+                        call,
+                    ));
+                }
+            }
+        }
+        crate::closure::seal(stored).map_err(|_| {
+            self.invalid(
+                CatalogErrorCode::Corrupt,
+                "The existing artifact has an invalid retained dependency graph.",
+                None,
+                call,
+            )
+        })
+    }
+
     /// Bind publication to the observed artifact revision and immutable closure.
     pub fn artifact_publication_expected(
         &self,

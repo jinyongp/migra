@@ -2149,6 +2149,30 @@ fn an_interrupted_artifact_is_finished_by_its_operation_or_by_another() {
             MutationOutcome::Rejected { .. }
         ));
         assert_ne!(expected(), before, "the stopped attempt left a reservation");
+        // Members chosen by order, as `init` does, give way to the stored ones.
+        let proposed = |root: &wire::ArtifactRef| {
+            closure::seal(StoredClosure {
+                root: root.clone(),
+                blobs: vec![wire::BlobRef {
+                    digest: codec::sha256(b"another member"),
+                    byte_length: wire::UInt64Decimal("14".into()),
+                }],
+                ..closure.clone()
+            })
+            .unwrap()
+        };
+        let chosen = |proposed| {
+            fixture
+                .coordinator
+                .stored_closure_or(proposed, &call())
+                .unwrap()
+        };
+        assert_eq!(chosen(proposed(&root)), closure);
+        let unknown = proposed(&wire::ArtifactRef {
+            digest: codec::sha256(b"not stored"),
+            ..root.clone()
+        });
+        assert_eq!(chosen(unknown.clone()), unknown);
         for id in publishers {
             assert!(matches!(
                 publish(id, call()),

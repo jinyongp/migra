@@ -519,8 +519,14 @@ def self_update_journey(args, directory):
     move_lock(cli, project, selection, draft, args.candidate)
     columns = [name for (name,) in sql(database, "SELECT name FROM pragma_table_info('legacy_table')")]
     assert columns == ["id", "after_update", "after_lock"], columns
+    # The home already stores what init needs, as the old version stored it.
+    later = directory / "later"
+    later.mkdir(mode=0o700)
+    for arguments in (("init", "--project-id", "later-fixture", "--request-id", "later-init"),
+                      (*changes["old-environment"], "--request-id", "old-environment")):
+        run([binary, *arguments, "--no-input", "--output", "json"], env, later)
     print(f"Published v{version} -> its own update command: original requests, run and lock, "
-          "new plan/apply, and the lock move passed.")
+          "new plan/apply, the lock move, and a new project passed.")
 
 
 def main():

@@ -359,6 +359,12 @@ where
                 digest: codec::sha256(b""),
             })
             .map_err(F::Boundary)?;
+            // Another version of Migra may have stored the same bytes after
+            // other assets. The receipt retains every asset by itself.
+            let closure = reserved
+                .coordinator()
+                .stored_closure_or(closure, &context.call)
+                .map_err(F::Port)?;
             let upload = operation(&project.mapping().operation_id, record.artifact(), "upload")
                 .map_err(F::Scalar)?;
             let publication = operation(
