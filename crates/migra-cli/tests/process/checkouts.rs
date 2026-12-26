@@ -250,6 +250,19 @@ fn a_folder_with_other_project_files_is_refused_before_any_effect() {
     done(&folder, &home, &["init"]);
 }
 
+/// A home gets the documents that a lock pins from the Migra that runs there.
+/// If this fails, a document changed that published releases have pinned: put
+/// it back, and describe the change in a new revision or profile.
+#[test]
+fn a_new_home_knows_every_document_that_a_published_lock_pins() {
+    let machine = Machine::new();
+    let published = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/published-0.5.0");
+    let folder = machine.checkout("folder", &published);
+    let before = files(&folder);
+    done(&folder, &machine.folder("home"), &["init"]);
+    assert_eq!(files(&folder), before);
+}
+
 #[test]
 fn an_unlinked_folder_connects_again_and_can_change_its_project() {
     let machine = Machine::new();

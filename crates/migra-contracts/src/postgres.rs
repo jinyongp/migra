@@ -1,14 +1,15 @@
 //! Fixed PostgreSQL payloads that carry an operator's SQL files.
 use crate::{
     ArtifactRef, OpaqueId,
-    sql_source::{CheckPhase, SqlSource},
+    sql_source::{CheckPhase, SqlSource, VersionTable},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The operation type, also the `kind` of its payload.
 pub const MIGRATION_FILES: &str = "postgresql.migration.files";
-/// The schema of [`MigrationFiles`], as a lock pins it.
+/// The schema of [`MigrationFiles`], as a lock pins it. It cannot change any
+/// more: published releases pinned it in the locks of their projects.
 pub const MIGRATION_FILES_SCHEMA: &str =
     include_str!("../schemas/postgresql-migration-files-v1.schema.json");
 /// Most files of one plan.
@@ -207,12 +208,28 @@ pub struct HistoryBefore {
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub definition: Option<Value>,
     pub rows: Vec<Value>,
-    /// What the version tables of the source hold; absent without any and
-    /// before a baseline, which makes them.
+}
+
+/// `version_tables` of [`HistoryBefore::spec`]. Published locks pin the schema
+/// of revision 1, which knows no such tables and leaves only that value open.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionTables {
+    pub tables: Vec<VersionTable>,
+    /// What they hold. Absent before a baseline, which makes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9]{1,19}$"),
-        extend("not" = {"type":"null"})))]
     pub version: Option<String>,
+}
+
+impl HistoryBefore {
+    /// The version tables that the plan moves, or nothing if they cannot be
+    /// read.
+    pub fn version_tables(&self) -> Option<VersionTables> {
+        match self.spec.get("version_tables") {
+            Some(tables) => VersionTables::deserialize(tables).ok(),
+            None => Some(VersionTables::default()),
+        }
+    }
 }
 
 /// Cut `sql` into pieces of at most [`SQL_PIECE_BYTES`], at character

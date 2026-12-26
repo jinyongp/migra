@@ -48,9 +48,10 @@ pub struct SqlSource {
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub baseline: Option<Baseline>,
     /// Tables of the registered schemas besides the history whose only row
-    /// repeats the version, for readers other than the earlier tool.
+    /// repeats the version, for readers other than the earlier tool. A plan
+    /// keeps them apart, as [`crate::postgres::VersionTables`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(length(max = 4)))]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub version_tables: Vec<VersionTable>,
 }
 

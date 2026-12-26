@@ -50,7 +50,7 @@ use migra_contracts::{
     postgres::{
         self as p, CheckOutcome, DeferredReason, Direction, HistoryBefore, MIGRATION_FILES,
         MigrationCheck, MigrationFiles, MigrationFilesKind, MigrationSql, RevertedFile,
-        SchemaBasis, SchemaBefore,
+        SchemaBasis, SchemaBefore, VersionTables,
     },
     registry::BuiltinRegistry,
     sql_source::{
@@ -1254,6 +1254,7 @@ impl Ground<'_> {
         let file = prepared(&self.source, &at, name, version, &bytes, checks).map_err(refuse)?;
         let mut files = vec![file];
         self.ask(project, &mut files, publications).await?;
+        let (source, spec) = self.apart(&spec, None);
         Ok(MigrationFiles {
             kind: MigrationFilesKind::Files,
             format_revision: 1,
@@ -1265,13 +1266,12 @@ impl Ground<'_> {
                 catalog,
             },
             history: HistoryBefore {
-                spec: history_input::spec_value(&spec),
+                spec,
                 definition: None,
                 rows: vec![],
-                version: None,
             },
             timeout_seconds: self.timeout_seconds,
-            source: self.source.clone(),
+            source,
         })
     }
 
@@ -1446,6 +1446,7 @@ impl Ground<'_> {
         files: Vec<MigrationSql>,
         before: SchemaBefore,
     ) -> MigrationFiles {
+        let (source, spec) = self.apart(&standing.continued.spec, version);
         MigrationFiles {
             kind: MigrationFilesKind::Files,
             format_revision: 1,
@@ -1454,7 +1455,7 @@ impl Ground<'_> {
             files,
             before,
             history: HistoryBefore {
-                spec: history_input::spec_value(&standing.continued.spec),
+                spec,
                 definition: Some(standing.definition),
                 rows: (standing.rows.iter())
                     .map(|row| {
@@ -1462,11 +1463,22 @@ impl Ground<'_> {
                         json!({ "cells": cells })
                     })
                     .collect(),
-                version,
             },
             timeout_seconds: self.timeout_seconds,
-            source: self.source.clone(),
+            source,
         }
+    }
+
+    /// The document and the request of its history as a plan keeps them: what
+    /// the version tables hold belongs to the history.
+    fn apart(&self, spec: &LedgerObservationSpec, version: Option<String>) -> (SqlSource, Value) {
+        let mut source = self.source.clone();
+        let mut spec = history_input::spec_value(spec);
+        let tables = std::mem::take(&mut source.version_tables);
+        if !tables.is_empty() {
+            spec["version_tables"] = json!(VersionTables { tables, version });
+        }
+        (source, spec)
     }
 
     /// The applied files above `target`, undone from the last one on.
@@ -1889,7 +1901,7 @@ pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> Option<S
         origin_ref: payload.origin.unwrap_or_else(|| reference.clone()),
         direction: payload.direction,
         lock: payload.source.advisory_lock().map(str::to_owned),
-        version_tables: payload.source.version_tables,
+        version_tables: payload.history.version_tables()?.tables,
         source_id: payload.source.source_id,
         format: payload.source.format,
         files: payload

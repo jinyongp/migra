@@ -1,0 +1,8 @@
+# Migra project
+kind = "migra.project"
+project_id = "published"
+store_ref = "local"
+sources = []
+scopes = []
+graphs = []
+environments = []

@@ -28,7 +28,9 @@ use migra_contracts::{
     codec::CodecFailure,
     commands::CodecError,
     domain as d, execution as x,
-    postgres::{CheckOutcome, DeferredReason, Direction, MigrationFiles, MigrationSql},
+    postgres::{
+        CheckOutcome, DeferredReason, Direction, MigrationFiles, MigrationSql, VersionTables,
+    },
     registry::BuiltinRegistry,
     sql_source::{CheckPhase, ChecksumEncoding, FileFormat, Record, RecordValue},
 };
@@ -297,8 +299,13 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             (vec![], Some(NewHistory { spec, tern }))
         }
     };
-    let (version, version_tables) = (payload.history.version, payload.source.version_tables);
-    if version.is_some() != (baseline.is_none() && !version_tables.is_empty()) {
+    let VersionTables {
+        tables: version_tables,
+        version,
+    } = payload.history.version_tables()?;
+    if version.is_some() != (baseline.is_none() && !version_tables.is_empty())
+        || !payload.source.version_tables.is_empty()
+    {
         return None;
     }
     Some(FileRun {
