@@ -109,7 +109,7 @@ jobs:
         run: python scripts/test-atomic-targets.py
 
   d1:
-    name: D1 journey against a local stand-in
+    name: D1 journey on the engine of D1
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -120,7 +120,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python3 scripts/test-atomic-targets.py --d1-local
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: scripts/d1-engine
+      - run: python3 scripts/test-atomic-targets.py --d1-engine
 
   postgres:
     name: PostgreSQL ${{ matrix.major }} integration

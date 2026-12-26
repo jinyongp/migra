@@ -334,6 +334,8 @@ GitHub Actions workflows ([.github/workflows](.github/workflows)) as configured:
   contract checks, native builds and tests, installers, PostgreSQL integration, a
   release candidate build, and the Homebrew tap check. A new push replaces the run
   of the one before. Test jobs reuse compiled dependencies; release builds never do.
+  The D1 journey runs on workerd, the engine of D1, which `scripts/d1-engine` serves
+  behind the REST endpoint; it does not prove the limits or permissions of the service.
 - `release.yml`, `pages.yml`, and `homebrew.yml` are manual; the last two take a
   published release tag. Release builds and verifies the six targets and publishes
   through Releaseway only when its `publish` input is set;

@@ -1,15 +1,19 @@
-"""A local stand-in for the D1 REST `/query` endpoint.
+"""Local stand-ins for the D1 REST `/query` endpoint.
 
-It keeps one SQLite file and runs each batch in one transaction, which is what
-the D1 adapter relies on. It proves neither the limits nor the permissions of
-the real service; run `test-atomic-targets.py --d1` for those.
+`serve` needs nothing but Python. It keeps one SQLite file and runs each batch in
+one transaction, which is what the D1 adapter relies on. `engine` runs workerd,
+which D1 runs on, so what that refuses is refused here too. Neither proves the
+limits or the permissions of the real service; run `test-atomic-targets.py --d1`
+for those.
 """
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import threading
 
 
@@ -17,9 +21,24 @@ TOKEN = "local"
 
 # Statements the real service refuses and the journey depends on.
 REFUSED = re.compile(
-    r"\bCREATE\s+TEMP|pragma_table_xinfo\(s\.name\)|^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|ATTACH|VACUUM)\b",
+    r"\bCREATE\s+TEMP|\b_cf_METADATA\b|^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|ATTACH|VACUUM)\b",
     re.IGNORECASE,
 )
+
+
+@contextmanager
+def engine(account_id):
+    """Serve an empty database of workerd for one account and yield the origin.
+
+    Run `npm ci` in `scripts/d1-engine` first.
+    """
+    command = ["node", str(Path(__file__).with_name("d1-engine") / "server.mjs"), account_id, TOKEN]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
+        port = server.stdout.readline().strip()
+        if not port:
+            raise RuntimeError("the D1 engine did not start; run `npm ci` in scripts/d1-engine")
+        # Leaving closes its standard input, which ends it.
+        yield f"http://127.0.0.1:{port}"
 
 
 def run_batch(database, statements):

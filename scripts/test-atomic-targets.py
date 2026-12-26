@@ -22,13 +22,16 @@ def main():
     d1.add_argument("--d1-local", action="store_true",
                     help="use a local stand-in for D1; it does not prove the limits or permissions "
                          "of the real service")
+    d1.add_argument("--d1-engine", action="store_true",
+                    help="use workerd, which D1 runs on; run `npm ci` in scripts/d1-engine first")
     parser.add_argument("--d1-bulk", action="store_true",
                         help="on D1, also write the 10,000-row ledger and send the oversized guard "
                              "(uses 10,000+ rows of the daily write quota)")
     options = parser.parse_args()
     files = ("MIGRA_ATOMIC_D1_CONFIG", "MIGRA_ATOMIC_D1_TOKEN_FILE")
     ids = ("MIGRA_ATOMIC_D1_ACCOUNT_ID", "MIGRA_ATOMIC_D1_DATABASE_ID")
-    if options.d1_local:
+    local = options.d1_local or options.d1_engine
+    if local:
         os.environ |= {ids[0]: "a" * 32, ids[1]: "11111111-2222-3333-4444-555555555555",
                        "MIGRA_ATOMIC_D1_TOKEN": "local"}
     if options.d1 and not all(os.environ.get(key) for key in ids):
@@ -39,7 +42,7 @@ def main():
     env = os.environ | {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
     if options.d1_bulk:
         env["MIGRA_ATOMIC_D1_BULK"] = "1"
-    if not (options.d1 or options.d1_local):
+    if not (options.d1 or local):
         # Shadow file processing and the shared SQLite/D1 catalog and ledger SQL.
         subprocess.run(["cargo", "test", "--locked", "-p", "migra-adapter-sqlite"], check=True,
                        timeout=600, env=env)
@@ -73,8 +76,11 @@ def main():
                         connection.close()
                 extra = d1_files(Path(directory)) if mode == "d1" and all(
                     os.environ.get(key) for key in ids) else {}
-                service = (d1_stand_in.serve(Path(image_directory) / "d1.sqlite", "a" * 32)
-                           if options.d1_local else nullcontext())
+                service = nullcontext()
+                if options.d1_local:
+                    service = d1_stand_in.serve(Path(image_directory) / "d1.sqlite", "a" * 32)
+                elif options.d1_engine:
+                    service = d1_stand_in.engine("a" * 32)
                 with service as origin:
                     if origin:
                         extra["MIGRA_ATOMIC_D1_ORIGIN"] = origin
@@ -92,7 +98,7 @@ def main():
                         return mode, "timed out", expired.stdout or b""
                     return mode, result.returncode, result.stdout
 
-        modes = ("d1",) if options.d1 or options.d1_local else ("delete", "wal")
+        modes = ("d1",) if options.d1 or local else ("delete", "wal")
         failed = []
         with ThreadPoolExecutor(len(modes)) as pool:
             for mode, outcome, output in pool.map(journey, modes):

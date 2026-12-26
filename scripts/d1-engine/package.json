@@ -1,0 +1,12 @@
+{
+  "name": "migra-d1-engine",
+  "private": true,
+  "description": "Runs workerd, the engine of Cloudflare D1, for the D1 journey.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1"
+  }
+}

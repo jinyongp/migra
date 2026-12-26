@@ -2810,7 +2810,7 @@ fn d1_restrictions(database: &dyn Transport) {
         database
             .query(
                 &[Statement::sql(
-                    "SELECT s.name, c.name FROM main.sqlite_schema AS s, pragma_table_xinfo(s.name) AS c WHERE s.type = 'table'",
+                    "SELECT name FROM pragma_table_xinfo('_cf_METADATA')",
                 )],
                 false,
                 timeout,
