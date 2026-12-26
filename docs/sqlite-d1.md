@@ -43,19 +43,37 @@ migra target register Orders --adapter migra.sqlite --connection-ref orders --sc
 
 ### Host authorization
 
-The owner configures `atomic-policy.json` in the project's registered host state under `connection-policies/<key>/`. The directory key is the hexadecimal digest of canonical JSON with `project`, `target`, and `scope` under the domain `migra/connection-policy-path/1/jcs-rfc8785-v1`. Keep the policy directory owner-only. Each home that uses the database needs its own; see [Continue a database from another home](continuing.md#continue-a-database-from-another-home). The policy records the exact locked `profile`, retained `target_binding` and `target_revision` (the `record_ref` and `revision` of `migra target show "$target_id" --output json`), `graph_id`, intended `incarnation`, `valid_until`, and the `write` and `initialize` grants. Set `format_revision` to `1`.
+The database owner says what this Migra home may do with the target. The command opens the database, reads which one it is, and writes a [connection policy](connection-policies.md) for 90 days.
 
-- For SQLite, set `endpoint.kind` to `sqlite`. Set `root` to the approved absolute local directory and `file` to the native identity of the existing owner-only database file. The registered relative path resolves under that directory. Use `DELETE` or `WAL` journal mode and give SQLite access to its journal files in the database directory. Read-only WAL connections can also create `-wal` and `-shm` files there. [SQLite WAL permissions](https://sqlite.org/wal.html#read_only_databases)
-- For D1, set `endpoint.kind` to `d1` and include the `database` object with the Cloudflare `account_id` and `database_id`. Bind `provider` and `reference` to the matching connection credential. In the same private policy directory, store the account and database IDs in `d1.json` and the bearer token in the owner-only `d1.token`. Scope the token to the account with D1 Read for inspection and reconciliation, or D1 Write for initialization and apply. Migra authorizes token access separately for the fixed target, profile, and operation. Before each REST batch, it checks that the credential lease and token file still match. A new invocation can read a replacement token. Keep credential files outside the checkout. [Cloudflare API token permissions](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/)
+```sh
+# SQLite: the path in the endpoint starts at this directory
+migra target authorize --target "$target_id" --scope orders-db --graph "$graph_id" \
+  --root /srv/orders --allow-initialize --allow-apply
 
-If Migra cannot use the database, the diagnostic names what to check:
+# D1
+migra target authorize --target "$target_id" --scope orders-db --graph "$graph_id" \
+  --secret-file ~/secrets/d1-token --account-id "$account_id" --database-id "$database_id" \
+  --allow-initialize --allow-apply
+```
+
+`--allow-initialize` lets a baseline or adoption plan start the Migra history of a database that has none, and `--allow-apply` lets Migra apply plans. Without them, the policy only allows reading. Run the command again to renew or change the policy, and then create plans that are not applied yet again. Each home that uses the database needs its own policy; see [Continue a database from another home](continuing.md#continue-a-database-from-another-home).
+
+- A SQLite file must exist, and only its owner may open it. Use `DELETE` or `WAL` journal mode and give SQLite access to its journal files in the database directory. Read-only WAL connections can also create `-wal` and `-shm` files there. [SQLite WAL permissions](https://sqlite.org/wal.html#read_only_databases)
+- Scope the D1 token to the account, with D1 Read for reading and [reconciling](automation.md#recover-an-original-result), or D1 Write for initialization and apply. Keep the token file outside the checkout. Migra copies the token into its home and shows it nowhere. Before each request to D1, it checks that the policy and the token are still the ones that the command started with. [Cloudflare API token permissions](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/)
+
+### If Migra cannot use the database
+
+The diagnostic names what to check:
 
 | Name | Check |
 | --- | --- |
-| `connection.database` | For SQLite, the file exists under `root` and only its owner can open it. For D1, Cloudflare is reachable and accepts the token, `account_id` and `database_id`. |
+| `connection.database` | For SQLite, the file exists under the directory of `--root` and only its owner can open it. For D1, Cloudflare is reachable and has a database with these IDs. |
+| `connection.sign-in` | Cloudflare accepts the token for this account and database. |
 | `connection.database-busy` | No other program holds a lock on the SQLite file. |
-| `target.identity-mismatch` | `file` is the native identity of the file at that path. A replaced file has another one. |
-| `target.registration-changed` | `target_binding`, `target_revision` and `profile` match the current registration. |
+| `target.identity-mismatch` | The file at that path is the one that was authorized. A replaced file has another identity; authorize it again. |
+| `target.registration-changed` | The registration, the lock and the policy are those that the plan was made with. Authorize the target again if they changed, and create the plan again. |
+
+The names that start with `authorize.` are in [If the command stops](connection-policies.md#if-the-command-stops).
 
 ## Initialize and apply
 
@@ -72,7 +90,7 @@ The first profiles cover new Migra-managed databases. Proceed with baseline init
 
 ## Adopt an existing SQLite file
 
-To bring an existing local file with tables under Migra, select the `sqlite-local-v2` profile in the connection (`profile_ref = "sqlite-local-v2"`) and in its `atomic-policy.json`. It behaves like `sqlite-local-v1` and also declares adoption. The policy needs `initialize: true`.
+To bring an existing local file with tables under Migra, select the `sqlite-local-v2` profile in the connection (`profile_ref = "sqlite-local-v2"`). It behaves like `sqlite-local-v1` and also declares adoption. Authorize the target with `--allow-initialize --allow-apply`.
 
 ```sh
 migra plan create --adopt-existing --target "$target_id" --scope orders-db --graph "$graph_id" \
@@ -89,7 +107,7 @@ To import another tool's migration history table, such as `d1_migrations`, with 
 
 ## Adopt an existing D1 database
 
-Use the `d1-rest-v2` profile the same way: set `profile_ref = "d1-rest-v2"` in the connection endpoint and select the matching locked profile in `atomic-policy.json`, with `initialize: true`. The token needs D1 Read to plan and D1 Write to apply.
+Use the `d1-rest-v2` profile the same way: set `profile_ref = "d1-rest-v2"` in the connection endpoint and authorize the target with `--allow-initialize --allow-apply`. The token needs D1 Read to plan and D1 Write to apply.
 
 Planning reads the schema in two REST batches. D1 does not allow pragma table functions over catalog columns, so the second batch binds the table names from the first as JSON and reads the schema table again. A change between the two batches stops planning with `adoption.schema-drift`. D1's own `_cf_KV` table is outside the baseline, like `sqlite_` and `_migra_` objects.
 

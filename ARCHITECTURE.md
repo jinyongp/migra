@@ -38,7 +38,8 @@ flowchart LR
   gh[GitHub Releases<br/>release assets]
 
   operator -- "commands; text/JSON/JSONL results" --> migra
-  owner -- "connection policies, credential files,<br/>program and runner registrations" --> state
+  owner -- "migra target authorize" --> migra
+  owner -- "program and runner registrations" --> state
   migra -- "reads/writes with revision checks" --> project
   migra -- "catalogs, objects, receipts" --> state
   migra -- "TLS 1.2/1.3, explicit CA;<br/>plaintext to loopback only" --> pg
@@ -52,7 +53,7 @@ flowchart LR
 | Actor / system | Relationship | Evidence |
 |---|---|---|
 | Operator or automation | Runs `migra` commands and reads text, JSON, or JSONL output. | `crates/migra-contracts/src/output.rs:10-13`, [docs/automation.md](docs/automation.md) |
-| Host owner | Provisions connection policies and owner-only credential files under the host state directory. Migra reads them and never discovers credentials from the environment. | [docs/sqlite-d1.md](docs/sqlite-d1.md) "Host authorization", `crates/migra-host/src/credential_files.rs:1-2` |
+| Host owner | Runs `migra target authorize`, which connects, identifies the database and writes the connection policy and owner-only credential files under the host state directory. Migra never discovers credentials from the environment. | [docs/connection-policies.md](docs/connection-policies.md), `crates/migra-cli/src/authorize_command.rs`, `crates/migra-host/src/credential_files.rs:1-2` |
 | PostgreSQL | Migration target reached with `tokio-postgres` over required TLS, or in plaintext at a loopback address when both the project and the owner's policy say so. | `crates/migra-adapter-postgres/src/driver.rs:116-177,235-267`, `crates/migra-cli/src/plan_observation.rs:200-212` |
 | SQLite | Migration target opened as a local file with `rusqlite`. | `crates/migra-adapter-sqlite/src/lib.rs:36-107` |
 | Cloudflare D1 | Migration target reached through `POST /client/v4/accounts/{account}/d1/database/{db}/query`. Migra reads Wrangler's configuration, migration files, and ledger itself and never runs Wrangler. | `crates/migra-adapter-d1/src/lib.rs:88-93,141-194`, `crates/migra-cli/src/history_wrangler.rs:1-8` |
@@ -84,7 +85,7 @@ multi-thread runtime (`Cargo.toml`).
 | Runtime catalog | `~/.migra/runtime.sqlite` | `migra-catalog` | Machine-level records such as installations and selections (`crates/migra-cli/src/local_initialization.rs:284-292`). |
 | Project catalog | `~/.migra/project-<sha256>.sqlite` | `migra-store` over `migra-catalog` | Drafts, request receipts, plan, activation and run references, environments, targets, bindings, waivers, squashes, pins, tombstones (`crates/migra-contracts/src/storage.rs:562-588`). |
 | Object store | `~/.migra/objects/object-<digest>/{payload,marker.json}` | `migra-store` | Artifact bytes referenced from catalog rows. Bytes become authoritative only after the catalog and pin commit (`crates/migra-store/src/lib.rs:1-2`, `crates/migra-store/src/objects.rs:1-4`). |
-| Host authorization | `~/.migra` registered host state | Host owner (written), `migra-host` (read) | Connection policies: `policy.json`, `ca.der`, and `password` for PostgreSQL; `atomic-policy.json` for SQLite and D1, with `d1.json` and `d1.token` for D1. Trusted-program `policy.json`. Runner `enrollment.json`. (`crates/migra-host/src/connection_policy.rs:156-162`, [docs/sqlite-d1.md](docs/sqlite-d1.md) "Host authorization", `crates/migra-host/src/trusted_program.rs:156-206`, `crates/migra-cli/src/worker_command.rs:96-103`). |
+| Host authorization | `~/.migra` registered host state | `migra target authorize` or the host owner (written), `migra-host` (read) | Connection policies: `policy.json`, `ca.der`, and `password` for PostgreSQL; `atomic-policy.json` for SQLite and D1, with `d1.json` and `d1.token` for D1. Trusted-program `policy.json`. Runner `enrollment.json`. (`crates/migra-host/src/connection_policy.rs`, [docs/connection-policies.md](docs/connection-policies.md) "Files of a policy", `crates/migra-host/src/trusted_program.rs:156-206`, `crates/migra-cli/src/worker_command.rs:96-103`). |
 | Target authority | Inside each target database | Target adapters | PostgreSQL schema `_migra`; SQLite/D1 tables `_migra_*`. See [Target-side state](#target-side-state). |
 
 The state root is `$HOME/.migra` on Unix and `home_dir()/.migra` on Windows; Migra
@@ -359,8 +360,7 @@ boundaries come from the boundary test, not from manifests alone.
 **Unknown:**
 
 - No CLI command writes `trusted-programs/*/policy.json` or `runners/*/enrollment.json`
-  in production code; only tests do. Who provisions them, and how, is undocumented
-  beyond the connection-policy instructions in [docs/sqlite-d1.md](docs/sqlite-d1.md).
+  in production code; only tests do. Who provisions them, and how, is undocumented.
 - Whether diagnostics and run event journals are persisted, and where.
 - Windows-specific process spawning and state-root details beyond `home_dir()/.migra`.
 - What supervises a worker that dies, beyond the liveness probe.

@@ -16,7 +16,7 @@ Because the descriptor is frozen, never change the capabilities or operations of
 | `d1-rest-v2` | `migra.d1` | `d1`, `migra.d1` | `adoption.observe`, `adoption.write`, `adoption.external_file` for `wrangler.d1` |
 | `postgres-tcp-v1` | `migra.postgres` | `postgresql`, `migra.postgres` | none |
 
-PostgreSQL connections take their profile from the registered [connection policy](postgresql.md#authorize-the-connection). PostgreSQL profiles declare no adoption capabilities: the native PostgreSQL provider supports `plan create --adopt-existing` for every registered profile. Running [SQL files](adoption.md#apply-postgresql-sql-files) of an earlier tool is not a capability either: it needs the operation `postgresql.migration.files`, which `postgres-tcp-v1` declares, and the operator's `sql-file-policy.json`.
+PostgreSQL connections take their profile from the registered [connection policy](postgresql.md#authorize-the-connection). PostgreSQL profiles declare no adoption capabilities: the native PostgreSQL provider supports `plan create --adopt-existing` for every registered profile. Running [SQL files](adoption.md#apply-postgresql-sql-files) of an earlier tool is not a capability either: it needs the operation `postgresql.migration.files`, which `postgres-tcp-v1` declares, and the owner's permission (`migra target authorize --allow-sql-files`).
 
 ## Registering a built-in profile
 

@@ -86,7 +86,7 @@ The source type is `mapped.table`. `layout: entries` reads one entry per row; `l
 - `revision` lists the revision columns; without it the key is the revision.
 - `state` names a text column. When it is mapped, `states` maps each value the column holds to one of the states above, for example `{"ok": "applied", "bad": "failed"}`. A value missing from `states` is refused. Without a state column, entries are `unknown`.
 - `ordinal` names an integer column, `recorded_at` an RFC 3339 text column.
-- `checksum` is `{column, algorithm, scope, encoding}` with `encoding` `text` or `blob`.
+- `checksum` is `{column, algorithm, scope, encoding}`, for example `{"column": "digest", "algorithm": "sha256", "scope": "file_bytes", "encoding": "text"}`. `scope` is `file_bytes` for a checksum of the file as it is, or `source_native` for one that only the tool can compute. `encoding` is `text` or `blob`.
 - `dirty` (checkpoint only) names a boolean column on PostgreSQL or an integer 0/1 column on SQLite and D1.
 
 Keys and revisions can be integer or text columns. Migra reads only the mapped columns, and at most 10,000 rows per table. The same incomplete-entry rule as for manifests applies to mapped rows.
@@ -192,6 +192,20 @@ migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" 
 
 In a `plan create --input` request, set `body.intent` to `{"type": "wrangler_forward", "name", "expected_sha256", "mode", "applied_manifest_path", "allow_cascade"}`; only `name` is required. `plan show` reports the intent as `wrangler_forward`.
 
+Each plan runs one file, because Wrangler also commits after each file. To run several, plan the next one after the last is applied. This runs every file of a database that [started empty](#start-an-empty-database), and stops at the first one that fails:
+
+```bash
+set -euo pipefail
+for path in app/migrations/*.sql; do
+  file=${path##*/}
+  plan_id=$(migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+    --wrangler-next "$file" --request-id "plan-$file" --output json | jq -er '.data.plan.id')
+  migra apply --plan "$plan_id" --request-id "apply-$file"
+done
+```
+
+The names must be in the order above, which the shell's own order is when every number has the same number of digits. After an interruption, run the loop again in the same Migra home: applied files return their original result, and it goes on with the file that was not applied. An apply that was interrupted exits with status 6; [recover it](sqlite-d1.md#recover-an-interrupted-apply) first. In another home, start with the file after `external_history.sources[].wrangler.last_applied` of `migra status --live --output json`.
+
 The plan checks the history it continues: the adoption's ledger rows, or the rows and schema the last applied file left.
 
 - The files are found again with the binding's directory, pattern and ledger table. The earlier files must have the same names (`file-order`) and bytes (`file-changed`), and `name` must be the first pending file (`file-not-next`, or `file-not-pending` when none is left). Refusals name `/body/intent/name` or the file as `/body/intent/migrations/<index>`.
@@ -233,17 +247,11 @@ After an adoption with a [table map](#map-an-existing-history-table) or the [SQL
 - `search_path` is where names without a schema are looked up. It starts with a registered schema and defaults to the registered schemas.
 - `version_tables` names up to four [other tables that say the version](#keep-other-version-tables-in-step).
 
-The operator allows the history table in `sql-file-policy.json`, beside the connection's `policy.json`. The first four fields are those of [`external-history-policy.json`](postgresql.md#read-history-tables-outside-the-scope):
+The database owner allows SQL files by naming their history table, along with the other permissions of the [connection policy](connection-policies.md):
 
-```json
-{
-  "format_revision": 1,
-  "target_binding": {"kind": "…", "format_revision": 1, "digest": "…", "byte_length": "…"},
-  "target_revision": "…",
-  "graph_id": "orders",
-  "valid_until": "2027-01-01T00:00:00Z",
-  "ledger": {"schema": "public", "table": "schema_version"}
-}
+```sh
+migra target authorize --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --allow-apply --allow-sql-files public.schema_version
 ```
 
 ### Plan and apply one file
@@ -422,8 +430,8 @@ Prepare the new database. Neither the dump nor Migra creates these:
 
 1. The registered schemas, with nothing in them but what extensions made. The file can create an extension of these schemas when the connection's role may do so. Create the others yourself and delete their lines. A history table outside the registered schemas is refused (`history-outside-scope`); `tern` takes another place in `version_table`.
 2. Every role the file names. Without one, its `GRANT` fails and nothing is applied.
-3. Migra's own history, created with an explicit baseline plan as in [Initialize and apply](sqlite-d1.md#initialize-and-apply), and the connection policy [replaced after it](postgresql.md#authorize-the-connection).
-4. `sql-file-policy.json`, as [above](#describe-the-files).
+3. A [connection policy](postgresql.md#authorize-the-connection) with `--allow-initialize`, `--allow-apply` and `--allow-sql-files`.
+4. Migra's own history, created with an explicit baseline plan as in [Initialize and apply](sqlite-d1.md#initialize-and-apply).
 
 ```sh
 migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
@@ -437,7 +445,7 @@ The file runs under the same rules as any other, and it, the baseline's version 
 - `already-started`: this graph already has an adoption or an SQL file here.
 - `schema-not-empty`: names an object in a registered schema. A dump does not go into a schema that is in use; [adopt the database](postgresql.md#adopt-an-existing-database) instead.
 
-[The next file](#continue-with-the-next-file) is the first one after the baseline's version, as in an adopted database at that version. Older files may stay in `directory`: Migra counts them as applied and keeps no receipts for them. The earlier tool can go on too if it looks only at the version, like `tern`. SQLx runs every file that has no row, so give it a directory without the older files and with the baseline itself, named for its version.
+[The next file](#continue-with-the-next-file) is the first one after the baseline's version, as in an adopted database at that version. Older files may stay in `directory`: Migra counts them as applied and keeps no receipts for them. The same holds for an adopted database that the earlier tool started from a baseline of that version, so that every row of its history has a later one. The earlier tool can go on too if it looks only at the version, like `tern`. SQLx runs every file that has no row, so give it a directory without the older files and with the baseline itself, named for its version.
 
 ### What Migra cannot check
 

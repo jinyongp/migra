@@ -29,7 +29,13 @@ Another home needs its own access to the database. Nothing that grants access is
    migra target register Orders --adapter postgresql --connection-ref orders-db --scope-ref orders
    ```
 
-3. Add a connection policy for that target, as for [PostgreSQL](postgresql.md#authorize-the-connection) or [SQLite and D1](sqlite-d1.md#host-authorization). On PostgreSQL, use the policy for a database that already has its Migra history, with `authority_presence` set to `present`.
+3. Authorize that target, as for [PostgreSQL](postgresql.md#authorize-the-connection) or [SQLite and D1](sqlite-d1.md#host-authorization). The database has its Migra history, so `--allow-initialize` is not needed.
+
+   ```sh
+   migra target authorize --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+     --secret-file ~/secrets/orders-password --ca-file ~/secrets/orders-ca.pem --allow-apply
+   ```
+
 4. Read the state of the database.
 
    ```sh
@@ -74,7 +80,7 @@ If several homes made earlier changes, run one apply from each of them.
 
 A home can be restored from a backup or moved to another path. It keeps its identity, and what other homes changed in the meantime is read from the database. The backup must contain all of `~/.migra`. A database file is never part of it.
 
-Connection policies of a SQLite file name the file itself, so replace them when the database file was copied to another place.
+A [connection policy](connection-policies.md) of a SQLite file names the file itself, so authorize the target again when the database file was copied to another place.
 
 ## Copies of a SQLite file
 

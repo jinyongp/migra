@@ -51,6 +51,8 @@ Commit both files. In another clone, run `migra init` without options to go on w
 - [Continue in another folder, computer or CI container](docs/continuing.md)
 - [PostgreSQL environments, plans, and bootstrap](docs/postgresql.md)
 - [SQLite and Cloudflare D1 targets](docs/sqlite-d1.md)
+- [Connection policies](docs/connection-policies.md)
+- [Migration history and files of an earlier tool](docs/adoption.md)
 - [Automation, retries, and database fixtures](docs/automation.md)
 - [Database providers and adoption profiles](docs/providers.md)
 

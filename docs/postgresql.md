@@ -54,103 +54,44 @@ Migra resolves the project and its lock relative to that file. A missing or inva
    selector = { type = "postgresql.schemas", version = 1, names = ["public"] }
    ```
 
-3. Register the target and read its record. The policy in the next section needs `id`, `revision` and `record_ref` from the output.
+3. Register the target. `data.resource.id` of the JSON output is its target ID.
 
    ```sh
    migra target register Orders --adapter postgresql --connection-ref orders-db --scope-ref orders
-   migra target show "$target_id" --output json
    ```
 
 ### Authorize the connection
 
-The database owner authorizes one target and scope with files in the project's host state, which is `~/.migra` unless the project was set up elsewhere. Keep every directory at mode `0700` and every file at `0600`, and keep them outside the checkout. Each home that uses the database needs its own; see [Continue a database from another home](continuing.md#continue-a-database-from-another-home).
-
-| File in `connection-policies/<key>/` | Contents |
-| --- | --- |
-| `policy.json` | The authorization described below. |
-| `ca.der` | The certificate authority that signed the server certificate, in DER form. |
-| `credentials/password` | The password of the connection's `user`, without a line break at the end. |
-
-`<key>` and one policy field are digests of small JSON documents. The keys are in alphabetical order and there are no spaces.
+The database owner says what this Migra home may do with the target. This command connects with the password and the certificate authority, reads which database it is, and writes a [connection policy](connection-policies.md) for 90 days.
 
 ```sh
-digest() { printf '%s\0%s' "$1" "$2" | sha256sum | cut -d ' ' -f 1; }
-
-# <key>
-digest migra/connection-policy-path/1/jcs-rfc8785-v1 '{"project":"shop","scope":"orders","target":"target:…"}'
-
-# requested_scope: the scope's selector, whose byte_length is the length of this JSON text
-digest migra/data/1/jcs-rfc8785-v1 '{"names":["public"],"type":"postgresql.schemas","version":1}'
+migra target authorize --target "$target_id" --scope orders --graph main \
+  --secret-file ~/secrets/orders-password --ca-file ~/secrets/orders-ca.pem \
+  --allow-initialize --allow-apply
 ```
 
-`policy.json` names the physical database, so that a connection that reaches another server is refused. Run this query as the connection user to get its ID.
+`--allow-initialize` lets a baseline or adoption plan start the Migra history of a database that has none, and `--allow-apply` lets Migra apply plans. Without them, the policy only allows reading. Keep the password file outside the checkout. Migra copies the password into its home and shows it nowhere.
 
-```sql
-SELECT 'postgresql:' || encode(sha256(
-         convert_to('migra/postgresql-database-identity/1', 'UTF8') || '\x00'::bytea
-         || int8send(system_identifier) || substring(int8send(d.oid::int8) FROM 5)), 'hex')
-FROM pg_control_system(), pg_database AS d
-WHERE d.datname = current_database();
-```
+Run the command again to renew or change the policy. Each home that uses the database needs its own; see [Continue a database from another home](continuing.md#continue-a-database-from-another-home).
 
-This policy lets Migra create its history in a database that has none.
+### If Migra cannot use the connection
 
-```json
-{
-  "project_id": "shop",
-  "scope_id": "orders",
-  "target": {
-    "registered_target_id": "target:…",
-    "binding": {"kind": "migra.target_record", "format_revision": 1, "digest": "sha256:…", "byte_length": "…"},
-    "binding_revision": "catalog:…",
-    "profile": {"adapter_id": "migra.postgres", "profile_id": "postgres-tcp-v1", "…": "…"},
-    "requested_scope": {"kind": "migra.data", "format_revision": 1, "digest": "sha256:…", "byte_length": "60"},
-    "expected_identity": {"kind": "database", "physical_target_id": "postgresql:…", "authority_presence": "absent"}
-  },
-  "address": "192.0.2.10",
-  "certificate_authority": {"digest": "sha256:…", "byte_length": "…"},
-  "trust_ref": "orders-ca",
-  "secret_ref": "orders-password",
-  "credential_provider_id": "local",
-  "secret_provider": {"kind": "migra.data", "format_revision": 1, "digest": "sha256:…", "byte_length": "…"},
-  "minimum_server_version": 180000,
-  "valid_until": "2027-01-01T00:00:00Z",
-  "bootstrap": {"graph_id": "main", "incarnation": "orders-1"}
-}
-```
-
-- `target.binding` is the target's `record_ref` and `target.binding_revision` is its `revision`. Registering a changed target gives new values, and the old policy stops working.
-- `target.profile` is the whole `postgres-tcp-v1` entry of `profiles` in `migra.lock.json`.
-- `address` is the IP address to connect to. The server certificate is checked against the connection's `host`. Without `address`, Migra looks up `host` each time it connects and uses the first address that accepts a connection. Leave it out for a managed database whose address changes.
-- `certificate_authority` is the SHA-256 digest and size of `ca.der`. Only a [connection without TLS](#connect-without-tls-on-this-machine) leaves it out.
-- `trust_ref`, `secret_ref` and `credential_provider_id` repeat the connection's `trust_ref`, `reference` and `provider`.
-- `secret_provider` identifies where the password is kept. For the local file, use the profile's `runtime_manifest`.
-- `minimum_server_version` is a `server_version_num` of PostgreSQL 17 or 18, such as `170000`. It also fixes the major version.
-- `bootstrap` allows a baseline or adoption plan for one graph. Choose an `incarnation` name for this generation of the database.
-
-After the first plan has been applied, replace the policy: remove `bootstrap`, list the graphs that may run changes in `dispatch_graphs`, and record the created history in `expected_identity`.
-
-```json
-"expected_identity": {"kind": "database", "physical_target_id": "postgresql:…", "authority_presence": "present", "target_incarnation": "orders-1"}
-```
-
-```json
-"dispatch_graphs": ["main"]
-```
-
-If Migra cannot use the connection, the diagnostic names what to check:
+The diagnostic names what to check:
 
 | Name | Check |
 | --- | --- |
 | `connection.address` | The name in `host` can be looked up from this machine. |
-| `connection.server` | The server answers at `address` and the connection's port, and `ca.der` signed the certificate for `host`. |
-| `connection.certificate-authority` | `ca.der` holds one DER certificate. |
-| `connection.sign-in` | The user, `credentials/password` and the server's `pg_hba.conf`. |
+| `connection.server` | The server answers at its address and port, and the certificate authority signed the certificate for `host`. |
+| `connection.certificate-authority` | The file of the certificate authority holds a certificate. |
+| `connection.sign-in` | The user, the password and the server's `pg_hba.conf`. |
 | `connection.database` | The database exists and the user may connect to it. |
-| `connection.server-version` | The server is at least `minimum_server_version` and has the same major version. |
-| `target.identity-mismatch` | `expected_identity` names this database and its current Migra history. |
-| `baseline.authority-present` | Migra already manages this database, but `expected_identity` still says `absent`. |
+| `connection.server-version` | The server is PostgreSQL 17 or 18 and still has the major version that was authorized. |
+| `target.identity-mismatch` | The connection reaches the database and the history that were authorized. |
+| `baseline.authority-present` | Migra already manages this database. Continue with other plans, or authorize it again. |
+| `baseline.history-regressed` | The database lost a history that this home has seen, for example through a restore. Authorize it again to start a new one. |
 | `target.schema-missing` | Every registered schema exists. |
+
+The names that start with `authorize.` are in [If the command stops](connection-policies.md#if-the-command-stops).
 
 ### Connect without TLS on this machine
 
@@ -160,7 +101,7 @@ An SSH tunnel, a cloud provider's database proxy, a development server or a serv
 endpoint = { kind = "tcp_database", host = "localhost", port = 5432, database = "orders", user = "migration", tls = { kind = "disabled", policy_ref = "orders-tunnel" } }
 ```
 
-In `policy.json`, leave out `certificate_authority`, set `address` to the loopback address (`127.0.0.1` or `::1`) and `trust_ref` to the connection's `policy_ref`. `ca.der` is not needed. Migra refuses any other address, and a policy that does not agree with the declaration. It never changes between TLS and plaintext by itself.
+Authorize it without `--ca-file`. Migra refuses an address that is not on this machine, and a policy that does not agree with the declaration. It never changes between TLS and plaintext by itself.
 
 The tunnel protects the data on the network. On the machine itself, another program that takes the port first can receive the password, so use TLS where you do not trust the machine's other users.
 
@@ -168,7 +109,7 @@ The tunnel protects the data on the network. On the machine itself, another prog
 
 Before running a live migration, prepare the following.
 
-- A registered PostgreSQL target with a current [connection policy](#connect-a-postgresql-target), managed schema scope, and migration graph.
+- A registered PostgreSQL target that is [authorized](#authorize-the-connection) with `--allow-apply`, a managed schema scope, and a migration graph.
 - An existing Migra history in the database. Create it with an explicit baseline plan for an empty database, or by [adopting an existing database](#adopt-an-existing-database).
 - A built change candidate with one `postgresql.schema.transactional` version 1 operation, or with a `create_table` and an `add_nullable_column` for the same new table in one atomic step. The supported payload kinds are `create_table` and `add_nullable_column`. `add_nullable_column` accepts an ordinary table without indexes, keys, constraints other than `NOT NULL`, triggers, column defaults, row security or partitions. [Payload schema](../crates/migra-adapter-postgres/schemas/payloads-v1.schema.json)
 
@@ -205,7 +146,7 @@ migra status --live --target "$target_id" --scope "$scope_id" --graph "$graph_id
 
 ## Adopt an existing database
 
-Use adoption when the selected schemas already contain tables but have no Migra history. The registered connection policy needs the same owner grant that first authority initialization uses.
+Use adoption when the selected schemas already contain tables but have no Migra history. The target must be [authorized](#authorize-the-connection) with `--allow-initialize`.
 
 1. Create the adoption plan. Planning reads the database and stores a fixed plan locally. It writes nothing to the database.
 
@@ -262,22 +203,7 @@ To import another tool's migration history with the adoption, see [Import existi
 
 ### Read history tables outside the scope
 
-A history table map may name a table outside the registered schemas, such as a tool's own `legacy.schema_migrations`. Migra reads such a table only when the operator allows it in `external-history-policy.json`, a file beside the registered connection's `policy.json` in the same directory:
-
-```json
-{
-  "format_revision": 1,
-  "target_binding": {"kind": "…", "format_revision": 1, "digest": "…", "byte_length": "…"},
-  "target_revision": "…",
-  "graph_id": "orders",
-  "valid_until": "2027-01-01T00:00:00Z",
-  "tables": [
-    {"schema": "legacy", "table": "schema_migrations", "columns": ["version", "dirty"]}
-  ]
-}
-```
-
-`target_binding` and `target_revision` are the `target.binding` and `target.binding_revision` of `policy.json`. `graph_id` is the selected graph. `tables` lists at most 16 tables, each with the columns Migra may read; `_migra` is never allowed. A missing file allows no table outside the scope; planning then stops with `migra.authority.denied`. A malformed file is refused, and an expired file or one bound to another target or graph is denied.
+A history table map may name a table outside the registered schemas, such as a tool's own `legacy.schema_migrations`. Migra reads such a table only when the operator allows its columns in [`external-history-policy.json`](connection-policies.md#external-history-policyjson), a file beside the connection policy. Without it, planning stops with `migra.authority.denied`.
 
 The adoption plan fixes the digest of the file. Apply reads the file again and stops with `adoption.history-policy` if it changed or was removed. Row security on an allowed table must let the connection role read every row.
 

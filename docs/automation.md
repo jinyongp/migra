@@ -27,6 +27,15 @@ Retrieve the retained result with the original request ID.
 migra request show "$request_id" --output json
 ```
 
+A request ID keeps its original input, so `migra init` with the same ID and another project ID is refused. If `init` stopped because the project ID was already taken, give the request up and start again under a new ID. The refusal has the revision of the old request in `diagnostics[].facts.request.observed_revision`:
+
+```sh
+migra init --project-id orders-eu --request-id init-orders-2 \
+  --replace-request-id init-orders --if-revision "$observed_revision"
+```
+
+Only a request that has not written the project files can be replaced.
+
 If you already have the original run ID and its effect is uncertain, use `migra run reconcile "$run_id"` to observe the existing run before deciding what to do next. On PostgreSQL, a run that did not commit is recorded as failed without effect once another Migra change has committed, because it can no longer commit after that. Until then it stays unknown.
 
 ## Verify a migration in an isolated fixture
