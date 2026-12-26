@@ -154,18 +154,29 @@ const ROWS: &[(&str, &str, &str)] = &[
     ),
     ("pg_tablespace", "x.oid", "true"),
     ("pg_parameter_acl", "x.oid", "true"),
-    ("pg_extension", "x.oid", "true"),
-    ("pg_cast", "x.oid", "true"),
-    ("pg_transform", "x.oid", "true"),
-    ("pg_language", "x.oid", "true"),
-    ("pg_am", "x.oid", "true"),
-    ("pg_event_trigger", "x.oid", "true"),
+    // An extension is in a schema, and what it makes without one belongs to it.
+    ("pg_extension", "x.oid", "x.oid NOT IN (TABLE extension)"),
+    ("pg_cast", "x.oid", UNOWNED),
+    ("pg_transform", "x.oid", UNOWNED),
+    ("pg_language", "x.oid", UNOWNED),
+    ("pg_am", "x.oid", UNOWNED),
+    ("pg_event_trigger", "x.oid", UNOWNED),
     ("pg_publication", "x.oid", "true"),
     ("pg_publication_namespace", "x.oid", "true"),
-    ("pg_foreign_data_wrapper", "x.oid", "true"),
-    ("pg_foreign_server", "x.oid", "true"),
+    ("pg_foreign_data_wrapper", "x.oid", UNOWNED),
+    ("pg_foreign_server", "x.oid", UNOWNED),
     ("pg_largeobject_metadata", "x.oid", "true"),
 ];
+
+/// Not made by an extension of a registered schema.
+const UNOWNED: &str = "(x.tableoid, x.oid) NOT IN (SELECT d.classid, d.objid \
+     FROM pg_catalog.pg_depend d \
+     WHERE d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass \
+       AND d.refobjid IN (TABLE extension) AND d.deptype = 'e')";
+/// The extensions of the registered schemas, which their catalog lists.
+const EXTENSION: &str = "SELECT x.oid FROM pg_catalog.pg_extension x \
+     JOIN pg_catalog.pg_namespace n ON n.oid = x.extnamespace \
+     WHERE n.nspname::pg_catalog.text = ANY($1)";
 
 fn fingerprint_sql() -> String {
     let members = [
@@ -195,7 +206,8 @@ fn fingerprint_sql() -> String {
         })
         .collect();
     format!(
-        "WITH inside AS MATERIALIZED ({INSIDE}), {}, seen(entry) AS ({}) \
+        "WITH inside AS MATERIALIZED ({INSIDE}), \
+         extension AS MATERIALIZED ({EXTENSION}), {}, seen(entry) AS ({}) \
          SELECT pg_catalog.count(*)::pg_catalog.text || ':' || COALESCE(pg_catalog.sum(\
          pg_catalog.hashtextextended(entry, 0)), 0)::pg_catalog.text FROM seen",
         members.join(", "),

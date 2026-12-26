@@ -73,9 +73,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const SOURCE: &str = "/body/intent/source_path";
 const FILE: &str = "/body/intent/file_name";
 const THROUGH: &str = "/body/intent/through_name";
-/// Files an earlier tool applied are only compared, and may be larger than the
-/// ones Migra runs.
-const APPLIED_LIMIT: u64 = 16 << 20;
 const DOWN_TO: &str = "/body/intent/down_to";
 /// Step of the plan's only unit.
 pub(crate) const STEP: &str = "sql";
@@ -469,6 +466,32 @@ fn checks(source: &SqlSource, at: &str, bytes: &[u8]) -> Result<Vec<MigrationChe
             })
         })
         .collect()
+}
+
+/// Read the SQL file at `path`, which `at` names.
+fn read_sql(
+    roots: &RegisteredLocalRoots,
+    path: &SourcePath,
+    at: &str,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<Vec<u8>, PortError> {
+    let limit = script::MAX_BYTES as u64;
+    history_wrangler::read_up_to(roots, path, at, limit, call, publications)?
+        .ok_or_else(|| publications.history_input(at, "file-missing"))
+}
+
+/// One plan holds the text of all its `files`. `at` names the last one.
+fn together(files: &[MigrationSql], at: &str) -> Result<(), Refused> {
+    let bytes: usize = files
+        .iter()
+        .flat_map(|file| &file.sql)
+        .map(String::len)
+        .sum();
+    if bytes > script::MAX_BYTES {
+        return Err(refused(at, "file-range-limit"));
+    }
+    Ok(())
 }
 
 /// Read the checks of the SQL file at `path`, if there are any.
@@ -1156,7 +1179,7 @@ impl Ground<'_> {
             ));
         }
         self.report(project, None, publications).await?;
-        let bytes = history_wrangler::read_input(roots, &path, &at, call, publications)?;
+        let bytes = read_sql(roots, &path, &at, call, publications)?;
         let checks = read_checks(roots, &path, &at, call, publications)?;
         let version = &baseline.version;
         let file = prepared(&self.source, &at, name, version, &bytes, checks).map_err(refuse)?;
@@ -1433,8 +1456,7 @@ impl Ground<'_> {
             let at = at_version(applied.version.parse().map_err(|_| corrupt())?);
             let path = self.path(&applied.name);
             let roots = project.host.roots();
-            let bytes = history_wrangler::read_present(roots, &path, &at, call, publications)?
-                .ok_or_else(|| refuse(refused(&at, "file-missing")))?;
+            let bytes = read_sql(roots, &path, &at, call, publications)?;
             let back = RevertedFile {
                 run_id: undone.run.clone(),
                 version: undone.before.clone().unwrap_or_else(|| {
@@ -1443,6 +1465,7 @@ impl Ground<'_> {
                 }),
             };
             files.push(reverted(source, &at, applied, &bytes, back).map_err(refuse)?);
+            together(&files, DOWN_TO).map_err(refuse)?;
         }
         let before = (self.schema(project, &last, &standing, publications)).await?;
         Ok(self.continuing(Direction::Down, standing, files, before))
@@ -1496,19 +1519,14 @@ impl Ground<'_> {
         let first = next(&found, &versions, requested).map_err(refuse)?;
         let range = through(&found, first, last).map_err(refuse)?;
         let read = |pointer: &str, name: &str| {
-            history_wrangler::read_input(roots, &self.path(name), pointer, call, publications)
+            read_sql(roots, &self.path(name), pointer, call, publications)
         };
         unchanged(
             source,
             spec,
             rows,
             (&found, continued.baseline),
-            |version, name| {
-                let (path, at) = (self.path(name), at_version(version));
-                let limit = APPLIED_LIMIT;
-                history_wrangler::read_up_to(roots, &path, &at, limit, call, publications)?
-                    .ok_or_else(|| refuse(refused(&at, "file-missing")))
-            },
+            |version, name| read(&at_version(version), name),
             refuse,
         )?;
         let mut planned = vec![];
@@ -1522,6 +1540,7 @@ impl Ground<'_> {
             let checks = read_checks(roots, &self.path(name), &at, call, publications)?;
             let version = version.to_string();
             planned.push(prepared(source, &at, name, &version, &bytes, checks).map_err(refuse)?);
+            together(&planned, THROUGH).map_err(refuse)?;
         }
         let before = (self.schema(project, requested, &standing, publications)).await?;
         self.ask(project, &mut planned, publications).await?;

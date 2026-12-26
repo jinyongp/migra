@@ -375,7 +375,7 @@ impl FileRun {
     /// Room for the longest statement and the schema read before and after.
     pub(crate) fn limits(limits: DriverLimits) -> DriverLimits {
         DriverLimits {
-            statement_bytes: 1024 * 1024,
+            statement_bytes: script::MAX_STATEMENT_BYTES,
             response_bytes: 128 * 1024 * 1024,
             ..limits
         }

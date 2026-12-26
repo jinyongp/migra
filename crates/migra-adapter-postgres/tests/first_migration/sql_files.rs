@@ -25,6 +25,7 @@ const SETUP: &[&str] = &[
     "CREATE SCHEMA app",
     "CREATE SCHEMA ops",
     "CREATE SCHEMA other",
+    "CREATE TYPE public.kind AS ENUM ('a')",
     "CREATE TABLE ops.schema_version (version integer NOT NULL)",
     "INSERT INTO ops.schema_version VALUES (3)",
     "CREATE TABLE public.applied (id serial PRIMARY KEY, name text NOT NULL UNIQUE, \
@@ -480,6 +481,14 @@ async fn scenario(fixture: Fixture) {
             definition.clone(),
         ),
         (&["DROP TABLE other.t"], definition.clone()),
+        (
+            &["CREATE EXTENSION citext WITH SCHEMA other"],
+            definition.clone(),
+        ),
+        (
+            &["CREATE CAST (kind AS integer) WITH INOUT"],
+            definition.clone(),
+        ),
         (
             &["DO $$BEGIN CREATE SCHEMA more; END$$"],
             definition.clone(),
@@ -1173,10 +1182,13 @@ async fn baselines(harness: &Harness<'_>, admin: &mut PgSession) {
         .await
     );
 
-    // The settings pg_dump starts with, and tern's own table.
+    // What pg_dump starts with, and tern's own table. This extension also makes
+    // casts, which are in no schema.
     let statements = [
         "SELECT pg_catalog.set_config('search_path', '', false)",
         "SET row_security = off",
+        "CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public",
+        "COMMENT ON EXTENSION citext IS 'case-insensitive text'",
         items,
     ];
     let attempt = harness

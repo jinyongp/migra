@@ -4381,8 +4381,11 @@ async fn check_sql_baseline(
     let next = &["--sql-next", "101_labels.sql"][..];
     let baseline = &["--sql-baseline"][..];
 
-    // pg_dump creates the schema too, which an operator makes beforehand.
-    let dump = fs::read_to_string(files.join("dump.sql")).unwrap();
+    // pg_dump creates the schema too, which an operator makes beforehand. The
+    // dump of a grown database is long.
+    let mut dump = fs::read_to_string(files.join("dump.sql")).unwrap();
+    assert!(dump.contains("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;"));
+    dump.push_str(&format!("SELECT '{}';\n", "x".repeat(300)).repeat(5_000));
     write("baseline.sql", &dump);
     refuse(fresh, baseline, "unallowed", 3, "plan.sql-file-policy");
     for on in [adopted, fresh] {

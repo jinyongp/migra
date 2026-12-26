@@ -12,13 +12,15 @@
 use migra_app::execution::CheckQuery;
 use std::{collections::BTreeSet, ops::Range};
 
-pub const MAX_BYTES: usize = 1024 * 1024;
-pub const MAX_STATEMENTS: usize = 4096;
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_STATEMENTS: usize = 65_536;
+/// One request to the server, which a session keeps in memory as a whole.
+pub const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
 pub const MAX_CHECK_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefusalReason {
-    /// More than [`MAX_BYTES`] or [`MAX_STATEMENTS`].
+    /// More than [`MAX_BYTES`], [`MAX_STATEMENTS`] or [`MAX_STATEMENT_BYTES`].
     TooLarge,
     Nul,
     /// No statement at all.
@@ -41,8 +43,8 @@ pub enum RefusalReason {
     TextSetting,
     /// Creates, drops or renames a schema. Registered schemas always exist.
     Schema,
-    /// Roles and all they own, databases, extensions, subscriptions and servers,
-    /// which no schema contains.
+    /// Roles and all they own, databases, subscriptions and servers, which no
+    /// schema contains. An extension is in one, so the run decides about it.
     OutsideScope,
 }
 
@@ -105,10 +107,11 @@ pub fn statements(sql: &str) -> Result<Vec<Range<usize>>, Refusal> {
             if let Some((reason, at)) = current.refused(sql) {
                 return Err(refuse(&found, reason, at));
             }
-            if found.len() == MAX_STATEMENTS {
+            let to = to.span.end;
+            if found.len() == MAX_STATEMENTS || to - from > MAX_STATEMENT_BYTES {
                 return Err(refuse(&found, RefusalReason::TooLarge, from));
             }
-            found.push(from..to.span.end);
+            found.push(from..to);
         }
         if last {
             break;
@@ -325,8 +328,7 @@ impl Statement {
             ["ALTER", "SCHEMA", rest @ ..] if rest.contains(&"RENAME") => RefusalReason::Schema,
             [
                 "CREATE" | "ALTER" | "DROP",
-                "ROLE" | "USER" | "GROUP" | "EXTENSION" | "SERVER" | "DATABASE" | "TABLESPACE"
-                | "SUBSCRIPTION",
+                "ROLE" | "USER" | "GROUP" | "SERVER" | "DATABASE" | "TABLESPACE" | "SUBSCRIPTION",
                 ..,
             ]
             | ["DROP" | "REASSIGN", "OWNED", ..] => RefusalReason::OutsideScope,
@@ -381,10 +383,7 @@ fn outside_scope(verb: &str, rest: &[&str]) -> bool {
         ["DATABASE" | "TABLESPACE" | "PARAMETER", next, ..] if grants => {
             !matches!(*next, "TO" | "FROM" | "," | ".")
         }
-        [
-            "DATABASE" | "TABLESPACE" | "ROLE" | "EXTENSION" | "SERVER",
-            ..,
-        ] => !grants,
+        ["DATABASE" | "TABLESPACE" | "ROLE" | "SERVER", ..] => !grants,
         _ => false,
     }
 }
@@ -693,6 +692,8 @@ mod tests {
             "REVOKE ALL ON database FROM reader",
             "ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT ON TABLES TO reader",
             "COMMENT ON FOREIGN TABLE t IS 'x'",
+            "CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA app",
+            "COMMENT ON EXTENSION pgcrypto IS 'x'",
         ] {
             assert_eq!(split(sql), [sql]);
         }
@@ -782,7 +783,6 @@ mod tests {
                     "ALTER USER a SET search_path = app",
                     "DROP GROUP a",
                     "ALTER DATABASE a SET search_path = app",
-                    "CREATE EXTENSION pgcrypto",
                     "CREATE SERVER s FOREIGN DATA WRAPPER w",
                     "GRANT owner TO reader",
                     "GRANT CONNECT ON DATABASE \"a\" TO reader",
@@ -877,9 +877,17 @@ mod tests {
             (refusal.reason, refusal.statement),
             (RefusalReason::TooLarge, MAX_STATEMENTS + 1)
         );
-        let long = format!("SELECT '{}'", "a".repeat(MAX_BYTES));
+        let long = |bytes: usize| format!("SELECT '{}'", "a".repeat(bytes - "SELECT ''".len()));
+        let longest = long(MAX_STATEMENT_BYTES);
+        assert_eq!(statements(&longest).unwrap().len(), 1);
+        let refusal = statements(&format!("SELECT 1; {longest}2")).unwrap_err();
         assert_eq!(
-            statements(&long).unwrap_err().reason,
+            (refusal.reason, refusal.statement),
+            (RefusalReason::TooLarge, 2)
+        );
+        let file = format!("{longest};\n").repeat(MAX_BYTES / MAX_STATEMENT_BYTES);
+        assert_eq!(
+            statements(&file).unwrap_err().reason,
             RefusalReason::TooLarge
         );
     }

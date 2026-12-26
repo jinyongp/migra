@@ -248,15 +248,15 @@ migra plan show "$plan_id"
 migra apply --plan "$plan_id" --request-id labels-007
 ```
 
-`plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`). It can do so when both `record` and the table map name the checksum column. Compared files have at most 16 MiB (`file-limit`), and one whose text only the earlier tool can fill in is not compared.
+`plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`). It can do so when both `record` and the table map name the checksum column. A file whose text only the earlier tool can fill in is not compared. A file has at most 16 MiB and 65,536 statements, and one statement at most 1 MiB (`file-limit`).
 
-Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `LISTEN`, `DISCARD` and `DEALLOCATE`, making, renaming or dropping a schema, and changes to roles, databases, extensions, subscriptions and servers. `CREATE SCHEMA IF NOT EXISTS` may stay for a schema that is there. The refusal names the statement and its line.
+Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `LISTEN`, `DISCARD` and `DEALLOCATE`, making, renaming or dropping a schema, and changes to roles, databases, subscriptions and servers. `CREATE SCHEMA IF NOT EXISTS` may stay for a schema that is there. The refusal names the statement and its line. An extension may be created, changed or dropped when it is in a registered schema, so name it: `CREATE EXTENSION citext WITH SCHEMA app`.
 
 Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The file runs with the rights of the connection's role, which also needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
 
 - a statement fails (`migra.execution.sql_statement_failed` with the file, its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - a [check of your own](#check-the-data-around-a-file) does not return `true`
-- the file changes a definition or writes a table or sequence outside the registered schemas, or changes a role or the database, also through a function, a trigger or a `DO` block
+- the file changes a definition or writes a table or sequence outside the registered schemas, or changes a role, the database or an extension of another schema, also through a function, a trigger or a `DO` block
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
 - the earlier tool holds its lock, another Migra run is at work in the database, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
@@ -269,7 +269,7 @@ A file that runs cannot be stopped from outside. `migra run cancel` only keeps a
 
 ### Apply several files at once
 
-Add the last file to run, and the plan takes every file from the next one up to it, at most 128:
+Add the last file to run, and the plan takes every file from the next one up to it, at most 128 files and 16 MiB together (`file-range-limit`):
 
 ```sh
 migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
@@ -379,21 +379,21 @@ A new database does not have to run every old file. Add a baseline to `sql.json`
 }
 ```
 
-- `file` is relative to the project root and is read like the other files, at most 1 MiB and 4,096 statements: `{{.name}}` is filled in, and with `tern` only the part above the line runs. When `record` holds a `file_name` but no `version`, the file's own name has to start with the version. The file may lie in `directory`; it is never one of the next files there.
+- `file` is relative to the project root and is read like the other files, with the same limits: `{{.name}}` is filled in, and with `tern` only the part above the line runs. When `record` holds a `file_name` but no `version`, the file's own name has to start with the version. The file may lie in `directory`; it is never one of the next files there.
 - `version` is what the history table will hold.
 - `history` names that table: the [table map](#map-an-existing-history-table) the existing installations were adopted with, or `{"type": "sqlx"}` for SQLx's.
 
 Make the file from an up-to-date database:
 
 ```sh
-pg_dump --schema-only --schema=app --file=db/baseline.sql "$database_url"
+pg_dump --schema-only --schema=app --extension='*' --file=db/baseline.sql "$database_url"
 ```
 
 Delete its `CREATE SCHEMA` line; planning refuses it (`file-schema`). Migra skips the `\restrict` and `\unrestrict` lines.
 
 Prepare the new database. Neither the dump nor Migra creates these:
 
-1. The registered schemas, with nothing in them but what extensions made, and the extensions. A history table outside the registered schemas is refused (`history-outside-scope`); `tern` takes another place in `version_table`.
+1. The registered schemas, with nothing in them but what extensions made. The file can create an extension of these schemas when the connection's role may do so. Create the others yourself and delete their lines. A history table outside the registered schemas is refused (`history-outside-scope`); `tern` takes another place in `version_table`.
 2. Every role the file names. Without one, its `GRANT` fails and nothing is applied.
 3. Migra's own history, created with an explicit baseline plan as in [Initialize and apply](sqlite-d1.md#initialize-and-apply), and the connection policy [replaced after it](postgresql.md#authorize-the-connection).
 4. `sql-file-policy.json`, as [above](#describe-the-files).

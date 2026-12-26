@@ -392,13 +392,11 @@ def main():
                 execute("createdb", "-U", "migra_fixture", "migra_second_fixture")
             if dumped:
                 left = DUMPED_SCHEMA + (ROW_PER_FILE if options.sql_rows_cli else ONE_ROW)
-                # A dump of one schema leaves its extensions to the operator.
-                for database, schema in (("migra_fixture", left), ("migra_second_fixture", "")):
-                    execute("psql", "-U", "migra_fixture", "-d", database, "-v", "ON_ERROR_STOP=1", "-c",
-                            "CREATE EXTENSION pg_trgm;" + schema)
+                execute("psql", "-U", "migra_fixture", "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
+                        "CREATE EXTENSION pg_trgm;" + left)
                 (directory / "dump.sql").write_text(
                     execute("pg_dump", "-U", "migra_fixture", "-d", "migra_fixture", "--schema-only",
-                            "--schema=public"),
+                            "--schema=public", "--extension=*"),
                     encoding="utf-8", newline="\n",
                 )
             if options.scenario_cli or options.atomic_cli:
