@@ -39,7 +39,7 @@ Migra resolves the project and its lock relative to that file. A missing or inva
 
    The list must contain `migra.postgres`. If it does not, that release has no PostgreSQL profile and cannot run PostgreSQL migrations; [update Migra](updating.md) and update the lock again.
 
-2. Declare the connection and the schemas that Migra manages in `migra.toml`. The connection must use TLS with a verified server name.
+2. Declare the connection and the schemas that Migra manages in `migra.toml`. The connection must use TLS with a verified server name, unless it [stays on this machine](#connect-without-tls-on-this-machine).
 
    ```toml
    [[connections]]
@@ -121,8 +121,8 @@ This policy lets Migra create its history in a database that has none.
 
 - `target.binding` is the target's `record_ref` and `target.binding_revision` is its `revision`. Registering a changed target gives new values, and the old policy stops working.
 - `target.profile` is the whole `postgres-tcp-v1` entry of `profiles` in `migra.lock.json`.
-- `address` is the IP address to connect to. The server certificate is checked against the connection's `host`.
-- `certificate_authority` is the SHA-256 digest and size of `ca.der`.
+- `address` is the IP address to connect to. The server certificate is checked against the connection's `host`. Without `address`, Migra looks up `host` each time it connects and uses the first address that accepts a connection. Leave it out for a managed database whose address changes.
+- `certificate_authority` is the SHA-256 digest and size of `ca.der`. Only a [connection without TLS](#connect-without-tls-on-this-machine) leaves it out.
 - `trust_ref`, `secret_ref` and `credential_provider_id` repeat the connection's `trust_ref`, `reference` and `provider`.
 - `secret_provider` identifies where the password is kept. For the local file, use the profile's `runtime_manifest`.
 - `minimum_server_version` is a `server_version_num` of PostgreSQL 17 or 18, such as `170000`. It also fixes the major version.
@@ -142,6 +142,7 @@ If Migra cannot use the connection, the diagnostic names what to check:
 
 | Name | Check |
 | --- | --- |
+| `connection.address` | The name in `host` can be looked up from this machine. |
 | `connection.server` | The server answers at `address` and the connection's port, and `ca.der` signed the certificate for `host`. |
 | `connection.certificate-authority` | `ca.der` holds one DER certificate. |
 | `connection.sign-in` | The user, `credentials/password` and the server's `pg_hba.conf`. |
@@ -150,6 +151,18 @@ If Migra cannot use the connection, the diagnostic names what to check:
 | `target.identity-mismatch` | `expected_identity` names this database and its current Migra history. |
 | `baseline.authority-present` | Migra already manages this database, but `expected_identity` still says `absent`. |
 | `target.schema-missing` | Every registered schema exists. |
+
+### Connect without TLS on this machine
+
+An SSH tunnel, a cloud provider's database proxy, a development server or a service container in CI is reached at a loopback address and often has no TLS. Declare that in the connection, with a name of your choice as `policy_ref`:
+
+```toml
+endpoint = { kind = "tcp_database", host = "localhost", port = 5432, database = "orders", user = "migration", tls = { kind = "disabled", policy_ref = "orders-tunnel" } }
+```
+
+In `policy.json`, leave out `certificate_authority`, set `address` to the loopback address (`127.0.0.1` or `::1`) and `trust_ref` to the connection's `policy_ref`. `ca.der` is not needed. Migra refuses any other address, and a policy that does not agree with the declaration. It never changes between TLS and plaintext by itself.
+
+The tunnel protects the data on the network. On the machine itself, another program that takes the port first can receive the password, so use TLS where you do not trust the machine's other users.
 
 ## Review and apply a fixed plan
 

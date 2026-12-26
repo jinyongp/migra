@@ -1739,7 +1739,7 @@ pub(crate) async fn connect(
         },
         CredentialConnect {
             endpoint: registration.endpoint.clone(),
-            trust: registration.trust.clone(),
+            protection: registration.protection.clone(),
             provider: registration.credential_provider.clone(),
             requirement: registration.server,
             limits: registration.limits,

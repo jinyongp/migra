@@ -51,7 +51,7 @@ pub struct FrameStream<T> {
     payload: usize,
 }
 impl<T> FrameStream<T> {
-    fn new(inner: T, state: Arc<SessionState>, frame: usize, total: u64) -> Self {
+    pub(super) fn new(inner: T, state: Arc<SessionState>, frame: usize, total: u64) -> Self {
         Self {
             inner,
             state,

@@ -775,7 +775,7 @@ where
         || !matches!(
             admitted.connection.endpoint,
             ConnectionEndpoint::TcpDatabase {
-                tls: TlsPolicy::VerifyFull { .. },
+                tls: TlsPolicy::VerifyFull { .. } | TlsPolicy::Disabled { .. },
                 ..
             }
         )

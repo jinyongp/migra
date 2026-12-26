@@ -3,8 +3,8 @@
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{
-        DriverLimits, Endpoint, Password, PgSession, QueryLimits, QueryValue, ServerRequirement,
-        TlsTrust, TransactionEndFailure,
+        DriverLimits, Endpoint, Password, PgSession, Protection, QueryLimits, QueryValue,
+        ServerRequirement, TlsTrust, TransactionEndFailure,
     },
     guard::DatabaseGuard,
     ledger::{
@@ -81,11 +81,15 @@ impl Fixture {
             builtin_provider(),
         )
         .expect("fixture trust");
+        self.connect_over(Protection::Tls(trust), deadline).await
+    }
+
+    async fn connect_over(&self, protection: Protection, deadline: Instant) -> PgSession {
         PgSession::connect(
             self.endpoint(),
             Password::new(std::fs::read(self.files.join("password")).expect("fixture password"))
                 .expect("valid fixture password"),
-            trust,
+            protection,
             self.server(),
             DriverLimits {
                 statement_bytes: 16 * 1024,
@@ -97,7 +101,7 @@ impl Fixture {
             deadline,
         )
         .await
-        .expect("connect to private PostgreSQL over TLS")
+        .expect("connect to private PostgreSQL")
     }
 
     async fn expected_database(&self, deadline: Instant) -> PhysicalTargetId {
@@ -425,4 +429,48 @@ async fn scenario(fixture: Fixture) {
         matches!(query.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)])),
         "committed schema must exist after the original session is closed"
     );
+    loopback(&fixture, &mut observer, deadline).await;
+}
+
+/// A plaintext session to this machine is canceled like one over TLS.
+async fn loopback(fixture: &Fixture, observer: &mut PgSession, deadline: Instant) {
+    async fn holds(session: &mut PgSession, sql: &str, deadline: Instant) -> bool {
+        let statement = session.prepare(sql, &[], deadline).await.expect("prepare");
+        let limits = QueryLimits {
+            rows: 1,
+            cell_bytes: 8,
+            total_bytes: 128,
+        };
+        let reply = session.query(&statement, &[], limits, deadline).await;
+        let reply = reply.expect("one answer");
+        matches!(reply.rows(), [row] if matches!(row.as_slice(), [QueryValue::Boolean(true)]))
+    }
+    let encrypted =
+        "SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()";
+    let sleeping = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity \
+         WHERE wait_event = 'PgSleep')";
+    assert!(holds(observer, encrypted, deadline).await);
+    let mut session = fixture.connect_over(Protection::Loopback, deadline).await;
+    assert!(!holds(&mut session, encrypted, deadline).await);
+    let control = session.control();
+    let sleep = "SELECT pg_catalog.pg_sleep(60) IS NULL";
+    let statement = session.prepare(sleep, &[], deadline).await.expect("sleep");
+    let slept = tokio::spawn(async move {
+        let limits = QueryLimits {
+            rows: 1,
+            cell_bytes: 8,
+            total_bytes: 128,
+        };
+        let reply = session.query(&statement, &[], limits, deadline).await;
+        reply.is_err()
+    });
+    while !holds(observer, sleeping, deadline).await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(control.cancel(deadline).await.is_ok());
+    assert!(slept.await.unwrap());
+    // Without the request, the server would go on sleeping.
+    while holds(observer, sleeping, deadline).await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

@@ -193,7 +193,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
 [[connections]]
 id = "second-fixture"
 adapter = "postgresql"
-endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_second_fixture", user = "migra_fixture", tls = {{ kind = "verify_full", trust_ref = "fixture" }} }}
+endpoint = {{ kind = "tcp_database", host = "localhost", port = {}, database = "migra_second_fixture", user = "migra_fixture", tls = {{ kind = "disabled", policy_ref = "fixture" }} }}
 credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
 "#, json!(primary_schemas), address.port(), address.port())).unwrap();
     let declared = cli.invoke(&[
@@ -1426,11 +1426,13 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             connect_timeout: Duration::from_secs(5),
         },
         Password::new(fs::read(files.join("password")).unwrap()).unwrap(),
-        TlsTrust::new(
-            vec![fs::read(files.join("ca.der")).unwrap()],
-            builtin_provider(),
-        )
-        .unwrap(),
+        Protection::Tls(
+            TlsTrust::new(
+                vec![fs::read(files.join("ca.der")).unwrap()],
+                builtin_provider(),
+            )
+            .unwrap(),
+        ),
         ServerRequirement {
             major,
             minimum_version_num: u32::from(major) * 10_000,
@@ -3014,7 +3016,7 @@ async fn fixture_session(
     PgSession::connect(
         endpoint.clone(),
         Password::new(password.to_vec()).unwrap(),
-        TlsTrust::new(vec![ca.to_vec()], builtin_provider()).unwrap(),
+        Protection::Tls(TlsTrust::new(vec![ca.to_vec()], builtin_provider()).unwrap()),
         ServerRequirement {
             major,
             minimum_version_num: u32::from(major) * 10_000,
@@ -3243,13 +3245,21 @@ async fn initialize_authority(
     }
     let mut payload = json!({
         "project_id":"journey-project","scope_id":scope_id,
-        "target":w::semantic_json::inspection_target(&target).unwrap(),"address":"127.0.0.1",
-        "certificate_authority":{"digest":w::codec::sha256(&ca),"byte_length":ca.len().to_string()},
+        "target":w::semantic_json::inspection_target(&target).unwrap(),
         "trust_ref":"fixture","secret_ref":"fixture","credential_provider_id":"local",
         "secret_provider":artifact(json!("fixture credential provider")).0,
         "minimum_server_version":u32::from(major)*10_000,
         "valid_until":"2099-01-01T00:00:00Z","bootstrap":{"graph_id":"fixture-graph","incarnation":incarnation.as_str()}
     });
+    // The second database is reached in plaintext at a loopback address, the
+    // others over TLS at the address their name has.
+    if database == "migra_second_fixture" {
+        payload["address"] = json!("127.0.0.1");
+    } else {
+        payload["certificate_authority"] =
+            json!({"digest":w::codec::sha256(&ca),"byte_length":ca.len().to_string()});
+        private_file(&policy.join("ca.der"), &ca);
+    }
     if !initialize {
         payload.as_object_mut().unwrap().remove("bootstrap");
         payload["dispatch_graphs"] = json!(["fixture-graph"]);
@@ -3258,7 +3268,6 @@ async fn initialize_authority(
         &policy.join("policy.json"),
         &serde_json::to_vec(&payload).unwrap(),
     );
-    private_file(&policy.join("ca.der"), &ca);
     private_file(&secrets.join("password"), &password);
     if !initialize {
         return;

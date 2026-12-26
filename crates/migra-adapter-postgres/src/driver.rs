@@ -7,7 +7,8 @@ use rustls::{
     pki_types::{CertificateDer, ServerName},
 };
 use std::{
-    net::IpAddr,
+    future::Future,
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -15,11 +16,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
+    net::TcpStream,
     task::{AbortHandle, JoinHandle},
     time::timeout_at,
 };
 use tokio_postgres::{
-    Client, Config, Statement,
+    Client, Config, NoTls, Statement,
     config::{ChannelBinding, SslMode},
     types::{ToSql, Type},
 };
@@ -166,6 +168,14 @@ impl TlsTrust {
     }
 }
 
+/// How the bytes travel. The caller names one; neither falls back to the other.
+#[derive(Clone)]
+pub enum Protection {
+    Tls(TlsTrust),
+    /// Plaintext, for a loopback address only: it never leaves this machine.
+    Loopback,
+}
+
 /// Owned foreground authentication input. No Debug/Clone/serialization or raw
 /// accessor. The auth lease's authorized builtin consumer constructs this value.
 /// The third-party driver necessarily owns its own authentication work buffers.
@@ -222,8 +232,24 @@ impl Endpoint {
         }
         Ok(())
     }
-    fn config(&self, password: &Password) -> Result<Config, DriverFailure> {
+    fn config(
+        &self,
+        password: &Password,
+        protection: &Protection,
+    ) -> Result<Config, DriverFailure> {
         self.validate()?;
+        let (tls, binding) = match protection {
+            Protection::Tls(_) => (SslMode::Require, ChannelBinding::Require),
+            Protection::Loopback if self.address.is_loopback() => {
+                (SslMode::Disable, ChannelBinding::Disable)
+            }
+            Protection::Loopback => {
+                return Err(fail(
+                    DriverFailureCode::InvalidConfiguration,
+                    DriverStage::BeforeRequest,
+                ));
+            }
+        };
         let mut config = Config::new();
         config
             .host(&self.server_name)
@@ -234,8 +260,8 @@ impl Endpoint {
             .application_name(&self.application_name)
             .password(password.0.as_slice())
             .connect_timeout(self.connect_timeout)
-            .ssl_mode(SslMode::Require)
-            .channel_binding(ChannelBinding::Require)
+            .ssl_mode(tls)
+            .channel_binding(binding)
             .options("-csearch_path=pg_catalog");
         Ok(config)
     }
@@ -328,10 +354,33 @@ pub struct PgSession {
     client: Client,
     connection: JoinHandle<Result<(), tokio_postgres::Error>>,
     state: Arc<SessionState>,
-    trust: TlsTrust,
+    route: Route,
     limits: DriverLimits,
     facts: ServerSessionFacts,
     guard_eligible: bool,
+}
+/// Where a cancellation goes, protected as its session is.
+#[derive(Clone)]
+struct Route {
+    address: SocketAddr,
+    protection: Protection,
+}
+async fn loopback(address: SocketAddr, stage: DriverStage) -> Result<TcpStream, DriverFailure> {
+    let failed = |_| fail(DriverFailureCode::TransportOrProtocol, stage);
+    let stream = TcpStream::connect(address).await.map_err(failed)?;
+    stream.set_nodelay(true).map_err(failed)?;
+    Ok(stream)
+}
+fn drive(
+    connection: impl Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
+    state: &Arc<SessionState>,
+) -> JoinHandle<Result<(), tokio_postgres::Error>> {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let result = connection.await;
+        state.poisoned.store(true, Ordering::Release);
+        result
+    })
 }
 impl Drop for PgSession {
     fn drop(&mut self) {
@@ -345,7 +394,7 @@ impl PgSession {
     pub async fn connect(
         endpoint: Endpoint,
         password: Password,
-        trust: TlsTrust,
+        protection: Protection,
         requirement: ServerRequirement,
         limits: DriverLimits,
         deadline: Instant,
@@ -368,32 +417,41 @@ impl PgSession {
                 DriverStage::BeforeRequest,
             ));
         }
-        let config = endpoint.config(&password)?;
+        let config = endpoint.config(&password, &protection)?;
         drop(password);
         let connect_deadline = deadline.min(Instant::now() + endpoint.connect_timeout);
         let state = Arc::new(SessionState::new());
-        let bounded_tls = framing::Factory::new(
-            trust.connector(),
-            state.clone(),
-            limits.response_frame_bytes,
-            limits.response_bytes,
-        );
-        let (client, connection) = timeout_at(connect_deadline.into(), config.connect(bounded_tls))
+        let route = Route {
+            address: (endpoint.address, endpoint.port).into(),
+            protection,
+        };
+        let (frame, total) = (limits.response_frame_bytes, limits.response_bytes);
+        let refused = |error| response_error(&state, error, DriverStage::Connecting);
+        let connected = async {
+            match &route.protection {
+                Protection::Tls(trust) => {
+                    let tls = framing::Factory::new(trust.connector(), state.clone(), frame, total);
+                    let (client, connection) = config.connect(tls).await.map_err(refused)?;
+                    Ok((client, drive(connection, &state)))
+                }
+                Protection::Loopback => {
+                    let stream = loopback(route.address, DriverStage::Connecting).await?;
+                    let stream = framing::FrameStream::new(stream, state.clone(), frame, total);
+                    let (client, connection) =
+                        (config.connect_raw(stream, NoTls).await).map_err(refused)?;
+                    Ok((client, drive(connection, &state)))
+                }
+            }
+        };
+        let (client, connection) = timeout_at(connect_deadline.into(), connected)
             .await
-            .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Connecting))?
-            .map_err(|error| response_error(&state, error, DriverStage::Connecting))?;
+            .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Connecting))??;
         drop(config);
-        let observed_state = state.clone();
-        let connection = tokio::spawn(async move {
-            let result = connection.await;
-            observed_state.poisoned.store(true, Ordering::Release);
-            result
-        });
         let mut session = Self {
             client,
             connection,
             state,
-            trust,
+            route,
             limits,
             facts: ServerSessionFacts {
                 version_num: 0,
@@ -550,7 +608,7 @@ impl PgSession {
             token: self.client.cancel_token(),
             state: self.state.clone(),
             abort: self.connection.abort_handle(),
-            trust: self.trust.clone(),
+            route: self.route.clone(),
         }
     }
     pub async fn opaque_script(
@@ -589,7 +647,7 @@ pub struct PgControl {
     token: tokio_postgres::CancelToken,
     state: Arc<SessionState>,
     abort: AbortHandle,
-    trust: TlsTrust,
+    route: Route,
 }
 /// Cancellation transport completion says nothing about effect rollback or
 /// backend termination. Resume/reconciliation requires a newly guarded session.
@@ -607,13 +665,19 @@ impl PgControl {
                 DriverStage::BeforeRequest,
             ));
         }
-        timeout_at(
-            deadline.into(),
-            self.token.cancel_query(self.trust.connector()),
-        )
-        .await
-        .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Cancelling))?
-        .map_err(|error| driver_error(error, DriverStage::Cancelling))?;
+        let sent = async {
+            match &self.route.protection {
+                Protection::Tls(trust) => self.token.cancel_query(trust.connector()).await,
+                Protection::Loopback => {
+                    let stream = loopback(self.route.address, DriverStage::Cancelling).await?;
+                    self.token.cancel_query_raw(stream, NoTls).await
+                }
+            }
+            .map_err(|error| driver_error(error, DriverStage::Cancelling))
+        };
+        timeout_at(deadline.into(), sent)
+            .await
+            .map_err(|_| fail(DriverFailureCode::Deadline, DriverStage::Cancelling))??;
         Ok(CancellationSent)
     }
 }
@@ -712,9 +776,15 @@ mod tests {
     #[test]
     fn explicit_connection_configuration_has_one_address_strict_tls_and_no_environment_fallback() {
         let settings = endpoint();
-        let config = settings
-            .config(&Password::new(b"test-only".to_vec()).unwrap())
-            .unwrap();
+        let password = || Password::new(b"test-only".to_vec()).unwrap();
+        let tls = Protection::Tls(TlsTrust(Arc::new(
+            ClientConfig::builder_with_provider(crate::crypto::builtin_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth(),
+        )));
+        let config = settings.config(&password(), &tls).unwrap();
         assert_eq!(config.get_hostaddrs(), &[settings.address]);
         assert_eq!(config.get_hosts().len(), 1);
         assert_eq!(config.get_ports(), &[5432]);
@@ -729,7 +799,23 @@ mod tests {
         for invalid in ["", "/tmp/socket", "bad\0name"] {
             let mut bad = endpoint();
             bad.server_name = invalid.into();
-            assert!(bad.config(&Password::new(vec![1]).unwrap()).is_err());
+            assert!(bad.config(&password(), &tls).is_err());
+        }
+        // Plaintext is never offered beyond this machine.
+        for address in ["127.0.0.1", "127.8.0.9", "::1"] {
+            let mut local = endpoint();
+            local.address = address.parse().unwrap();
+            let config = local.config(&password(), &Protection::Loopback).unwrap();
+            assert_eq!(config.get_ssl_mode(), SslMode::Disable);
+        }
+        for address in ["10.0.0.1", "0.0.0.0", "::", "::ffff:10.0.0.1", "fe80::1"] {
+            let mut remote = endpoint();
+            remote.address = address.parse().unwrap();
+            let refused = remote.config(&password(), &Protection::Loopback);
+            assert_eq!(
+                refused.unwrap_err().code,
+                DriverFailureCode::InvalidConfiguration
+            );
         }
     }
     #[test]

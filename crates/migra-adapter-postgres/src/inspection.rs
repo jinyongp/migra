@@ -2,7 +2,7 @@
 use crate::{
     credentials::{CredentialConnect, connect_with_credential},
     driver::{
-        DriverFailure, DriverFailureCode, DriverLimits, Endpoint, ServerRequirement, TlsTrust,
+        DriverFailure, DriverFailureCode, DriverLimits, Endpoint, Protection, ServerRequirement,
     },
     history::{AllowedLedger, LedgerReadFailure, LedgerRefusal},
     observation,
@@ -42,7 +42,7 @@ pub struct InspectionRegistration {
     pub component: ArtifactRef,
     pub credential_provider: ArtifactRef,
     pub endpoint: Endpoint,
-    pub trust: TlsTrust,
+    pub protection: Protection,
     pub server: ServerRequirement,
     pub limits: DriverLimits,
     pub scope: Option<RegisteredScope>,
@@ -384,7 +384,7 @@ impl<'a> PostgresInspector<'a> {
             },
             CredentialConnect {
                 endpoint: registered.endpoint.clone(),
-                trust: registered.trust.clone(),
+                protection: registered.protection.clone(),
                 provider: registered.credential_provider.clone(),
                 requirement: registered.server,
                 limits: registered.limits,
@@ -712,7 +712,7 @@ impl PostgresInspector<'_> {
             },
             CredentialConnect {
                 endpoint: registered.endpoint.clone(),
-                trust: registered.trust.clone(),
+                protection: registered.protection.clone(),
                 provider: registered.credential_provider.clone(),
                 requirement: registered.server,
                 limits: registered.limits,

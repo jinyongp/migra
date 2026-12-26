@@ -11,7 +11,7 @@ use tokio::time::timeout_at;
 
 pub struct CredentialConnect {
     pub endpoint: Endpoint,
-    pub trust: TlsTrust,
+    pub protection: Protection,
     pub provider: ArtifactRef,
     pub requirement: ServerRequirement,
     pub limits: DriverLimits,
@@ -268,7 +268,7 @@ where
     let session = PgSession::connect(
         request.endpoint,
         password,
-        request.trust,
+        request.protection,
         request.requirement,
         request.limits,
         deadline,

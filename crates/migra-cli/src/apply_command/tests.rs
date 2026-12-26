@@ -6,8 +6,8 @@ use crate::{
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{
-        DriverLimits, Endpoint, Password, PgSession, QueryLimits, QueryValue, ServerRequirement,
-        TlsTrust,
+        DriverLimits, Endpoint, Password, PgSession, Protection, QueryLimits, QueryValue,
+        ServerRequirement, TlsTrust,
     },
     ledger::{
         AuthorityBootstrapOutcome, BootstrapDestination, BootstrapMode, LedgerRecordObservation,
@@ -170,7 +170,7 @@ async fn foreground(case: ForegroundCase) {
         PgSession::connect(
             endpoint.clone(),
             Password::new(fs::read(&password).unwrap()).unwrap(),
-            TlsTrust::new(vec![ca.clone()], builtin_provider()).unwrap(),
+            Protection::Tls(TlsTrust::new(vec![ca.clone()], builtin_provider()).unwrap()),
             server,
             limits,
             deadline,

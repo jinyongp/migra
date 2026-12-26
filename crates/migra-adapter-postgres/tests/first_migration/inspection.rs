@@ -2,8 +2,8 @@ use super::{Fixture, digest};
 use migra_adapter_postgres::{
     crypto::builtin_provider,
     driver::{
-        DriverFailureCode, DriverLimits, Endpoint, QueryLimits, QueryValue, ServerRequirement,
-        TlsTrust,
+        DriverFailureCode, DriverLimits, Endpoint, Protection, QueryLimits, QueryValue,
+        ServerRequirement, TlsTrust,
     },
     guard::DatabaseGuard,
     inspection::{
@@ -267,11 +267,13 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
             application_name: "migra isolated inspection test".into(),
             connect_timeout: Duration::from_secs(3),
         },
-        trust: TlsTrust::new(
-            vec![std::fs::read(fixture.files.join("ca.der")).expect("fixture certificate")],
-            builtin_provider(),
-        )
-        .unwrap(),
+        protection: Protection::Tls(
+            TlsTrust::new(
+                vec![std::fs::read(fixture.files.join("ca.der")).expect("fixture certificate")],
+                builtin_provider(),
+            )
+            .unwrap(),
+        ),
         server: fixture.server(),
         limits: DriverLimits {
             statement_bytes: 16 * 1024,

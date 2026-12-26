@@ -24,8 +24,12 @@ pub struct ConnectionPolicy {
     pub project_id: w::OpaqueId,
     pub scope_id: w::OpaqueId,
     pub target: w::execution::InspectionTarget,
-    pub address: IpAddr,
-    pub certificate_authority: w::BlobRef,
+    /// Without one, the registered host is looked up for each connection.
+    #[serde(default)]
+    pub address: Option<IpAddr>,
+    /// Without one, the connection is plaintext to a loopback address.
+    #[serde(default)]
+    pub certificate_authority: Option<w::BlobRef>,
     pub trust_ref: String,
     pub secret_ref: String,
     pub credential_provider_id: String,
@@ -150,6 +154,10 @@ impl RegisteredConnectionPolicy {
             || document.trust_ref.is_empty()
             || document.secret_ref.is_empty()
             || document.credential_provider_id.is_empty()
+            || document.certificate_authority.is_none()
+                && !document
+                    .address
+                    .is_some_and(|address| address.is_loopback())
             || ![17, 18].contains(&(document.minimum_server_version / 10000))
             || document.dispatch_graphs.len() > 128
             || document
@@ -187,14 +195,19 @@ impl RegisteredConnectionPolicy {
         &self.document
     }
 
-    pub fn tls_root(&self, call: &CallContext) -> Result<Vec<u8>, ErrorCode> {
+    /// The authority that signs the server's certificate, unless the policy
+    /// allows plaintext.
+    pub fn tls_root(&self, call: &CallContext) -> Result<Option<Vec<u8>>, ErrorCode> {
+        let Some(authority) = &self.document.certificate_authority else {
+            return Ok(None);
+        };
         let bytes = read_policy_asset(&self.state, &self.key, "ca.der", call, 65_536)?;
-        if self.document.certificate_authority.digest != w::codec::sha256(&bytes)
-            || self.document.certificate_authority.byte_length.0 != bytes.len().to_string()
+        if authority.digest != w::codec::sha256(&bytes)
+            || authority.byte_length.0 != bytes.len().to_string()
         {
             return Err(ErrorCode::IntegrityFailed);
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
     pub fn credential_directory(
@@ -903,6 +916,38 @@ mod tests {
             &call,
         )
         .unwrap_or_else(|_| panic!("retained policy"));
+        // Plaintext needs a loopback address, and TLS can do without one.
+        for (address, authority, admitted) in [
+            (Some("127.0.0.1"), false, true),
+            (Some("::1"), false, true),
+            (Some("10.0.0.5"), false, false),
+            (None, false, false),
+            (Some("10.0.0.5"), true, true),
+            (None, true, true),
+        ] {
+            let mut changed = original.clone();
+            changed["address"] = serde_json::json!(address);
+            if !authority {
+                changed
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("certificate_authority");
+            }
+            fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+            let loaded = RegisteredConnectionPolicy::load(
+                root.clone(),
+                &project,
+                &target.registered_target_id,
+                &id("fixture-scope"),
+                &call,
+            );
+            assert_eq!(
+                loaded.map(|_| ()).err(),
+                (!admitted).then_some(ErrorCode::Denied),
+                "{address:?} with authority {authority}"
+            );
+        }
+        fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
         let graph = w::OpaqueId("dispatch-allowed".into());
         assert_eq!(registered.external_history(&graph, &call), Ok(None));
         let allowance = |until: &str, revision: &str| {

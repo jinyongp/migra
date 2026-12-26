@@ -4,7 +4,10 @@ use crate::{
 };
 use migra_adapter_postgres::{
     crypto::builtin_provider,
-    driver::{DriverFailureCode, DriverLimits, DriverStage, Endpoint, ServerRequirement, TlsTrust},
+    driver::{
+        DriverFailureCode, DriverLimits, DriverStage, Endpoint, Protection, ServerRequirement,
+        TlsTrust,
+    },
     history::LedgerRefusal,
     inspection::{
         InspectionFailure, InspectionRegistration, PostgresInspector, RegisteredScope,
@@ -30,8 +33,9 @@ use migra_platform::{
     RelativePath, local::private_input::PrivateFileObservation, paths::native_path,
 };
 use std::{
+    net::IpAddr,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) struct TargetObservation {
@@ -178,7 +182,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
             port,
             database,
             user,
-            tls: TlsPolicy::VerifyFull { trust_ref },
+            tls,
         },
         CredentialReference::Provider {
             provider,
@@ -193,7 +197,14 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     else {
         return Err(failure(ErrorCode::Unsupported));
     };
-    if trust_ref.0 != document.trust_ref
+    // The project names the protection; the owner's policy has to give the same.
+    let (trust_ref, verified) = match tls {
+        TlsPolicy::VerifyFull { trust_ref } => (trust_ref, true),
+        TlsPolicy::Disabled { policy_ref } => (policy_ref, false),
+        TlsPolicy::VerifyCa { .. } => return Err(failure(ErrorCode::Unsupported)),
+    };
+    if verified != document.certificate_authority.is_some()
+        || trust_ref.0 != document.trust_ref
         || provider.0 != document.credential_provider_id
         || reference.0 != document.secret_ref
     {
@@ -217,8 +228,19 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     };
     let credential_provider =
         w::raw_core::artifact(&document.secret_provider).map_err(|_| corrupt())?;
+    let connect_timeout = Duration::from_secs(10);
+    let address = match document.address {
+        Some(address) => address,
+        None => {
+            let deadline = Instant::now() + connect_timeout;
+            let deadline = call.deadline.map_or(deadline, |call| call.min(deadline));
+            look_up(&host.0, *port, deadline)
+                .await
+                .ok_or_else(|| publications.error(ErrorCode::Unavailable, "connection.address"))?
+        }
+    };
     let endpoint = Endpoint {
-        address: document.address,
+        address,
         port: *port,
         server_name: host.0.clone(),
         database: database.0.clone(),
@@ -229,19 +251,20 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
             Access::Bootstrap(_) => "migra-bootstrap",
         }
         .into(),
-        connect_timeout: Duration::from_secs(10),
+        connect_timeout,
     };
     let server = ServerRequirement {
         major: (document.minimum_server_version / 10000) as u16,
         minimum_version_num: document.minimum_server_version,
     };
-    let trust = TlsTrust::new(
-        vec![policy.tls_root(call).map_err(failure)?],
-        builtin_provider(),
-    )
-    .map_err(|error| {
-        crate::apply_command::postgres_error(publications, error, "plan.connection-policy")
-    })?;
+    let protection = match policy.tls_root(call).map_err(failure)? {
+        Some(root) => Protection::Tls(TlsTrust::new(vec![root], builtin_provider()).map_err(
+            |error| {
+                crate::apply_command::postgres_error(publications, error, "plan.connection-policy")
+            },
+        )?),
+        None => Protection::Loopback,
+    };
     let credential_directory = Arc::new(policy.credential_directory(call).map_err(failure)?);
     let credential_path_entries = crate::local_initialization::native(call).max_entries;
     let mut call = call.clone();
@@ -414,7 +437,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
                 component,
                 credential_provider,
                 endpoint,
-                trust,
+                protection,
                 server,
                 limits: DriverLimits {
                     statement_bytes: 65_536,
@@ -447,6 +470,26 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
         },
         lease,
     ))
+}
+
+/// The address to use for a registered host: of several, the first one that
+/// accepts a connection. The name service is not trusted for more than that,
+/// because the certificate has to name the host.
+async fn look_up(host: &str, port: u16, deadline: Instant) -> Option<IpAddr> {
+    let found = tokio::time::timeout_at(deadline.into(), tokio::net::lookup_host((host, port)));
+    let mut found: Vec<_> = found.await.ok()?.ok()?.collect();
+    found.dedup();
+    if found.len() > 1 {
+        for (at, address) in found.iter().enumerate() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let share = left / (found.len() - at) as u32;
+            let reached = tokio::time::timeout(share, tokio::net::TcpStream::connect(address));
+            if matches!(reached.await, Ok(Ok(_))) {
+                return Some(address.ip());
+            }
+        }
+    }
+    found.first().map(|address| address.ip())
 }
 
 fn database_expectation(

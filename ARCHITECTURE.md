@@ -41,7 +41,7 @@ flowchart LR
   owner -- "connection policies, credential files,<br/>program and runner registrations" --> state
   migra -- "reads/writes with revision checks" --> project
   migra -- "catalogs, objects, receipts" --> state
-  migra -- "TLS 1.2/1.3, explicit CA" --> pg
+  migra -- "TLS 1.2/1.3, explicit CA;<br/>plaintext to loopback only" --> pg
   migra -- "rusqlite transactions" --> sqlite
   migra -- "HTTPS batch query, bearer token" --> d1
   migra -- "spawn, JSON over stdio" --> ext
@@ -53,7 +53,7 @@ flowchart LR
 |---|---|---|
 | Operator or automation | Runs `migra` commands and reads text, JSON, or JSONL output. | `crates/migra-contracts/src/output.rs:10-13`, [docs/automation.md](docs/automation.md) |
 | Host owner | Provisions connection policies and owner-only credential files under the host state directory. Migra reads them and never discovers credentials from the environment. | [docs/sqlite-d1.md](docs/sqlite-d1.md) "Host authorization", `crates/migra-host/src/credential_files.rs:1-2` |
-| PostgreSQL | Migration target reached with `tokio-postgres` over required TLS. | `crates/migra-adapter-postgres/src/driver.rs:114-162,225-240` |
+| PostgreSQL | Migration target reached with `tokio-postgres` over required TLS, or in plaintext at a loopback address when both the project and the owner's policy say so. | `crates/migra-adapter-postgres/src/driver.rs:116-177,235-267`, `crates/migra-cli/src/plan_observation.rs:200-212` |
 | SQLite | Migration target opened as a local file with `rusqlite`. | `crates/migra-adapter-sqlite/src/lib.rs:36-107` |
 | Cloudflare D1 | Migration target reached through `POST /client/v4/accounts/{account}/d1/database/{db}/query`. Migra reads Wrangler's configuration, migration files, and ledger itself and never runs Wrangler. | `crates/migra-adapter-d1/src/lib.rs:88-93,141-194`, `crates/migra-cli/src/history_wrangler.rs:1-8` |
 | Trusted external programs | External writers and stdio adapters, run only when registered and pinned by SHA-256. | `crates/migra-host/src/trusted_program.rs:47-50,156-206,281-301` |
