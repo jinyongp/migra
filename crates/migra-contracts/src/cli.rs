@@ -535,7 +535,10 @@ records! {
     /// The SQL files a PostgreSQL plan runs, with the text it sends.
     SqlFilesView { payload_ref: ArtifactRef, origin_ref: ArtifactRef, source_id: String, direction: crate::postgres::Direction, format: crate::sql_source::FileFormat, files: Vec<SqlFileView>, table: crate::execution::LedgerLocation, version_tables: Vec<crate::sql_source::VersionTable>, search_path: Vec<String>, schema_basis: crate::postgres::SchemaBasis, timeout_seconds: u32 } optional { lock: String }
     SqlFileView { name: String, version: UInt64Decimal, sha256: String, line: UInt64Decimal, statement_count: UInt64Decimal, sql: String, checks: Vec<crate::postgres::MigrationCheck> } optional { reverts: crate::postgres::RevertedFile }
-    ExternalFileView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: ExternalFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
+    /// The Wrangler files a plan runs. `files` has all of them in order, and
+    /// the fields of a file beside it are those of the last one.
+    ExternalFileView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: ExternalFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String>, files: Vec<ExternalFileEntry> } optional {}
+    ExternalFileEntry { name: String, sha256: String, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, cascades: Vec<CascadeView> } optional {}
     CascadeView { parent: String, child: String, action: CascadeAction, allowed: bool } optional {}
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
     /// What an adoption read of a Wrangler deployment. `creates_table` is true
@@ -745,13 +748,26 @@ pub enum PlanIntentInput {
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
         wrangler: Option<WranglerHistoryInput>,
     },
-    /// Run `name`, the first pending file of the adopted Wrangler binding,
-    /// and record it in the Wrangler ledger in the same transaction. Stored
-    /// as `ExternalFile`. `expected_sha256` and `mode` come together; without
-    /// them the observed hash and `unspecified` are fixed.
+    /// Run pending files of the adopted Wrangler binding and record each in
+    /// the Wrangler ledger, all in the same transaction: `name`, the first of
+    /// them, or all up to `through`. One of the two is needed. Stored as
+    /// `ExternalFile`. `expected_sha256` and `mode` come together, for `name`
+    /// alone; without them the observed hash and `unspecified` are fixed.
     WranglerForward {
-        #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 1024)))]
-        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(length(min = 1, max = 1024), extend("not" = {"type":"null"}))
+        )]
+        name: Option<String>,
+        /// The last file to run. It and every pending file before it run in
+        /// the same transaction, and `name` is not needed then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(length(min = 1, max = 1024), extend("not" = {"type":"null"}))
+        )]
+        through: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
             feature = "schema",
@@ -766,7 +782,7 @@ pub enum PlanIntentInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
         applied_manifest_path: Option<PathInput>,
-        /// Child tables whose rows the file may delete or change through a
+        /// Child tables whose rows the files may delete or change through a
         /// dropped parent's foreign key action.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "schema", schemars(length(max = 64)))]

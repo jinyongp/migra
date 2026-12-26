@@ -423,6 +423,7 @@ credential = {credential}
         wrangler_files(&cli, &deployed_target, adopted.as_ref());
         empty_d1(adopted.as_ref());
         wrangler_start(&cli, &started_target, adopted.as_ref());
+        wrangler_range(&cli, &started_target, adopted.as_ref());
         empty_d1(adopted.as_ref());
     }
     exercise(
@@ -1273,6 +1274,292 @@ fn wrangler_start(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport) 
     }
     let rows = query("SELECT id, name FROM d1_migrations ORDER BY id");
     assert_eq!(rows.len(), 2, "{rows:?}");
+}
+
+/// All pending files up to the named one run as one plan behind the files of
+/// [`wrangler_start`]: together or not at all, whatever file fails.
+fn wrangler_range(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport) {
+    let query = |sql: &str| {
+        let batch = [Statement::sql(sql)];
+        database.query(&batch, false, RAW).unwrap().remove(0)
+    };
+    let files = cli.source.join("start/migrations");
+    let file = |name: &str, text: &str| fs::write(files.join(name), text).unwrap();
+    // The first one leaves its deferral on, and the second drops a parent
+    // that only the first one makes.
+    file(
+        "0003_people.sql",
+        "PRAGMA defer_foreign_keys = ON;
+CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE pets (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE);
+INSERT INTO pets VALUES (1, 1), (2, 2);
+INSERT INTO people VALUES (1, 'a'), (2, 'b');
+",
+    );
+    let rebuild = "CREATE TABLE people_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT INTO people_new SELECT id, name FROM people;
+DROP TABLE people;
+ALTER TABLE people_new RENAME TO people;
+";
+    file("0004_rebuild.sql", rebuild);
+    file(
+        "0005_tags.sql",
+        "CREATE TABLE tags (id INTEGER PRIMARY KEY, pet INTEGER REFERENCES pets(id));\nINSERT INTO tags VALUES (1, 1);\n",
+    );
+    file("0006_last.sql", "CREATE INDEX tags_pet ON tags(pet);\n");
+    let select = [
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ];
+    let plan = |request: &str, how: &[&str]| {
+        let command = ["plan", "create", "--request-id", request];
+        cli.output(&[&command[..], &select, how].concat())
+    };
+    let planned = |request: &str, how: &[&str]| {
+        let output = plan(request, how);
+        assert!(output.status.success(), "{}", result(output));
+        let id = result(output)["data"]["plan"]["id"].clone();
+        id.as_str().unwrap().to_owned()
+    };
+    let refused = |request: &str, how: &[&str], at: &str, rule: &str| {
+        let output = plan(request, how);
+        assert_eq!(output.status.code(), Some(2), "{}", result(output));
+        let refusal = result(output)["diagnostics"][0].to_string();
+        assert!(
+            refusal.contains(rule) && refusal.contains(at),
+            "{rule} at {at}: {refusal}"
+        );
+    };
+    let rows = || query("SELECT id, name FROM d1_migrations ORDER BY id");
+    let tables = || {
+        query(
+            "SELECT name FROM main.sqlite_schema WHERE name IN ('people', 'pets', 'tags', 'tags_pet') ORDER BY name",
+        )
+    };
+    let undone = |id: &str, request: &str| {
+        let output = apply(cli, id, request, None).output().unwrap();
+        assert!(!output.status.success(), "{}", result(output));
+        let output = result(output);
+        assert_eq!(output["effect_status"], "none", "{output}");
+        assert_eq!((rows().len(), tables().len()), (2, 0), "{output}");
+    };
+    let last = ["--wrangler-through", "0006_last.sql"];
+    let through = "/body/intent/through";
+    refused(
+        "range-applied",
+        &["--wrangler-through", "0002_text.sql"],
+        through,
+        "file-applied",
+    );
+    refused(
+        "range-missing",
+        &["--wrangler-through", "0009_x.sql"],
+        through,
+        "file-missing",
+    );
+    refused(
+        "range-later",
+        &["--wrangler-next", "0004_rebuild.sql", last[0], last[1]],
+        "/body/intent/name",
+        "file-not-next",
+    );
+    refused(
+        "range-mode",
+        &[
+            &last[..],
+            &[
+                "--wrangler-expected-sha256",
+                &"a".repeat(64),
+                "--wrangler-mode",
+                "online",
+            ],
+        ]
+        .concat(),
+        "",
+        "plan.wrangler-approval",
+    );
+    refused(
+        "range-cascade",
+        &[&last[..], &["--wrangler-allow-cascade", "tags"]].concat(),
+        "/body/intent/allow_cascade/0",
+        "cascade-unknown",
+    );
+    let selection = SelectionInput {
+        target: Some(OpaqueId(target.into())),
+        scope: Some(OpaqueId("fixture-scope".into())),
+        graph: Some(OpaqueId("fixture-graph".into())),
+        ..Default::default()
+    };
+    write_plan_input(
+        cli,
+        &selection,
+        json!({"type":"wrangler_forward"}),
+        "range-nothing",
+    );
+    let nothing = cli.output(&["plan", "create", "--input", "plan.json"]);
+    assert!(result(nothing).to_string().contains("plan.wrangler-start"));
+    // The rebuild deletes the pets that the file before it made.
+    let unprotected = planned("range-unprotected", &last);
+    undone(&unprotected, "range-unprotected-apply");
+    let kept = format!(
+        "CREATE TABLE pets_kept AS SELECT * FROM pets;\n{rebuild}INSERT INTO pets SELECT * FROM pets_kept;\nDROP TABLE pets_kept;\n"
+    );
+    file("0004_rebuild.sql", &kept);
+    // A row that only the database refuses, behind files that worked.
+    file(
+        "0006_last.sql",
+        "CREATE INDEX tags_pet ON tags(pet);\nINSERT INTO tags VALUES (2, 9);\n",
+    );
+    undone(&planned("range-row", &last), "range-row-apply");
+    file("0006_last.sql", "CREATE INDEX tags_pet ON tags(pet);\n");
+    // Too many files, and files too large for one request together.
+    let more: Vec<_> = (7..=131).map(|at| format!("{at:04}_more.sql")).collect();
+    for name in &more {
+        file(name, "SELECT 1;\n");
+    }
+    refused(
+        "range-many",
+        &["--wrangler-through", &more[124]],
+        through,
+        "file-range-limit",
+    );
+    for name in &more {
+        fs::remove_file(files.join(name)).unwrap();
+    }
+    let wide = format!(
+        "CREATE VIEW wide AS SELECT 1 /*{}*/;\nDROP VIEW wide;\n",
+        "-".repeat(90_000)
+    );
+    let large = ["0007_large.sql", "0008_large.sql", "0009_large.sql"];
+    for name in large {
+        file(name, &wide.repeat(10));
+    }
+    refused(
+        "range-large",
+        &["--wrangler-through", large[2]],
+        "/body/intent/migrations/8",
+        "file-range-limit",
+    );
+    for name in large {
+        fs::remove_file(files.join(name)).unwrap();
+    }
+
+    let range = planned("range", &last);
+    let shown = cli.invoke(&["plan", "show", &range]);
+    let source = &shown["data"]["external_history"]["sources"][0]["wrangler"];
+    assert_eq!(
+        source["last_applied"],
+        json!({"id":"2","name":"0002_text.sql"}),
+        "{shown}"
+    );
+    assert_eq!(source["next"]["name"], "0003_people.sql", "{shown}");
+    let view = &shown["data"]["external_file"];
+    let listed: Vec<_> = (view["files"].as_array().unwrap().iter())
+        .map(|file| {
+            json!([
+                file["name"],
+                file["ledger_id"],
+                file["statement_count"],
+                file["cascades"]
+            ])
+        })
+        .collect();
+    let dropped = json!([{"parent":"people","child":"pets","action":"cascade","allowed":false}]);
+    assert_eq!(
+        json!(listed),
+        json!([
+            ["0003_people.sql", "3", "5", []],
+            ["0004_rebuild.sql", "4", "7", dropped],
+            ["0005_tags.sql", "5", "2", []],
+            ["0006_last.sql", "6", "1", []],
+        ]),
+        "{shown}"
+    );
+    assert_eq!(
+        (&view["file_name"], &view["ledger_id"]),
+        (&json!("0006_last.sql"), &json!("6"))
+    );
+    let text = Command::new(cli.executable)
+        .args(["plan", "show", &range, "--output", "text"])
+        .current_dir(cli.source)
+        .env("HOME", cli.home)
+        .env("USERPROFILE", cli.home)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    let order: Vec<_> = (text.lines())
+        .filter(|line| line.contains("Wrangler file"))
+        .collect();
+    assert_eq!(order.len(), 4, "{text}");
+    assert!(
+        order[0].contains("0003_people.sql") && order[3].contains("0006_last.sql"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Dropping people must not change pets"),
+        "{text}"
+    );
+    // A lost reply is settled as for one file, and the request is not repeated.
+    let gate = cli.source.join("range-reply-gate");
+    private_dir(&gate);
+    let lost = await_gate(apply(cli, &range, "range-apply", Some("drop-reply")), &gate);
+    private_file(&gate.join("continue"), b"");
+    let uncertain = result(lost.wait_with_output().unwrap());
+    assert_eq!(uncertain["data"]["run"]["status"], "unknown", "{uncertain}");
+    let run = uncertain["data"]["run"]["id"].as_str().unwrap();
+    let settled = cli.invoke(&["run", "reconcile", run]);
+    assert_eq!(settled["data"]["run"]["status"], "succeeded", "{settled}");
+    let names: Vec<_> = rows().iter().map(|row| row["name"].clone()).collect();
+    assert_eq!(
+        json!(names),
+        json!([
+            "0001_init.sql",
+            "0002_text.sql",
+            "0003_people.sql",
+            "0004_rebuild.sql",
+            "0005_tags.sql",
+            "0006_last.sql"
+        ])
+    );
+    assert_eq!(tables().len(), 4);
+    assert_eq!(
+        query("SELECT count(*) AS n FROM pets JOIN people ON people.id = owner")[0]["n"],
+        2
+    );
+    let status = cli.invoke(&[&["status", "--live"][..], &select].concat());
+    let history = &status["data"]["items"][0]["external_history"];
+    assert_eq!(history["schema_state"], "current", "{status}");
+    assert_eq!(history["sources"][0]["state"], "current", "{status}");
+    assert_eq!(
+        history["sources"][0]["wrangler"]["last_applied"],
+        json!({"id":"6","name":"0006_last.sql"}),
+        "{status}"
+    );
+    // One file continues what a range left, and a range may be one file.
+    for (at, how) in [(7, "--wrangler-next"), (8, "--wrangler-through")] {
+        let name = format!("{at:04}_after.sql");
+        file(&name, &format!("CREATE TABLE after_{at} (id INTEGER);\n"));
+        let id = planned(&format!("range-after-{at}"), &[how, &name]);
+        let done = cli.invoke(&[
+            "apply",
+            "--plan",
+            &id,
+            "--request-id",
+            &format!("range-after-{at}-apply"),
+        ]);
+        assert_eq!(done["data"]["run"]["status"], "succeeded", "{done}");
+        assert_eq!(rows().len(), at);
+    }
+    refused(
+        "range-nothing-left",
+        &["--wrangler-through", "0008_after.sql"],
+        through,
+        "file-applied",
+    );
 }
 
 /// A deployer that ran Wrangler hands each approved file to Migra: the file
@@ -2517,6 +2804,8 @@ fn observe_ledger(database: &dyn Transport, d1: bool) {
 /// so observation binds names as JSON and keeps everything in `main`.
 fn d1_restrictions(database: &dyn Transport) {
     let timeout = RAW;
+    // A name D1 keeps for itself fails the whole query, whether or not there is
+    // such a table, so the catalog asks only for names it has filtered.
     assert!(
         database
             .query(

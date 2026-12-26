@@ -430,13 +430,19 @@ where
         .await;
     }
     if let PlanIntentInput::WranglerForward {
+        name,
+        through,
         expected_sha256,
         mode,
         ..
     } = &input.intent
     {
-        // The hash and the mode are approved together, or neither is.
-        if expected_sha256.is_some() != mode.is_some() {
+        if name.is_none() && through.is_none() {
+            return Err(publications.error(ErrorCode::InvalidInput, "plan.wrangler-start"));
+        }
+        // The hash and the mode are approved together, or neither is, and
+        // they are those of one file.
+        if expected_sha256.is_some() != mode.is_some() || through.is_some() && mode.is_some() {
             return Err(publications.error(ErrorCode::InvalidInput, "plan.wrangler-approval"));
         }
         // Only a profile that declares the Wrangler format runs its files.
@@ -1358,10 +1364,37 @@ pub fn text_lines(view: &PlanShowData) -> Vec<crate::text::Detail> {
             ));
         }
     }
+    if let Some(files) = &view.external_file {
+        wrangler_file_lines(files, &mut lines);
+    }
     if let Some(files) = &view.sql_files {
         sql_file_lines(files, &mut lines);
     }
     lines
+}
+
+/// The Wrangler files a plan runs, in order.
+fn wrangler_file_lines(view: &w::cli::ExternalFileView, lines: &mut Vec<crate::text::Detail>) {
+    use crate::text::Detail;
+    use w::cli::CascadeAction;
+    for file in &view.files {
+        lines.push(Detail::exact("Wrangler file", file.name.clone()));
+        lines.push(Detail::exact("SHA-256", file.sha256.clone()));
+        lines.push(Detail::exact("Statements", file.statement_count.0.clone()));
+        lines.push(Detail::exact("History row", file.ledger_id.0.clone()));
+        for pair in &file.cascades {
+            let action = match pair.action {
+                CascadeAction::Cascade => "deletes rows of",
+                CascadeAction::SetNull | CascadeAction::SetDefault => "clears references in",
+            };
+            let (parent, child) = (&pair.parent, &pair.child);
+            lines.push(Detail::Required(if pair.allowed {
+                format!("Dropping {parent} {action} {child}, which this plan allows.")
+            } else {
+                format!("Dropping {parent} must not change {child}, or nothing is applied.")
+            }));
+        }
+    }
 }
 
 /// The files a plan runs and the whole text it sends.

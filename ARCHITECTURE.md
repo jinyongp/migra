@@ -242,11 +242,13 @@ are in [docs/adoption.md](docs/adoption.md); the pieces live here:
   `crates/migra-sqlite-schema/src/journal.rs:221`).
 
 After adopting a Wrangler binding, `plan create --wrangler-next` fixes one pending
-Wrangler file (`crates/migra-cli/src/atomic_target/external_file.rs`). The file is
-first replayed on an in-memory SQLite shadow
-(`crates/migra-adapter-sqlite/src/shadow.rs`). Apply then runs the file, its row in
-Wrangler's ledger, and Migra's own records as one guarded D1 batch
-(`crates/migra-sqlite-schema/src/external_file.rs`).
+Wrangler file and `--wrangler-through` all of them up to a name
+(`crates/migra-cli/src/atomic_target/external_file.rs`). The files are first replayed
+on an in-memory SQLite shadow (`crates/migra-adapter-sqlite/src/shadow.rs`). Apply
+then runs the files, their rows in Wrangler's ledger, and Migra's own records as one
+guarded D1 batch (`crates/migra-sqlite-schema/src/external_file.rs`). The last file is
+the published `migra.sqlite.migration.file` payload; the files before it are listed in
+the plan's open history document, so the payload's schema stays as released.
 
 ### Detached applies and the worker
 

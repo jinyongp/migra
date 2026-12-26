@@ -90,6 +90,23 @@ pub struct MigrationFile {
     pub prefix: crate::ArtifactRef,
 }
 
+/// A file that a plan runs before the one its [`MigrationFile`] describes. The
+/// document that [`MigrationFile::prefix`] names lists them under `files`:
+/// published locks pin the schema of revision 1, which describes one file and
+/// leaves only that document open. `before` and `ledger.rows` are from before
+/// the first file, and the ledger rows of all of them end the entries.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierFile {
+    pub name: String,
+    pub sha256: String,
+    /// The file text as approved.
+    pub text: String,
+    pub statements: Vec<FileStatement>,
+    pub checked: Vec<String>,
+    pub cascades: Vec<Cascade>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum MigrationFileKind {

@@ -353,6 +353,7 @@ where
     let (candidate, recipe, operation, alias, intent) = match requested_intent {
         PlanIntentInput::WranglerForward {
             name,
+            through,
             expected_sha256,
             mode,
             applied_manifest_path,
@@ -401,7 +402,8 @@ where
                 described.recovery_schema.clone().ok_or_else(unsupported)?,
                 registered.payload_schema.clone(),
                 super::external_file::Input {
-                    name,
+                    name: name.as_deref(),
+                    through: through.as_deref(),
                     expected_sha256: expected_sha256.as_deref(),
                     mode: *mode,
                     manifest: applied_manifest_path.as_ref(),

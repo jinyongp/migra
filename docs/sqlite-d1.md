@@ -117,7 +117,7 @@ If the batch ends without a definite result, for example because it exceeded D1'
 
 ## Run Wrangler migrations from an existing deployer
 
-A deployer that already runs `wrangler d1 migrations apply` can hand each file to Migra instead, after the database is adopted with its Wrangler binding ([Read a Wrangler D1 ledger](adoption.md#read-a-wrangler-d1-ledger)). A new, empty database is adopted the same way and gets every file from Migra. Migra runs the file and records it in `d1_migrations` with Wrangler's own id and `applied_at` rules, in one D1 batch. Workers that read `max(id)` of `d1_migrations` keep working unchanged.
+A deployer that already runs `wrangler d1 migrations apply` can hand each file to Migra instead, after the database is adopted with its Wrangler binding ([Read a Wrangler D1 ledger](adoption.md#read-a-wrangler-d1-ledger)). A new, empty database is adopted the same way and gets every file from Migra. Migra runs the file and records it in `d1_migrations` with Wrangler's own id and `applied_at` rules, in one D1 batch. A deployer that does not approve files one by one can run [all pending files as one plan](adoption.md#apply-pending-wrangler-files) with `--wrangler-through`. Workers that read `max(id)` of `d1_migrations` keep working unchanged.
 
 Inside the lock the deployer already holds for a deployment:
 
@@ -150,6 +150,8 @@ Planning refuses a history that no longer matches:
 | `file-missing`, `file-order` | A file of the applied run is gone, or the files are in another order. |
 | `file-changed` | An applied file's bytes differ from the fixed run. |
 | `file-not-next`, `file-not-pending` | `--wrangler-next` is not the first pending file, or no file is pending. |
+| `file-applied` | The file of `--wrangler-through` is already applied. |
+| `file-range-limit` | The files up to `--wrangler-through` are more than 128 or do not fit in one D1 batch. |
 | `sha256-mismatch` | The file's bytes differ from `--wrangler-expected-sha256`. |
 | `wrangler.ledger-drift` | A row of `d1_migrations` was removed, renamed or added since the fixed run. |
 | `wrangler.approval-required` | The binding is `observed_only` and no deploy manifest was given. |

@@ -1,10 +1,11 @@
-//! The pending files of an adopted Wrangler binding: fix one of them in a
-//! plan, show it, and turn the fixed payload into the guarded effect batch.
+//! The pending files of an adopted Wrangler binding: fix the first of them, or
+//! several in order, in a plan, show them, and turn the fixed payload into the
+//! guarded effect batch.
 //!
 //! The history a plan continues is the adoption's ledger rows and business
-//! schema, or the ledger prefix and schema the latest committed file left.
-//! Each plan checks the earlier files' names and bytes against it, observes
-//! the live ledger and schema, replays the file on a shadow of the fixed
+//! schema, or the ledger prefix and schema the latest committed plan left.
+//! Each plan checks the applied files' names and bytes against it, observes
+//! the live ledger and schema, replays its files on a shadow of the fixed
 //! schema, and fixes everything the batch compares.
 use super::*;
 use crate::{
@@ -13,7 +14,10 @@ use crate::{
 use migra_adapter_sqlite::shadow::{self, Shadow};
 use migra_contracts::{
     ArtifactRef,
-    cli::{CascadeView, ExternalFileMode, ExternalFileView, WranglerApplyMode, WranglerApproval},
+    cli::{
+        CascadeView, ExternalFileEntry, ExternalFileMode, ExternalFileView, WranglerApplyMode,
+        WranglerApproval,
+    },
     codec::CodecFailure,
     commands::{ArtifactDocument, CodecError},
     external_history::WRANGLER_D1,
@@ -37,16 +41,21 @@ const APPROVAL: &str = "migra.wrangler_approval";
 const SQL_FILE: &str = "migra.sql_file";
 /// Room for the fence, the version update and the result in one request.
 const FENCE_BYTES: usize = 64 * 1024;
+/// The most files one plan runs, as for PostgreSQL.
+const FILES_MAX: usize = w::postgres::MIGRATION_FILES_MAX;
 
 pub(crate) struct Input<'a> {
-    pub name: &'a str,
+    /// The first pending file, if the request names it.
+    pub name: Option<&'a str>,
+    /// The last file to run. Without it the first pending file runs alone.
+    pub through: Option<&'a str>,
     pub expected_sha256: Option<&'a str>,
     pub mode: Option<WranglerApplyMode>,
     pub manifest: Option<&'a w::cli::PathInput>,
     pub allow_cascade: &'a [String],
 }
 
-/// A fixed file, ready for the plan publication.
+/// The fixed files, ready for the plan publication.
 pub(crate) struct Planned {
     pub binding: ArtifactRef,
     pub payload: FrozenProtocolArtifact,
@@ -299,8 +308,25 @@ pub(crate) async fn continued<E: Fn(CodecFailure) -> CodecError>(
     }))
 }
 
+/// The files a plan runs before the one its payload describes, from the
+/// document its `prefix` names. The rows of all of them end its entries.
+fn earlier(payload: &s::MigrationFile, prefix: &Value) -> Option<Vec<s::EarlierFile>> {
+    let files: Vec<s::EarlierFile> = match prefix.get("files") {
+        Some(files) => serde_json::from_value(files.clone()).ok()?,
+        None => vec![],
+    };
+    let rows = (prefix["entries"].as_array()?).get(payload.ledger.rows.len()..)?;
+    let names =
+        |row: &Value, name: &str, sha256: &str| row["name"] == name && row["sha256"] == sha256;
+    let (last, others) = rows.split_last()?;
+    let listed = others.len() == files.len()
+        && names(last, &payload.file.name, &payload.file.sha256)
+        && (others.iter().zip(&files)).all(|(row, file)| names(row, &file.name, &file.sha256));
+    listed.then_some(files)
+}
+
 /// The Wrangler source of a fixed plan: the history it continues and the
-/// file it runs.
+/// first file it runs.
 pub(crate) async fn planned_source<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -312,28 +338,26 @@ pub(crate) async fn planned_source<E: Fn(CodecFailure) -> CodecError>(
     let value = data(registry, stores, reference, call, publications).await?;
     let payload: s::MigrationFile = serde_json::from_value(value).map_err(|_| invalid())?;
     let prefix = data(registry, stores, &payload.prefix, call, publications).await?;
-    let entries = prefix["entries"].as_array().ok_or_else(invalid)?;
-    // The last entry is the row the plan adds.
-    let [earlier @ .., _] = entries.as_slice() else {
-        return Err(invalid());
-    };
-    let last_applied = match earlier.last() {
+    let earlier = earlier(&payload, &prefix).ok_or_else(invalid)?;
+    let applied = payload.ledger.rows.len();
+    let last_applied = match applied.checked_sub(1).map(|last| &prefix["entries"][last]) {
         Some(entry) => w::Nullable::Value(w::cli::WranglerLedgerEntry {
             id: w::UInt64Decimal(entry["id"].as_str().ok_or_else(invalid)?.into()),
             name: entry["name"].as_str().ok_or_else(invalid)?.into(),
         }),
         None => w::Nullable::Null,
     };
+    let mode = file_mode(payload.mode);
+    let (name, sha256) = match earlier.into_iter().next() {
+        Some(first) => (first.name, first.sha256),
+        None => (payload.file.name, payload.file.sha256),
+    };
     Ok(w::cli::WranglerSourceView {
         binding_ref: payload.binding,
         // A plan needs an approved run.
         trust: WranglerApproval::Matched,
         last_applied,
-        next: Some(w::cli::WranglerNextFile {
-            name: payload.file.name,
-            sha256: payload.file.sha256,
-            mode: file_mode(payload.mode),
-        }),
+        next: Some(w::cli::WranglerNextFile { name, sha256, mode }),
     })
 }
 
@@ -368,6 +392,27 @@ fn action(value: shadow::Action) -> s::CascadeAction {
         shadow::Action::SetNull => s::CascadeAction::SetNull,
         shadow::Action::SetDefault => s::CascadeAction::SetDefault,
     }
+}
+
+/// The children that the parents a file drops could delete rows of or change.
+fn cascades(report: &shadow::FileReport, allow_cascade: &[String]) -> Vec<s::Cascade> {
+    (report.cascades.iter())
+        .map(|pair| s::Cascade {
+            parent: pair.parent.clone(),
+            child: pair.child.clone(),
+            action: action(pair.action),
+            line: pair.position.line as u64,
+            column: pair.position.column as u64,
+            columns: (pair.columns.iter())
+                .map(|(name, default)| s::KeyColumn {
+                    name: name.clone(),
+                    default: default.clone(),
+                })
+                .collect(),
+            allowed: (allow_cascade.iter())
+                .any(|allowed| allowed.eq_ignore_ascii_case(&pair.child)),
+        })
+        .collect()
 }
 
 /// The children whose rows the batch counts before and after the file.
@@ -455,9 +500,11 @@ pub(super) async fn loaded<E: Fn(CodecFailure) -> CodecError>(
 /// A guard condition and its parameters.
 type Condition = (String, Vec<String>);
 
-/// The payload with the schemas it names, as the batch needs them.
+/// The payload with the files and schemas it names, as the batch needs them.
 pub(crate) struct Loaded {
     pub payload: s::MigrationFile,
+    /// The files that run before the one of `payload`, in order.
+    pub earlier: Vec<s::EarlierFile>,
     pub before: Catalog,
     pub after: Catalog,
 }
@@ -475,11 +522,48 @@ impl Loaded {
         let payload: s::MigrationFile = serde_json::from_value(value).map_err(|_| invalid())?;
         let before = data(registry, stores, &payload.before, call, publications).await?;
         let after = data(registry, stores, &payload.after, call, publications).await?;
+        let prefix = data(registry, stores, &payload.prefix, call, publications).await?;
         Ok(Self {
             before: schema_catalog(&before).ok_or_else(invalid)?,
             after: schema_catalog(&after).ok_or_else(invalid)?,
+            earlier: earlier(&payload, &prefix).ok_or_else(invalid)?,
             payload,
         })
+    }
+
+    /// Every file with its ledger row. SQLite numbers the rows one after
+    /// another, and the payload has the number of the last.
+    fn files(&self) -> Option<Vec<batch::File<'_>>> {
+        let payload = &self.payload;
+        let last: i64 = payload.ledger.next_id.parse().ok()?;
+        let first = last.checked_sub(i64::try_from(self.earlier.len()).ok()?)?;
+        let files = (self.earlier.iter())
+            .map(|file| (&file.name, &file.statements, &file.checked, &file.cascades))
+            .chain([(
+                &payload.file.name,
+                &payload.statements,
+                &payload.checked,
+                &payload.cascades,
+            )]);
+        let files = files.zip(first..);
+        Some(
+            files
+                .map(|((name, statements, checked, cascades), id)| batch::File {
+                    statements: statements
+                        .iter()
+                        .map(|statement| batch::FileStatement {
+                            sql: &statement.sql,
+                            releases_deferral: statement.releases_deferral,
+                            checked: &statement.checked,
+                        })
+                        .collect(),
+                    checked,
+                    preserved: preserved(cascades),
+                    id,
+                    name,
+                })
+                .collect(),
+        )
     }
 
     fn spec(&self) -> Option<migra_sqlite_schema::ledger::Spec> {
@@ -488,20 +572,25 @@ impl Loaded {
         Some(spec)
     }
 
-    /// The conditions before the file and the guarded body after them.
+    /// The conditions before the files and the guarded body after them.
     pub(crate) fn batch(&self) -> Option<(Vec<Condition>, Vec<migra_sqlite_schema::Statement>)> {
+        self.batch_of(self.earlier.len() + 1)
+    }
+
+    /// [`Self::batch`] with the first `count` files only.
+    fn batch_of(
+        &self,
+        count: usize,
+    ) -> Option<(Vec<Condition>, Vec<migra_sqlite_schema::Statement>)> {
         let payload = &self.payload;
         let spec = self.spec()?;
         let ledger_objects = entries(&payload.ledger.objects);
-        let next_id = payload.ledger.next_id.parse().ok()?;
         let recorded = batch::Recorded {
             spec: &spec,
             key: "id",
             name_column: "name",
             before: &payload.ledger.rows,
             sequence: payload.ledger.sequence.as_deref(),
-            next_id,
-            name: &payload.file.name,
         };
         let mut before = vec![
             catalog::business_unchanged(&self.before.objects, &payload.protected, true).ok()?,
@@ -512,28 +601,32 @@ impl Loaded {
             catalog::business_unchanged(&self.after.objects, &payload.protected, true).ok()?,
             catalog::ledger_unchanged(&ledger_objects, &payload.ledger.table, true).ok()?,
         ];
-        let statements: Vec<_> = payload
-            .statements
-            .iter()
-            .map(|statement| batch::FileStatement {
-                sql: &statement.sql,
-                releases_deferral: statement.releases_deferral,
-                checked: &statement.checked,
-            })
-            .collect();
-        let body = batch::body(
-            &statements,
-            &payload.checked,
-            &preserved(&payload.cascades),
-            &recorded,
-            after,
-        )
-        .ok()?;
+        let body = batch::body(self.files()?.get(..count)?, &recorded, after).ok()?;
         Some((before, body))
+    }
+
+    /// Whether one request carries the first `count` files.
+    fn fits(&self, count: usize) -> bool {
+        let Some((before, body)) = self.batch_of(count) else {
+            return false;
+        };
+        let before = (before.into_iter())
+            .map(|(condition, params)| migra_sqlite_schema::Statement::new(condition, params));
+        let mut bytes = FENCE_BYTES;
+        for statement in before.chain(body) {
+            let Ok(json) = serde_json::to_vec(&statement) else {
+                return false;
+            };
+            bytes += json.len();
+            if !statement.within_limits() || bytes > migra_sqlite_schema::MAX_REQUEST_BYTES {
+                return false;
+            }
+        }
+        true
     }
 }
 
-/// Fix the next pending file of the adopted Wrangler binding.
+/// Fix pending files of the adopted Wrangler binding.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn plan<E, S, P>(
     project: &ProjectCommand<'_, E, S, P>,
@@ -599,39 +692,59 @@ where
     let roots = host.roots();
     let found = h::discover(BASE, roots, &rules, call, publications)?;
     let applied = &fixed.applied;
-    let next = applied.len();
-    let mut hashed = vec![];
-    for (index, file) in found.iter().take(next + 1).enumerate() {
+    for (index, earlier) in applied.iter().enumerate() {
         let pointer = h::file_at(BASE, index);
+        let Some(file) = found.get(index) else {
+            return Err(invalid_at(publications, &pointer, "file-missing"));
+        };
         let bytes = h::read_input(roots, &file.path, &pointer, call, publications)?;
-        if let Some(earlier) = applied.get(index) {
-            if earlier.name != file.name {
-                return Err(invalid_at(publications, &pointer, "file-order"));
-            }
-            if earlier.sha256 != h::sha256(&bytes) {
-                return Err(invalid_at(publications, &pointer, "file-changed"));
-            }
+        if earlier.name != file.name {
+            return Err(invalid_at(publications, &pointer, "file-order"));
         }
-        hashed.push((file.name.clone(), bytes));
+        if earlier.sha256 != h::sha256(&bytes) {
+            return Err(invalid_at(publications, &pointer, "file-changed"));
+        }
     }
-    if hashed.len() < next {
-        return Err(invalid_at(
-            publications,
-            &h::file_at(BASE, hashed.len()),
-            "file-missing",
-        ));
-    }
+    // The pending files to run: the first one, or all up to the one named.
+    let pending = &found[applied.len()..];
     let name_pointer = format!("{BASE}/name");
-    let Some((name, bytes)) = hashed.get(next) else {
+    let through_pointer = format!("{BASE}/through");
+    let count = match input.through {
+        None => 1,
+        Some(through) if applied.iter().any(|file| file.name == through) => {
+            return Err(invalid_at(publications, &through_pointer, "file-applied"));
+        }
+        Some(through) => pending
+            .iter()
+            .position(|file| file.name == through)
+            .map(|last| last + 1)
+            .ok_or_else(|| invalid_at(publications, &through_pointer, "file-missing"))?,
+    };
+    let Some(pending) = pending.get(..count) else {
         return Err(invalid_at(publications, &name_pointer, "file-not-pending"));
     };
-    if name != input.name {
+    if input.name.is_some_and(|name| pending[0].name != name) {
         return Err(invalid_at(publications, &name_pointer, "file-not-next"));
     }
-    let sha256 = h::sha256(bytes);
+    if count > FILES_MAX {
+        return Err(invalid_at(
+            publications,
+            &through_pointer,
+            "file-range-limit",
+        ));
+    }
+    let pending = pending
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let pointer = h::file_at(BASE, applied.len() + index);
+            h::read_input(roots, &file.path, &pointer, call, publications)
+                .map(|bytes| (&file.name, h::sha256(&bytes), bytes))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if input
         .expected_sha256
-        .is_some_and(|expected| expected != sha256)
+        .is_some_and(|expected| expected != pending[0].1)
     {
         return Err(invalid_at(
             publications,
@@ -743,70 +856,68 @@ where
     if !business.unsupported.is_empty() || !h::same_schema(&business, &fixed.schema) {
         return Err(conflict(publications, "adoption.schema-drift"));
     }
-    // Replay the file on the fixed schema, with every adopted ledger kept.
-    let file_pointer = h::file_at(BASE, next);
+    // Replay the files on the fixed schema, with every adopted ledger kept.
     let mut replay = Shadow::empty().map_err(|_| invalid())?;
     replay
         .load(&fixed.schema.objects)
         .map_err(|_| conflict(publications, "wrangler.schema-restore"))?;
-    let report = replay
-        .apply(bytes, &ledgers)
-        .map_err(|refusal| invalid_at(publications, &file_pointer, refusal_rule(refusal.reason)))?;
-    if !h::same_schema(&report.before, &fixed.schema) {
-        return Err(conflict(publications, "wrangler.schema-restore"));
+    let mut files = vec![];
+    let mut left = None;
+    for (index, (name, sha256, bytes)) in pending.into_iter().enumerate() {
+        let pointer = h::file_at(BASE, applied.len() + index);
+        let report = replay
+            .apply(&bytes, &ledgers)
+            .map_err(|refusal| invalid_at(publications, &pointer, refusal_rule(refusal.reason)))?;
+        if index == 0 && !h::same_schema(&report.before, &fixed.schema) {
+            return Err(conflict(publications, "wrangler.schema-restore"));
+        }
+        // The batch compares every object the files leave.
+        if !report.after.unsupported.is_empty() {
+            return Err(invalid_at(publications, &pointer, "file-schema"));
+        }
+        let cascades = cascades(&report, input.allow_cascade);
+        // A counted child must still exist after the file.
+        for item in preserved(&cascades) {
+            if !report
+                .after
+                .objects
+                .iter()
+                .any(|entry| entry.kind == "table" && entry.name.eq_ignore_ascii_case(&item.child))
+            {
+                return Err(invalid_at(publications, &pointer, "cascade-child-dropped"));
+            }
+        }
+        files.push(s::EarlierFile {
+            name: name.clone(),
+            sha256,
+            text: String::from_utf8(bytes).map_err(|_| invalid())?,
+            statements: report
+                .statements
+                .into_iter()
+                .map(|statement| s::FileStatement {
+                    line: statement.position.line as u64,
+                    column: statement.position.column as u64,
+                    sql: statement.sql,
+                    releases_deferral: statement.kind == shadow::Kind::DeferForeignKeys(false),
+                    checked: statement.checked,
+                })
+                .collect(),
+            checked: report.checked,
+            cascades,
+        });
+        left = Some(report.after);
     }
-    // The batch compares every object the file leaves.
-    if !report.after.unsupported.is_empty() {
-        return Err(invalid_at(publications, &file_pointer, "file-schema"));
-    }
+    let left = left.ok_or_else(invalid)?;
     for (index, allowed) in input.allow_cascade.iter().enumerate() {
-        if !report
-            .cascades
+        if !files
             .iter()
+            .flat_map(|file| &file.cascades)
             .any(|pair| pair.child.eq_ignore_ascii_case(allowed))
         {
             return Err(invalid_at(
                 publications,
                 &format!("{BASE}/allow_cascade/{index}"),
                 "cascade-unknown",
-            ));
-        }
-    }
-    let cascades: Vec<_> = report
-        .cascades
-        .iter()
-        .map(|pair| s::Cascade {
-            parent: pair.parent.clone(),
-            child: pair.child.clone(),
-            action: action(pair.action),
-            line: pair.position.line as u64,
-            column: pair.position.column as u64,
-            columns: pair
-                .columns
-                .iter()
-                .map(|(name, default)| s::KeyColumn {
-                    name: name.clone(),
-                    default: default.clone(),
-                })
-                .collect(),
-            allowed: input
-                .allow_cascade
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(&pair.child)),
-        })
-        .collect();
-    // A counted child must still exist after the file.
-    for item in preserved(&cascades) {
-        if !report
-            .after
-            .objects
-            .iter()
-            .any(|entry| entry.kind == "table" && entry.name.eq_ignore_ascii_case(&item.child))
-        {
-            return Err(invalid_at(
-                publications,
-                &file_pointer,
-                "cascade-child-dropped",
             ));
         }
     }
@@ -818,21 +929,31 @@ where
         Some(value) => Some(value.parse::<i64>().map_err(|_| invalid())?),
         None => None,
     };
-    let next_id =
-        batch::next_id(max_id, seq).ok_or_else(|| conflict(publications, "wrangler.ledger-id"))?;
-    // Freeze the file, the schema after it and the ledger it leaves.
-    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let first_id = batch::next_id(max_id, seq);
+    let last_id = first_id.and_then(|id| id.checked_add(i64::try_from(count).ok()? - 1));
+    let (Some(first_id), Some(last_id)) = (first_id, last_id) else {
+        return Err(conflict(publications, "wrangler.ledger-id"));
+    };
+    // The rows these files add have no canonical text until they are read
+    // again; data documents carry no `null`, so the field is left out.
+    let added: Vec<_> = files
+        .iter()
+        .zip(first_id..)
+        .map(|(file, id)| json!({"id": id.to_string(), "name": file.name, "sha256": file.sha256}))
+        .collect();
+    let last = files.pop().ok_or_else(invalid)?;
+    // Freeze the files, the schema after them and the ledger they leave.
     let paged = |value, parts: &[&str]| {
         let parts: Vec<_> = parts.iter().map(|part| (*part).to_owned()).collect();
         crate::data_pages::freeze(registry, value, &parts, publications)
     };
     let source = paged(
-        json!({"kind": SQL_FILE, "format_revision": 1, "name": name, "text": text}),
+        json!({"kind": SQL_FILE, "format_revision": 1, "name": last.name, "text": last.text}),
         &["/text"],
     )?;
     let after = crate::data_pages::freeze(
         registry,
-        plan::adoption_schema(&report.after),
+        plan::adoption_schema(&left),
         &crate::data_pages::catalog("/catalog"),
         publications,
     )?;
@@ -844,14 +965,13 @@ where
                 "canonical": canonical})
         })
         .collect();
-    // The row this file adds has no canonical text until it is read again;
-    // data documents carry no `null`, so the field is left out.
-    prefix_entries.push(json!({"id": next_id.to_string(), "name": name, "sha256": sha256}));
-    let prefix = paged(
-        json!({"kind": PREFIX, "format_revision": 1, "binding": fixed.binding_ref,
-            "table": table, "entries": prefix_entries}),
-        &["/entries"],
-    )?;
+    prefix_entries.extend(added);
+    let mut prefix = json!({"kind": PREFIX, "format_revision": 1, "binding": fixed.binding_ref,
+        "table": table, "entries": prefix_entries});
+    if !files.is_empty() {
+        prefix["files"] = serde_json::to_value(&files).map_err(|_| invalid())?;
+    }
+    let prefix = paged(prefix, &["/entries", "/files"])?;
     let catalog_entries = |entries: &[&Entry]| -> Vec<s::CatalogEntry> {
         entries
             .iter()
@@ -869,8 +989,8 @@ where
         source_type: WRANGLER_D1.into(),
         binding: fixed.binding_ref.clone(),
         file: s::FileSource {
-            name: name.clone(),
-            sha256,
+            name: last.name,
+            sha256: last.sha256,
             source: source.artifact().clone(),
         },
         mode: match input.mode {
@@ -878,18 +998,8 @@ where
             Some(WranglerApplyMode::Maintenance) => s::FileMode::Maintenance,
             None => s::FileMode::Unspecified,
         },
-        statements: report
-            .statements
-            .iter()
-            .map(|statement| s::FileStatement {
-                line: statement.position.line as u64,
-                column: statement.position.column as u64,
-                sql: statement.sql.clone(),
-                releases_deferral: statement.kind == shadow::Kind::DeferForeignKeys(false),
-                checked: statement.checked.clone(),
-            })
-            .collect(),
-        checked: report.checked.clone(),
+        statements: last.statements,
+        checked: last.checked,
         before: fixed.schema_ref.clone(),
         after: after.artifact().clone(),
         ledger: s::FileLedger {
@@ -897,43 +1007,33 @@ where
             objects: catalog_entries(&attached),
             rows: observed.canonical.clone(),
             sequence,
-            next_id: next_id.to_string(),
+            next_id: last_id.to_string(),
         },
         protected: ledgers,
-        cascades,
+        cascades: last.cascades,
         allow_cascade: input.allow_cascade.to_vec(),
         approval: approval.as_ref().map(|item| item.artifact().clone()),
         prefix: prefix.artifact().clone(),
     };
     let loaded = Loaded {
-        payload: payload.clone(),
+        payload,
+        earlier: files,
         before: fixed.schema.clone(),
-        after: report.after.clone(),
+        after: left,
     };
-    // One request carries the whole file; it is never split.
-    let (before, body) = loaded
-        .batch()
-        .ok_or_else(|| publications.error(ErrorCode::BudgetExceeded, "wrangler.batch-limit"))?;
-    let mut bytes_sent = FENCE_BYTES;
-    for statement in body.iter().chain(
-        before
-            .iter()
-            .map(|(condition, params)| {
-                migra_sqlite_schema::Statement::new(condition.clone(), params.clone())
-            })
-            .collect::<Vec<_>>()
-            .iter(),
-    ) {
-        if !statement.within_limits() {
+    // One request carries all the files; they are never split. A range names
+    // the first file that has no room, so that a shorter one can be planned.
+    if !loaded.fits(count) {
+        let full = (1..count).find(|fewer| !loaded.fits(*fewer));
+        let index = full.unwrap_or(count) - 1;
+        if index == 0 {
             return Err(publications.error(ErrorCode::BudgetExceeded, "wrangler.batch-limit"));
         }
-        bytes_sent += serde_json::to_vec(statement).map_err(|_| invalid())?.len();
-    }
-    if bytes_sent > migra_sqlite_schema::MAX_REQUEST_BYTES {
-        return Err(publications.error(ErrorCode::BudgetExceeded, "wrangler.batch-limit"));
+        let pointer = h::file_at(BASE, applied.len() + index);
+        return Err(invalid_at(publications, &pointer, "file-range-limit"));
     }
     let payload_artifact = paged(
-        serde_json::to_value(&payload).map_err(|_| invalid())?,
+        serde_json::to_value(&loaded.payload).map_err(|_| invalid())?,
         &["/statements", "/checked", "/ledger/rows", "/ledger/objects"],
     )?;
     let authored = d::Operation {
@@ -966,7 +1066,22 @@ where
     })
 }
 
-/// What `plan show` reports of a fixed file.
+fn cascade_views(cascades: &[s::Cascade]) -> Vec<CascadeView> {
+    (cascades.iter())
+        .map(|pair| CascadeView {
+            parent: pair.parent.clone(),
+            child: pair.child.clone(),
+            action: match pair.action {
+                s::CascadeAction::Cascade => w::cli::CascadeAction::Cascade,
+                s::CascadeAction::SetNull => w::cli::CascadeAction::SetNull,
+                s::CascadeAction::SetDefault => w::cli::CascadeAction::SetDefault,
+            },
+            allowed: pair.allowed,
+        })
+        .collect()
+}
+
+/// What `plan show` reports of the fixed files.
 pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
     registry: &BuiltinRegistry<E>,
     stores: &LocalManagementStore,
@@ -974,9 +1089,22 @@ pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
     call: &CallContext,
     publications: &Publications,
 ) -> Result<ExternalFileView, PortError> {
-    let value = data(registry, stores, reference, call, publications).await?;
-    let payload: s::MigrationFile =
-        serde_json::from_value(value).map_err(|_| corrupt(publications))?;
+    let loaded = Loaded::load(registry, stores, reference, call, publications).await?;
+    let recorded = loaded.files().ok_or_else(|| corrupt(publications))?;
+    let payload = &loaded.payload;
+    let sources = (loaded.earlier.iter())
+        .map(|file| (&file.sha256, &file.cascades))
+        .chain([(&payload.file.sha256, &payload.cascades)]);
+    let files: Vec<_> = (recorded.iter().zip(sources))
+        .map(|(file, (sha256, cascades))| ExternalFileEntry {
+            name: file.name.into(),
+            sha256: sha256.clone(),
+            ledger_id: w::UInt64Decimal(file.id.to_string()),
+            statement_count: w::UInt64Decimal(file.statements.len().to_string()),
+            cascades: cascade_views(cascades),
+        })
+        .collect();
+    let payload = loaded.payload;
     Ok(ExternalFileView {
         payload_ref: reference.clone(),
         source_type: payload.source_type,
@@ -989,21 +1117,9 @@ pub(crate) async fn view<E: Fn(CodecFailure) -> CodecError>(
         ledger_id: w::UInt64Decimal(payload.ledger.next_id),
         statement_count: w::UInt64Decimal(payload.statements.len().to_string()),
         schema_ref: payload.after,
-        cascades: payload
-            .cascades
-            .iter()
-            .map(|pair| CascadeView {
-                parent: pair.parent.clone(),
-                child: pair.child.clone(),
-                action: match pair.action {
-                    s::CascadeAction::Cascade => w::cli::CascadeAction::Cascade,
-                    s::CascadeAction::SetNull => w::cli::CascadeAction::SetNull,
-                    s::CascadeAction::SetDefault => w::cli::CascadeAction::SetDefault,
-                },
-                allowed: pair.allowed,
-            })
-            .collect(),
+        cascades: cascade_views(&payload.cascades),
         allow_cascade: payload.allow_cascade,
+        files,
     })
 }
 
@@ -1101,6 +1217,7 @@ mod tests {
                 approval: Some(reference("migra.data")),
                 prefix: reference("migra.data"),
             },
+            earlier: vec![],
             before: catalog(&["a"]),
             after: catalog(&["a", "b"]),
         }
@@ -1219,6 +1336,46 @@ mod tests {
             body.iter()
                 .any(|statement| statement.params.contains(&"0002_b.sql".to_owned()))
         );
+    }
+
+    #[test]
+    fn earlier_files_come_with_their_rows_and_keep_to_one_request() {
+        let mut file = loaded(vec![]);
+        file.payload.ledger.next_id = "4".into();
+        let made = |name: &str, bytes: usize| s::EarlierFile {
+            name: name.into(),
+            sha256: "b".repeat(64),
+            text: String::new(),
+            statements: vec![s::FileStatement {
+                line: 1,
+                column: 1,
+                sql: format!("CREATE TABLE {name} (id /*{}*/)", "-".repeat(bytes)),
+                releases_deferral: false,
+                checked: vec![],
+            }],
+            checked: vec![],
+            cascades: vec![],
+        };
+        let row = |id: &str, name: &str, sha256: &str| json!({"id":id,"name":name,"sha256":sha256.repeat(64)});
+        let mut prefix = json!({"entries": [row("1", "0001_a.sql", "0"), row("2", "one", "b"),
+            row("3", "two", "b"), row("4", "0002_b.sql", "a")]});
+        // Every row belongs to a file, so a plan without the list is refused.
+        assert!(earlier(&file.payload, &prefix).is_none());
+        prefix["files"] = json!([made("one", 0), made("two", 0)]);
+        file.earlier = earlier(&file.payload, &prefix).unwrap();
+        let files = file.files().unwrap();
+        let rows: Vec<_> = files.iter().map(|file| (file.id, file.name)).collect();
+        assert_eq!(rows, [(2, "one"), (3, "two"), (4, "0002_b.sql")]);
+        prefix["files"] = json!([made("two", 0), made("one", 0)]);
+        assert!(earlier(&file.payload, &prefix).is_none());
+
+        assert!(file.fits(3));
+        let wide = migra_sqlite_schema::MAX_SQL_BYTES - 1_000;
+        file.earlier = (0..30).map(|at| made(&format!("t{at}"), wide)).collect();
+        file.payload.ledger.next_id = "32".into();
+        assert!(file.fits(10) && !file.fits(31));
+        file.earlier = vec![made("one", wide + 1_000)];
+        assert!(!file.fits(1));
     }
 
     #[test]

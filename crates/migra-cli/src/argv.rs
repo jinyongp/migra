@@ -802,7 +802,25 @@ mod tests {
             bound.request.pointer("/body/intent"),
             Some(&json!({"type":"wrangler_forward","name":"0002_b.sql"}))
         );
+        for (values, intent) in [
+            (
+                &["--wrangler-through=0009_z.sql"][..],
+                json!({"type":"wrangler_forward","through":"0009_z.sql"}),
+            ),
+            (
+                &[
+                    "--wrangler-next=0002_b.sql",
+                    "--wrangler-through=0009_z.sql",
+                ][..],
+                json!({"type":"wrangler_forward","name":"0002_b.sql","through":"0009_z.sql"}),
+            ),
+        ] {
+            let bound = bind(spec, &args(values), None, &BTreeMap::new()).unwrap();
+            assert_eq!(bound.request.pointer("/body/intent"), Some(&intent));
+        }
         for values in [
+            &["--wrangler-through=a.sql", "--sql-source=sql.json"][..],
+            &["--wrangler-through=a.sql", "--sql-through=b.sql"][..],
             &["--wrangler-next=a.sql", "--adopt-existing"][..],
             &["--wrangler-next=a.sql", "--intent=forward"][..],
             &["--wrangler-mode=online", "--intent=forward"][..],

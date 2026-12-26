@@ -1,7 +1,7 @@
-//! The body of an effect that runs one fixed migration file of an earlier
-//! tool and records it in that tool's ledger, as one guarded batch.
+//! The body of an effect that runs fixed migration files of an earlier tool
+//! and records each in that tool's ledger, as one guarded batch.
 //!
-//! Every check fails the whole batch through the journal guard, so the file,
+//! Every check fails the whole batch through the journal guard, so the files,
 //! the ledgers and the Migra version roll back together.
 use crate::{
     Failure, Statement,
@@ -116,17 +116,25 @@ impl Preserved {
     }
 }
 
-/// The ledger row the file is recorded with. `before` holds the canonical
-/// rows read when the plan was made, and `sequence` the ledger's
-/// `sqlite_sequence` value then.
+/// One file of the batch and the ledger row it is recorded with.
+pub struct File<'a> {
+    pub statements: Vec<FileStatement<'a>>,
+    /// The tables whose foreign keys are checked after the file.
+    pub checked: &'a [String],
+    pub preserved: Vec<Preserved>,
+    pub id: i64,
+    pub name: &'a str,
+}
+
+/// The ledger the files are recorded in. `before` holds the canonical rows
+/// read when the plan was made, and `sequence` the ledger's `sqlite_sequence`
+/// value then.
 pub struct Recorded<'a> {
     pub spec: &'a Spec,
     pub key: &'a str,
     pub name_column: &'a str,
     pub before: &'a [String],
     pub sequence: Option<&'a str>,
-    pub next_id: i64,
-    pub name: &'a str,
 }
 
 /// The `sqlite_sequence` value of `table`, or no row for `None`.
@@ -143,7 +151,7 @@ pub fn sequence_is(table: &str, value: Option<&str>) -> (String, Vec<String>) {
     }
 }
 
-/// What must hold before the file runs: the ledger rows and sequence.
+/// What must hold before the files run: the ledger rows and sequence.
 pub fn before(recorded: &Recorded<'_>) -> Result<Vec<(String, Vec<String>)>, Failure> {
     Ok(vec![
         ledger::unchanged(recorded.spec, recorded.before)?,
@@ -151,18 +159,43 @@ pub fn before(recorded: &Recorded<'_>) -> Result<Vec<(String, Vec<String>)>, Fai
     ])
 }
 
-/// The guarded statements between the fence and the version update:
-/// the watch of preserved children, the file with foreign key checks, their
-/// unchanged counts, the ledger row,
-/// and `after`, the post-file schema conditions.
+/// The guarded statements between the fence and the version update: every file
+/// with its ledger row, the ledger's other rows and its sequence, and `after`,
+/// the conditions on the schema that the files leave.
 pub fn body(
-    statements: &[FileStatement<'_>],
-    checked: &[String],
-    preserved: &[Preserved],
+    files: &[File<'_>],
     recorded: &Recorded<'_>,
     after: Vec<(String, Vec<String>)>,
 ) -> Result<Vec<Statement>, Failure> {
     let mut batch = vec![];
+    for (index, file) in files.iter().enumerate() {
+        if index > 0 {
+            // A file starts as if its own transaction did. This forgets
+            // violations, but the check behind the last file found none.
+            batch.push(Statement::sql("PRAGMA defer_foreign_keys = OFF"));
+        }
+        run(file, recorded, &mut batch)?;
+    }
+    let ids: Vec<_> = files.iter().map(|file| file.id).collect();
+    let last = ids.last().ok_or(Failure::BeforeDispatch)?.to_string();
+    let conditions = [
+        ledger::unchanged_except(recorded.spec, recorded.before, recorded.key, &ids)?,
+        sequence_is(&recorded.spec.table, Some(&last)),
+    ];
+    for (condition, params) in conditions.into_iter().chain(after) {
+        batch.extend(check(&condition, params));
+    }
+    Ok(batch)
+}
+
+/// The watch of preserved children, the file with foreign key checks, their
+/// unchanged counts, and the ledger row.
+fn run(
+    file: &File<'_>,
+    recorded: &Recorded<'_>,
+    batch: &mut Vec<Statement>,
+) -> Result<(), Failure> {
+    let preserved = &file.preserved;
     // D1 refuses TEMP objects; the watch lives in `main` only inside the batch.
     let triggers: Vec<_> = preserved
         .iter()
@@ -183,13 +216,13 @@ pub fn body(
             batch.push(Statement::sql(format!("CREATE TRIGGER {name} {body}")));
         }
     }
-    for statement in statements {
+    for statement in &file.statements {
         if statement.releases_deferral {
             batch.extend(no_violation(statement.checked)?);
         }
         batch.push(Statement::sql(statement.sql));
     }
-    batch.extend(no_violation(checked)?);
+    batch.extend(no_violation(file.checked)?);
     for item in preserved {
         batch.extend(check(
             &format!("EXISTS (SELECT 1 FROM {CASCADE_WATCH} WHERE child = ? AND n = 0)"),
@@ -206,28 +239,15 @@ pub fn body(
     let (key, name) = (quoted(recorded.key), quoted(recorded.name_column));
     batch.push(Statement::new(
         format!("INSERT INTO main.{table} ({name}) VALUES (?)"),
-        vec![recorded.name.into()],
+        vec![file.name.into()],
     ));
     batch.extend(check(
         &format!(
             "EXISTS (SELECT 1 FROM main.{table} WHERE {key} = CAST(? AS INTEGER) AND {name} = ?)"
         ),
-        vec![recorded.next_id.to_string(), recorded.name.into()],
+        vec![file.id.to_string(), file.name.into()],
     ));
-    let (condition, params) = ledger::unchanged_except(
-        recorded.spec,
-        recorded.before,
-        recorded.key,
-        recorded.next_id,
-    )?;
-    batch.extend(check(&condition, params));
-    let (condition, params) =
-        sequence_is(&recorded.spec.table, Some(&recorded.next_id.to_string()));
-    batch.extend(check(&condition, params));
-    for (condition, params) in after {
-        batch.extend(check(&condition, params));
-    }
-    Ok(batch)
+    Ok(())
 }
 
 /// The id SQLite gives the next row of an `AUTOINCREMENT` table.

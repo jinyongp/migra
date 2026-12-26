@@ -1,7 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
-//! One fixed migration file and its Wrangler ledger row, run as the guarded
+//! Fixed migration files and their Wrangler ledger rows, run as the guarded
 //! batch a D1 effect sends, against a real SQLite file.
-use migra_adapter_sqlite::shadow::{Action, Kind, Shadow};
+use migra_adapter_sqlite::shadow::{Action, CascadePair, Kind, Shadow};
 use migra_sqlite_schema::{
     Row, Statement, catalog,
     external_file::{self, FileStatement, Preserved, Recorded},
@@ -136,19 +136,12 @@ fn snapshot(connection: &Connection) -> String {
 /// Analyze `file` on a shadow of the live schema, then run it as a batch
 /// with every cascade child preserved except `allowed`.
 fn apply(connection: &Connection, file: &str, allowed: &[&str]) -> bool {
-    apply_named(connection, "0002_next.sql", file, allowed)
+    apply_files(connection, &[("0002_next.sql", file)], allowed)
 }
 
-fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]) -> bool {
-    let ledgers = vec!["d1_migrations".to_owned()];
-    let live = observe(connection);
-    let business = live.business(&ledgers);
-    let mut shadow = Shadow::empty().unwrap();
-    shadow.load(&business.objects).unwrap();
-    let report = shadow.apply(file.as_bytes(), &ledgers).unwrap();
-    assert_eq!(report.before, business);
+fn preserved(cascades: &[CascadePair], allowed: &[&str]) -> Vec<Preserved> {
     let mut preserved: Vec<Preserved> = vec![];
-    for pair in &report.cascades {
+    for pair in cascades {
         if allowed.contains(&pair.child.as_str()) {
             continue;
         }
@@ -176,6 +169,22 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
             }),
         }
     }
+    preserved
+}
+
+/// [`apply`] for several files, which one batch runs in order.
+fn apply_files(connection: &Connection, files: &[(&str, &str)], allowed: &[&str]) -> bool {
+    let ledgers = vec!["d1_migrations".to_owned()];
+    let live = observe(connection);
+    let business = live.business(&ledgers);
+    let mut shadow = Shadow::empty().unwrap();
+    shadow.load(&business.objects).unwrap();
+    let reports: Vec<_> = files
+        .iter()
+        .map(|(_, file)| shadow.apply(file.as_bytes(), &ledgers).unwrap())
+        .collect();
+    assert_eq!(reports[0].before, business);
+    let left = &reports.last().unwrap().after;
     let spec = spec();
     let definition =
         ledger::admit(&spec, run(connection, &ledger::definition(&spec)).unwrap()).unwrap();
@@ -201,9 +210,23 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
         name_column: "name",
         before: &observed.canonical,
         sequence: sequence_text.as_deref(),
-        next_id: external_file::next_id(max, sequence).unwrap(),
-        name,
     };
+    let first = external_file::next_id(max, sequence).unwrap();
+    let recorded_files: Vec<_> = (files.iter().zip(&reports).zip(first..))
+        .map(|(((name, _), report), id)| external_file::File {
+            statements: (report.statements.iter())
+                .map(|statement| FileStatement {
+                    sql: &statement.sql,
+                    releases_deferral: statement.kind == Kind::DeferForeignKeys(false),
+                    checked: &statement.checked,
+                })
+                .collect(),
+            checked: &report.checked,
+            preserved: preserved(&report.cascades, allowed),
+            id,
+            name,
+        })
+        .collect();
     let ledger_objects: Vec<_> = live
         .objects
         .iter()
@@ -213,34 +236,24 @@ fn apply_named(connection: &Connection, name: &str, file: &str, allowed: &[&str]
     let mut before = vec![catalog::business_unchanged(&business.objects, &ledgers, false).unwrap()];
     before.extend(external_file::before(&recorded).unwrap());
     let after = vec![
-        catalog::business_unchanged(&report.after.objects, &ledgers, false).unwrap(),
+        catalog::business_unchanged(&left.objects, &ledgers, false).unwrap(),
         catalog::ledger_unchanged(&ledger_objects, "d1_migrations", false).unwrap(),
     ];
-    let statements: Vec<_> = report
-        .statements
-        .iter()
-        .map(|statement| FileStatement {
-            sql: &statement.sql,
-            releases_deferral: statement.kind == Kind::DeferForeignKeys(false),
-            checked: &statement.checked,
-        })
-        .collect();
     let mut batch = vec![];
     for (condition, params) in before {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
-    batch.extend(
-        external_file::body(&statements, &report.checked, &preserved, &recorded, after).unwrap(),
-    );
-    // Only the file itself reads a preserved child; the watch triggers see
-    // the rows it changes.
+    batch.extend(external_file::body(&recorded_files, &recorded, after).unwrap());
+    // Only the files themselves read a preserved child; the watch triggers see
+    // the rows they change.
     for statement in &batch {
-        if statements.iter().any(|file| file.sql == statement.sql)
+        if (recorded_files.iter().flat_map(|file| &file.statements))
+            .any(|file| file.sql == statement.sql)
             || statement.sql.contains(external_file::CASCADE_WATCH)
         {
             continue;
         }
-        for item in &preserved {
+        for item in recorded_files.iter().flat_map(|file| &file.preserved) {
             assert!(!statement.sql.contains(&item.child), "{}", statement.sql);
         }
     }
@@ -377,6 +390,110 @@ fn foreign_key_violations_fail_before_release_and_at_the_end() {
     }
 }
 
+/// Rebuilds the parent and gives the children back what the drop took.
+const RESTORED: &str = "PRAGMA defer_foreign_keys = ON;
+CREATE TABLE cascade_backup AS SELECT * FROM cascade_child;
+CREATE TABLE null_backup AS SELECT * FROM null_child;
+CREATE TABLE parent_new (id INTEGER PRIMARY KEY, label TEXT NOT NULL DEFAULT '');
+INSERT INTO parent_new SELECT id, coalesce(label, '') FROM parent;
+DROP TABLE parent;
+ALTER TABLE parent_new RENAME TO parent;
+INSERT INTO cascade_child SELECT * FROM cascade_backup;
+UPDATE null_child SET p = (SELECT p FROM null_backup WHERE null_backup.id = null_child.id);
+DROP TABLE cascade_backup;
+DROP TABLE null_backup;";
+
+#[test]
+fn several_files_leave_what_they_leave_one_at_a_time() {
+    let files = [
+        // It leaves the deferral on, which ends with its transaction.
+        ("0002_rebuild.sql", RESTORED),
+        (
+            "0003_pets.sql",
+            "CREATE TABLE pets (id INTEGER PRIMARY KEY, owner INTEGER REFERENCES parent(id) ON DELETE CASCADE);
+INSERT INTO parent VALUES (7, 'g');
+INSERT INTO pets VALUES (1, 7);",
+        ),
+        ("0004_index.sql", "CREATE INDEX pets_owner ON pets(owner);"),
+        // Drops a parent that an earlier file of the batch made.
+        (
+            "0005_owners.sql",
+            "CREATE TABLE pets_backup AS SELECT * FROM pets;
+DROP TABLE pets;
+CREATE TABLE pets (id INTEGER PRIMARY KEY, owner INTEGER REFERENCES parent(id) ON DELETE SET NULL);
+INSERT INTO pets SELECT * FROM pets_backup;
+DROP TABLE pets_backup;",
+        ),
+    ];
+    let File(_, ref together) = database("together");
+    assert!(apply_files(together, &files, &[]));
+    let File(_, ref apart) = database("apart");
+    for file in files {
+        assert!(apply_files(apart, &[file], &[]), "{}", file.0);
+    }
+    for connection in [together, apart] {
+        connection
+            .execute("UPDATE d1_migrations SET applied_at = 'then'", [])
+            .unwrap();
+    }
+    assert_eq!(snapshot(together), snapshot(apart));
+    assert_eq!(observe(together), observe(apart));
+    let left = snapshot(together);
+    assert!(
+        left.contains("5 0005_owners.sql ") && left.contains("d1_migrations 5"),
+        "{left}"
+    );
+    assert!(!left.contains(external_file::CASCADE_WATCH), "{left}");
+}
+
+#[test]
+fn no_file_of_a_batch_repairs_or_hides_what_an_earlier_one_left() {
+    let File(_, ref connection) = database("range-refused");
+    let before = snapshot(connection);
+    let pets = (
+        "0002_pets.sql",
+        "CREATE TABLE pets (id INTEGER PRIMARY KEY, owner INTEGER REFERENCES parent(id));",
+    );
+    for files in [
+        // A row without its parent, which the next file adds.
+        [
+            (
+                "0003_early.sql",
+                "PRAGMA defer_foreign_keys = ON;\nINSERT INTO pets VALUES (1, 9);",
+            ),
+            ("0004_late.sql", "INSERT INTO parent VALUES (9, 'i');"),
+        ],
+        // The deferral of one file does not reach into the next.
+        [
+            ("0003_defer.sql", "PRAGMA defer_foreign_keys = ON;"),
+            (
+                "0004_order.sql",
+                "INSERT INTO pets VALUES (1, 9);\nINSERT INTO parent VALUES (9, 'i');",
+            ),
+        ],
+        // The watched children are counted for each file.
+        [
+            ("0003_rebuild.sql", REBUILD),
+            (
+                "0004_refill.sql",
+                "INSERT INTO cascade_child VALUES (1, 1), (2, 2);\nUPDATE null_child SET p = 1;",
+            ),
+        ],
+        // A later failure takes the earlier files with it.
+        [
+            ("0003_fine.sql", "INSERT INTO pets VALUES (1, 1);"),
+            ("0004_twice.sql", "INSERT INTO pets VALUES (1, 2);"),
+        ],
+    ] {
+        let last = files[1].0;
+        assert!(
+            !apply_files(connection, &[&[pets][..], &files].concat(), &[]),
+            "{last}"
+        );
+        assert_eq!(snapshot(connection), before, "{last}");
+    }
+}
+
 #[test]
 fn a_changed_ledger_or_sequence_fails_the_batch() {
     let File(_, ref connection) = database("raced");
@@ -396,7 +513,12 @@ fn a_changed_ledger_or_sequence_fails_the_batch() {
         name_column: "name",
         before: &observed.canonical,
         sequence: Some("1"),
-        next_id: 2,
+    };
+    let file = external_file::File {
+        statements: vec![],
+        checked: &[],
+        preserved: vec![],
+        id: 2,
         name: "0002_next.sql",
     };
     connection
@@ -406,7 +528,7 @@ fn a_changed_ledger_or_sequence_fails_the_batch() {
     for (condition, params) in external_file::before(&recorded).unwrap() {
         batch.extend(migra_sqlite_schema::journal::check(&condition, params));
     }
-    batch.extend(external_file::body(&[], &[], &[], &recorded, vec![]).unwrap());
+    batch.extend(external_file::body(&[file], &recorded, vec![]).unwrap());
     let before = snapshot(connection);
     assert!(!atomic(connection, &batch));
     assert_eq!(snapshot(connection), before);
@@ -483,7 +605,7 @@ fn a_wrangler_deployment_replays_like_wrangler() {
             .map(|(table, _)| table)
             .collect();
         let allowed: Vec<&str> = lost.iter().map(String::as_str).collect();
-        let applied = apply_named(connection, name, &text, &allowed);
+        let applied = apply_files(connection, &[(name, &text)], &allowed);
         println!("{name}: applied={applied} allowed={lost:?}");
         if !applied {
             failures.push(format!("{name}: refused"));

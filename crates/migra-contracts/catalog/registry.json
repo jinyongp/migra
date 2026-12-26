@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:faba77db079083b3ea39460bfcab39c5ab673c6ae31e28ede9a78767a5d28e9d",
+        "digest": "sha256:63948e1b5ced800279b9ca364acb6c5ee7109ebd1b3c4bc842279563f170595f",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:3059c60e1198d2ff7ecade81932cd2b986b2a3240c74054b080f124ff154d06a",
+        "digest": "sha256:a914766e05db146728fc943b03eff45e63a4d78a1521503e5562c44d9c429529",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -819,7 +819,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:3a8c3b03892b6fdb49fc64d4a042bc477d6b7845cc3df62a029ec7b11f922ff2",
+        "digest": "sha256:0ab73908ce4f2ccfd7ef477c9ef987dd0e1020c683b6ce8e24f3acb4882c4b1c",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -837,7 +837,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:3a58ff28c5d0eb9ef3c61e3c0d23ac7d558f509619ad748a97fc0bca2e4472cd",
+        "digest": "sha256:7c4a906c2056af3f3797ea8b16ff5d590e3cd1785e8d92b17d80fdd5b787c671",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -1479,7 +1479,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:faba77db079083b3ea39460bfcab39c5ab673c6ae31e28ede9a78767a5d28e9d",
+        "digest": "sha256:63948e1b5ced800279b9ca364acb6c5ee7109ebd1b3c4bc842279563f170595f",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1539,7 +1539,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3059c60e1198d2ff7ecade81932cd2b986b2a3240c74054b080f124ff154d06a",
+        "digest": "sha256:a914766e05db146728fc943b03eff45e63a4d78a1521503e5562c44d9c429529",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2449,7 +2449,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3a8c3b03892b6fdb49fc64d4a042bc477d6b7845cc3df62a029ec7b11f922ff2",
+        "digest": "sha256:0ab73908ce4f2ccfd7ef477c9ef987dd0e1020c683b6ce8e24f3acb4882c4b1c",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -2479,7 +2479,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3a58ff28c5d0eb9ef3c61e3c0d23ac7d558f509619ad748a97fc0bca2e4472cd",
+        "digest": "sha256:7c4a906c2056af3f3797ea8b16ff5d590e3cd1785e8d92b17d80fdd5b787c671",
         "id": "migra.result.plan_show",
         "revision": 1
       },
@@ -6108,7 +6108,7 @@
           },
           {
             "code": "plan_intent_shape",
-            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field; wrangler_forward names the next pending file of the adopted Wrangler binding, takes --wrangler-expected-sha256 and --wrangler-mode together or neither, an optional deploy manifest and repeated cascade children, and runs only on d1-rest-v2; sql_files names a migra.sql_source document, always required, and exactly one of the pending files of the PostgreSQL history it continues, which are the next one by --sql-next or a range of at most 128 files in one transaction by its last file, --sql-through, with or without the next one, --sql-baseline, which starts an empty schema from the document's baseline file, and --sql-down-to, which undoes the applied tern files above a version; all take an optional run limit of 1 to 3600 seconds.",
+            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field; wrangler_forward names pending files of the adopted Wrangler binding, which are the next one by --wrangler-next or a range of at most 128 files in one transaction by its last file, --wrangler-through, with or without the next one, takes --wrangler-expected-sha256 and --wrangler-mode together or neither and only for the next file alone, an optional deploy manifest and repeated cascade children, and runs only on d1-rest-v2; sql_files names a migra.sql_source document, always required, and exactly one of the pending files of the PostgreSQL history it continues, which are the next one by --sql-next or a range of at most 128 files in one transaction by its last file, --sql-through, with or without the next one, --sql-baseline, which starts an empty schema from the document's baseline file, and --sql-down-to, which undoes the applied tern files above a version; all take an optional run limit of 1 to 3600 seconds.",
             "type": "semantic_check"
           },
           {
@@ -6331,6 +6331,25 @@
             "source": "semantic",
             "spelling": {
               "long": "--wrangler-next",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "binding": {
+              "discriminator_path": "/body/intent/type",
+              "type": "with_variant",
+              "variant": "wrangler_forward"
+            },
+            "enum_values": [],
+            "field_path": "/body/intent/through",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--wrangler-through",
               "type": "flag"
             }
           },

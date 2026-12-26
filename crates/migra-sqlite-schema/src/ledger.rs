@@ -313,18 +313,19 @@ pub fn unchanged(spec: &Spec, canonical: &[String]) -> Result<(String, Vec<Strin
     compared(spec, canonical, "")
 }
 
-/// [`unchanged`] for every row whose integer `key` is not `except`: the rows
-/// a single insert at `except` must leave as they were.
+/// [`unchanged`] for every row whose integer `key` is none of `except`: the
+/// rows that inserts at `except` must leave as they were.
 pub fn unchanged_except(
     spec: &Spec,
     canonical: &[String],
     key: &str,
-    except: i64,
+    except: &[i64],
 ) -> Result<(String, Vec<String>), Failure> {
+    let except: Vec<_> = except.iter().map(i64::to_string).collect();
     compared(
         spec,
         canonical,
-        &format!(" WHERE {} IS NOT {except}", quoted(key)),
+        &format!(" WHERE {} NOT IN ({})", quoted(key), except.join(", ")),
     )
 }
 
