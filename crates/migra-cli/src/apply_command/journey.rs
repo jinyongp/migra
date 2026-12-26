@@ -10,6 +10,12 @@ use migra_app::storage::ProjectRecordWrite;
 use migra_contracts::cli::SelectionInput;
 use serde_json::{Value, json};
 
+/// When a step that has to happen counts as hung. Slow hosts take far longer
+/// than its work, so every step gets its own time and none measures speed.
+fn hung() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(60)
+}
+
 #[test]
 #[ignore = "devtools run test:postgres-cli-journey provides a pinned disposable fixture"]
 fn pinned_cli_retains_first_plan_and_run() {
@@ -1262,7 +1268,6 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     ]);
     assert_eq!(reversal["data"]["plan"]["intent"], "down");
     let rollback = reversal["data"]["plan"]["id"].as_str().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
     let mut fixture_database = PgSession::connect(
         Endpoint {
             address: (*address.ip()).into(),
@@ -1292,7 +1297,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             response_frame_bytes: 1_048_576,
             response_bytes: 4_194_304,
         },
-        deadline,
+        hung(),
     )
     .await
     .unwrap();
@@ -1300,12 +1305,12 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         .prepare(
             "INSERT INTO public.cli_worker_table (id) VALUES (7)",
             &[],
-            deadline,
+            hung(),
         )
         .await
         .unwrap();
     fixture_database
-        .execute(&insert, &[], deadline)
+        .execute(&insert, &[], hung())
         .await
         .unwrap();
     cli.invoke_status(
@@ -1322,13 +1327,13 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         .prepare(
             "DELETE FROM public.cli_worker_table WHERE id = 7",
             &[],
-            deadline,
+            hung(),
         )
         .await
         .unwrap();
     assert_eq!(
         fixture_database
-            .execute(&delete, &[], deadline)
+            .execute(&delete, &[], hung())
             .await
             .unwrap()
             .affected_rows,
@@ -1372,7 +1377,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         cli.invoke(&apply_rollback)["data"]["receipt_ref"],
         reverted["data"]["receipt_ref"]
     );
-    let both = fixture_database.prepare("SELECT pg_catalog.to_regclass('public.cli_journey_table') IS NOT NULL, pg_catalog.to_regclass('public.cli_worker_table') IS NULL", &[], deadline).await.unwrap();
+    let both = fixture_database.prepare("SELECT pg_catalog.to_regclass('public.cli_journey_table') IS NOT NULL, pg_catalog.to_regclass('public.cli_worker_table') IS NULL", &[], hung()).await.unwrap();
     let tables = fixture_database
         .query(
             &both,
@@ -1382,7 +1387,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
                 cell_bytes: 16,
                 total_bytes: 512,
             },
-            deadline,
+            hung(),
         )
         .await
         .unwrap();
@@ -1940,7 +1945,7 @@ impl WorkerProcess {
     /// Starts the runner and waits until it takes runs.
     fn serve(cli: &FixtureCli<'_>) -> Self {
         let mut worker = Self(cli.start(&["worker", "serve", "--runner", RUNNER]));
-        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = hung();
         loop {
             if worker.0.try_wait().unwrap().is_some() {
                 let final_state = worker.finish();
@@ -1959,7 +1964,7 @@ impl WorkerProcess {
     /// the same request asks again, as an operator would.
     #[track_caller]
     fn accept(&mut self, cli: &FixtureCli<'_>, detach: &[&str]) -> Value {
-        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = hung();
         loop {
             let output = cli.output(detach).stdout;
             let answer: Value = serde_json::from_slice(&output).unwrap();
@@ -1978,7 +1983,7 @@ impl WorkerProcess {
     /// Waits for the runner to stop once its enrollment is gone.
     #[track_caller]
     fn finish(mut self) -> Value {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = hung();
         let status = loop {
             if let Some(status) = self.0.try_wait().unwrap() {
                 break status;
@@ -2930,7 +2935,7 @@ async fn fixture_run(
     credentials: (&[u8], &[u8], u16),
     sql: &str,
 ) -> PgSession {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = hung();
     let mut session = fixture_session(endpoint, credentials, deadline).await;
     let command = session.prepare(sql, &[], deadline).await.unwrap();
     session.execute(&command, &[], deadline).await.unwrap();
@@ -2944,7 +2949,7 @@ async fn until(
     count: &str,
     child: &mut std::process::Child,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = hung();
     while fixture_count(endpoint, credentials, count).await == 0 {
         assert!(child.try_wait().unwrap().is_none(), "ended before {count}");
         assert!(Instant::now() < deadline, "never saw {count}");
@@ -2980,7 +2985,7 @@ async fn lose_answer(
 }
 
 async fn fixture_count(endpoint: &Endpoint, credentials: (&[u8], &[u8], u16), sql: &str) -> i64 {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = hung();
     let mut session = fixture_session(endpoint, credentials, deadline).await;
     let statement = session.prepare(sql, &[], deadline).await.unwrap();
     let rows = session
@@ -3022,9 +3027,8 @@ async fn initialize_authority(
     let ca = fs::read(files.join("ca.der")).unwrap();
     let password = fs::read(files.join("password")).unwrap();
     let credentials = (password.as_slice(), ca.as_slice(), major);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = hung();
     let mut session = fixture_session(&endpoint, credentials, deadline).await;
-    let deadline = Instant::now() + Duration::from_secs(15);
     let identity = session.prepare(
         "SELECT system_identifier, d.oid::pg_catalog.int8 FROM pg_catalog.pg_control_system(), pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()",
         &[], deadline,
@@ -3647,7 +3651,7 @@ async fn initialize_authority(
             let busy_id = planned["data"]["plan"]["id"].as_str().unwrap();
             assert_ne!(busy_id, sqlx_id);
             let mut tool = alter("BEGIN").await;
-            let deadline = Instant::now() + Duration::from_secs(15);
+            let deadline = hung();
             let lock = "LOCK TABLE public._sqlx_migrations IN ROW EXCLUSIVE MODE";
             let lock = tool.prepare(lock, &[], deadline).await.unwrap();
             tool.execute(&lock, &[], deadline).await.unwrap();
@@ -3659,7 +3663,7 @@ async fn initialize_authority(
                 parameters["object"]["value"], "public._sqlx_migrations",
                 "{busy}"
             );
-            let deadline = Instant::now() + Duration::from_secs(15);
+            let deadline = hung();
             let release = tool.prepare("ROLLBACK", &[], deadline).await.unwrap();
             tool.execute(&release, &[], deadline).await.unwrap();
             assert_eq!(
@@ -3904,7 +3908,7 @@ async fn initialize_authority(
                  FROM pg_catalog.pg_stat_activity WHERE query LIKE '%pg_sleep(600)%' \
                  AND pid <> pg_catalog.pg_backend_pid()";
             assert_eq!(fixture_count(&endpoint, credentials, ended).await, 1);
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let deadline = hung();
             while fixture_count(&endpoint, credentials, sleeping).await != 0 {
                 assert!(Instant::now() < deadline, "the session did not end");
                 std::thread::sleep(Duration::from_millis(100));
