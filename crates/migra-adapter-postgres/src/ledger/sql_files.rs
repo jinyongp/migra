@@ -166,8 +166,8 @@ pub enum FileStep {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileRefusal {
-    /// A definition outside the registered schemas changed.
-    OutsideDefinition,
+    /// A definition outside the registered schemas changed, in this catalog.
+    OutsideDefinition(String),
     /// A relation outside the registered schemas was written.
     OutsideRelation(String),
     /// The file wrote an adopted history table or a version table itself.
@@ -672,12 +672,15 @@ impl FileGuard {
                 {
                     FileRefusal::History(name)
                 }
-                None if outside::fingerprint(transaction, &self.schemas, deadline).await?
-                    != self.outside =>
-                {
-                    FileRefusal::OutsideDefinition
+                None => {
+                    let now = outside::fingerprint(transaction, &self.schemas, deadline).await?;
+                    match outside::changed(&self.outside, &now) {
+                        Some(catalog) => {
+                            FileRefusal::OutsideDefinition(format!("pg_catalog.{catalog}"))
+                        }
+                        None => return Ok(()),
+                    }
                 }
-                None => return Ok(()),
             };
         Err(SqlFileFailure::Refused(refusal))
     }

@@ -475,7 +475,10 @@ async fn scenario(fixture: Fixture) {
     // Each of these leaves the database as it was.
     let relation = |name: &str| SqlFileFailure::Refused(FileRefusal::OutsideRelation(name.into()));
     let written = |name: &str| SqlFileFailure::Refused(FileRefusal::History(name.into()));
-    let definition = SqlFileFailure::Refused(FileRefusal::OutsideDefinition);
+    let definition = |catalog: &str| {
+        let name = format!("pg_catalog.{catalog}");
+        SqlFileFailure::Refused(FileRefusal::OutsideDefinition(name))
+    };
     for (number, (statements, expected)) in [
         (&["INSERT INTO other.t VALUES (1)"][..], relation("other.t")),
         (
@@ -493,20 +496,24 @@ async fn scenario(fixture: Fixture) {
         ),
         (
             &["CREATE FUNCTION other.f() RETURNS integer LANGUAGE sql AS 'SELECT 1'"],
-            definition.clone(),
+            definition("pg_proc"),
         ),
-        (&["DROP TABLE other.t"], definition.clone()),
+        (&["DROP TABLE other.t"], definition("pg_class")),
         (
             &["CREATE EXTENSION citext WITH SCHEMA other"],
-            definition.clone(),
+            definition("pg_extension"),
         ),
         (
             &["CREATE CAST (kind AS integer) WITH INOUT"],
-            definition.clone(),
+            definition("pg_cast"),
+        ),
+        (
+            &["ALTER DEFAULT PRIVILEGES IN SCHEMA other GRANT SELECT ON TABLES TO PUBLIC"],
+            definition("pg_default_acl"),
         ),
         (
             &["DO $$BEGIN CREATE SCHEMA more; END$$"],
-            definition.clone(),
+            definition("pg_namespace"),
         ),
         // Roles and the database belong to no schema.
         (
@@ -523,15 +530,15 @@ async fn scenario(fixture: Fixture) {
         ),
         (
             &["DO $$BEGIN REVOKE TEMP ON DATABASE migra_fixture FROM PUBLIC; END$$"],
-            definition.clone(),
+            definition("pg_database"),
         ),
         (
             &["DO $$BEGIN GRANT CREATE ON TABLESPACE pg_default TO PUBLIC; END$$"],
-            definition.clone(),
+            definition("pg_tablespace"),
         ),
         (
             &["DO $$BEGIN GRANT SET ON PARAMETER work_mem TO PUBLIC; END$$"],
-            definition.clone(),
+            definition("pg_parameter_acl"),
         ),
         (
             &["UPDATE ops.schema_version SET version = 4"],

@@ -4320,10 +4320,13 @@ async fn check_sql_baseline(
     let write = |name: &str, text: &str| fs::write(cli.source.join(name), text).unwrap();
     fs::create_dir(cli.source.join("tool")).unwrap();
     write("tool/100_orders.sql", "SELECT 'in the dump';\n");
+    // Default privileges of the whole database count for these schemas too.
     let labels = "ALTER TABLE orders ADD COLUMN label mood NOT NULL DEFAULT 'calm';\n\
          CREATE INDEX orders_label ON orders (label);\n\
          GRANT SELECT (label) ON orders TO report_reader;\n\
+         ALTER DEFAULT PRIVILEGES REVOKE ALL ON FUNCTIONS FROM PUBLIC;\n\
          ---- create above / drop below ----\n\
+         ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;\n\
          ALTER TABLE orders DROP COLUMN label;\n";
     write("tool/101_labels.sql", labels);
     let record = match kept {

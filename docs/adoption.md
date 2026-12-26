@@ -271,7 +271,7 @@ Apply runs the statements one at a time in one `READ COMMITTED` transaction, rec
 
 - a statement fails (`migra.execution.sql_statement_failed` with the file, its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - a [check of your own](#check-the-data-around-a-file) does not return `true`
-- the file changes a definition or writes a table or sequence outside the registered schemas, or changes a role, the database or an extension of another schema, also through a function, a trigger or a `DO` block
+- the file writes a table or sequence outside the registered schemas (`write-outside-scope`, with its name) or changes a definition there (`definition-outside-scope`, with the catalog of the definition, such as `pg_catalog.pg_proc` for a function), also through a function, a trigger or a `DO` block. Roles, the database and an extension of another schema are outside too. `ALTER DEFAULT PRIVILEGES` without `IN SCHEMA` is not, because it decides the privileges of new objects in the registered schemas
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
 - the earlier tool holds its lock, another Migra run is at work in the database, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
@@ -429,7 +429,7 @@ Delete its `CREATE SCHEMA` line; planning refuses it (`file-schema`). Migra skip
 Prepare the new database. Neither the dump nor Migra creates these:
 
 1. The registered schemas, with nothing in them but what extensions made. The file can create an extension of these schemas when the connection's role may do so. Create the others yourself and delete their lines. A history table outside the registered schemas is refused (`history-outside-scope`); `tern` takes another place in `version_table`.
-2. Every role the file names. Without one, its `GRANT` fails and nothing is applied.
+2. Every role the file names. Without one, its `GRANT` fails and nothing is applied. If you have a baseline file that also makes the roles, run that part of it here.
 3. A [connection policy](postgresql.md#authorize-the-connection) with `--allow-initialize`, `--allow-apply` and `--allow-sql-files`.
 4. Migra's own history, created with an explicit baseline plan as in [Initialize and apply](sqlite-d1.md#initialize-and-apply).
 

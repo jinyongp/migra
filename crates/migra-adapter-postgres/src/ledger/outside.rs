@@ -33,9 +33,12 @@ const INSIDE: &str = "SELECT n.oid FROM pg_catalog.pg_namespace n \
        OR n.nspname IN ('pg_catalog', 'information_schema', 'pg_toast') \
        OR n.nspname ~ '^pg_(toast_)?temp_[0-9]+$'";
 
-/// Catalog, what identifies a row, and which rows count as outside.
+/// Catalog, what identifies a row, and which rows count as outside. A refusal
+/// names the first one that changed, so what brings others along comes first.
 const ROWS: &[(&str, &str, &str)] = &[
     ("pg_namespace", "x.oid", "x.oid NOT IN (TABLE inside)"),
+    // An extension is in a schema, and what it makes without one belongs to it.
+    ("pg_extension", "x.oid", "x.oid NOT IN (TABLE extension)"),
     ("pg_class", "x.oid", "x.relnamespace NOT IN (TABLE inside)"),
     (
         "pg_attribute",
@@ -141,10 +144,12 @@ const ROWS: &[(&str, &str, &str)] = &[
         "x.oid",
         "x.stxnamespace NOT IN (TABLE inside)",
     ),
+    // The catalog of the registered schemas has those of the whole database, so
+    // a file may change them and the next one starts from what it left.
     (
         "pg_default_acl",
         "x.oid",
-        "x.defaclnamespace NOT IN (TABLE inside)",
+        "x.defaclnamespace <> 0 AND x.defaclnamespace NOT IN (TABLE inside)",
     ),
     // These belong to no schema.
     (
@@ -154,8 +159,6 @@ const ROWS: &[(&str, &str, &str)] = &[
     ),
     ("pg_tablespace", "x.oid", "true"),
     ("pg_parameter_acl", "x.oid", "true"),
-    // An extension is in a schema, and what it makes without one belongs to it.
-    ("pg_extension", "x.oid", "x.oid NOT IN (TABLE extension)"),
     ("pg_cast", "x.oid", UNOWNED),
     ("pg_transform", "x.oid", UNOWNED),
     ("pg_language", "x.oid", UNOWNED),
@@ -200,19 +203,34 @@ fn fingerprint_sql() -> String {
                 _ => "x.xmin",
             };
             format!(
-                "SELECT pg_catalog.concat_ws(' ', '{catalog}', {identity}, {version}) \
+                "SELECT '{catalog}', pg_catalog.concat_ws(' ', {identity}, {version}) \
                  FROM pg_catalog.{catalog} x WHERE {outside}"
             )
         })
         .collect();
     format!(
         "WITH inside AS MATERIALIZED ({INSIDE}), \
-         extension AS MATERIALIZED ({EXTENSION}), {}, seen(entry) AS ({}) \
-         SELECT pg_catalog.count(*)::pg_catalog.text || ':' || COALESCE(pg_catalog.sum(\
-         pg_catalog.hashtextextended(entry, 0)), 0)::pg_catalog.text FROM seen",
+         extension AS MATERIALIZED ({EXTENSION}), {}, seen(catalog, entry) AS ({}), \
+         part(catalog, entries) AS (SELECT catalog, pg_catalog.concat_ws(':', \
+           pg_catalog.count(*), pg_catalog.sum(pg_catalog.hashtextextended(entry, 0))) \
+           FROM seen GROUP BY catalog) \
+         SELECT pg_catalog.string_agg(pg_catalog.concat_ws(' ', catalog, entries), ',' \
+           ORDER BY catalog) FROM part",
         members.join(", "),
         rows.join(" UNION ALL ")
     )
+}
+
+/// The first catalog of [`ROWS`] with a definition that changed between two
+/// values of [`fingerprint`].
+pub(super) fn changed(before: &str, now: &str) -> Option<&'static str> {
+    let part = |value: &str, catalog: &str| {
+        (value.split(','))
+            .find_map(|part| part.strip_prefix(catalog)?.strip_prefix(' '))
+            .map(str::to_owned)
+    };
+    (ROWS.iter().map(|(catalog, ..)| *catalog))
+        .find(|catalog| part(before, catalog) != part(now, catalog))
 }
 
 /// Two equal values mean no definition outside `schemas` changed between them.

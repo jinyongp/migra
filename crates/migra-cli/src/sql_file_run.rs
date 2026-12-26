@@ -521,7 +521,7 @@ impl RunFile {
                 return driver(failure, publications);
             }
             SqlFileFailure::Refused(refusal) => match refusal {
-                FileRefusal::OutsideDefinition => ("definition-outside-scope", None),
+                FileRefusal::OutsideDefinition(name) => ("definition-outside-scope", Some(name)),
                 FileRefusal::OutsideRelation(name) => ("write-outside-scope", Some(name)),
                 FileRefusal::History(name) => ("history-written-by-file", Some(name)),
                 FileRefusal::NoHistory(name) => ("history-table-missing", Some(name)),
