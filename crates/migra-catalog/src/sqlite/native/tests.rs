@@ -450,8 +450,8 @@ fn child_competing_writer() {
 fn child_stopped_creation() {
     let path = std::env::var_os("MIGRA_FIXTURE_ROOT").expect("parent fixture path");
     let ctx = native_context(&context("create-original")).unwrap();
-    let stage = admit(std::path::Path::new(&path)).stage("state.sqlite", &ctx);
-    assert!(stage.is_ok());
+    let root = Arc::new(admit(std::path::Path::new(&path)));
+    assert!(root.stage("state.sqlite", &ctx).is_ok());
 }
 
 #[test]
