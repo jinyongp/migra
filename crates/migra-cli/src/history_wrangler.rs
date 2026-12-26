@@ -35,7 +35,7 @@ const BINDING: &str = "/body/intent/wrangler/binding";
 const ENV: &str = "/body/intent/wrangler/env";
 const MANIFEST: &str = "/body/intent/wrangler/applied_manifest_path";
 /// Found migration files, by their index in Wrangler's order.
-const FILES: &str = "/body/intent/wrangler/migrations";
+pub(crate) const FILES: &str = "/body/intent/wrangler/migrations";
 /// Configuration files and the manifest are at most this large.
 const CONFIG_LIMIT: u64 = 1 << 20;
 /// At most this many migration files and entries per listed directory.

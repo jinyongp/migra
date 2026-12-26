@@ -446,6 +446,10 @@ pub(crate) fn home() -> Option<PathBuf> {
 pub(crate) fn native(path: &Path) -> NativePath {
     native_path(path.as_os_str())
 }
+/// The files of the largest migration history an adoption captures, and the
+/// documents that describe it.
+const SOURCE_ENTRIES: u64 = crate::history_input::MAX_FILES as u64 + 128;
+
 /// How long local work of one command may take.
 const LOCAL_WORK: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -465,8 +469,9 @@ pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
         budget: c::Budget {
             limits: [
                 ("catalog.bytes", 16 * 1024 * 1024),
-                ("catalog.records", 1024),
-                ("catalog.operations", 1024),
+                // Recording such a capture takes several for each of its files.
+                ("catalog.records", 8192),
+                ("catalog.operations", 16_384),
                 ("source.path_segments", 128),
                 ("host.identity_bytes", 32),
                 ("store.read_bytes", 16 * 1024 * 1024),
@@ -474,12 +479,18 @@ pub(crate) fn call(invocation: &OpaqueId) -> Result<CallContext, CodecFailure> {
                 ("store.entries", 4096),
                 ("store.chunks", 128),
                 ("store.artifact_bytes", 1024 * 1024),
-                ("store.document_items", 10000),
+                ("store.document_items", 16_384),
                 ("store.document_depth", 64),
-                ("source.entries", 128),
+                // One capture holds the files of a whole migration history, at
+                // most 16 MiB. Each is read twice, and storing it counts as
+                // 64 KiB on top of its size.
+                ("source.entries", SOURCE_ENTRIES),
                 ("source.manifest_bytes", 1024 * 1024),
-                ("source.read_bytes", 16 * 1024 * 1024),
-                ("source.write_bytes", 16 * 1024 * 1024),
+                ("source.read_bytes", 32 * 1024 * 1024),
+                (
+                    "source.write_bytes",
+                    16 * 1024 * 1024 + SOURCE_ENTRIES * 64 * 1024,
+                ),
                 ("release.asset_bytes", 512 * 1024 * 1024),
                 ("release.asset_count", 128),
                 ("output.read_bytes", 16 * 1024 * 1024),

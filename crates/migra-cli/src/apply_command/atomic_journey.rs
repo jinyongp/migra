@@ -1095,6 +1095,33 @@ fn adopt_wrangler(
         );
     }
     fs::write(&jsonc, config(database, "")).unwrap();
+    // A long history is captured whole, up to the limit of one plan.
+    let migrations = cli.source.join("app/migrations");
+    let numbered = |numbers: std::ops::RangeInclusive<usize>| -> Vec<_> {
+        numbers
+            .map(|number| migrations.join(format!("{number:04}_many.sql")))
+            .collect()
+    };
+    let add = |files: &[PathBuf]| {
+        for file in files {
+            fs::write(file, "SELECT 1;\n").unwrap();
+        }
+    };
+    let long = numbered(3..=300);
+    add(&long);
+    let many = shown(plan("adopt-wrangler-many", None));
+    assert_eq!(many["adoption"]["wrangler"]["pending_count"], "299");
+    let over = numbered(301..=501);
+    add(&over);
+    refused(
+        plan("adopt-wrangler-too-many", None),
+        2,
+        "migra.adoption.history_input_invalid",
+        "files-limit",
+    );
+    for file in long.iter().chain(&over) {
+        fs::remove_file(file).unwrap();
+    }
     // A deploy manifest approves the whole applied run by its hashes.
     let sha = |text: &str| -> String {
         Sha256::digest(text.as_bytes())

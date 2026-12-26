@@ -25,7 +25,7 @@ use sha2::{Digest as _, Sha384};
 pub(crate) const TABLE: &str = "_sqlx_migrations";
 const POINTER: &str = "/body/intent/sqlx";
 const SCHEMA: &str = "/body/intent/sqlx/schema";
-const DIR: &str = "/body/intent/sqlx/migrations_dir";
+pub(crate) const DIR: &str = "/body/intent/sqlx/migrations_dir";
 
 fn at_version(version: i64) -> String {
     format!("{DIR}/versions/{version}")

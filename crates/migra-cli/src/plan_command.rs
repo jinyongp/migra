@@ -381,6 +381,16 @@ where
             )?),
             None => None,
         };
+        let sqlx_count = sqlx_files.as_ref().map_or(0, Vec::len);
+        let wrangler_count = wrangler.as_ref().map_or(0, |(_, it)| it.found.len());
+        for (pointer, count) in [
+            (crate::history_sqlx::DIR, sqlx_count),
+            (crate::history_wrangler::FILES, wrangler_count),
+        ] {
+            if count > crate::history_input::MAX_FILES {
+                return Err(publications.history_input(pointer, "files-limit"));
+            }
+        }
         // Inputs are captured once; the plan uses only the captured bytes.
         let inputs = crate::history_input::read(
             command_project.stores,

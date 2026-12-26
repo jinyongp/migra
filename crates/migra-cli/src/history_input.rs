@@ -50,6 +50,10 @@ pub(crate) struct HistoryInputs {
     pub files: Vec<Captured<Vec<u8>>>,
 }
 
+/// The most migration files one adoption captures. Each takes tens of
+/// milliseconds to store, and the whole plan has one minute.
+pub(crate) const MAX_FILES: usize = 500;
+
 /// One migration file a reader asks to capture, with its input position.
 pub(crate) struct FileRequest {
     pub pointer: String,
