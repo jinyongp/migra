@@ -233,14 +233,15 @@ pub(super) async fn fingerprint(
     }
 }
 
-/// `$2` may be written, `$3` are the adopted history tables, `$4` is the one
-/// this transaction holds in SHARE ROW EXCLUSIVE mode itself, and `$5` still
-/// have the lock of a row Migra wrote.
+/// `$2` may be written, `$3` are the tables only Migra may write, `$4` are the
+/// ones of them this transaction holds in SHARE ROW EXCLUSIVE mode itself, and
+/// `$5` still have the lock of a row Migra wrote.
 fn written_sql() -> String {
     format!(
         "WITH inside AS MATERIALIZED ({INSIDE}) \
-         SELECT l.relation = ANY($3), \
-           COALESCE(pg_catalog.format('%I.%I', n.nspname, c.relname), l.relation::pg_catalog.text) \
+         SELECT pg_catalog.array_position($3, l.relation), \
+           CASE WHEN l.relation <> ALL($3) \
+             THEN pg_catalog.format('%I.%I', n.nspname, c.relname) ELSE '' END \
          FROM pg_catalog.pg_locks l \
          LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation \
          LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -252,11 +253,17 @@ fn written_sql() -> String {
                AND l.relation <> ALL($2) \
                AND NOT (l.relation = ANY($5) AND l.mode = 'RowExclusiveLock') \
                AND CASE WHEN l.relation = ANY($3) \
-                 THEN l.relation <> $4 OR l.mode <> 'ShareRowExclusiveLock' \
+                 THEN l.relation <> ALL($4) OR l.mode <> 'ShareRowExclusiveLock' \
                  ELSE c.relkind IN ('r', 'p', 'm', 'S', 'f', 'v') \
                    AND c.relnamespace NOT IN (TABLE inside) END END \
-         ORDER BY 1 DESC, 2 LIMIT 1"
+         ORDER BY 1 NULLS LAST, 2 LIMIT 1"
     )
+}
+
+pub(super) enum Written {
+    /// One of the `tables`.
+    History(String),
+    Outside(String),
 }
 
 pub(super) struct Histories<'a> {
@@ -264,19 +271,21 @@ pub(super) struct Histories<'a> {
     pub writable: &'a [u32],
     /// Those the record of an earlier file has written.
     pub inserted: &'a [u32],
-    /// Every adopted history table.
-    pub tables: &'a [u32],
-    pub locked: u32,
+    /// Every adopted history table and version table with its name. One that
+    /// is gone by now has none in the catalog.
+    pub tables: &'a [(u32, String)],
+    /// Those Migra holds itself.
+    pub locked: &'a [u32],
 }
 
-/// The first relation this transaction may have written and should not have,
-/// and whether it is an adopted history table.
+/// The first relation this transaction may have written and should not have.
 pub(super) async fn written(
     transaction: &mut PgTransaction<'_>,
     schemas: &[String],
     histories: Histories<'_>,
     deadline: Instant,
-) -> Result<Option<(bool, String)>, DriverFailure> {
+) -> Result<Option<Written>, DriverFailure> {
+    let tables: Vec<_> = histories.tables.iter().map(|(oid, _)| *oid).collect();
     let statement = transaction
         .prepare(
             &written_sql(),
@@ -284,7 +293,7 @@ pub(super) async fn written(
                 Type::TEXT_ARRAY,
                 Type::OID_ARRAY,
                 Type::OID_ARRAY,
-                Type::OID,
+                Type::OID_ARRAY,
                 Type::OID_ARRAY,
             ],
             deadline,
@@ -296,7 +305,7 @@ pub(super) async fn written(
             &[
                 &schemas,
                 &histories.writable,
-                &histories.tables,
+                &tables,
                 &histories.locked,
                 &histories.inserted,
             ],
@@ -306,8 +315,11 @@ pub(super) async fn written(
         .await?;
     match reply.into_rows().pop().map(<[_; 2]>::try_from) {
         None => Ok(None),
-        Some(Ok([QueryValue::Boolean(history), QueryValue::Text(name)])) => {
-            Ok(Some((history, name)))
+        Some(Ok([QueryValue::Null, QueryValue::Text(name)])) => Ok(Some(Written::Outside(name))),
+        Some(Ok([QueryValue::Int32(at), _])) => {
+            let table = usize::try_from(at - 1).ok();
+            let (_, name) = (table.and_then(|at| histories.tables.get(at))).ok_or_else(invalid)?;
+            Ok(Some(Written::History(name.clone())))
         }
         _ => Err(invalid()),
     }

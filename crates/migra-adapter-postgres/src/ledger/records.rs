@@ -17,7 +17,7 @@ mod sql_files;
 pub(crate) use sql_files::file_state;
 pub use sql_files::{
     FailedSqlFile, FileRecord, FileRefusal, FileState, FileStep, NewHistory, RecordedValue,
-    SqlFile, SqlFileBefore, SqlFileFailure,
+    SqlFile, SqlFileBefore, SqlFileFailure, version_table_holds, version_table_usable,
 };
 
 const READ_RECORD: &str = "SELECT revision, record FROM \"_migra\".\"records\" WHERE namespace = $1 AND id_left = $2 AND id_right = $3 FOR UPDATE";

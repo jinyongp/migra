@@ -69,6 +69,8 @@ pub(crate) struct FileRun {
 struct RunFile {
     name: String,
     record: FileRecord,
+    /// The version the file leaves.
+    version: String,
     sql: String,
     statements: Vec<Range<usize>>,
     /// Line of the original file where `sql` starts.
@@ -96,15 +98,19 @@ pub(crate) fn outcome(answer: CheckAnswer) -> CheckOutcome {
     }
 }
 
+/// The version of `file` as a history gets it: the digits of its name, since a
+/// text column keeps leading zeros.
+fn numbered(direction: Direction, file: &MigrationSql) -> Option<&str> {
+    match direction {
+        Direction::Baseline => Some(&file.version),
+        Direction::Up | Direction::Down => Some(file.name.split_once('_')?.0),
+    }
+}
+
 /// How the history records `file` of `payload`.
 fn record(payload: &MigrationFiles, key: &[String], file: &MigrationSql) -> Option<FileRecord> {
     let baseline = payload.direction == Direction::Baseline;
-    // The digits of the file name: a text column keeps leading zeros.
-    let version = if baseline {
-        &file.version
-    } else {
-        file.name.split_once('_')?.0
-    };
+    let version = numbered(payload.direction, file)?;
     Some(match &payload.source.record {
         Record::Advance {} => {
             let [column] = key else {
@@ -237,6 +243,10 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             (statements.len() as u64 == file.statement_count).then_some(RunFile {
                 name: file.name.clone(),
                 record: record(&payload, &spec.key, file)?,
+                version: match &file.reverts {
+                    Some(back) => back.version.clone(),
+                    None => numbered(payload.direction, file)?.to_owned(),
+                },
                 sql,
                 statements,
                 line: file.line,
@@ -287,6 +297,10 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             (vec![], Some(NewHistory { spec, tern }))
         }
     };
+    let (version, version_tables) = (payload.history.version, payload.source.version_tables);
+    if version.is_some() != (baseline.is_none() && !version_tables.is_empty()) {
+        return None;
+    }
     Some(FileRun {
         down: payload.direction == Direction::Down,
         before: SqlFileBefore {
@@ -298,6 +312,8 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             },
             baseline,
             lock,
+            version_tables,
+            version,
         },
         files,
         search_path: payload.source.search_path?,
@@ -413,6 +429,7 @@ impl FileRun {
                 statements,
                 search_path: &self.search_path,
                 record: &file.record,
+                version: &file.version,
                 checks: &file.checks,
             })
             .collect();
@@ -501,6 +518,8 @@ impl RunFile {
                 FileRefusal::OutsideRelation(name) => ("write-outside-scope", Some(name)),
                 FileRefusal::History(name) => ("history-written-by-file", Some(name)),
                 FileRefusal::NoHistory(name) => ("history-table-missing", Some(name)),
+                FileRefusal::VersionTable(name) => ("version-table-differs", Some(name)),
+                FileRefusal::NoVersionTable(name) => ("version-table-missing", Some(name)),
                 FileRefusal::Schema => ("registered-schema-missing", None),
                 FileRefusal::UnsupportedObject(name) => ("unsupported-object", Some(name)),
                 FileRefusal::Record => ("history-record-changed", None),

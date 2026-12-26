@@ -207,6 +207,12 @@ pub struct HistoryBefore {
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub definition: Option<Value>,
     pub rows: Vec<Value>,
+    /// What the version tables of the source hold; absent without any and
+    /// before a baseline, which makes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^[0-9]{1,19}$"),
+        extend("not" = {"type":"null"})))]
+    pub version: Option<String>,
 }
 
 /// Cut `sql` into pieces of at most [`SQL_PIECE_BYTES`], at character

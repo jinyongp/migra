@@ -9,10 +9,13 @@ use super::*;
 use crate::{
     catalog, check,
     history::{self, AdoptionExpectation, LedgerReadFailure, quoted},
-    ledger::outside::{self, Histories},
+    ledger::outside::{self, Histories, Written},
 };
 use migra_app::execution::{CheckAnswer, CheckQuery, LedgerObservationSpec, LedgerValue};
-use migra_contracts::{cli::HistorySourceState, sql_source::CheckPhase};
+use migra_contracts::{
+    cli::HistorySourceState,
+    sql_source::{CheckPhase, VersionTable},
+};
 use serde::{Deserialize, Serialize};
 
 /// Marks the schema a file left, under the authority revision of its receipt.
@@ -27,6 +30,57 @@ pub struct SqlFileBefore {
     pub baseline: Option<NewHistory>,
     /// Advisory lock the earlier tool takes while it runs.
     pub lock: Option<i64>,
+    pub version_tables: Vec<VersionTable>,
+    /// What the version tables hold. A baseline makes them itself, with its
+    /// version or without a row.
+    pub version: Option<String>,
+}
+
+/// `true` for a table whose rows this connection can change.
+pub fn version_table_usable(table: &VersionTable) -> CheckQuery {
+    CheckQuery {
+        sql: format!(
+            "SELECT c.relkind = 'r' AND pg_catalog.has_column_privilege(c.oid, {}, 'UPDATE') \
+               AND pg_catalog.has_table_privilege(c.oid, 'UPDATE') \
+             FROM pg_catalog.pg_class c WHERE c.oid = {}::pg_catalog.regclass",
+            literal(&table.column),
+            literal(&relation_of(table))
+        ),
+        functions: vec![],
+    }
+}
+
+/// `true` when the only row of `table` holds the number `version`.
+pub fn version_table_holds(table: &VersionTable, version: &str) -> CheckQuery {
+    CheckQuery {
+        sql: format!(
+            "SELECT pg_catalog.count(*) = 1 AND pg_catalog.bool_and(\
+               pg_catalog.ltrim({}::pg_catalog.text, '0') = {}) FROM ONLY {}",
+            quoted(&table.column),
+            literal(version.trim_start_matches('0')),
+            relation_of(table)
+        ),
+        functions: vec![],
+    }
+}
+
+fn relation_of(table: &VersionTable) -> String {
+    format!("{}.{}", quoted(&table.schema), quoted(&table.table))
+}
+
+/// Moves the only row of `table` or, after a `baseline` that left none, adds
+/// it.
+fn version_table_change(table: &VersionTable, version: &str, baseline: bool) -> String {
+    let (name, column) = (relation_of(table), quoted(&table.column));
+    let version = literal(version);
+    if baseline {
+        format!(
+            "INSERT INTO {name} ({column}) SELECT {version} \
+             WHERE NOT EXISTS (SELECT FROM ONLY {name})"
+        )
+    } else {
+        format!("UPDATE ONLY {name} SET {column} = {version}")
+    }
 }
 
 /// The history table a baseline leaves in a registered schema, without rows or
@@ -43,6 +97,8 @@ pub struct SqlFile<'a> {
     pub statements: &'a [&'a str],
     pub search_path: &'a [String],
     pub record: &'a FileRecord,
+    /// What the version tables say after the file.
+    pub version: &'a str,
     /// Queries that have to return `true`, with the same search path.
     pub checks: &'a [(CheckPhase, CheckQuery)],
 }
@@ -114,10 +170,14 @@ pub enum FileRefusal {
     OutsideDefinition,
     /// A relation outside the registered schemas was written.
     OutsideRelation(String),
-    /// The file wrote an adopted history table itself.
+    /// The file wrote an adopted history table or a version table itself.
     History(String),
     /// A baseline left no history table with the planned columns.
     NoHistory(String),
+    /// A version table does not hold one row with the version of the file.
+    VersionTable(String),
+    /// A baseline left no such version table.
+    NoVersionTable(String),
     /// A registered schema is gone.
     Schema,
     /// The file left an object the next plan could not compare.
@@ -323,11 +383,12 @@ const SEQUENCES: &str = "SELECT s.oid::pg_catalog.int8 FROM pg_catalog.pg_depend
      JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S' \
      WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refclassid = d.classid \
        AND d.refobjid = $1 AND d.deptype IN ('a', 'i')";
-/// Rows this transaction wrote to a table so far, kept or not.
-const WRITES: &str = "SELECT pg_catalog.concat_ws(' ', \
-     pg_catalog.pg_stat_get_xact_tuples_inserted($1), \
-     pg_catalog.pg_stat_get_xact_tuples_updated($1), \
-     pg_catalog.pg_stat_get_xact_tuples_deleted($1))";
+/// Rows this transaction wrote to each of the tables so far, kept or not.
+const WRITES: &str = "SELECT pg_catalog.string_agg(pg_catalog.concat_ws(' ', \
+     pg_catalog.pg_stat_get_xact_tuples_inserted(t.o), \
+     pg_catalog.pg_stat_get_xact_tuples_updated(t.o), \
+     pg_catalog.pg_stat_get_xact_tuples_deleted(t.o)), ',' ORDER BY t.n) \
+     FROM pg_catalog.unnest($1) WITH ORDINALITY AS t(o, n)";
 /// Constraints a transaction checks at once although they can wait, in every
 /// schema whose constraints this role can name.
 const IMMEDIATE: &str = "SELECT 'SET CONSTRAINTS ' || pg_catalog.string_agg(DISTINCT \
@@ -461,15 +522,43 @@ pub(super) struct FileGuard {
     adopted: AdoptionExpectation,
     /// What the only file still has to make.
     baseline: Option<NewHistory>,
-    /// The history the files are recorded in, then the other adopted ones.
-    tables: Vec<u32>,
-    /// That history and the sequences of its columns.
+    version_tables: Vec<VersionTable>,
+    /// The history, the version tables and the other adopted histories with
+    /// their names, which a file can take away.
+    tables: Vec<(u32, String)>,
+    /// How many of them, from the first, a record goes to.
+    recorded: usize,
+    /// What a record may write: its tables and the sequences of their columns.
     writable: Vec<u32>,
     outside: String,
-    /// [`WRITES`] of the history after the last record. Its locks stay, so
-    /// they no longer tell whether a later file wrote there as well.
+    /// [`WRITES`] of the recorded tables after the last record. Its locks stay,
+    /// so they no longer tell whether a later file wrote there as well.
     writes: Option<String>,
     state: Option<Vec<u8>>,
+}
+
+/// Keep other writers out of a table until the transaction ends. Otherwise
+/// says what is wrong.
+async fn hold(
+    transaction: &mut PgTransaction<'_>,
+    schema: &str,
+    table: &str,
+    deadline: Instant,
+) -> Result<Option<Taken>, DriverFailure> {
+    let lock = format!(
+        "LOCK TABLE ONLY {}.{} IN SHARE ROW EXCLUSIVE MODE",
+        quoted(schema),
+        quoted(table)
+    );
+    match transaction.run(&lock, deadline).await {
+        Ok(_) => Ok(None),
+        Err(failure) => match failure.sqlstate.as_deref() {
+            Some("55P03") => Ok(Some(Taken::Busy)),
+            // The table or its schema is gone, or is no table any more.
+            Some("42P01" | "3F000" | "42809") => Ok(Some(Taken::Changed)),
+            _ => Err(failure),
+        },
+    }
 }
 
 impl FileGuard {
@@ -487,8 +576,12 @@ impl FileGuard {
             adopted,
             baseline,
             lock,
+            version_tables,
+            version,
         } = before;
         let locations = adopted.locations();
+        // A baseline finds none of these tables yet.
+        let known = version.iter().flat_map(|_| &version_tables);
         if let Some(lock) = lock
             && !holds(transaction, TOOL_LOCK, Some(lock), deadline).await?
         {
@@ -499,23 +592,23 @@ impl FileGuard {
         transaction
             .run("SET LOCAL lock_timeout = '5s'", deadline)
             .await?;
-        if let Some((schema, table)) = locations.first() {
-            let lock = format!(
-                "LOCK TABLE ONLY {}.{} IN SHARE ROW EXCLUSIVE MODE",
-                quoted(schema),
-                quoted(table)
-            );
-            if let Err(failure) = transaction.run(&lock, deadline).await {
-                return match failure.sqlstate.as_deref() {
-                    Some("55P03") => Ok(Taken::Busy),
-                    // The table or its schema is gone, or is no table any more.
-                    Some("42P01" | "3F000" | "42809") => Ok(Taken::Changed),
-                    _ => Err(failure),
-                };
+        let mut locations = locations.iter().map(|(schema, table)| (schema, table));
+        let recorded: Vec<_> = (locations.next().into_iter())
+            .chain(known.clone().map(|known| (&known.schema, &known.table)))
+            .collect();
+        for (schema, table) in &recorded {
+            if let Some(refused) = hold(transaction, schema, table, deadline).await? {
+                return Ok(refused);
             }
         }
         if !history::unchanged(transaction, schemas, &adopted, deadline).await? {
             return Ok(Taken::Changed);
+        }
+        for table in known {
+            let query = version_table_holds(table, version.as_deref().unwrap_or_default());
+            if check::within(transaction, &query, &[], deadline).await? != CheckAnswer::True {
+                return Ok(Taken::Changed);
+            }
         }
         // Reading the history changed settings the file must not see.
         transaction.run("RESET ALL", deadline).await?;
@@ -523,28 +616,36 @@ impl FileGuard {
             return Ok(Taken::Changed);
         }
         let mut tables = vec![];
-        for (schema, table) in &locations {
+        let count = recorded.len();
+        for (schema, table) in recorded.into_iter().chain(locations) {
             let Some(oid) = relation(transaction, schema, table, deadline).await? else {
                 return Ok(Taken::Changed);
             };
-            tables.push(oid);
+            tables.push((oid, format!("{schema}.{table}")));
         }
         let mut writable = vec![];
-        if let Some(history) = tables.first() {
-            writable.push(*history);
-            writable
-                .extend(oids(transaction, SEQUENCES, &[Type::OID], &[history], deadline).await?);
+        for (oid, _) in &tables[..count] {
+            writable.push(*oid);
+            writable.extend(oids(transaction, SEQUENCES, &[Type::OID], &[oid], deadline).await?);
         }
         Ok(Taken::Ready(Box::new(Self {
             schemas: schemas.to_vec(),
             outside: outside::fingerprint(transaction, schemas, deadline).await?,
             adopted,
             baseline,
+            version_tables,
             tables,
+            recorded: count,
             writable,
             writes: None,
             state: None,
         })))
+    }
+
+    /// The tables a record goes to.
+    fn held(&self) -> Vec<u32> {
+        let recorded = &self.tables[..self.recorded];
+        recorded.iter().map(|(oid, _)| *oid).collect()
     }
 
     /// Nothing outside the registered schemas changed, except for the records
@@ -560,18 +661,16 @@ impl FileGuard {
             writable: when(recorded),
             inserted: when(self.writes.is_some()),
             tables: &self.tables,
-            locked: self.tables.first().copied().unwrap_or_default(),
+            locked: &self.held(),
         };
         let refusal =
             match outside::written(transaction, &self.schemas, histories, deadline).await? {
-                Some((true, name)) => FileRefusal::History(name),
-                Some((false, name)) => FileRefusal::OutsideRelation(name),
+                Some(Written::History(name)) => FileRefusal::History(name),
+                Some(Written::Outside(name)) => FileRefusal::OutsideRelation(name),
                 None if !recorded
-                    && self.writes.is_some()
-                    && self.writes != self.writes(transaction, deadline).await? =>
+                    && let Some(name) = self.written_again(transaction, deadline).await? =>
                 {
-                    let (schema, table) = &self.adopted.locations()[0];
-                    FileRefusal::History(format!("{schema}.{table}"))
+                    FileRefusal::History(name)
                 }
                 None if outside::fingerprint(transaction, &self.schemas, deadline).await?
                     != self.outside =>
@@ -588,7 +687,30 @@ impl FileGuard {
         transaction: &mut PgTransaction<'_>,
         deadline: Instant,
     ) -> Result<Option<String>, DriverFailure> {
-        text(transaction, WRITES, (Type::OID, &self.tables[0]), deadline).await
+        text(
+            transaction,
+            WRITES,
+            (Type::OID_ARRAY, &self.held()),
+            deadline,
+        )
+        .await
+    }
+
+    /// The first recorded table written since the last record.
+    async fn written_again(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        deadline: Instant,
+    ) -> Result<Option<String>, DriverFailure> {
+        let Some(before) = &self.writes else {
+            return Ok(None);
+        };
+        let now = self
+            .writes(transaction, deadline)
+            .await?
+            .unwrap_or_default();
+        let changed = (before.split(',').zip(now.split(','))).position(|(was, is)| was != is);
+        Ok(changed.map(|at| self.tables[at].1.clone()))
     }
 
     /// Take over the history table the baseline left, or tern's own. Returns
@@ -636,8 +758,16 @@ impl FileGuard {
         let Some(oid) = relation(transaction, &schema, &spec.table, deadline).await? else {
             return refuse(FileRefusal::NoHistory);
         };
-        self.tables = vec![oid];
-        self.writable = vec![oid];
+        self.tables = vec![(oid, name.clone())];
+        for VersionTable { schema, table, .. } in &self.version_tables {
+            let name = format!("{schema}.{table}");
+            match relation(transaction, schema, table, deadline).await? {
+                Some(oid) => self.tables.push((oid, name)),
+                None => return Err(SqlFileFailure::Refused(FileRefusal::NoVersionTable(name))),
+            }
+        }
+        self.recorded = self.tables.len();
+        self.writable = self.held();
         self.adopted.ledgers.push((spec, left));
         // The record must not see the settings the rows were read with.
         transaction.run("RESET ALL", deadline).await?;
@@ -687,7 +817,28 @@ impl FileGuard {
             }
             _ => return Err(refused),
         }
-        self.writes = self.writes(transaction, deadline).await?;
+        // What follows must not see the settings the rows were read with.
+        transaction.run("RESET ALL", deadline).await?;
+        Ok(())
+    }
+
+    /// Let every version table say `version`.
+    async fn repeat(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        version: &str,
+        baseline: bool,
+        deadline: Instant,
+    ) -> Result<(), SqlFileFailure> {
+        for table in &self.version_tables {
+            let sql = version_table_change(table, version, baseline);
+            (transaction.run(&sql, deadline).await).map_err(at(FileStep::Record))?;
+            let query = version_table_holds(table, version);
+            if check::within(transaction, &query, &[], deadline).await? != CheckAnswer::True {
+                let name = format!("{}.{}", table.schema, table.table);
+                return Err(SqlFileFailure::Refused(FileRefusal::VersionTable(name)));
+            }
+        }
         Ok(())
     }
 
@@ -754,6 +905,7 @@ impl FileGuard {
             return refuse(FileRefusal::Schema);
         }
         self.contained(transaction, false, deadline).await?;
+        let baseline = self.baseline.is_some();
         let recorded = match self.baseline.take() {
             Some(history) => {
                 self.found(transaction, history, file.record, deadline)
@@ -763,8 +915,10 @@ impl FileGuard {
         };
         if !recorded {
             self.record(transaction, file.record, deadline).await?;
-            transaction.run("RESET ALL", deadline).await?;
         }
+        self.repeat(transaction, file.version, baseline, deadline)
+            .await?;
+        self.writes = self.writes(transaction, deadline).await?;
         // A trigger on the history can write elsewhere too.
         self.contained(transaction, true, deadline).await
     }

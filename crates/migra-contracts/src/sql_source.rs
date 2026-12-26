@@ -14,6 +14,7 @@ const MAX_VALUES: usize = 64;
 const MAX_SCHEMAS: usize = 16;
 const MAX_COLUMNS: usize = 32;
 const MAX_CHECKS: usize = 32;
+const MAX_VERSION_TABLES: usize = 4;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +47,20 @@ pub struct SqlSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
     pub baseline: Option<Baseline>,
+    /// Tables of the registered schemas besides the history whose only row
+    /// repeats the version, for readers other than the earlier tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 4)))]
+    pub version_tables: Vec<VersionTable>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct VersionTable {
+    pub schema: String,
+    pub table: String,
+    pub column: String,
 }
 
 /// A SQL file that stands for every version up to its own.
@@ -326,6 +341,19 @@ impl SqlSource {
                 ));
             }
         }
+        let mut tables = BTreeSet::new();
+        for (at, table) in self.version_tables.iter().enumerate() {
+            let names = [&table.schema, &table.table, &table.column];
+            if at == MAX_VERSION_TABLES
+                || !names.into_iter().all(|name| identifier(name))
+                || !tables.insert((&table.schema, &table.table))
+            {
+                return Err(violation(
+                    "sql-source.version-tables",
+                    format!("/version_tables/{at}"),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -408,7 +436,18 @@ mod tests {
         })
         .unwrap();
         type Change = fn(&mut serde_json::Value);
-        let broken: [(&str, Change); 22] = [
+        let broken: [(&str, Change); 25] = [
+            ("sql-source.version-tables", |v| {
+                v["version_tables"] = json!([{"schema":"app","table":"version","column":""}])
+            }),
+            ("sql-source.version-tables", |v| {
+                let table = json!({"schema":"app","table":"version","column":"at"});
+                v["version_tables"] = json!([table, table])
+            }),
+            ("sql-source.version-tables", |v| {
+                let table = |at| json!({"schema":"app","table":at,"column":"at"});
+                v["version_tables"] = ["a", "b", "c", "d", "e"].map(table).to_vec().into()
+            }),
             ("sql-source.baseline-file", |v| {
                 v["baseline"] = baseline();
                 v["baseline"]["file"] = json!("");

@@ -270,6 +270,17 @@
         },
         "spec": {
           "description": "The columns and key that were read, or that a baseline has to leave."
+        },
+        "version": {
+          "description": "What the version tables of the source hold; absent without any and\nbefore a baseline, which makes them.",
+          "not": {
+            "type": "null"
+          },
+          "pattern": "^[0-9]{1,19}$",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -675,6 +686,14 @@
           },
           "description": "Values for `{{.name}}`.",
           "type": "object"
+        },
+        "version_tables": {
+          "description": "Tables of the registered schemas besides the history whose only row\nrepeats the version, for readers other than the earlier tool.",
+          "items": {
+            "$ref": "#/$defs/VersionTable"
+          },
+          "maxItems": 4,
+          "type": "array"
         }
       },
       "required": [
@@ -732,6 +751,26 @@
           "type": "object"
         }
       ]
+    },
+    "VersionTable": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "table",
+        "column"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -1372,6 +1372,10 @@ fn sql_file_lines(view: &w::cli::SqlFilesView, lines: &mut Vec<crate::text::Deta
             |schema| format!("{schema}.{}", table.table),
         ),
     ));
+    for table in &view.version_tables {
+        let name = format!("{}.{}.{}", table.schema, table.table, table.column);
+        lines.push(Detail::exact("Version table", name));
+    }
     lines.push(Detail::exact("Search path", view.search_path.join(", ")));
     if let Some(lock) = &view.lock {
         lines.push(Detail::exact("Advisory lock", lock.clone()));

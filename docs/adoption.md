@@ -225,6 +225,7 @@ After an adoption with a [table map](#map-an-existing-history-table) or the [SQL
 - `record` says how the history table is kept, for either `format`. It is `{"type": "advance"}` for a table with one row that holds the version, as tern itself keeps it. For a table with a row per file, also one that another program fills from `tern` files, it is `{"type": "insert", "columns": {…}}`, where each column is `version`, `file_name`, `applied_at`, `constant` with a `value`, or `checksum` with `of` (`file` or `rendered`), `algorithm` (`sha256` or `sha384`) and `encoding` (`hex` or `bytes`). Name the version or the file name, at most one checksum, and every column that is `NOT NULL` without a default (`record-column-missing`).
 - `lock` is the session advisory lock the earlier tool takes, as a decimal number in quotes. `tern` files use tern's own unless you name another. SQLx 0.8.6 takes 1026731422 times the CRC-32 of the database name.
 - `search_path` is where names without a schema are looked up. It starts with a registered schema and defaults to the registered schemas.
+- `version_tables` names up to four [other tables that say the version](#keep-other-version-tables-in-step).
 
 The operator allows the history table in `sql-file-policy.json`, beside the connection's `policy.json`. The first four fields are those of [`external-history-policy.json`](postgresql.md#read-history-tables-outside-the-scope):
 
@@ -332,13 +333,31 @@ migra run reconcile "$run_id"
 
 Until the run is settled, `migra status --live` reports the schema and the history as `unknown`. If Migra has already changed the database again, planning stops with `run-unresolved`; reconcile the run first. A run that still waits to start stops planning in the same way.
 
+### Keep other version tables in step
+
+Some installations say the version in a second table besides the history, for example for an application that compares it when it starts. Name such tables in `sql.json`:
+
+```json
+"version_tables": [{"schema": "app", "table": "release", "column": "version"}]
+```
+
+Each has one row, and its column holds the version as a number, in a numeric or a text column. After every file, Migra changes that column together with the history: to the version of the file, the version a file goes back to, or that of the baseline. A baseline can leave the table without a row; Migra then adds one, so its other columns need defaults. An application sees the new version in all of these tables at once.
+
+The table lies in a registered schema (`version-table-outside-scope`) and is not the history itself (`version-table-history`). Like the history, only Migra may write it: a file that does is refused with `history-written-by-file`. Planning reads the row, and refuses:
+
+- `version-table-differs`: the table does not hold exactly one row with the version of the last applied file, or 0 when there is none. Correct the row first.
+- `version-table-missing`: there is no such table or column.
+- `version-table-access`: it is not an ordinary table, or the connection cannot read and update it.
+
+Tables can be added to this list or removed from it before any file.
+
 ### Continue with the next file
 
 Plan the next file the same way. After a plan was applied, planning compares the database with what its last file left: the history table with the new record in it, and the business schema with its owners and privileges. When Migra changed the database or the scope in another way after the file, the plan fixes the schema as it is now.
 
 - `history-drift`: the history table is not what Migra left. The earlier tool applied a file of its own, or a row was changed.
 - `schema-drift`: something else changed the schema.
-- `source-changed`: a later file has to use the `source_id`, `directory`, `format`, `record` and `values` of the last one. New names may be added to `values`, and `search_path` and `lock` may change.
+- `source-changed`: a later file has to use the `source_id`, `directory`, `format`, `record` and `values` of the last one. New names may be added to `values`, and `search_path`, `lock` and `version_tables` may change.
 
 The earlier tool can go on after Migra's files at any time, and it finds the history the way it would have left it. This adoption then ends for SQL files: once that tool has applied a file, Migra plans no further one, because it did not see what the file did. Undo the difference, or keep to the earlier tool.
 

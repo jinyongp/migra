@@ -12,10 +12,11 @@ use migra_adapter_postgres::{
     ledger::{
         AuthorityBootstrapOutcome, BootstrapDestination, FailedSqlFile, FileRecord, FileRefusal,
         FileState, FileStep, NewHistory, RecordedValue, SqlFile, SqlFileBefore, SqlFileFailure,
+        version_table_holds, version_table_usable,
     },
     script,
 };
-use migra_contracts::sql_source::CheckPhase;
+use migra_contracts::sql_source::{CheckPhase, VersionTable};
 
 const TOOL_LOCK: i64 = 42;
 
@@ -171,6 +172,16 @@ impl Harness<'_> {
                 statements,
                 search_path: &search_path,
                 record,
+                version: match record {
+                    FileRecord::Advance { version, .. } => version,
+                    FileRecord::Insert { columns } | FileRecord::Remove { columns } => (columns
+                        .iter())
+                    .find_map(|(_, value)| match value {
+                        RecordedValue::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+                },
                 checks: &self.checks,
             })
             .collect();
@@ -325,6 +336,8 @@ impl Harness<'_> {
             },
             baseline: None,
             lock,
+            version_tables: vec![],
+            version: None,
         }
     }
 
@@ -342,6 +355,8 @@ impl Harness<'_> {
                 tern,
             }),
             lock: Some(TOOL_LOCK),
+            version_tables: vec![],
+            version: None,
         }
     }
 }
@@ -883,6 +898,195 @@ async fn scenario(fixture: Fixture) {
     ranges(&harness, &mut admin, &history).await;
     baselines(&harness, &mut admin).await;
     checks(&mut harness, &mut admin).await;
+    version_tables(&harness, &mut admin).await;
+}
+
+/// Tables that repeat the version for other readers move with the history.
+async fn version_tables(harness: &Harness<'_>, admin: &mut PgSession) {
+    let deadline = harness.deadline;
+    let limit = Duration::from_secs(20);
+    empty(admin, deadline).await;
+    let history = ledger(
+        "app",
+        "schema_version",
+        &[("version", LedgerScalar::IntegerOrText)],
+        &["version"],
+    );
+    let repeated = || {
+        [("release", "name"), ("marker", "at")]
+            .map(|(table, column)| VersionTable {
+                schema: "app".into(),
+                table: table.into(),
+                column: column.into(),
+            })
+            .to_vec()
+    };
+    let mut before = harness.unfounded(&history, true).await;
+    before.version_tables = repeated();
+    let hundred = FileRecord::Insert {
+        columns: vec![("version".into(), RecordedValue::Text("0100".into()))],
+    };
+    let release = "CREATE TABLE app.release (name text NOT NULL, note text)";
+    let marker = "CREATE TABLE app.marker (at integer NOT NULL)";
+    let (left, differs): (_, fn(String) -> FileRefusal) =
+        ("app.marker".to_owned(), FileRefusal::VersionTable);
+    for (request, statements, expected) in [
+        (
+            "none",
+            &[release][..],
+            FileRefusal::NoVersionTable(left.clone()),
+        ),
+        (
+            "another-version",
+            &[release, marker, "INSERT INTO app.marker VALUES (99)"],
+            differs(left.clone()),
+        ),
+        (
+            "two-rows",
+            &[
+                release,
+                marker,
+                "INSERT INTO app.marker VALUES (100), (100)",
+            ],
+            differs(left.clone()),
+        ),
+    ] {
+        let attempt = harness
+            .attempt(request, 8, &before, &hundred, statements, limit)
+            .await;
+        assert!(
+            matches!(&attempt, Attempt::Failed(SqlFileFailure::Refused(refusal))
+                if *refusal == expected),
+            "{request}"
+        );
+    }
+    // One of the tables has its row already.
+    let statements = [release, marker, "INSERT INTO app.marker VALUES (100)"];
+    let attempt = harness
+        .attempt("founded", 8, &before, &hundred, &statements, limit)
+        .await;
+    assert!(matches!(attempt, Attempt::Committed(9)));
+    let says = |version: &str, number: u32| {
+        format!(
+            "SELECT (SELECT version FROM app.schema_version) = {number} \
+             AND (SELECT count(*) = 1 AND min(name) = '{version}' FROM app.release) \
+             AND (SELECT count(*) = 1 AND min(at) = {number} FROM app.marker)"
+        )
+    };
+    assert!(truth(admin, &says("0100", 100), deadline).await);
+
+    let mut before = harness.before(&history, &[], None).await;
+    before.version_tables = repeated();
+    before.version = Some("100".into());
+    let to = |version: &str| FileRecord::Advance {
+        column: "version".into(),
+        version: version.into(),
+    };
+    let (next, later) = (to("0101"), to("0102"));
+    for (request, change, undo) in [
+        (
+            "moved",
+            "UPDATE app.marker SET at = 99",
+            "UPDATE app.marker SET at = 100",
+        ),
+        (
+            "emptied",
+            "DELETE FROM app.marker",
+            "INSERT INTO app.marker VALUES (100)",
+        ),
+        (
+            "renamed",
+            "ALTER TABLE app.marker RENAME TO gone",
+            "ALTER TABLE app.gone RENAME TO marker",
+        ),
+    ] {
+        run(admin, change, deadline).await;
+        let attempt = harness
+            .attempt(request, 9, &before, &next, &["SELECT 1"], limit)
+            .await;
+        assert!(matches!(attempt, Attempt::Conflict), "{request}");
+        run(admin, undo, deadline).await;
+    }
+    let one = "CREATE TABLE app.seen (at integer)";
+    for (request, second, expected) in [
+        (
+            "written",
+            "UPDATE app.release SET note = 'x'",
+            FileRefusal::History("app.release".into()),
+        ),
+        (
+            "written-as-planned",
+            "UPDATE app.marker SET at = 102",
+            FileRefusal::History("app.marker".into()),
+        ),
+        (
+            "remade",
+            "DO $$BEGIN DROP TABLE app.marker; CREATE TABLE app.marker AS SELECT 101 AS at; END$$",
+            FileRefusal::History("app.marker".into()),
+        ),
+        // Runs with the record, after the file was checked.
+        (
+            "outside-with-record",
+            "CREATE TRIGGER added AFTER UPDATE ON app.schema_version \
+             FOR EACH ROW EXECUTE FUNCTION other.log()",
+            FileRefusal::OutsideRelation("other.t".into()),
+        ),
+    ] {
+        let files = [(&next, &[one][..]), (&later, &[second][..])];
+        let failed = harness
+            .attempt_files(request, 9, &before, &files, limit)
+            .await
+            .err()
+            .expect(request);
+        let expected = SqlFileFailure::Refused(expected);
+        assert_eq!(failed.failure, expected, "{request}");
+        assert_eq!(failed.file, 1, "{request}");
+    }
+    assert!(truth(admin, &says("0100", 100), deadline).await);
+
+    // The second file sees what the first one was recorded as.
+    let files = [
+        (&next, &[one][..]),
+        (
+            &later,
+            &["INSERT INTO app.seen SELECT at FROM app.marker"][..],
+        ),
+    ];
+    let attempt = harness
+        .attempt_files("repeated", 9, &before, &files, limit)
+        .await;
+    assert!(matches!(attempt, Ok(Attempt::Committed(10))));
+    assert!(truth(admin, &says("0102", 102), deadline).await);
+    assert!(truth(admin, "SELECT at = 101 FROM app.seen", deadline).await);
+
+    // What a plan asks before it fixes the version.
+    let answers = |table: &str, column: &str| {
+        let table = VersionTable {
+            schema: "app".into(),
+            table: table.into(),
+            column: column.into(),
+        };
+        [
+            version_table_usable(&table).sql,
+            version_table_holds(&table, "0102").sql,
+        ]
+    };
+    run(admin, "CREATE VIEW app.shown AS TABLE app.marker", deadline).await;
+    let rejected = |code: &str| CheckAnswer::Rejected(code.into());
+    for (table, column, expected) in [
+        ("marker", "at", [CheckAnswer::True, CheckAnswer::True]),
+        ("seen", "at", [CheckAnswer::True, CheckAnswer::False]),
+        ("shown", "at", [CheckAnswer::False, CheckAnswer::True]),
+        ("marker", "no", [rejected("42703"), rejected("42703")]),
+        ("no", "at", [rejected("42P01"), rejected("42P01")]),
+    ] {
+        let [usable, holds] = answers(table, column);
+        assert_eq!(
+            harness.answers(&[&usable, &holds]).await,
+            expected,
+            "{table}.{column}"
+        );
+    }
 }
 
 /// Checks decide whether a file stays, and change nothing themselves.

@@ -4351,6 +4351,7 @@ async fn check_sql_baseline(
     let source = json!({
         "kind":"migra.sql_source","format_revision":1,"source_id":"tool",
         "directory":"tool","format":"tern","record":record,
+        "version_tables":[{"schema":"public","table":"app_release","column":"name"}],
         "baseline":{"file":"baseline.sql","version":"100",
             "history":{"type":"table_map","path":"tool-map.json"}}
     });
@@ -4399,6 +4400,16 @@ async fn check_sql_baseline(
     refuse(fresh, baseline, "occupied", 4, "schema-not-empty");
     fixture_run(&endpoint, credentials, "DROP TABLE public.early").await;
     refuse(adopted, baseline, "adopted", 4, "already-started");
+    for (key, name, reason) in [
+        ("schema", "other", "version-table-outside-scope"),
+        ("table", "schema_version", "version-table-history"),
+    ] {
+        let mut source = source.clone();
+        source["version_tables"][0][key] = json!(name);
+        write("tool-files.json", &source.to_string());
+        refuse(fresh, baseline, reason, 2, reason);
+    }
+    write("tool-files.json", &source.to_string());
 
     let planned = plan(fresh, baseline, "baseline-plan", 0);
     assert_eq!(planned["data"]["plan"]["intent"], "sql_baseline");
@@ -4410,6 +4421,7 @@ async fn check_sql_baseline(
     let view = &shown["data"]["sql_files"];
     assert_eq!(view["schema_basis"], "empty", "{shown}");
     assert_eq!(view["files"][0]["version"], "100", "{shown}");
+    assert_eq!(view["version_tables"], source["version_tables"], "{shown}");
     apply(&planned, "baseline");
     refuse(fresh, baseline, "again", 4, "already-started");
     refuse(
@@ -4453,6 +4465,24 @@ async fn check_sql_baseline(
         assert_ne!(changes.iter().any(in_catalog), same, "{compared}");
     };
     compare(true);
+    for (sql, reason) in [
+        (
+            "UPDATE public.app_release SET name = '99'",
+            "version-table-differs",
+        ),
+        (
+            "ALTER TABLE public.app_release RENAME name TO was",
+            "version-table-missing",
+        ),
+        ("ALTER TABLE public.app_release RENAME was TO name", ""),
+        ("UPDATE public.app_release SET name = '100'", ""),
+    ] {
+        fixture_run(&endpoint, credentials, sql).await;
+        if !reason.is_empty() {
+            let output = plan(fresh, next, reason, 4).to_string();
+            assert!(output.contains(reason), "{output}");
+        }
+    }
     let start = observe(fresh);
     for (on, name, same) in [(adopted, "adopted", false), (fresh, "fresh", true)] {
         let planned = plan(on, next, &format!("next-plan-{name}"), 0);
@@ -4469,6 +4499,11 @@ async fn check_sql_baseline(
             }
         };
         assert_eq!(fixture_count(&endpoint, credentials, count).await, version);
+        let release = "SELECT name::int8 FROM public.app_release";
+        assert_eq!(
+            fixture_count(&endpoint, credentials, release).await,
+            version
+        );
     };
     recorded(101).await;
 

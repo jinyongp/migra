@@ -25,13 +25,14 @@ use crate::{
 use migra_adapter_postgres::{
     catalog,
     history::AllowedLedger,
+    ledger::{version_table_holds, version_table_usable},
     script::{self, RefusalReason},
     sql_file::{self, BrokenReason},
 };
 use migra_app::{
     execution::{
-        Checks, LedgerObservationReport, LedgerObservationSpec, LedgerRecordCheck, LedgerValue,
-        ObservedLedger,
+        CheckAnswer, Checks, LedgerObservationReport, LedgerObservationSpec, LedgerRecordCheck,
+        LedgerValue, ObservedLedger,
     },
     foundation::{CallContext, PortError},
 };
@@ -54,7 +55,7 @@ use migra_contracts::{
     registry::BuiltinRegistry,
     sql_source::{
         BaselineHistory, CheckPhase, ChecksumAlgorithm, ChecksumEncoding, ChecksumOf, FileChecks,
-        FileFormat, Record, RecordValue, SqlSource,
+        FileFormat, Record, RecordValue, SqlSource, VersionTable,
     },
     storage::SourcePath,
 };
@@ -708,6 +709,11 @@ fn read_source(
                 .history_input(&format!("{SOURCE}/search_path/0"), "search-path-registered"));
         }
     }
+    let outside = |table: &VersionTable| !registered(&table.schema);
+    if let Some(at) = source.version_tables.iter().position(outside) {
+        let at = format!("{SOURCE}/version_tables/{at}");
+        return Err(publications.history_input(&at, "version-table-outside-scope"));
+    }
     Ok((source, directory))
 }
 
@@ -926,6 +932,24 @@ async fn continued<E: Fn(CodecFailure) -> CodecError>(
     }
 }
 
+/// Why a version table cannot be moved, from what [`version_table_usable`] and
+/// [`version_table_holds`] found.
+fn unmoved(answers: &[CheckAnswer]) -> Option<&'static str> {
+    match answers {
+        [CheckAnswer::True, CheckAnswer::True] => None,
+        // No such schema, table or column.
+        [CheckAnswer::Rejected(code), _]
+            if matches!(code.as_str(), "3F000" | "42P01" | "42703") =>
+        {
+            Some("version-table-missing")
+        }
+        [CheckAnswer::True, CheckAnswer::False | CheckAnswer::Null] => {
+            Some("version-table-differs")
+        }
+        _ => Some("version-table-access"),
+    }
+}
+
 /// The first object that keeps a schema from being empty. Extensions and what
 /// belongs to them may be there already.
 fn occupied(catalog: &Value) -> Option<String> {
@@ -1065,6 +1089,51 @@ impl Ground<'_> {
         Ok(())
     }
 
+    /// Every version table can be moved from `version`, the one of the last
+    /// file. A conflict names `file`.
+    async fn repeated<E, S, P>(
+        &self,
+        project: &ProjectCommand<'_, E, S, P>,
+        file: &str,
+        version: &str,
+        publications: &Publications,
+    ) -> Result<Option<String>, PortError>
+    where
+        E: Fn(CodecFailure) -> CodecError,
+        S: Fn(LocalAuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone + 'static,
+        P: Fn(AuthorizationFault, &CallContext) -> PortError + Send + Sync + Clone,
+    {
+        let tables = &self.source.version_tables;
+        if tables.is_empty() {
+            return Ok(None);
+        }
+        let facts = FileFacts {
+            checks: Some(Checks {
+                search_path: vec![],
+                queries: (tables.iter())
+                    .flat_map(|table| {
+                        [
+                            version_table_usable(table),
+                            version_table_holds(table, version),
+                        ]
+                    })
+                    .collect(),
+            }),
+            ..FileFacts::default()
+        };
+        let report = (self.observe(project, (None, None), facts, publications)).await?;
+        if report.checks.len() != 2 * tables.len() {
+            return Err(publications.error(ErrorCode::IntegrityFailed, "plan.sql-files"));
+        }
+        for (table, answers) in tables.iter().zip(report.checks.chunks(2)) {
+            if let Some(rule) = unmoved(answers) {
+                let name = Some(format!("{}.{}", table.schema, table.table));
+                return Err(sql_file_run::refused(file, rule, name, publications));
+            }
+        }
+        Ok(Some(version.into()))
+    }
+
     /// Read the history with `spec`, and what this connection can do.
     async fn report<E, S, P>(
         &self,
@@ -1199,6 +1268,7 @@ impl Ground<'_> {
                 spec: history_input::spec_value(&spec),
                 definition: None,
                 rows: vec![],
+                version: None,
             },
             timeout_seconds: self.timeout_seconds,
             source: self.source.clone(),
@@ -1372,6 +1442,7 @@ impl Ground<'_> {
         &self,
         direction: Direction,
         standing: Standing,
+        version: Option<String>,
         files: Vec<MigrationSql>,
         before: SchemaBefore,
     ) -> MigrationFiles {
@@ -1391,6 +1462,7 @@ impl Ground<'_> {
                         json!({ "cells": cells })
                     })
                     .collect(),
+                version,
             },
             timeout_seconds: self.timeout_seconds,
             source: self.source.clone(),
@@ -1468,7 +1540,9 @@ impl Ground<'_> {
             together(&files, DOWN_TO).map_err(refuse)?;
         }
         let before = (self.schema(project, &last, &standing, publications)).await?;
-        Ok(self.continuing(Direction::Down, standing, files, before))
+        let version = &files.first().ok_or_else(corrupt)?.version;
+        let version = (self.repeated(project, &last, version, publications)).await?;
+        Ok(self.continuing(Direction::Down, standing, version, files, before))
     }
 
     /// `requested`, the next file of the history, and those up to `last`.
@@ -1543,8 +1617,11 @@ impl Ground<'_> {
             together(&planned, THROUGH).map_err(refuse)?;
         }
         let before = (self.schema(project, requested, &standing, publications)).await?;
+        // Nothing applied yet is version 0.
+        let version = versions.last().unwrap_or(0).to_string();
+        let version = (self.repeated(project, requested, &version, publications)).await?;
         self.ask(project, &mut planned, publications).await?;
-        Ok(self.continuing(Direction::Up, standing, planned, before))
+        Ok(self.continuing(Direction::Up, standing, version, planned, before))
     }
 }
 
@@ -1653,6 +1730,13 @@ where
         .sql_files(&selected.selected.graph, call)
         .map_err(|code| error(code, "plan.sql-file-policy"))?
         .ok_or_else(|| error(ErrorCode::Denied, "plan.sql-file-policy"))?;
+    let recorded = |table: &VersionTable| {
+        (&table.schema, &table.table) == (&allowance.ledger.schema, &allowance.ledger.table)
+    };
+    if let Some(at) = source.version_tables.iter().position(recorded) {
+        let at = format!("{SOURCE}/version_tables/{at}");
+        return Err(publications.history_input(&at, "version-table-history"));
+    }
 
     let observed = plan_observation::observe(
         admitted.policy.clone(),
@@ -1804,6 +1888,7 @@ pub(crate) fn view(reference: &ArtifactRef, payload: MigrationFiles) -> Option<S
         origin_ref: payload.origin.unwrap_or_else(|| reference.clone()),
         direction: payload.direction,
         lock: payload.source.advisory_lock().map(str::to_owned),
+        version_tables: payload.source.version_tables,
         source_id: payload.source.source_id,
         format: payload.source.format,
         files: payload

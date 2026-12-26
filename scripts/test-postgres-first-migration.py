@@ -62,6 +62,11 @@ ONE_ROW = """
 CREATE TABLE schema_version (version integer NOT NULL);
 INSERT INTO schema_version VALUES (100);
 """
+# What the application reads. The tool leaves it to its own wrapper.
+RELEASE = """
+CREATE TABLE app_release (name text NOT NULL);
+INSERT INTO app_release VALUES ('100');
+"""
 ROW_PER_FILE = """
 CREATE TABLE schema_version (version integer PRIMARY KEY, file_sha256 text NOT NULL,
   applied_at timestamptz NOT NULL DEFAULT now());
@@ -391,7 +396,7 @@ def main():
             if options.cli_journey or dumped or options.squash_cli or options.scenario_cli or options.atomic_cli:
                 execute("createdb", "-U", "migra_fixture", "migra_second_fixture")
             if dumped:
-                left = DUMPED_SCHEMA + (ROW_PER_FILE if options.sql_rows_cli else ONE_ROW)
+                left = DUMPED_SCHEMA + RELEASE + (ROW_PER_FILE if options.sql_rows_cli else ONE_ROW)
                 execute("psql", "-U", "migra_fixture", "-d", "migra_fixture", "-v", "ON_ERROR_STOP=1", "-c",
                         "CREATE EXTENSION pg_trgm;" + left)
                 (directory / "dump.sql").write_text(

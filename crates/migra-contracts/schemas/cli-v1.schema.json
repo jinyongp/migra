@@ -28675,6 +28675,12 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "version_tables": {
+          "items": {
+            "$ref": "#/$defs/VersionTable"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -28685,6 +28691,7 @@
         "format",
         "files",
         "table",
+        "version_tables",
         "search_path",
         "schema_basis",
         "timeout_seconds"
@@ -30033,6 +30040,26 @@
         "executable_digest",
         "source_commit",
         "build_profile"
+      ],
+      "type": "object"
+    },
+    "VersionTable": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "table",
+        "column"
       ],
       "type": "object"
     },
