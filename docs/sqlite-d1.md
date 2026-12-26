@@ -99,12 +99,12 @@ If the batch ends without a definite result, for example because it exceeded D1'
 
 ## Run Wrangler migrations from an existing deployer
 
-A deployer that already runs `wrangler d1 migrations apply` can hand each file to Migra instead, after the database is adopted with its Wrangler binding ([Read a Wrangler D1 ledger](adoption.md#read-a-wrangler-d1-ledger)). Migra runs the file and records it in `d1_migrations` with Wrangler's own id and `applied_at` rules, in one D1 batch. Workers that read `max(id)` of `d1_migrations` keep working unchanged.
+A deployer that already runs `wrangler d1 migrations apply` can hand each file to Migra instead, after the database is adopted with its Wrangler binding ([Read a Wrangler D1 ledger](adoption.md#read-a-wrangler-d1-ledger)). A new, empty database is adopted the same way and gets every file from Migra. Migra runs the file and records it in `d1_migrations` with Wrangler's own id and `applied_at` rules, in one D1 batch. Workers that read `max(id)` of `d1_migrations` keep working unchanged.
 
 Inside the lock the deployer already holds for a deployment:
 
 1. Read the approved file name, its SHA-256 and the mode (`online` or `maintenance`) from the deployment record, such as `deployment.json`.
-2. Before the first file, write the deploy manifest of the applied run from the bytes at the original deployment commit, not the working tree (`git show "$commit:migrations/0001_init.sql" | sha256sum`). Later files need no manifest.
+2. Before the first file, write the deploy manifest of the applied run from the bytes at the original deployment commit, not the working tree (`git show "$commit:migrations/0001_init.sql" | sha256sum`). Later files need no manifest, and neither does a database that [started empty](adoption.md#start-an-empty-database).
 3. Create the plan and compare its `next` with the deployment record:
 
    ```sh

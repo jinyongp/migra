@@ -30409,6 +30409,7 @@
     },
     "WranglerBindingView": {
       "additionalProperties": false,
+      "description": "What an adoption read of a Wrangler deployment. `creates_table` is true\nfor an empty database, where the adoption makes Wrangler's table.",
       "properties": {
         "applied_count": {
           "$ref": "#/$defs/UInt64Decimal"
@@ -30418,6 +30419,10 @@
         },
         "binding_ref": {
           "$ref": "#/$defs/ArtifactRef"
+        },
+        "creates_table": {
+          "default": false,
+          "type": "boolean"
         },
         "pending_count": {
           "$ref": "#/$defs/UInt64Decimal"

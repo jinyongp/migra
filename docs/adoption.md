@@ -145,6 +145,12 @@ The ledger must be exactly the table Wrangler creates — `id INTEGER PRIMARY KE
 
 The applied files must lead to the live business schema. Without other evidence, Migra replays them in order on an empty SQLite shadow, with the ledger protected, and compares the result with the business schema of the target; a difference stops planning with `adoption.wrangler-schema`. A file the shadow refuses is named with `replay-refused`.
 
+### Start an empty database
+
+A D1 database with nothing in it is adopted the same way. It has no applied files, so every file of the binding is pending. When Wrangler's history table is not there either, applying the adoption creates it with the statement Wrangler 4.147.0 uses; `plan show` reports this as `creates_table: true`. The plan stops with `adoption.schema-drift` when anything was created in the database after planning. Then [run the files](#apply-pending-wrangler-files) from the first one. They need no deploy manifest, because nothing ran before them.
+
+A `migrations_table` name that Migra or SQLite keeps for itself is refused with `ledger-name`.
+
 ### Deploy manifest
 
 `--wrangler-applied-manifest` names a JSON file a reviewed deployment left:
@@ -160,7 +166,7 @@ The applied files must lead to the live business schema. Without other evidence,
 }
 ```
 
-`source_revision` is the 40-digit Git commit the files were deployed from, and each `sha256` is 64 lowercase hex digits. The manifest must name the registered account and database and list exactly the applied run, in order, with the current bytes of each file; a different hash is `file-changed` for that file. With a matching manifest the binding is `matched` and the source reports `checksum_matched: true`; without one it is `observed_only`.
+`source_revision` is the 40-digit Git commit the files were deployed from, and each `sha256` is 64 lowercase hex digits. The manifest must name the registered account and database and list exactly the applied run, in order, with the current bytes of each file; a different hash is `file-changed` for that file. With a matching manifest the binding is `matched` and the source reports `checksum_matched: true`; without one it is `observed_only`. A binding with no applied file is always `matched`.
 
 `schema_ref` is optional. When files no longer replay, keep the business schema at deployment time instead:
 
@@ -171,7 +177,7 @@ migra inspect --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
 
 `data.adoption_schema_ref` names a snapshot of the target, scope, ledger, applied run and business schema. Put it in the manifest as `schema_ref`. Planning then compares the snapshot with the target, scope, ledger and applied run, and its schema with the live business schema, instead of replaying.
 
-`plan show` reports `adoption.wrangler`: the `binding_ref` evidence, `approval` (`observed_only` or `matched`), `schema_basis` (`replayed` or `snapshot`, with `schema_ref`), and the applied and pending counts.
+`plan show` reports `adoption.wrangler`: the `binding_ref` evidence, `approval` (`observed_only` or `matched`), `schema_basis` (`replayed` or `snapshot`, with `schema_ref`), the applied and pending counts, and `creates_table`.
 
 ### Apply pending Wrangler files
 

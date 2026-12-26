@@ -527,7 +527,9 @@ records! {
     ExternalFileView { payload_ref: ArtifactRef, source_type: String, file_name: String, sha256: String, mode: ExternalFileMode, approval: WranglerApproval, approval_recorded: bool, ledger_id: UInt64Decimal, statement_count: UInt64Decimal, schema_ref: ArtifactRef, cascades: Vec<CascadeView>, allow_cascade: Vec<String> } optional {}
     CascadeView { parent: String, child: String, action: CascadeAction, allowed: bool } optional {}
     AdoptionView { evidence_ref: ArtifactRef, physical_target_id: OpaqueId, intended_incarnation: OpaqueId, schema_ref: ArtifactRef, management_scope: ArtifactRef, sources: Vec<AdoptionSourceView> } optional { external_history_ref: ArtifactRef, wrangler: WranglerBindingView }
-    WranglerBindingView { binding_ref: ArtifactRef, approval: WranglerApproval, schema_basis: WranglerSchemaBasis, applied_count: UInt64Decimal, pending_count: UInt64Decimal } optional { schema_ref: ArtifactRef }
+    /// What an adoption read of a Wrangler deployment. `creates_table` is true
+    /// for an empty database, where the adoption makes Wrangler's table.
+    WranglerBindingView { binding_ref: ArtifactRef, approval: WranglerApproval, schema_basis: WranglerSchemaBasis, applied_count: UInt64Decimal, pending_count: UInt64Decimal, #[serde(default)] creates_table: bool } optional { schema_ref: ArtifactRef }
     AdoptionSourceView { source_id: String, source_type: String, source_format_revision: u32, normalization_revision: u32, provenance: crate::execution::ExternalHistoryProvenance, normalized_ref: ArtifactRef } optional {}
     ApplyInput { plan: PlanRefInput, #[serde(default)] detach: bool } optional { runner: OpaqueId,
         /// Approval for a plan that undoes SQL files, which needs `true`.

@@ -33,6 +33,8 @@ pub(super) struct Adoption {
 /// One adopted ledger: its request, the schema rows of the table and the
 /// objects attached to it, and its rows in the spelling the guard compares.
 pub(crate) struct FixedLedger {
+    /// What creates the table when the adoption starts an empty database.
+    pub create: Option<String>,
     pub spec: migra_sqlite_schema::ledger::Spec,
     pub objects: Vec<catalog::Entry>,
     pub rows: Vec<String>,
@@ -950,7 +952,11 @@ impl Adapter<'_> {
                 for ledger in &adoption.ledgers {
                     conditions.extend(self.prepared.ledger_guards(ledger)?);
                 }
-                journal::adopt(owner, wire, conditions)
+                let created = (adoption.ledgers.iter())
+                    .filter_map(|ledger| ledger.create.clone())
+                    .map(Statement::sql)
+                    .collect();
+                journal::adopt(owner, wire, created, conditions)
             }
             None => journal::bootstrap(owner, wire, self.prepared.is_d1()),
         };

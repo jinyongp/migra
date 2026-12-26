@@ -256,6 +256,9 @@ pub(crate) struct LiveRequest<'a> {
     pub input_digest: Option<migra_contracts::Digest>,
     /// SQLite only: read the ledger's `sqlite_sequence` value too.
     pub sequence: bool,
+    /// SQLite only: what creates the ledger in an empty database, for a tool
+    /// that would create it there itself.
+    pub create: Option<String>,
     /// SQLite only: checked before the rows are admitted.
     pub shape: Option<Shape<'a>>,
     pub admit: Admit<'a>,
@@ -278,6 +281,7 @@ pub(crate) fn mapped<'a>(
         source_type: migra_contracts::external_history::MAPPED_TABLE,
         input_digest: Some(map.digest.clone()),
         sequence: false,
+        create: None,
         shape: None,
         admit: Box::new(move |rows| {
             admit(map, &requested, rows, publications).map(|history| Admitted {
@@ -510,6 +514,7 @@ where
                     .map(|mut ledger| {
                         if let Some(definition) = ledger.definition.as_object_mut() {
                             definition.remove("objects");
+                            definition.remove("create");
                         }
                         let rows = cells(&ledger.rows).ok_or_else(invalid)?;
                         Ok((ledger.spec, Some((ledger.definition, rows))))
@@ -740,7 +745,8 @@ where
         + Sync
         + Clone,
 {
-    use migra_sqlite_schema::ledger::Refusal;
+    use migra_adapter_sqlite::shadow::Shadow;
+    use migra_sqlite_schema::{catalog::Entry, ledger::Refusal};
     let mut specs: Vec<LedgerObservationSpec> = Vec::with_capacity(requests.len());
     let mut reads = Vec::with_capacity(requests.len());
     for request in &requests {
@@ -776,8 +782,30 @@ where
     }
     let mut sources = Vec::with_capacity(requests.len());
     let mut tables = Vec::with_capacity(requests.len());
-    for ((request, spec), ledger) in requests.iter().zip(&specs).zip(observed) {
+    // Nothing at all is there yet, not even a schema Migra cannot compare.
+    let empty = catalog.objects.is_empty() && catalog.unsupported.is_empty();
+    for (((request, spec), read), ledger) in requests.iter().zip(&specs).zip(&reads).zip(observed) {
         let pointer = &request.pointer;
+        // The table and its attached objects as the business schema read saw
+        // them, or as this adoption creates them; apply compares them again.
+        let attached = |table: &str| -> Vec<_> {
+            let of_table = |entry: &&Entry| entry.table.eq_ignore_ascii_case(table);
+            catalog.objects.iter().filter(of_table).cloned().collect()
+        };
+        let create = (request.create.as_deref())
+            .filter(|_| empty && matches!(ledger, Err(Refusal::Missing)));
+        let (ledger, objects) = match create {
+            Some(sql) => Shadow::created(sql, read)
+                .map(|(ledger, objects)| (Ok(ledger), objects))
+                .map_err(|_| publications.history_input(pointer, "ledger-name"))?,
+            None => {
+                let objects = ledger
+                    .as_ref()
+                    .map(|found| attached(&found.definition.table));
+                let objects = objects.unwrap_or_default();
+                (ledger, objects)
+            }
+        };
         let ledger = ledger.map_err(|refusal| match refusal {
             Refusal::Missing => {
                 publications.error(migra_core::ErrorCode::Conflict, "adoption.ledger-missing")
@@ -797,14 +825,9 @@ where
             ),
         })?;
         if let Some(shape) = &request.shape {
-            let attached: Vec<_> = catalog
-                .objects
-                .iter()
-                .filter(|entry| entry.table.eq_ignore_ascii_case(&ledger.definition.table))
-                .collect();
             shape(
                 &ledger.definition,
-                &attached,
+                &objects.iter().collect::<Vec<_>>(),
                 ledger.sequence.as_ref().and_then(Option::as_deref),
             )?;
         }
@@ -827,15 +850,10 @@ where
                 history: &admitted.history,
                 definition: {
                     let mut value = sqlite_definition(definition);
-                    // The table and its attached objects as the business
-                    // schema read saw them; apply compares them again.
-                    value["objects"] = serde_json::json!(
-                        catalog
-                            .objects
-                            .iter()
-                            .filter(|entry| entry.table.eq_ignore_ascii_case(&definition.table))
-                            .collect::<Vec<_>>()
-                    );
+                    value["objects"] = serde_json::json!(objects);
+                    if let Some(sql) = create {
+                        value["create"] = serde_json::json!(sql);
+                    }
                     value
                 },
                 rows: rows

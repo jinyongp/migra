@@ -229,11 +229,13 @@ pub fn bootstrap(owner: String, bootstrap: String, d1: bool) -> Vec<Statement> {
     ]
 }
 
-/// Create authority over an existing schema. Each condition must hold inside
-/// the same transaction, or the guard rolls the whole batch back.
+/// Create authority over an existing schema, after `created`. Each condition
+/// must hold inside the same transaction, or the guard rolls the whole batch
+/// back.
 pub fn adopt(
     owner: String,
     bootstrap: String,
+    created: Vec<Statement>,
     conditions: Vec<(String, Vec<String>)>,
 ) -> Vec<Statement> {
     let mut batch = vec![
@@ -242,6 +244,7 @@ pub fn adopt(
         Statement::sql(CREATE_RUN),
         Statement::sql(CREATE_REQUEST),
     ];
+    batch.extend(created);
     for (condition, params) in conditions {
         batch.extend([assert_sql(&condition, params), unguard()]);
     }

@@ -449,6 +449,7 @@ async fn adopted<E: Fn(CodecFailure) -> CodecError>(
         .iter()
         .map(|ledger| {
             Some(adapter::FixedLedger {
+                create: serde_json::from_value(ledger.definition["create"].clone()).ok()?,
                 spec: crate::history_table::sqlite_spec(&ledger.spec)?,
                 objects: serde_json::from_value(ledger.definition["objects"].clone()).ok()?,
                 rows: ledger
@@ -771,6 +772,10 @@ where
             };
             catalog.business(&ledgers) != adoption.catalog
                 || adoption.ledgers.iter().zip(&observed).any(|(fixed, live)| {
+                    use migra_sqlite_schema::ledger::Refusal;
+                    if fixed.create.is_some() && matches!(live, Err(Refusal::Missing)) {
+                        return false;
+                    }
                     let objects: Vec<_> = catalog
                         .objects
                         .iter()

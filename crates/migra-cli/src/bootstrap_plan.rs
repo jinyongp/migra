@@ -1053,11 +1053,12 @@ where
             ledger_tables = tables;
             if let (Some((registered, resolved)), Some(prepared)) = (&wrangler, &wrangler_prepared)
             {
-                let observed = std::mem::take(
+                let mut observed = std::mem::take(
                     &mut *wrangler_observed
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
+                observed.creates = catalog.objects.is_empty();
                 let business = catalog.business(&ledger_tables);
                 let physical = match &view.physical_target_id {
                     Nullable::Value(id) => Some(id.0.as_str()),
@@ -1132,9 +1133,12 @@ where
                 return Err(publications.error(ErrorCode::Unavailable, "adoption.schema-coverage"));
             }
         }
-        if catalog["objects"]
-            .as_array()
-            .is_none_or(|objects| objects.is_empty())
+        // With a Wrangler binding the adoption creates the ledger, so that the
+        // first file can follow.
+        if wrangler_binding.is_none()
+            && catalog["objects"]
+                .as_array()
+                .is_none_or(|objects| objects.is_empty())
         {
             return Err(publications.error(ErrorCode::InvalidInput, "adoption.empty-target"));
         }

@@ -754,6 +754,14 @@ const COLUMNS: [&str; 3] = [
     "APPLIED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL",
 ];
 
+/// What Wrangler 4.147.0 runs before the first file of a database.
+fn create(table: &str) -> String {
+    let table = table.replace('"', "\"\"");
+    format!(
+        "CREATE TABLE IF NOT EXISTS \"{table}\"(\n\t\tid         INTEGER PRIMARY KEY AUTOINCREMENT,\n\t\tname       TEXT UNIQUE,\n\t\tapplied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL\n)"
+    )
+}
+
 /// Wrangler's ledger has exactly its three columns, as an ordinary rowid
 /// table, with no trigger and no index beyond the one `UNIQUE` makes.
 pub(crate) fn shape(
@@ -978,6 +986,8 @@ pub(crate) struct Observed {
     pub applied: usize,
     /// `sqlite_sequence.seq` for the ledger: `None` when it has no row.
     pub sequence: Option<String>,
+    /// The database is empty, and the adoption creates the ledger.
+    pub creates: bool,
 }
 
 /// Everything a Wrangler plan resolved before the live read.
@@ -1123,6 +1133,7 @@ pub(crate) fn request<'a>(
         source_type: WRANGLER_D1,
         input_digest: Some(prepared.config_digest.clone()),
         sequence: true,
+        create: Some(create(&resolved.selected.table)),
         shape: Some(Box::new(move |definition, objects, sequence| {
             shape(definition, objects).map_err(|rule| publications.history_input(BINDING, rule))?;
             observed
@@ -1317,8 +1328,12 @@ pub(crate) fn binding(
         "files_digest": files_digest,
         "applied": applied,
         "pending": pending,
-        "sequence": observed.sequence,
-        "approval": if prepared.manifest.is_some() { "matched" } else { "observed_only" },
+        // An empty run has nothing to approve.
+        "approval": if prepared.manifest.is_some() || observed.applied == 0 {
+            "matched"
+        } else {
+            "observed_only"
+        },
         "schema": match schema {
             SchemaBasis::Replayed => json!({"basis": "replayed"}),
             SchemaBasis::Snapshot(reference) => json!({"basis": "snapshot", "ref": reference}),
@@ -1326,6 +1341,13 @@ pub(crate) fn binding(
     });
     if let Some(env) = &resolved.input.env {
         value["env"] = json!(env);
+    }
+    // A ledger that never had a row has none, and a record cannot hold a null.
+    if let Some(sequence) = &observed.sequence {
+        value["sequence"] = json!(sequence);
+    }
+    if observed.creates {
+        value["creates_table"] = json!(true);
     }
     if let Some((manifest, digest)) = &prepared.manifest {
         value["manifest"] = json!({"digest": digest, "source_revision": manifest.source_revision});
@@ -1365,6 +1387,7 @@ pub(crate) fn view(
         schema_basis,
         applied_count: count("applied")?,
         pending_count: count("pending")?,
+        creates_table: binding["creates_table"] == true,
         schema_ref,
     })
 }

@@ -1,7 +1,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 //! The catalog and ledger SQL shared with D1, run against a real file.
+use migra_adapter_sqlite::shadow::Shadow;
 use migra_sqlite_schema::{
-    Row, Statement, catalog,
+    Row, Statement, catalog, journal,
     ledger::{self, Cell, Refusal, Scalar, Spec},
 };
 use rusqlite::{Connection, params_from_iter, types::ValueRef};
@@ -280,6 +281,60 @@ fn an_autoincrement_ledger_reports_its_sequence_row() {
         .execute_batch("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'd1_migrations'")
         .unwrap();
     assert_eq!(sequence(), Ok(Some("0".into())));
+}
+
+/// An adoption that creates the ledger commits when the database is still
+/// empty or already has that same empty ledger, and leaves nothing otherwise.
+#[test]
+fn a_created_ledger_is_compared_with_the_one_that_is_there() {
+    let mut spec = spec(&[("id", Scalar::Integer), ("name", Scalar::Text)], &["id"]);
+    spec.table = "history".into();
+    spec.sequence = true;
+    let create = "CREATE TABLE IF NOT EXISTS \"history\"(\n\tid INTEGER PRIMARY KEY AUTOINCREMENT,\n\tname TEXT UNIQUE\n)";
+    let (fixed, objects) = Shadow::created(create, &spec).unwrap();
+    assert_eq!((fixed.rows.len(), &fixed.sequence), (0, &Some(None)));
+    assert_eq!(objects.len(), 2, "{objects:?}");
+    for (index, (there, commits)) in [
+        ("", true),
+        (create, true),
+        ("CREATE TABLE history (id INTEGER, name TEXT)", false),
+        ("CREATE TABLE orders (id INTEGER)", false),
+        (
+            "CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE);
+             INSERT INTO history (name) VALUES ('a')",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let File(_, ref connection) = file(&format!("created-{index}"));
+        connection.execute_batch("DROP TABLE _migra_guard").unwrap();
+        connection.execute_batch(there).unwrap();
+        let table = [spec.table.clone()];
+        let conditions = vec![
+            catalog::business_unchanged(&[], &table, false).unwrap(),
+            catalog::ledger_unchanged(&objects, &spec.table, false).unwrap(),
+            ledger::unchanged(&spec, &[]).unwrap(),
+        ];
+        let created = vec![Statement::sql(create)];
+        let before = observe(connection).objects;
+        connection.execute_batch("BEGIN").unwrap();
+        let done = journal::adopt("o".into(), "b".into(), created, conditions)
+            .iter()
+            .all(|statement| {
+                let params = params_from_iter(&statement.params);
+                connection.execute(&statement.sql, params).is_ok()
+            });
+        connection
+            .execute_batch(if done { "COMMIT" } else { "ROLLBACK" })
+            .unwrap();
+        assert_eq!(done, commits, "{there}");
+        let after = observe(connection).objects;
+        assert_eq!(after, if commits { objects.clone() } else { before });
+    }
+    spec.table = "sqlite_history".into();
+    assert!(Shadow::created("CREATE TABLE sqlite_history (id)", &spec).is_err());
 }
 
 #[test]

@@ -1331,6 +1331,11 @@ pub fn text_lines(view: &PlanShowData) -> Vec<crate::text::Detail> {
             "Baseline schema",
             adoption.schema_ref.digest.0.clone(),
         ));
+        if (adoption.wrangler.as_ref()).is_some_and(|wrangler| wrangler.creates_table) {
+            lines.push(Detail::Required(
+                "The database is empty. Applying creates Wrangler's history table in it.".into(),
+            ));
+        }
         if adoption.sources.is_empty() {
             lines.push(Detail::Required(
                 "No external history. The observed schema is the baseline.".into(),

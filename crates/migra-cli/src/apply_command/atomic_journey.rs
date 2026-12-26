@@ -134,6 +134,7 @@ credential = {credential}
     let adopted_target = register_with("Existing database", "adopted");
     // A deployment that keeps running Wrangler files, on D1 only.
     let deployed_target = register_with("Wrangler deployment", "adopted");
+    let started_target = register_with("New Wrangler database", "adopted");
     let selection = SelectionInput {
         target: Some(OpaqueId(target.clone())),
         scope: Some(OpaqueId("fixture-scope".into())),
@@ -267,6 +268,7 @@ credential = {credential}
     let sibling_dir = policy_dir(&sibling);
     let adopted_dir = policy_dir(&adopted_target);
     let deployed_dir = policy_dir(&deployed_target);
+    let started_dir = policy_dir(&started_target);
     let adopted: (Value, Box<dyn Transport>);
     let (policy_endpoint, database): (_, Box<dyn Transport>) = if d1 {
         let file = PathBuf::from(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap());
@@ -277,7 +279,13 @@ credential = {credential}
             fs::read_to_string(std::env::var_os("MIGRA_ATOMIC_D1_TOKEN_FILE").unwrap()).unwrap(),
         );
         let bytes = serde_json::to_vec(&endpoint).unwrap();
-        for dir in [&dir, &sibling_dir, &adopted_dir, &deployed_dir] {
+        for dir in [
+            &dir,
+            &sibling_dir,
+            &adopted_dir,
+            &deployed_dir,
+            &started_dir,
+        ] {
             private_file(&dir.join("d1.json"), &bytes);
             private_file(&dir.join("d1.token"), token.as_bytes());
         }
@@ -364,6 +372,13 @@ credential = {credential}
             &adopted.0,
             "deployed-generation",
         ),
+        (
+            &started_target,
+            started_dir,
+            adopting,
+            &adopted.0,
+            "started-generation",
+        ),
     ];
     for (target, dir, profile, policy_endpoint, incarnation) in registrations {
         let row = must(
@@ -398,6 +413,8 @@ credential = {credential}
         adopt_existing(&cli, &adopted_target, adopted.1.as_ref(), true);
         empty_d1(adopted.1.as_ref());
         wrangler_files(&cli, &deployed_target, adopted.1.as_ref());
+        empty_d1(adopted.1.as_ref());
+        wrangler_start(&cli, &started_target, adopted.1.as_ref());
         empty_d1(adopted.1.as_ref());
     }
     exercise(
@@ -1134,6 +1151,120 @@ fn adopt_wrangler(
     // The later steps adopt without Wrangler.
     write(&["DROP TABLE d1_migrations"]);
     assert_eq!(authority(), 0);
+}
+
+/// An empty database starts with the first Wrangler file: the adoption makes
+/// the ledger as Wrangler would, unless something appeared after planning.
+fn wrangler_start(cli: &FixtureCli<'_>, target: &str, database: &dyn Transport) {
+    let query = |sql: &str| {
+        let batch = [Statement::sql(sql)];
+        database.query(&batch, false, RAW).unwrap().remove(0)
+    };
+    let write = |sql: &str| drop(database.query(&[Statement::sql(sql)], true, RAW).unwrap());
+    let ledger = || {
+        query("SELECT count(*) AS n FROM main.sqlite_schema WHERE name = 'd1_migrations'")[0]["n"]
+            == 1
+    };
+    let endpoint: Value = serde_json::from_slice(
+        &fs::read(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let files = cli.source.join("start/migrations");
+    fs::create_dir_all(&files).unwrap();
+    for (name, text) in [
+        (
+            "0001_init.sql",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY);\n",
+        ),
+        ("0002_text.sql", "ALTER TABLE notes ADD COLUMN body TEXT;\n"),
+    ] {
+        fs::write(files.join(name), text).unwrap();
+    }
+    fs::write(
+        cli.source.join("start/wrangler.json"),
+        json!({"name":"start","d1_databases":[{"binding":"DB","database_name":"start",
+            "database_id":endpoint["database_id"]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let select = [
+        "--target",
+        target,
+        "--scope",
+        "fixture-scope",
+        "--graph",
+        "fixture-graph",
+    ];
+    let plan = |request: &str, how: &[&str]| {
+        let command = ["plan", "create", "--request-id", request];
+        cli.output(&[&command[..], &select, how].concat())
+    };
+    let planned = |request: &str, how: &[&str]| {
+        let output = plan(request, how);
+        assert!(output.status.success(), "{}", result(output));
+        let id = result(output)["data"]["plan"]["id"].clone();
+        id.as_str().unwrap().to_owned()
+    };
+    let applied = |id: &str, request: &str| {
+        let output = cli.invoke(&["apply", "--plan", id, "--request-id", request]);
+        assert_eq!(output["data"]["run"]["status"], "succeeded", "{output}");
+    };
+    let source = || {
+        let status = cli.invoke(&[&["status", "--live"][..], &select].concat());
+        let history = status["data"]["items"][0]["external_history"].clone();
+        assert_eq!(history["schema_state"], "current", "{status}");
+        assert_eq!(history["sources"][0]["state"], "current", "{status}");
+        history["sources"][0]["wrangler"].clone()
+    };
+    // There is nothing to adopt without the files that come next.
+    let alone = result(plan("start-alone", &["--adopt-existing"]));
+    assert!(
+        alone.to_string().contains("adoption.empty-target"),
+        "{alone}"
+    );
+    let adopting = [
+        "--adopt-existing",
+        "--wrangler-config",
+        "start/wrangler.json",
+        "--wrangler-binding",
+        "DB",
+    ];
+    let shown = |id: &str| {
+        let shown = cli.invoke(&["plan", "show", id]);
+        shown["data"]["adoption"]["wrangler"].clone()
+    };
+    // `wrangler d1 migrations list` leaves its table without a row.
+    write(
+        "CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, \
+         applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)",
+    );
+    let listed = shown(&planned("start-listed", &adopting));
+    assert_eq!(listed["creates_table"], false, "{listed}");
+    assert_eq!(listed["applied_count"], "0", "{listed}");
+    write("DROP TABLE d1_migrations");
+    let adopt = planned("start-adopt", &adopting);
+    let wrangler = shown(&adopt);
+    assert_eq!(wrangler["creates_table"], true, "{wrangler}");
+    assert_eq!(wrangler["applied_count"], "0", "{wrangler}");
+    assert_eq!(wrangler["pending_count"], "2", "{wrangler}");
+    assert!(!ledger());
+    write("CREATE TABLE late (id INTEGER)");
+    let late = apply(cli, &adopt, "start-late", None).output().unwrap();
+    assert_eq!(conflict_reason(&result(late)), "adoption.schema-drift");
+    assert!(!ledger());
+    write("DROP TABLE late");
+    applied(&adopt, "start-adopt-apply");
+    assert!(ledger());
+    assert_eq!(source()["last_applied"], Value::Null);
+    // An empty run needs no deploy manifest.
+    for (at, name) in ["0001_init.sql", "0002_text.sql"].into_iter().enumerate() {
+        let id = planned(&format!("start-plan-{at}"), &["--wrangler-next", name]);
+        applied(&id, &format!("start-apply-{at}"));
+        let last = json!({"id":(at + 1).to_string(),"name":name});
+        assert_eq!(source()["last_applied"], last);
+    }
+    let rows = query("SELECT id, name FROM d1_migrations ORDER BY id");
+    assert_eq!(rows.len(), 2, "{rows:?}");
 }
 
 /// A deployer that ran Wrangler hands each approved file to Migra: the file

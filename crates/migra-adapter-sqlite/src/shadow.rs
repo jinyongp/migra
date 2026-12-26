@@ -10,6 +10,7 @@ use fallible_iterator::FallibleIterator;
 use migra_sqlite_schema::{
     Statement,
     catalog::{self, Catalog, Entry},
+    ledger,
 };
 use rusqlite::{
     Batch, Connection, OpenFlags,
@@ -567,6 +568,33 @@ impl Shadow {
             )
             .map_err(|_| ShadowError::Engine)?;
         Ok(Shadow { connection, mode })
+    }
+
+    /// The ledger that `sql` creates in an empty database, as `spec` reads it
+    /// there, and its objects. A table that the engine, Migra or the platform
+    /// could own is refused.
+    pub fn created(
+        sql: &str,
+        spec: &ledger::Spec,
+    ) -> Result<(ledger::Observed, Vec<Entry>), ShadowError> {
+        if protected_name(&spec.table, &[]) {
+            return Err(ShadowError::Schema);
+        }
+        let shadow = Self::empty()?;
+        let connection = &shadow.connection;
+        connection
+            .execute_batch(sql)
+            .map_err(|_| ShadowError::Schema)?;
+        let found = crate::execute(connection, &ledger::definition(spec))
+            .map_err(|_| ShadowError::Engine)?;
+        let mut observed = ledger::admit(spec, found)
+            .and_then(|definition| ledger::read(spec, definition, vec![]))
+            .map_err(|_| ShadowError::Schema)?;
+        if spec.sequence && ledger::autoincrement(&observed.definition) {
+            observed.sequence = Some(None);
+        }
+        let objects = shadow.snapshot(&[])?.objects;
+        Ok((observed, objects))
     }
 
     /// Recreate a pinned schema: tables, indexes, views and triggers, each
