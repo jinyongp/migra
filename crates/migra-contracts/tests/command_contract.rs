@@ -161,7 +161,7 @@ fn independent_leaf_inventory_covers_the_entire_agreed_cli_surface() {
     let expected = [
         ("", "--help version update schema capabilities completion init doctor inspect status diff apply verify"),
         ("env", "list show create update remove bind unbind"),
-        ("target", "list show register update remove"),
+        ("target", "list show register update remove authorize"),
         ("adapter", "list show check install"),
         ("context", "show set clear"),
         ("worktree", "list link unlink"),
