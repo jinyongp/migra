@@ -173,6 +173,15 @@ impl Applied {
     fn last(&self) -> Option<i64> {
         self.up_to.max(self.each.last().copied())
     }
+
+    /// Counts the versions that the baseline of this database stands for. Migra
+    /// ran the one of version `begun`. If all rows are later than the
+    /// `declared` one, the earlier tool started the database from that.
+    fn since(mut self, begun: Option<i64>, declared: Option<i64>) -> Self {
+        let before = declared.filter(|last| self.each.first().is_some_and(|first| last < first));
+        self.up_to = self.up_to.max(begun).max(before);
+        self
+    }
 }
 
 /// How the adopted history was read, beyond its table and rows.
@@ -1594,7 +1603,8 @@ impl Ground<'_> {
             ))
         })?;
         // The baseline is for new installations and never a next file.
-        let baseline = (source.baseline.as_ref()).and_then(|at| crate::drafts::path(&at.file));
+        let declared = source.baseline.as_ref();
+        let baseline = declared.and_then(|at| crate::drafts::path(&at.file));
         let listed = (listed.into_iter())
             .filter(|entry| {
                 let path = entry.name.as_deref().map(|name| self.path(name));
@@ -1602,8 +1612,9 @@ impl Ground<'_> {
             })
             .collect();
         let found = files(source.format, listed).map_err(refuse)?;
-        let mut versions = applied(source, spec, &continued.shape, rows).map_err(refuse)?;
-        versions.up_to = versions.up_to.max(continued.baseline);
+        let versions = applied(source, spec, &continued.shape, rows).map_err(refuse)?;
+        let declared = declared.and_then(|at| at.version.parse().ok());
+        let versions = versions.since(continued.baseline, declared);
         let range = pending(&found, &versions, requested, last).map_err(refuse)?;
         let read = |pointer: &str, name: &str| {
             read_sql(roots, &self.path(name), pointer, call, publications)
@@ -2212,6 +2223,19 @@ mod tests {
             ),
         ] {
             assert_eq!(rule(next(&files, &applied, name)), expected);
+        }
+
+        // A database that the earlier tool started from the declared baseline
+        // has only rows of later versions.
+        for (rows, begun, declared, expected) in [
+            (&[8, 9][..], None, Some(7), Some(7)),
+            (&[8, 9], None, None, None),
+            (&[3, 9], None, Some(7), None),
+            (&[7, 9], None, Some(7), None),
+            (&[], None, Some(7), None),
+            (&[7, 9], Some(7), Some(7), Some(7)),
+        ] {
+            assert_eq!(each(rows).since(begun, declared).up_to, expected);
         }
 
         // The last file alone is enough to name the range.
