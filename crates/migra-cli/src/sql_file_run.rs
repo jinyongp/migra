@@ -63,6 +63,8 @@ pub(crate) struct FileRun {
     /// The files are undone.
     pub(crate) down: bool,
     before: SqlFileBefore,
+    /// A statement needs the permission to change roles.
+    roles: bool,
     files: Vec<RunFile>,
     search_path: Vec<String>,
     timeout: Duration,
@@ -236,12 +238,15 @@ pub(crate) fn schema_state(
 /// The run `payload` fixes, with the other adopted histories in `ledgers`.
 fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<FileRun> {
     let spec = history_input::spec(&payload.source.source_id, &payload.history.spec)?;
+    let mut roles = false;
     let files = payload
         .files
         .iter()
         .map(|file| {
             let sql = file.sql.concat();
-            let statements = script::statements(&sql).ok()?;
+            let found = script::statements(&sql).ok()?;
+            roles |= found.roles.is_some();
+            let statements = found.ranges;
             (statements.len() as u64 == file.statement_count).then_some(RunFile {
                 name: file.name.clone(),
                 record: record(&payload, &spec.key, file)?,
@@ -321,7 +326,9 @@ fn fixed(payload: MigrationFiles, ledgers: Vec<x::LedgerLocation>) -> Option<Fil
             lock,
             version_tables,
             version,
+            roles: false,
         },
+        roles,
         files,
         search_path: payload.source.search_path?,
         timeout: Duration::from_secs(payload.timeout_seconds.into()),
@@ -374,9 +381,10 @@ pub(crate) async fn admit<E: Fn(CodecFailure) -> CodecError>(
 }
 
 impl FileRun {
-    /// The operator still allows running files that this history records.
-    pub(crate) fn allowed(
-        &self,
+    /// The operator still allows running files that this history records, and
+    /// whether they may change roles.
+    pub(crate) fn allow(
+        &mut self,
         policy: &RegisteredConnectionPolicy,
         graph: &OpaqueId,
         call: &CallContext,
@@ -386,13 +394,17 @@ impl FileRun {
             .sql_files(graph, call)
             .map_err(|code| publications.error(code, "apply.sql-file-policy"))?;
         let history = &self.before.adopted.allowed[0];
-        if allowance.is_some_and(|allowance| {
-            allowance.ledger.schema == history.schema && allowance.ledger.table == history.table
-        }) {
-            Ok(())
-        } else {
-            Err(publications.error(ErrorCode::Denied, "apply.sql-file-policy"))
+        let denied = |label| publications.error(ErrorCode::Denied, label);
+        let allowance = allowance
+            .filter(|allowance| {
+                allowance.ledger.schema == history.schema && allowance.ledger.table == history.table
+            })
+            .ok_or_else(|| denied("apply.sql-file-policy"))?;
+        if self.roles && !allowance.roles {
+            return Err(denied("apply.sql-file-roles"));
         }
+        self.before.roles = allowance.roles;
+        Ok(())
     }
 
     /// Room for the longest statement and the schema read before and after.

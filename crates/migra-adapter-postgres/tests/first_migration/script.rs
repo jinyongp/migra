@@ -49,7 +49,7 @@ fn split_statements_run_one_at_a_time() {
             let refused = unsplit.prepare(FILE, &[], deadline).await.err().unwrap();
             assert_eq!(refused.sqlstate.as_deref(), Some("42601"));
             let mut session = fixture.connect(deadline).await;
-            let spans = script::statements(FILE).unwrap();
+            let spans = script::statements(FILE).unwrap().ranges;
             assert_eq!(spans.len(), 10);
             for span in spans {
                 let sql = &FILE[span];

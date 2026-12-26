@@ -398,6 +398,8 @@ fn refusal_rule(reason: RefusalReason) -> &'static str {
         RefusalReason::Session => "file-session",
         RefusalReason::TextSetting => "file-text-setting",
         RefusalReason::Schema => "file-schema",
+        RefusalReason::Role => "file-role",
+        RefusalReason::RolePassword => "file-role-password",
         RefusalReason::OutsideScope => "file-outside-scope",
     }
 }
@@ -410,14 +412,16 @@ fn broken_rule(reason: BrokenReason) -> &'static str {
     }
 }
 
-/// The text to run and the number of its statements. `at` names the file.
+/// The text to run and the number of its statements, which may change `roles`.
+/// `at` names the file.
 fn script(
     source: &SqlSource,
     at: &str,
     text: &str,
+    roles: bool,
 ) -> Result<(sql_file::Rendered, usize), Refused> {
     let rendered = sql_file::render(source, text).map_err(|broken| unrendered(at, &broken))?;
-    counted(at, rendered)
+    counted(at, rendered, roles)
 }
 
 fn unrendered(at: &str, broken: &sql_file::Broken) -> Refused {
@@ -427,19 +431,25 @@ fn unrendered(at: &str, broken: &sql_file::Broken) -> Refused {
     )
 }
 
-fn counted(at: &str, rendered: sql_file::Rendered) -> Result<(sql_file::Rendered, usize), Refused> {
-    let count = script::statements(&rendered.sql)
-        .map_err(|refusal| {
-            refused(
-                format!(
-                    "{at}/statements/{}/lines/{}",
-                    refusal.statement,
-                    refusal.line + rendered.line - 1
-                ),
-                refusal_rule(refusal.reason),
-            )
-        })?
-        .len();
+fn counted(
+    at: &str,
+    rendered: sql_file::Rendered,
+    roles: bool,
+) -> Result<(sql_file::Rendered, usize), Refused> {
+    let found = script::statements(&rendered.sql).and_then(|found| match found.roles {
+        Some(refusal) if !roles => Err(refusal),
+        _ => Ok(found.ranges.len()),
+    });
+    let count = found.map_err(|refusal| {
+        refused(
+            format!(
+                "{at}/statements/{}/lines/{}",
+                refusal.statement,
+                refusal.line + rendered.line - 1
+            ),
+            refusal_rule(refusal.reason),
+        )
+    })?;
     Ok((rendered, count))
 }
 
@@ -530,9 +540,10 @@ fn prepared(
     version: &str,
     bytes: &[u8],
     checked: Option<Vec<u8>>,
+    roles: bool,
 ) -> Result<MigrationSql, Refused> {
     let text = std::str::from_utf8(bytes).map_err(|_| refused(at, "file-encoding"))?;
-    let (rendered, statement_count) = script(source, at, text)?;
+    let (rendered, statement_count) = script(source, at, text, roles)?;
     Ok(MigrationSql {
         checks: checked.map_or(Ok(vec![]), |bytes| checks(source, at, &bytes))?,
         name: name.into(),
@@ -656,6 +667,7 @@ fn reverted(
     applied: &MigrationSql,
     bytes: &[u8],
     reverts: RevertedFile,
+    roles: bool,
 ) -> Result<MigrationSql, Refused> {
     if history_wrangler::sha256(bytes) != applied.sha256 {
         return Err(refused(at, "file-changed"));
@@ -664,7 +676,7 @@ fn reverted(
     let rendered = sql_file::render_down(source, text)
         .map_err(|broken| unrendered(at, &broken))?
         .ok_or_else(|| refused(at, "file-no-down"))?;
-    let (rendered, statement_count) = counted(at, rendered)?;
+    let (rendered, statement_count) = counted(at, rendered, roles)?;
     Ok(MigrationSql {
         name: applied.name.clone(),
         version: applied.version.clone(),
@@ -995,6 +1007,8 @@ struct Ground<'a> {
     admitted: &'a bootstrap_plan::Admission,
     /// The history table the operator allows.
     ledger: SqlFileLedger,
+    /// The operator lets files change roles.
+    roles: bool,
     observed: &'a plan_observation::TargetObservation,
     history: FileHistory,
     timeout_seconds: u32,
@@ -1260,7 +1274,8 @@ impl Ground<'_> {
         let bytes = read_sql(roots, &path, &at, call, publications)?;
         let checks = read_checks(roots, &path, &at, call, publications)?;
         let version = &baseline.version;
-        let file = prepared(&self.source, &at, name, version, &bytes, checks).map_err(refuse)?;
+        let file = prepared(&self.source, &at, name, version, &bytes, checks, self.roles)
+            .map_err(refuse)?;
         let mut files = vec![file];
         self.ask(project, &mut files, publications).await?;
         let (source, spec) = self.apart(&spec, None);
@@ -1557,7 +1572,8 @@ impl Ground<'_> {
                         .map_or_else(|| target.to_string(), |next| next.file.version.clone())
                 }),
             };
-            files.push(reverted(source, &at, applied, &bytes, back).map_err(refuse)?);
+            let file = reverted(source, &at, applied, &bytes, back, self.roles);
+            files.push(file.map_err(refuse)?);
             together(&files, DOWN_TO).map_err(refuse)?;
         }
         let before = (self.schema(project, &last, &standing, publications)).await?;
@@ -1637,7 +1653,8 @@ impl Ground<'_> {
             let bytes = read(&at, name)?;
             let checks = read_checks(roots, &self.path(name), &at, call, publications)?;
             let version = version.to_string();
-            planned.push(prepared(source, &at, name, &version, &bytes, checks).map_err(refuse)?);
+            let file = prepared(source, &at, name, &version, &bytes, checks, self.roles);
+            planned.push(file.map_err(refuse)?);
             together(&planned, THROUGH).map_err(refuse)?;
         }
         let before = (self.schema(project, file, &standing, publications)).await?;
@@ -1794,6 +1811,7 @@ where
         directory,
         selected,
         ledger: allowance.ledger,
+        roles: allowance.roles,
         admitted: &admitted,
         observed: &observed,
         history,
@@ -2421,20 +2439,38 @@ mod tests {
     #[test]
     fn refusals_name_the_line_in_the_original_file() {
         let tern = source("tern", json!({"type":"advance"}));
-        let (rendered, count) = script(&tern, FILE, "\n\nSELECT 1;\nSELECT 2;\n").unwrap();
+        let script = |text: &str| script(&tern, FILE, text, false);
+        let (rendered, count) = script("\n\nSELECT 1;\nSELECT 2;\n").unwrap();
         assert_eq!((rendered.line, count), (3, 2));
         assert_eq!(
-            rule(script(&tern, FILE, "\n\nSELECT 1;\nCOMMIT;\n")),
+            rule(script("\n\nSELECT 1;\nCOMMIT;\n")),
             (
                 format!("{FILE}/statements/2/lines/4"),
                 "file-transaction-control"
             )
         );
         assert_eq!(
-            rule(script(&tern, FILE, "\nSELECT {{.name}};")),
+            rule(script("\nSELECT {{.name}};")),
             (format!("{FILE}/lines/2"), "file-value")
         );
-        assert_eq!(rule(script(&tern, FILE, "\n-- nothing\n")).1, "file-empty");
+        assert_eq!(rule(script("\n-- nothing\n")).1, "file-empty");
+    }
+
+    #[test]
+    fn files_change_roles_only_when_the_operator_lets_them() {
+        let tern = source("tern", json!({"type":"advance"}));
+        let text = "\nSELECT 1;\nCREATE ROLE reader;\nGRANT reader TO writer;\n";
+        assert_eq!(
+            rule(script(&tern, FILE, text, false)),
+            (format!("{FILE}/statements/2/lines/3"), "file-role")
+        );
+        assert_eq!(script(&tern, FILE, text, true).unwrap().1, 3);
+        for (text, expected) in [
+            ("CREATE ROLE a PASSWORD 'x';", "file-role-password"),
+            ("ALTER ROLE ALL SET work_mem = '8MB';", "file-outside-scope"),
+        ] {
+            assert_eq!(rule(script(&tern, FILE, text, true)).1, expected);
+        }
     }
 
     #[test]
@@ -2539,7 +2575,15 @@ mod tests {
             format!("\nSELECT 1;\n---- create above / drop below ----\n\nSELECT 2;\n{down}")
         };
         let undone = |text: &str| {
-            let applied = prepared(&tern, FILE, "9_x.sql", "9", file("").as_bytes(), None);
+            let applied = prepared(
+                &tern,
+                FILE,
+                "9_x.sql",
+                "9",
+                file("").as_bytes(),
+                None,
+                false,
+            );
             let mut applied = applied.unwrap();
             if text != "changed" {
                 applied.sha256 = history_wrangler::sha256(text.as_bytes());
@@ -2548,7 +2592,7 @@ mod tests {
                 run_id: OpaqueId("run:1".into()),
                 version: "7".into(),
             };
-            reverted(&tern, FILE, &applied, text.as_bytes(), back)
+            reverted(&tern, FILE, &applied, text.as_bytes(), back, false)
         };
         let found = undone(&file("SELECT 3;\n")).unwrap();
         assert_eq!(found.sql.concat(), "SELECT 2;\nSELECT 3;");

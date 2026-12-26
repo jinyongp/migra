@@ -43,7 +43,13 @@ pub enum RefusalReason {
     TextSetting,
     /// Creates, drops or renames a schema. Registered schemas always exist.
     Schema,
-    /// Roles and all they own, databases, subscriptions and servers, which no
+    /// Changes a role, a membership or a role's settings, which the whole
+    /// server shares. Only [`Statements::roles`] has it.
+    Role,
+    /// Sets a role's password to a string, which the plan and the history
+    /// would keep.
+    RolePassword,
+    /// All that a role owns, databases, subscriptions and servers, which no
     /// schema contains. An extension is in one, so the run decides about it.
     OutsideScope,
 }
@@ -57,10 +63,19 @@ pub struct Refusal {
     pub line: usize,
 }
 
-/// The byte range of each statement, without its semicolon or the comments
-/// around it.
-pub fn statements(sql: &str) -> Result<Vec<Range<usize>>, Refusal> {
+#[derive(Debug, Eq, PartialEq)]
+pub struct Statements {
+    /// The byte range of each statement, without its semicolon or the comments
+    /// around it.
+    pub ranges: Vec<Range<usize>>,
+    /// The first statement that needs the permission to change roles. One
+    /// inside a `DO` block or a function is not found before it runs.
+    pub roles: Option<Refusal>,
+}
+
+pub fn statements(sql: &str) -> Result<Statements, Refusal> {
     let mut found: Vec<Range<usize>> = Vec::new();
+    let mut roles = None;
     let refuse = |found: &[Range<usize>], reason, at: usize| Refusal {
         reason,
         statement: found.len() + 1,
@@ -104,8 +119,12 @@ pub fn statements(sql: &str) -> Result<Vec<Range<usize>>, Refusal> {
             if current.open() {
                 return Err(refuse(&found, RefusalReason::Unterminated, from));
             }
-            if let Some((reason, at)) = current.refused(sql) {
-                return Err(refuse(&found, reason, at));
+            match current.refused(sql) {
+                Some((RefusalReason::Role, at)) => {
+                    roles = roles.or_else(|| Some(refuse(&found, RefusalReason::Role, at)));
+                }
+                Some((reason, at)) => return Err(refuse(&found, reason, at)),
+                None => {}
             }
             let to = to.span.end;
             if found.len() == MAX_STATEMENTS || to - from > MAX_STATEMENT_BYTES {
@@ -121,7 +140,10 @@ pub fn statements(sql: &str) -> Result<Vec<Range<usize>>, Refusal> {
     if found.is_empty() {
         return Err(refuse(&found, RefusalReason::Empty, 0));
     }
-    Ok(found)
+    Ok(Statements {
+        ranges: found,
+        roles,
+    })
 }
 
 /// The query of a check: one `SELECT`, `WITH` clauses included, that changes
@@ -130,7 +152,7 @@ pub fn check(sql: &str) -> Option<CheckQuery> {
     if sql.len() > MAX_CHECK_BYTES {
         return None;
     }
-    let ranges = statements(sql).ok()?;
+    let Statements { ranges, .. } = statements(sql).ok()?;
     let [range] = ranges.as_slice() else {
         return None;
     };
@@ -328,18 +350,40 @@ impl Statement {
             ["ALTER", "SCHEMA", rest @ ..] if rest.contains(&"RENAME") => RefusalReason::Schema,
             [
                 "CREATE" | "ALTER" | "DROP",
-                "ROLE" | "USER" | "GROUP" | "SERVER" | "DATABASE" | "TABLESPACE" | "SUBSCRIPTION",
+                "SERVER" | "DATABASE" | "TABLESPACE" | "SUBSCRIPTION",
                 ..,
             ]
-            | ["DROP" | "REASSIGN", "OWNED", ..] => RefusalReason::OutsideScope,
+            | ["DROP" | "REASSIGN", "OWNED", ..]
+            | [
+                "CREATE" | "ALTER" | "DROP",
+                "USER",
+                "MAPPING",
+                "FOR" | "IF",
+                ..,
+            ]
+            // The settings of every role are those of the server or a database.
+            | ["ALTER", "ROLE" | "USER", "ALL", ..] => RefusalReason::OutsideScope,
+            ["CREATE" | "ALTER", "ROLE" | "USER" | "GROUP", ..] if self.sets_password(sql) => {
+                RefusalReason::RolePassword
+            }
+            ["CREATE" | "ALTER" | "DROP", "ROLE" | "USER" | "GROUP", ..] => RefusalReason::Role,
             [
                 verb @ ("GRANT" | "REVOKE" | "COMMENT" | "SECURITY"),
                 rest @ ..,
-            ] if outside_scope(verb, rest) => RefusalReason::OutsideScope,
+            ] => outside_scope(verb, rest)?,
             ["SET", ..] if self.changes_text(sql) => RefusalReason::TextSetting,
             _ => return None,
         };
         Some((reason, start))
+    }
+
+    /// `PASSWORD` with a string, and not `PASSWORD NULL`.
+    fn sets_password(&self, sql: &str) -> bool {
+        self.tokens.windows(2).any(|pair| {
+            pair[0].kind == Kind::Word
+                && sql[pair[0].span.clone()].eq_ignore_ascii_case("PASSWORD")
+                && pair[1].kind == Kind::Literal
+        })
     }
 
     /// `SET` of a setting the split or the driver depends on, to another value.
@@ -370,22 +414,24 @@ impl Statement {
     }
 }
 
-/// Whether the object after `ON` belongs to the cluster or the whole database.
-/// Without `ON`, `GRANT` and `REVOKE` change role membership.
-fn outside_scope(verb: &str, rest: &[&str]) -> bool {
+/// Why the object after `ON` is refused when it belongs to the cluster or the
+/// whole database. Without `ON`, `GRANT` and `REVOKE` change role membership.
+fn outside_scope(verb: &str, rest: &[&str]) -> Option<RefusalReason> {
     let grants = matches!(verb, "GRANT" | "REVOKE");
     let Some(on) = rest.iter().position(|word| *word == "ON") else {
-        return grants;
+        return grants.then_some(RefusalReason::Role);
     };
-    match &rest[on + 1..] {
+    let outside = match &rest[on + 1..] {
         ["FOREIGN", "SERVER" | "DATA", ..] => true,
         // A table can have one of these names; then no other name follows it.
         ["DATABASE" | "TABLESPACE" | "PARAMETER", next, ..] if grants => {
             !matches!(*next, "TO" | "FROM" | "," | ".")
         }
-        ["DATABASE" | "TABLESPACE" | "ROLE" | "SERVER", ..] => !grants,
+        ["ROLE", ..] if !grants => return Some(RefusalReason::Role),
+        ["DATABASE" | "TABLESPACE" | "SERVER", ..] => !grants,
         _ => false,
-    }
+    };
+    outside.then_some(RefusalReason::OutsideScope)
 }
 
 struct Lexer<'a> {
@@ -601,11 +647,9 @@ mod tests {
     use super::*;
 
     fn split(sql: &str) -> Vec<&str> {
-        statements(sql)
-            .unwrap_or_else(|refusal| panic!("{sql}: {refusal:?}"))
-            .into_iter()
-            .map(|span| &sql[span])
-            .collect()
+        let found = statements(sql).unwrap_or_else(|refusal| panic!("{sql}: {refusal:?}"));
+        assert_eq!(found.roles, None, "{sql}");
+        found.ranges.into_iter().map(|span| &sql[span]).collect()
     }
 
     #[test]
@@ -779,19 +823,27 @@ mod tests {
             (
                 OutsideScope,
                 &[
-                    "CREATE ROLE a",
-                    "ALTER USER a SET search_path = app",
-                    "DROP GROUP a",
                     "ALTER DATABASE a SET search_path = app",
+                    "ALTER ROLE ALL SET search_path = app",
+                    "ALTER USER ALL IN DATABASE a RESET ALL",
                     "CREATE SERVER s FOREIGN DATA WRAPPER w",
-                    "GRANT owner TO reader",
+                    "CREATE USER MAPPING IF NOT EXISTS FOR a SERVER s",
+                    "DROP USER MAPPING FOR a SERVER s",
                     "GRANT CONNECT ON DATABASE \"a\" TO reader",
                     "GRANT SET ON PARAMETER work_mem TO reader",
                     "REVOKE USAGE ON FOREIGN SERVER s FROM reader",
-                    "COMMENT ON ROLE a IS 'x'",
+                    "COMMENT ON DATABASE a IS 'x'",
                     "REASSIGN OWNED BY a TO b",
                     "DROP OWNED BY a",
                     "ALTER SUBSCRIPTION s DISABLE",
+                ],
+            ),
+            (
+                RolePassword,
+                &[
+                    "CREATE ROLE a LOGIN PASSWORD 'x'",
+                    "ALTER USER a WITH ENCRYPTED PASSWORD $$x$$",
+                    "CREATE ROLE a password E'x' VALID UNTIL 'infinity'",
                 ],
             ),
         ] {
@@ -810,6 +862,31 @@ mod tests {
         }
         for sql in ["", " ; -- nothing\n;"] {
             assert_eq!(statements(sql).unwrap_err().reason, Empty);
+        }
+    }
+
+    #[test]
+    fn the_first_statement_that_changes_roles_is_named() {
+        for sql in [
+            "CREATE ROLE a NOLOGIN",
+            "CREATE USER mapping",
+            "CREATE ROLE password LOGIN PASSWORD NULL",
+            "ALTER ROLE \"all\" SET search_path = app",
+            "ALTER USER a IN DATABASE b RESET work_mem",
+            "ALTER GROUP a ADD USER b",
+            "DROP ROLE IF EXISTS a",
+            "GRANT owner TO reader WITH ADMIN OPTION",
+            "REVOKE INHERIT OPTION FOR owner FROM reader",
+            "COMMENT ON ROLE a IS 'x'",
+            "SECURITY LABEL FOR p ON ROLE a IS 'x'",
+        ] {
+            let found = statements(&format!("SELECT 1;\n{sql};\nDROP ROLE b")).unwrap();
+            let first = Refusal {
+                reason: RefusalReason::Role,
+                statement: 2,
+                line: 2,
+            };
+            assert_eq!((found.ranges.len(), found.roles), (3, Some(first)), "{sql}");
         }
     }
 
@@ -871,7 +948,7 @@ mod tests {
     #[test]
     fn limits_apply_to_the_file_and_its_statements() {
         let many = "SELECT 1;".repeat(MAX_STATEMENTS);
-        assert_eq!(statements(&many).unwrap().len(), MAX_STATEMENTS);
+        assert_eq!(statements(&many).unwrap().ranges.len(), MAX_STATEMENTS);
         let refusal = statements(&(many + "SELECT 1")).unwrap_err();
         assert_eq!(
             (refusal.reason, refusal.statement),
@@ -879,7 +956,7 @@ mod tests {
         );
         let long = |bytes: usize| format!("SELECT '{}'", "a".repeat(bytes - "SELECT ''".len()));
         let longest = long(MAX_STATEMENT_BYTES);
-        assert_eq!(statements(&longest).unwrap().len(), 1);
+        assert_eq!(statements(&longest).unwrap().ranges.len(), 1);
         let refusal = statements(&format!("SELECT 1; {longest}2")).unwrap_err();
         assert_eq!(
             (refusal.reason, refusal.statement),

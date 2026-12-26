@@ -907,7 +907,7 @@ where
                 )
                 .map_err(|_| invalid(publications))
         };
-        let statement = match input {
+        let mut statement = match input {
             DispatchInput::Forward { template, column } => {
                 let bytes = objects::read(stores, &template, call, publications).await?;
                 let statement = decode(&bytes)?;
@@ -952,8 +952,8 @@ where
             call,
         )
         .map_err(|code| publications.error(code, "apply.connection-policy"))?;
-        if let DispatchStatement::SqlFile(run) = &statement {
-            run.allowed(&policy, &current.selected.graph, call, publications)?;
+        if let DispatchStatement::SqlFile(run) = &mut statement {
+            run.allow(&policy, &current.selected.graph, call, publications)?;
         }
         let binding = target_binding(&observed.target, publications)?;
         let (mut prepared, lease) = plan_observation::prepare(

@@ -21881,6 +21881,10 @@
           "default": false,
           "type": "boolean"
         },
+        "allow_roles": {
+          "default": false,
+          "type": "boolean"
+        },
         "allow_sql_files": {
           "not": {
             "type": "null"

@@ -338,6 +338,7 @@ impl Harness<'_> {
             lock,
             version_tables: vec![],
             version: None,
+            roles: false,
         }
     }
 
@@ -357,6 +358,7 @@ impl Harness<'_> {
             lock: Some(TOOL_LOCK),
             version_tables: vec![],
             version: None,
+            roles: false,
         }
     }
 }
@@ -577,6 +579,52 @@ async fn scenario(fixture: Fixture) {
             }
         );
     }
+    // An operator who lets files change roles still keeps the rest out, and a
+    // role goes with the file that fails.
+    let roles = SqlFileBefore {
+        roles: true,
+        ..before.clone()
+    };
+    for (request, statements, expected) in [
+        (
+            "roles-row",
+            &["CREATE ROLE left_over", "INSERT INTO other.t VALUES (1)"][..],
+            relation("other.t"),
+        ),
+        (
+            "roles-database-settings",
+            &["DO $$BEGIN CREATE ROLE left_over; \
+               ALTER DATABASE migra_fixture SET work_mem = '8MB'; END$$"],
+            definition("pg_db_role_setting"),
+        ),
+        (
+            "roles-every-role",
+            &["DO $$BEGIN ALTER ROLE ALL SET work_mem = '8MB'; END$$"],
+            definition("pg_db_role_setting"),
+        ),
+        (
+            "roles-database",
+            &["DO $$BEGIN CREATE ROLE left_over; \
+               GRANT TEMP ON DATABASE migra_fixture TO left_over; END$$"],
+            definition("pg_database"),
+        ),
+    ] {
+        let attempt = harness
+            .attempt(request, 1, &roles, &advance, statements, limit)
+            .await;
+        assert!(
+            matches!(&attempt, Attempt::Failed(failure) if *failure == expected),
+            "{request}: {}",
+            match &attempt {
+                Attempt::Failed(failure) => format!("{failure:?}"),
+                _ => "not refused".into(),
+            }
+        );
+        let left = "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_roles \
+                      WHERE rolname = 'left_over') \
+                    AND NOT EXISTS (SELECT FROM pg_catalog.pg_db_role_setting WHERE setrole = 0)";
+        assert!(truth(&mut admin, left, deadline).await, "{request}");
+    }
     for (request, statements, step, state) in [
         (
             "second-statement",
@@ -758,6 +806,14 @@ async fn scenario(fixture: Fixture) {
         // Another session changes the row while this waits, and fills relations
         // outside the schemas again, which changes none of their definitions.
         "SELECT pg_advisory_xact_lock(7)",
+        // The operator lets this one change roles, and how it does is up to it.
+        "CREATE ROLE file_reader NOLOGIN",
+        "DO $$BEGIN CREATE ROLE file_writer; CREATE ROLE left_over; END$$",
+        "GRANT file_reader TO file_writer",
+        "ALTER ROLE file_writer IN DATABASE migra_fixture SET work_mem = '8MB'",
+        "COMMENT ON ROLE file_reader IS 'reads'",
+        "DROP ROLE left_over",
+        "GRANT SELECT ON items TO file_reader",
         "UPDATE items SET id = id + 1",
         "CREATE TABLE app.extra (id serial PRIMARY KEY)",
         "INSERT INTO app.extra DEFAULT VALUES RETURNING *",
@@ -792,7 +848,7 @@ async fn scenario(fixture: Fixture) {
         }
     });
     let attempt = harness
-        .attempt("file-4", 1, &before, &advance, &statements, limit)
+        .attempt("file-4", 1, &roles, &advance, &statements, limit)
         .await;
     concurrent.await.unwrap();
     assert!(
@@ -810,13 +866,17 @@ async fn scenario(fixture: Fixture) {
              AND (SELECT zone = 'Asia/Seoul' AND security = 'on' AND path = '\"public\", \"app\"' \
                   FROM public.seen) \
              AND (SELECT id FROM public.items) = 11 \
-             AND (SELECT count(*) FROM app.extra) = 1 AND NOT EXISTS (SELECT FROM other.t)",
+             AND (SELECT count(*) FROM app.extra) = 1 AND NOT EXISTS (SELECT FROM other.t) \
+             AND (SELECT count(*) FROM pg_roles WHERE rolname IN ('file_reader', 'file_writer')) = 2 \
+             AND pg_has_role('file_writer', 'file_reader', 'MEMBER') \
+             AND EXISTS (SELECT FROM pg_db_role_setting WHERE setrole = 'file_writer'::regrole) \
+             AND to_regrole('left_over') IS NULL",
             deadline
         )
         .await
     );
     let again = harness
-        .attempt("file-4", 1, &before, &advance, &statements, limit)
+        .attempt("file-4", 1, &roles, &advance, &statements, limit)
         .await;
     assert!(matches!(again, Attempt::Replayed(2)));
 

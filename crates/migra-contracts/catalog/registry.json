@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:63948e1b5ced800279b9ca364acb6c5ee7109ebd1b3c4bc842279563f170595f",
+        "digest": "sha256:2a2730763ab1d3042f83a44a58428ac982fee82e2e76d7d33f1b2803bf0631c9",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:a914766e05db146728fc943b03eff45e63a4d78a1521503e5562c44d9c429529",
+        "digest": "sha256:6db8e7976515db63bb3e1fce0b43e9b90545c78026fa2fcf7a729cc540eb7dd3",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -442,12 +442,12 @@
     {
       "id": "target_authorize",
       "request": {
-        "digest": "sha256:2bfc56bf11a2f11970b32636e0e64b63c1d7f5c133c0fac8172bfb50c9a4eeae",
+        "digest": "sha256:4c1049e5fa4f0b7691b29a61067dc21f09aaa155192bfcb73dd3b4a2fbfce353",
         "id": "migra.request.target_authorize",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:05b54052720b0953a909ad6d90667f2060bf5cb828a6dbe9dbf0ce8e108d3a7a",
+        "digest": "sha256:088b72067396dd4e7b00be1b737ebe4b4407de617ef35b4723ad22fd24c3be70",
         "id": "migra.result.target_authorize",
         "revision": 1
       }
@@ -1479,7 +1479,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:63948e1b5ced800279b9ca364acb6c5ee7109ebd1b3c4bc842279563f170595f",
+        "digest": "sha256:2a2730763ab1d3042f83a44a58428ac982fee82e2e76d7d33f1b2803bf0631c9",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1539,7 +1539,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a914766e05db146728fc943b03eff45e63a4d78a1521503e5562c44d9c429529",
+        "digest": "sha256:6db8e7976515db63bb3e1fce0b43e9b90545c78026fa2fcf7a729cc540eb7dd3",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -1869,7 +1869,7 @@
       "definition": "Request_TargetAuthorize",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2bfc56bf11a2f11970b32636e0e64b63c1d7f5c133c0fac8172bfb50c9a4eeae",
+        "digest": "sha256:4c1049e5fa4f0b7691b29a61067dc21f09aaa155192bfcb73dd3b4a2fbfce353",
         "id": "migra.request.target_authorize",
         "revision": 1
       },
@@ -1879,7 +1879,7 @@
       "definition": "Result_TargetAuthorize",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:05b54052720b0953a909ad6d90667f2060bf5cb828a6dbe9dbf0ce8e108d3a7a",
+        "digest": "sha256:088b72067396dd4e7b00be1b737ebe4b4407de617ef35b4723ad22fd24c3be70",
         "id": "migra.result.target_authorize",
         "revision": 1
       },
@@ -4798,7 +4798,7 @@
         "constraints": [
           {
             "code": "authorize_options",
-            "description": "An option that the target's kind does not use is refused: allow_sql_files, ca_file and address belong to PostgreSQL, root to SQLite, account_id and database_id to D1, and secret_file to PostgreSQL and D1.",
+            "description": "An option that the target's kind does not use is refused: allow_sql_files, allow_roles, ca_file and address belong to PostgreSQL, root to SQLite, account_id and database_id to D1, and secret_file to PostgreSQL and D1. allow_roles needs allow_sql_files.",
             "type": "semantic_check"
           },
           {
@@ -4874,6 +4874,24 @@
             "source": "semantic",
             "spelling": {
               "long": "--allow-sql-files",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "default": {
+              "type": "bool",
+              "value": false
+            },
+            "enum_values": [],
+            "field_path": "/body/allow_roles",
+            "kind": "bool",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--allow-roles",
               "type": "flag"
             }
           },

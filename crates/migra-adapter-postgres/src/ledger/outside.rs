@@ -3,7 +3,9 @@
 //! A catalog row a transaction changed has another `xmin`, and the relation
 //! locks it took stay until it ends. The first shows definitions, the second
 //! shows rows, also when a function or a trigger wrote them. Changes to roles
-//! and to the settings of a database keep the lock on their catalog too.
+//! and to the settings of a database keep the lock on their catalog too. A
+//! role that may be changed takes the same lock as the settings of a database,
+//! so those are compared as definitions.
 //!
 //! Not seen: a subscription, a user mapping or a grant on another database made
 //! inside a function, comments on anything but relations, a sequence moved
@@ -20,11 +22,12 @@ const RELATION_DEFINITION: &str = "x.relname, x.relnamespace, x.reloftype, x.rel
      x.relforcerowsecurity, x.relreplident, x.relispartition, x.relacl, x.reloptions, \
      x.relpartbound";
 /// Catalogs of the whole server whose changes keep their lock.
-const SHARED: &str = "'pg_catalog.pg_authid'::pg_catalog.regclass, \
-     'pg_catalog.pg_auth_members'::pg_catalog.regclass, \
-     'pg_catalog.pg_database'::pg_catalog.regclass, \
-     'pg_catalog.pg_db_role_setting'::pg_catalog.regclass, \
+const SHARED: &str = "'pg_catalog.pg_database'::pg_catalog.regclass, \
      'pg_catalog.pg_tablespace'::pg_catalog.regclass";
+/// Those of them that changing a role writes.
+const ROLES: &str = "'pg_catalog.pg_authid'::pg_catalog.regclass, \
+     'pg_catalog.pg_auth_members'::pg_catalog.regclass, \
+     'pg_catalog.pg_db_role_setting'::pg_catalog.regclass";
 
 /// Schemas a file may change: the registered ones, and the ones the server
 /// fills itself.
@@ -157,6 +160,13 @@ const ROWS: &[(&str, &str, &str)] = &[
         "x.oid",
         "x.datname = pg_catalog.current_database()",
     ),
+    // The settings of no role in particular.
+    (
+        "pg_db_role_setting",
+        "x.setdatabase",
+        "x.setrole = 0 AND x.setdatabase IN (0, (SELECT d.oid \
+           FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()))",
+    ),
     ("pg_tablespace", "x.oid", "true"),
     ("pg_parameter_acl", "x.oid", "true"),
     ("pg_cast", "x.oid", UNOWNED),
@@ -253,8 +263,13 @@ pub(super) async fn fingerprint(
 
 /// `$2` may be written, `$3` are the tables only Migra may write, `$4` are the
 /// ones of them this transaction holds in SHARE ROW EXCLUSIVE mode itself, and
-/// `$5` still have the lock of a row Migra wrote.
-fn written_sql() -> String {
+/// `$5` still have the lock of a row Migra wrote. `roles` may be changed.
+fn written_sql(roles: bool) -> String {
+    let shared = if roles {
+        SHARED.to_owned()
+    } else {
+        format!("{SHARED}, {ROLES}")
+    };
     format!(
         "WITH inside AS MATERIALIZED ({INSIDE}) \
          SELECT pg_catalog.array_position($3, l.relation), \
@@ -265,7 +280,7 @@ fn written_sql() -> String {
          LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE l.locktype = 'relation' AND l.pid = pg_catalog.pg_backend_pid() \
            AND l.mode NOT IN ('AccessShareLock', 'RowShareLock') \
-           AND CASE WHEN l.database = 0 THEN l.relation IN ({SHARED}) \
+           AND CASE WHEN l.database = 0 THEN l.relation IN ({shared}) \
              ELSE l.database = (SELECT d.oid FROM pg_catalog.pg_database d \
                  WHERE d.datname = pg_catalog.current_database()) \
                AND l.relation <> ALL($2) \
@@ -300,13 +315,14 @@ pub(super) struct Histories<'a> {
 pub(super) async fn written(
     transaction: &mut PgTransaction<'_>,
     schemas: &[String],
+    roles: bool,
     histories: Histories<'_>,
     deadline: Instant,
 ) -> Result<Option<Written>, DriverFailure> {
     let tables: Vec<_> = histories.tables.iter().map(|(oid, _)| *oid).collect();
     let statement = transaction
         .prepare(
-            &written_sql(),
+            &written_sql(roles),
             &[
                 Type::TEXT_ARRAY,
                 Type::OID_ARRAY,

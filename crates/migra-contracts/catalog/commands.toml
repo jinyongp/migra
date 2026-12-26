@@ -462,6 +462,7 @@ parameters=[
  {field_path="/body/allow_initialize",spelling={type="flag",long="--allow-initialize"},kind="bool",default={type="bool",value=false}},
  {field_path="/body/allow_apply",spelling={type="flag",long="--allow-apply"},kind="bool",default={type="bool",value=false}},
  {field_path="/body/allow_sql_files",spelling={type="flag",long="--allow-sql-files"},kind="string"},
+ {field_path="/body/allow_roles",spelling={type="flag",long="--allow-roles"},kind="bool",default={type="bool",value=false}},
  {field_path="/body/secret_file",spelling={type="flag",long="--secret-file"},kind="path"},
  {field_path="/body/ca_file",spelling={type="flag",long="--ca-file"},kind="path"},
  {field_path="/body/address",spelling={type="flag",long="--address"},kind="string"},
@@ -471,7 +472,7 @@ parameters=[
  {field_path="/body/valid_for",spelling={type="flag",long="--valid-for"},kind="duration"},
 ]
 constraints=[
- {type="semantic_check",code="authorize_options",description="An option that the target's kind does not use is refused: allow_sql_files, ca_file and address belong to PostgreSQL, root to SQLite, account_id and database_id to D1, and secret_file to PostgreSQL and D1."},
+ {type="semantic_check",code="authorize_options",description="An option that the target's kind does not use is refused: allow_sql_files, allow_roles, ca_file and address belong to PostgreSQL, root to SQLite, account_id and database_id to D1, and secret_file to PostgreSQL and D1. allow_roles needs allow_sql_files."},
  {type="semantic_check",code="authorize_kept_values",description="A secret, certificate, root or D1 identifier that is left out keeps its value while the target's registration is unchanged. The permissions and the address are always the ones given, for 90 days unless valid_for says otherwise."},
  {type="semantic_check",code="authorize_history",description="allow_initialize has no effect once the database has a history. Without one, allow_apply needs allow_initialize; on SQLite and D1, allow_initialize also needs allow_apply."},
  {type="semantic_check",code="authorize_repeat",description="Running the command again looks at the database again and replaces the permissions. A request_id is not recorded."},

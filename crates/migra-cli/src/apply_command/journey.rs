@@ -4342,7 +4342,33 @@ async fn check_sql_baseline(
     refuse(fresh, baseline, "dumped", 2, "baseline/file/statements/");
     let creates = "CREATE SCHEMA public;\n";
     assert_eq!(dump.matches(creates).count(), 1);
-    write("baseline.sql", &dump.replace(creates, ""));
+    // A new server does not have the roles that the grants name.
+    let roles = "CREATE ROLE baseline_reader NOLOGIN;\n\
+         DO $$BEGIN CREATE ROLE baseline_writer; END$$;\n\
+         GRANT baseline_reader TO baseline_writer;\n";
+    let grants = "GRANT SELECT ON public.orders TO baseline_reader;\n\
+         REVOKE SELECT ON public.orders FROM baseline_reader;\n";
+    write(
+        "baseline.sql",
+        &format!("{roles}{}{grants}", dump.replace(creates, "")),
+    );
+    refuse(fresh, baseline, "roles", 2, "file-role");
+    let table = [
+        "--allow-apply",
+        "--allow-sql-files",
+        "public.schema_version",
+    ];
+    let alone = authorize(cli, fresh, &["--allow-apply", "--allow-roles"], 2);
+    assert!(
+        alone.to_string().contains("authorize.roles-need-sql-files"),
+        "{alone}"
+    );
+    let let_roles = || {
+        let allowed = authorize(cli, fresh, &[&table[..], &["--allow-roles"]].concat(), 0);
+        let actions = json!(["observe", "apply", "sql_files", "roles"]);
+        assert_eq!(allowed["data"]["allowed"], actions, "{allowed}");
+    };
+    let_roles();
     fixture_run(&endpoint, credentials, "CREATE TABLE public.early ()").await;
     refuse(fresh, baseline, "occupied", 4, "schema-not-empty");
     fixture_run(&endpoint, credentials, "DROP TABLE public.early").await;
@@ -4369,7 +4395,20 @@ async fn check_sql_baseline(
     assert_eq!(view["schema_basis"], "empty", "{shown}");
     assert_eq!(view["files"][0]["version"], "100", "{shown}");
     assert_eq!(view["version_tables"], source["version_tables"], "{shown}");
+    // The permission counts when the plan runs.
+    let made = "SELECT count(*)::int8 FROM pg_catalog.pg_roles WHERE rolname LIKE 'baseline_%'";
+    allow_history(cli, fresh, "public.schema_version");
+    let id = planned["data"]["plan"]["id"].as_str().unwrap();
+    let denied = cli.invoke_status(&["apply", "--plan", id, "--request-id", "no-roles"], 3);
+    assert!(
+        denied.to_string().contains("apply.sql-file-roles"),
+        "{denied}"
+    );
+    assert_eq!(denied["effect_status"], "none", "{denied}");
+    assert_eq!(fixture_count(&endpoint, credentials, made).await, 0);
+    let_roles();
     apply(&planned, "baseline");
+    assert_eq!(fixture_count(&endpoint, credentials, made).await, 2);
     refuse(fresh, baseline, "again", 4, "already-started");
     refuse(
         fresh,

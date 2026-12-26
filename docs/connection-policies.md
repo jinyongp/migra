@@ -32,6 +32,7 @@ The command connects, reads which database it is and whether it has a Migra hist
 | `--allow-initialize` | Let a baseline or adoption plan of this graph start the Migra history. It has no effect on a database that has one. SQLite and D1 take it only together with `--allow-apply`. |
 | `--allow-apply` | Apply plans of this graph. |
 | `--allow-sql-files <schema.table>` | On PostgreSQL, let plans of this graph run [SQL files](adoption.md#apply-postgresql-sql-files) that are recorded in this history table. Applying them needs `--allow-apply` too. |
+| `--allow-roles` | Together with `--allow-sql-files`, let those files [make, change and drop roles](adoption.md#let-files-change-roles). Roles belong to the whole server, so this reaches its other databases. |
 | `--valid-for <duration>` | End the policy after this time, such as `12h` or `30d`. The default is 90 days. |
 | `--secret-file <path>` | The password of PostgreSQL or the token of D1, without the line break at the end of the file. `-` reads it from standard input. |
 | `--ca-file <path>` | The one certificate, as PEM or DER, that signed the PostgreSQL server's certificate. |
@@ -71,6 +72,7 @@ To withdraw everything, delete the policy directory.
 | `authorize.one-certificate` | The file has several certificates. Keep only the authority that signed the server's certificate. |
 | `authorize.loopback-address` | A connection [without TLS](postgresql.md#connect-without-tls-on-this-machine) must be on this machine. |
 | `authorize.initialize-needs-apply` | On SQLite and D1, starting the history needs `--allow-apply` too. |
+| `authorize.roles-need-sql-files` | Only SQL files can change roles. Add `--allow-sql-files`. |
 | `authorize.unused-…` | This kind of database does not use the option. |
 | `authorize.locked-profile`, `authorize.signed-profile` | The project's lock or the installed Migra does not have the profile. [Update Migra](updating.md) and the lock. |
 | `authorize.policy-files` | Migra could not write in its home. A policy that was there may be incomplete; run the command again. |
@@ -164,7 +166,7 @@ WHERE d.datname = current_database();
 }
 ```
 
-`target_binding` and `target_revision` are the target's `record_ref` and `revision`. A missing file allows no SQL file. Apply reads the file again (`apply.sql-file-policy`).
+`target_binding` and `target_revision` are the target's `record_ref` and `revision`. A missing file allows no SQL file. Add `"roles": true` to let the files change roles. Apply reads the file again (`apply.sql-file-policy`, `apply.sql-file-roles`).
 
 ### external-history-policy.json
 

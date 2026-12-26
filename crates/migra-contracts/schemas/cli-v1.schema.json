@@ -836,7 +836,8 @@
         "observe",
         "initialize",
         "apply",
-        "sql_files"
+        "sql_files",
+        "roles"
       ],
       "type": "string"
     },
@@ -29669,6 +29670,10 @@
           "type": "boolean"
         },
         "allow_initialize": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allow_roles": {
           "default": false,
           "type": "boolean"
         },

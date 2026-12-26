@@ -34,6 +34,8 @@ pub struct SqlFileBefore {
     /// What the version tables hold. A baseline makes them itself, with its
     /// version or without a row.
     pub version: Option<String>,
+    /// The operator lets the files change roles, which no schema contains.
+    pub roles: bool,
 }
 
 /// `true` for a table whose rows this connection can change.
@@ -518,6 +520,8 @@ enum Taken {
 /// What the transaction found before the files, compared again after each.
 pub(super) struct FileGuard {
     schemas: Vec<String>,
+    /// A file may change roles.
+    roles: bool,
     /// With the rows of the history as the last record left them.
     adopted: AdoptionExpectation,
     /// What the only file still has to make.
@@ -578,6 +582,7 @@ impl FileGuard {
             lock,
             version_tables,
             version,
+            roles,
         } = before;
         let locations = adopted.locations();
         // A baseline finds none of these tables yet.
@@ -630,6 +635,7 @@ impl FileGuard {
         }
         Ok(Taken::Ready(Box::new(Self {
             schemas: schemas.to_vec(),
+            roles,
             outside: outside::fingerprint(transaction, schemas, deadline).await?,
             adopted,
             baseline,
@@ -664,7 +670,9 @@ impl FileGuard {
             locked: &self.held(),
         };
         let refusal =
-            match outside::written(transaction, &self.schemas, histories, deadline).await? {
+            match outside::written(transaction, &self.schemas, self.roles, histories, deadline)
+                .await?
+            {
                 Some(Written::History(name)) => FileRefusal::History(name),
                 Some(Written::Outside(name)) => FileRefusal::OutsideRelation(name),
                 None if !recorded

@@ -180,6 +180,7 @@ pub(crate) fn summary(view: &TargetAuthorizationView) -> Vec<Detail> {
                 }
                 None => "run SQL files".into(),
             },
+            AuthorizedAction::Roles => "change roles of the server in them".into(),
         })
         .collect();
     let mut lines = vec![
@@ -215,7 +216,8 @@ pub(crate) fn summary(view: &TargetAuthorizationView) -> Vec<Detail> {
     lines
 }
 
-/// The first option that this kind of database has no use for.
+/// The first option that this kind of database, or the command without
+/// another option, has no use for.
 fn unused_option(input: &TargetAuthorizeInput, provider: Option<Provider>) -> Option<&'static str> {
     let postgres = provider.is_none();
     let sqlite = provider == Some(Provider::Sqlite);
@@ -224,6 +226,14 @@ fn unused_option(input: &TargetAuthorizeInput, provider: Option<Provider>) -> Op
         (
             input.allow_sql_files.is_some() && !postgres,
             "authorize.unused-allow-sql-files",
+        ),
+        (
+            input.allow_roles && !postgres,
+            "authorize.unused-allow-roles",
+        ),
+        (
+            input.allow_roles && input.allow_sql_files.is_none(),
+            "authorize.roles-need-sql-files",
         ),
         (
             input.ca_file.is_some() && !postgres,
@@ -686,6 +696,7 @@ where
         graph_id: selected.graph.clone(),
         valid_until: Timestamp(request.valid_until.clone()),
         ledger: table.clone(),
+        roles: input.allow_roles,
     });
     let policy = serde_json::to_vec_pretty(&policy).map_err(|_| corrupt())?;
     let sql_files = (sql_files
@@ -714,6 +725,9 @@ where
     if let Some(SqlFileLedger { schema, table }) = table {
         view.allowed.push(AuthorizedAction::SqlFiles);
         view.sql_file_table = Some(SqlFileTable { schema, table });
+        if input.allow_roles {
+            view.allowed.push(AuthorizedAction::Roles);
+        }
     }
     Ok(view)
 }
@@ -796,6 +810,7 @@ mod tests {
             selection: Default::default(),
             allow_initialize: true,
             allow_apply: true,
+            allow_roles: false,
             allow_sql_files: None,
             secret_file: None,
             ca_file: None,
@@ -817,6 +832,20 @@ mod tests {
             kinds.map(|kind| unused_option(&secret, kind)),
             [None, Some("authorize.unused-secret-file"), None]
         );
+        let roles = TargetAuthorizeInput {
+            allow_roles: true,
+            ..given.clone()
+        };
+        let foreign = Some("authorize.unused-allow-roles");
+        assert_eq!(
+            kinds.map(|kind| unused_option(&roles, kind)),
+            [Some("authorize.roles-need-sql-files"), foreign, foreign]
+        );
+        let files = TargetAuthorizeInput {
+            allow_sql_files: Some("public.schema_version".into()),
+            ..roles
+        };
+        assert_eq!(unused_option(&files, None), None);
         let root = TargetAuthorizeInput {
             root: Some(PathInput(".".into())),
             ..given

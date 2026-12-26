@@ -264,13 +264,13 @@ migra apply --plan "$plan_id" --request-id labels-007
 
 `plan show` prints the exact SQL. Later edits of the file do not change the plan. Planning needs the file to be the first one the history has not recorded (`file-not-next`), and compares files that are still there with the checksums the history kept (`file-changed`). It can do so when both `record` and the table map name the checksum column. A file whose text only the earlier tool can fill in is not compared. A file has at most 16 MiB and 65,536 statements, and one statement at most 1 MiB (`file-limit`).
 
-Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `LISTEN`, `DISCARD` and `DEALLOCATE`, making, renaming or dropping a schema, and changes to roles, databases, subscriptions and servers. `CREATE SCHEMA IF NOT EXISTS` may stay for a schema that is there. The refusal names the statement and its line. An extension may be created, changed or dropped when it is in a registered schema, so name it: `CREATE EXTENSION citext WITH SCHEMA app`.
+Planning refuses statements that cannot run inside one transaction, or that no schema contains: `COPY`, psql commands, transaction control, `CREATE INDEX CONCURRENTLY` and the like, `LISTEN`, `DISCARD` and `DEALLOCATE`, making, renaming or dropping a schema, and changes to databases, subscriptions and servers. It refuses changes to roles (`file-role`) unless the owner [allows them](#let-files-change-roles). `CREATE SCHEMA IF NOT EXISTS` may stay for a schema that is there. The refusal names the statement and its line. An extension may be created, changed or dropped when it is in a registered schema, so name it: `CREATE EXTENSION citext WITH SCHEMA app`.
 
 Apply runs the statements one at a time in one `READ COMMITTED` transaction, records the file in the history table and keeps Migra's receipt in the same commit. The file runs with the rights of the connection's role, which also needs the right to update the history table. Reading that table stays possible while the file runs. Everything is rolled back when:
 
 - a statement fails (`migra.execution.sql_statement_failed` with the file, its number, line and SQLSTATE), or a deferred constraint or the history record does (`migra.execution.sql_step_failed`)
 - a [check of your own](#check-the-data-around-a-file) does not return `true`
-- the file writes a table or sequence outside the registered schemas (`write-outside-scope`, with its name) or changes a definition there (`definition-outside-scope`, with the catalog of the definition, such as `pg_catalog.pg_proc` for a function), also through a function, a trigger or a `DO` block. Roles, the database and an extension of another schema are outside too. `ALTER DEFAULT PRIVILEGES` without `IN SCHEMA` is not, because it decides the privileges of new objects in the registered schemas
+- the file writes a table or sequence outside the registered schemas (`write-outside-scope`, with its name) or changes a definition there (`definition-outside-scope`, with the catalog of the definition, such as `pg_catalog.pg_proc` for a function), also through a function, a trigger or a `DO` block. The database, an extension of another schema and, unless they are allowed, roles are outside too. `ALTER DEFAULT PRIVILEGES` without `IN SCHEMA` is not, because it decides the privileges of new objects in the registered schemas
 - the file writes the history table itself, drops a registered schema, or leaves an object an adoption could not compare
 - the schema or the history changed after planning (`changed-after-plan`)
 - the earlier tool holds its lock, another Migra run is at work in the database, or another session writes the history table and does not finish within 5 seconds (`history-in-use`)
@@ -280,6 +280,29 @@ Apply runs the statements one at a time in one `READ COMMITTED` transaction, rec
 The error never repeats the server's message, because that can contain row values. A plan runs once: after any of these, create a new plan with another request ID.
 
 A file that runs cannot be stopped from outside. `migra run cancel` only keeps a run that has not started from starting. The other runs of the same runner wait for the file. An `apply --detach` that the busy runner does not confirm within 3 seconds exits with status 6, and its run stays queued: `migra request show "$request_id"` has its run ID. `migra run wait "$run_id" --until completed` waits 30 seconds, or up to 59 with `--wait-timeout 59s`, so repeat it for a longer file.
+
+### Let files change roles
+
+Roles belong to the whole server and not to one database, so SQL files may not touch them at first. The owner can allow it for the files of one graph:
+
+```sh
+migra target authorize --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
+  --allow-apply --allow-sql-files public.schema_version --allow-roles
+```
+
+A file can then create, change, comment on and drop roles, grant one to another and give one its own settings, also inside a `DO` block. The connection's role needs PostgreSQL's right to do so, such as `CREATEROLE`. The changes are committed with the file or not at all. Settings for every role (`ALTER ROLE ALL`) stay refused.
+
+Migra keeps the SQL it runs in its home and in the database, so never write a password into a file. Planning refuses a role statement that sets one (`file-role-password`), but does not look into a `DO` block. Create the role without a password and set it with another tool.
+
+Migra does not compare roles. It does not notice when someone changes one outside of it.
+
+When the file does not make every role it needs, or another database of the server has made it already, write the statement so that it works in both cases:
+
+```sql
+DO $$ BEGIN
+  IF to_regrole('orders_reader') IS NULL THEN CREATE ROLE orders_reader NOLOGIN; END IF;
+END $$;
+```
 
 ### Apply several files at once
 
@@ -428,8 +451,8 @@ Delete its `CREATE SCHEMA` line; planning refuses it (`file-schema`). Migra skip
 Prepare the new database. Neither the dump nor Migra creates these:
 
 1. The registered schemas, with nothing in them but what extensions made. The file can create an extension of these schemas when the connection's role may do so. Create the others yourself and delete their lines. A history table outside the registered schemas is refused (`history-outside-scope`); `tern` takes another place in `version_table`.
-2. Every role the file names. Without one, its `GRANT` fails and nothing is applied. If you have a baseline file that also makes the roles, run that part of it here.
-3. A [connection policy](postgresql.md#authorize-the-connection) with `--allow-initialize`, `--allow-apply` and `--allow-sql-files`.
+2. Every role the file names and does not make itself. Without one, its `GRANT` fails and nothing is applied. A dump of one database holds no `CREATE ROLE`. Add those lines at its start, or make the roles yourself.
+3. A [connection policy](postgresql.md#authorize-the-connection) with `--allow-initialize`, `--allow-apply` and `--allow-sql-files`, and with [`--allow-roles`](#let-files-change-roles) when the file makes roles.
 4. Migra's own history, created with an explicit baseline plan as in [Initialize and apply](sqlite-d1.md#initialize-and-apply).
 
 ```sh

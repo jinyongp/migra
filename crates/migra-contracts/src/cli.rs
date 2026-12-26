@@ -210,7 +210,7 @@ values! {
     MeaningChange { Added, Removed, Replaced }
     DependencyKind { Schema, Compiler, Writer, Operation, Runtime }
     AuthorityState { Initialized, Uninitialized, Unavailable, Unknown }
-    AuthorizedAction { Observe, Initialize, Apply, SqlFiles }
+    AuthorizedAction { Observe, Initialize, Apply, SqlFiles, Roles }
     HistorySchemaState { Current, Drift, Unknown }
     HistorySourceState { Archived, Current, LedgerDrift, ExternalAdvance, Unknown }
     HistoryLayout { Entries, Checkpoint }
@@ -376,7 +376,7 @@ records! {
     /// directory and D1 identifiers keep their value when left out and the
     /// registration is unchanged. The permissions, their end and the address
     /// are always the ones given here.
-    TargetAuthorizeInput { selection: SelectionInput, #[serde(default)] allow_initialize: bool, #[serde(default)] allow_apply: bool } optional { allow_sql_files: String, secret_file: PathInput, ca_file: PathInput, address: String, root: PathInput, account_id: String, database_id: String, valid_for: DurationInput }
+    TargetAuthorizeInput { selection: SelectionInput, #[serde(default)] allow_initialize: bool, #[serde(default)] allow_apply: bool, #[serde(default)] allow_roles: bool } optional { allow_sql_files: String, secret_file: PathInput, ca_file: PathInput, address: String, root: PathInput, account_id: String, database_id: String, valid_for: DurationInput }
     /// `other_graphs` may still run changes until the same time.
     /// `missing_from_history` is set when the database has a history of this
     /// project that a scope plan has yet to extend with this scope or graph.

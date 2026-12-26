@@ -93,6 +93,9 @@ pub struct SqlFilePolicy {
     pub graph_id: w::OpaqueId,
     pub valid_until: w::domain::Timestamp,
     pub ledger: SqlFileLedger,
+    /// The files may change roles, which the whole server shares.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub roles: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -107,6 +110,7 @@ pub struct SqlFileLedger {
 pub struct SqlFileAllowance {
     pub digest: w::Digest,
     pub ledger: SqlFileLedger,
+    pub roles: bool,
 }
 
 fn table_name(value: &str) -> bool {
@@ -329,6 +333,7 @@ impl RegisteredConnectionPolicy {
         Ok(Some(SqlFileAllowance {
             digest,
             ledger: document.ledger,
+            roles: document.roles,
         }))
     }
 
@@ -1127,29 +1132,41 @@ mod tests {
         );
         fs::remove_file(directory.join(EXTERNAL_HISTORY_POLICY)).unwrap();
         assert_eq!(registered.sql_files(&graph, &call), Ok(None));
-        let allow_files = |until: &str, schema: &str| {
+        let allow_files = |until: &str, schema: &str, roles: Option<bool>| {
             let files = directory.join(SQL_FILE_POLICY);
             let _ = fs::remove_file(&files);
+            let mut document = serde_json::json!({
+                "format_revision": 1,
+                "target_binding": original["target"]["binding"],
+                "target_revision": "binding-1",
+                "graph_id": "dispatch-allowed",
+                "valid_until": until,
+                "ledger": {"schema":schema,"table":"schema_version"},
+            });
+            if let Some(roles) = roles {
+                document["roles"] = roles.into();
+            }
             fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .mode(0o600)
                 .open(&files)
                 .unwrap()
-                .write_all(
-                    &serde_json::to_vec(&serde_json::json!({
-                        "format_revision": 1,
-                        "target_binding": original["target"]["binding"],
-                        "target_revision": "binding-1",
-                        "graph_id": "dispatch-allowed",
-                        "valid_until": until,
-                        "ledger": {"schema":schema,"table":"schema_version"},
-                    }))
-                    .unwrap(),
-                )
+                .write_all(&serde_json::to_vec(&document).unwrap())
                 .unwrap();
+            document
         };
-        allow_files("2099-01-01T00:00:00Z", "ops");
+        // Files may change roles only where the policy says so.
+        for (given, roles) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let document = allow_files("2099-01-01T00:00:00Z", "ops", given);
+            let allowed = registered.sql_files(&graph, &call);
+            assert_eq!(allowed.unwrap().unwrap().roles, roles);
+            // A permission that is not given leaves the file as it always was.
+            let policy: SqlFilePolicy = serde_json::from_value(document).unwrap();
+            let written = serde_json::to_value(&policy).unwrap();
+            assert_eq!(written.get("roles").is_some(), roles);
+        }
+        allow_files("2099-01-01T00:00:00Z", "ops", None);
         let allowed = registered
             .sql_files(&graph, &call)
             .unwrap_or_else(|_| panic!("current allowance"))
@@ -1167,9 +1184,9 @@ mod tests {
             registered.sql_files(&w::OpaqueId("other".into()), &call),
             Err(ErrorCode::Denied)
         );
-        allow_files("2000-01-01T00:00:00Z", "ops");
+        allow_files("2000-01-01T00:00:00Z", "ops", None);
         assert_eq!(registered.sql_files(&graph, &call), Err(ErrorCode::Denied));
-        allow_files("2099-01-01T00:00:00Z", "_migra");
+        allow_files("2099-01-01T00:00:00Z", "_migra", None);
         assert_eq!(
             registered.sql_files(&graph, &call),
             Err(ErrorCode::IntegrityFailed)
