@@ -163,13 +163,6 @@ jobs:
           pattern: migra-built-*
           digest-mismatch: error
           path: ${{ runner.temp }}/migra-builds
-      - name: Prepare the packaged upgrade test
-        if: ${{ !contains(needs.plan.outputs.version, '-') }}
-        run: |
-          if ! command -v gdb >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends gdb
-          fi
       - name: Verify and freeze the complete publishing set
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}

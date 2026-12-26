@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tarfile
@@ -236,32 +237,20 @@ def move_lock(cli, project, selection, draft, assets):
     assert cli("apply", "--plan", after, "--request-id", "moved-apply")["run"]["status"] == "succeeded"
 
 
-def interrupt_after_commit(gdb, binary, plan_id, env, project):
-    # The published ELF retains function symbols. Stop before the first poll
-    # that settles the result into the project catalog, after adapter dispatch.
-    symbols = subprocess.check_output(["nm", "--defined-only", binary], text=True).splitlines()
-    matches = [line.split()[-1] for line in symbols if "atomic_target3run6settle" in line
-               and len(line.split()) == 3 and line.split()[1] == "t"
-               and "drop_glue" not in line and "drop_in_place" not in line]
-    assert len(matches) == 1, matches
-    output = run([gdb, "--batch", "-nx",
-                  "-ex", "set auto-load off", "-ex", "set startup-with-shell off",
-                  "-ex", "set disable-randomization off", "-ex", "set confirm off",
-                  "-ex", f"break {matches[0]}", "-ex", "run", "-ex", "kill",
-                  "--args", binary, "apply", "--plan", plan_id, "--request-id", "legacy-apply",
-                  "--output", "json"], env, project)
-    assert b"hit Breakpoint" in output or b"Breakpoint 1," in output, output[-1500:]
+def kill_when(changed, command, env, project):
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          env=env, cwd=project) as process:
+        while not changed():
+            assert process.poll() is None, "The command ended without the expected change."
+            time.sleep(0.001)
+        process.kill()
+    assert process.returncode == -signal.SIGKILL, "The command ended before it was stopped."
 
 
 def kill_after_commit(command, database, env, project):
     # The change is in the target before the project catalog has the result.
     before = target_commits(database)
-    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          env=env, cwd=project) as process:
-        while target_commits(database) == before:
-            assert process.poll() is None, "The apply ended without a change in the target."
-            time.sleep(0.005)
-        process.kill()
+    kill_when(lambda: target_commits(database) != before, command, env, project)
 
 
 def target_commits(database):
@@ -322,16 +311,9 @@ def interrupted_update(args, directory):
         (incoming / asset).chmod(0o600)
     installer = incoming / f"migra-install-{TARGET}"
     installer.chmod(0o700)
-    [symbol] = [line.split()[-1] for line in subprocess.check_output(
-        ["nm", "--defined-only", installer], text=True).splitlines()
-        if "ManagedExecutableLink7publish" in line and len(line.split()) == 3 and line.split()[1] == "T"]
-    run([args.gdb, "--batch", "-nx",
-         "-ex", "set auto-load off", "-ex", "set startup-with-shell off",
-         "-ex", "set disable-randomization off", "-ex", "set confirm off",
-         "-ex", f"break {symbol}", "-ex", "run", "-ex", "finish", "-ex", "kill",
-         "--args", installer, "install", "--update", "--bundle", incoming / descriptor,
-         "--bundle-sha256", digest(incoming / descriptor), "--no-input"], env, project)
-    assert binary.readlink() != old_link
+    kill_when(lambda: binary.readlink() != old_link,
+              [installer, "install", "--update", "--bundle", incoming / descriptor,
+               "--bundle-sha256", digest(incoming / descriptor), "--no-input"], env, project)
     args_update = [binary, "update", "--assets-dir", args.next,
                    "--update-sha256", digest(args.next / "update.json"), "--output", "json"]
     first = json.loads(run(args_update, env, project))["data"]
@@ -440,7 +422,8 @@ def journey(args, directory):
     run(["git", "add", "migra.lock.json"], env, project)
     old_plan = forward(cli, project, selection, draft, "legacy-plan")
     lock_bytes = lock.read_bytes()
-    interrupt_after_commit(args.gdb, binary.resolve(), old_plan, env, project)
+    kill_after_commit([binary, "apply", "--plan", old_plan, "--request-id", "legacy-apply",
+                       "--output", "json"], database, env, project)
     request = cli("request", "show", "legacy-apply")
     registered = cli("request", "show", "legacy-target")
     original = cli("run", "show", request["run_id"])["run"]
@@ -579,7 +562,6 @@ def main():
                         help="published release to update from")
     parser.add_argument("--old-assets", type=Path)
     parser.add_argument("--next", type=Path)
-    parser.add_argument("--gdb", default="gdb")
     parser.add_argument("--homebrew", action="store_true", help="exercise only the new Homebrew package")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="migra-cli-update-") as temporary:
