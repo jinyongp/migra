@@ -80,9 +80,10 @@ pub(crate) const STEP: &str = "sql";
 const DEFAULT_TIMEOUT_SECONDS: u32 = 300;
 
 pub(crate) enum Start<'a> {
-    /// The next file of a history, and the last one of a range.
+    /// The files a history has not recorded: `file`, which must be the first of
+    /// them, or every one up to `through`. At least one of the two is given.
     Next {
-        file: &'a str,
+        file: Option<&'a str>,
         through: Option<&'a str>,
     },
     /// The baseline of the document, in an empty schema.
@@ -245,12 +246,22 @@ fn named(files: &BTreeMap<i64, String>, requested: &str, at: &str) -> Result<i64
         .ok_or_else(|| refused(at, "file-missing"))
 }
 
-/// `requested` must be the first file the history has not recorded. Versions
-/// only have to grow, and files of recorded versions may be gone.
-fn next(files: &BTreeMap<i64, String>, applied: &Applied, requested: &str) -> Result<i64, Refused> {
-    let version = named(files, requested, FILE)?;
-    if applied.contains(version) {
-        return Err(refused(FILE, "file-applied"));
+/// Every file from the first one the history has not recorded up to `last`, or
+/// that one alone. `requested` must be that file. Versions only have to grow,
+/// and files of recorded versions may be gone.
+fn pending<'a>(
+    files: &'a BTreeMap<i64, String>,
+    applied: &Applied,
+    requested: Option<&str>,
+    last: Option<&str>,
+) -> Result<Vec<(i64, &'a String)>, Refused> {
+    let find = |name: Option<&str>, at| name.map(|name| named(files, name, at)).transpose();
+    let requested = find(requested, FILE)?;
+    let last = find(last, THROUGH)?;
+    for (version, at) in [(requested, FILE), (last, THROUGH)] {
+        if version.is_some_and(|version| applied.contains(version)) {
+            return Err(refused(at, "file-applied"));
+        }
     }
     let first = files
         .keys()
@@ -262,23 +273,12 @@ fn next(files: &BTreeMap<i64, String>, applied: &Applied, requested: &str) -> Re
     {
         return Err(refused(at_version(first), "file-order"));
     }
-    if first != Some(version) {
+    // One of the two is not recorded, so there is a first one.
+    let first = first.ok_or_else(|| refused(FILE, "file-missing"))?;
+    if requested.is_some_and(|requested| requested != first) {
         return Err(refused(FILE, "file-not-next"));
     }
-    Ok(version)
-}
-
-/// Every file from the next one, `first`, up to `requested`.
-fn through<'a>(
-    files: &'a BTreeMap<i64, String>,
-    first: i64,
-    requested: Option<&str>,
-) -> Result<Vec<(i64, &'a String)>, Refused> {
-    let last = requested.map_or(Ok(first), |name| named(files, name, THROUGH))?;
-    // Files before the next one are recorded.
-    if last < first {
-        return Err(refused(THROUGH, "file-applied"));
-    }
+    let last = last.unwrap_or(first);
     let range: Vec<_> = files
         .range(first..=last)
         .map(|(version, name)| (*version, name))
@@ -1545,11 +1545,11 @@ impl Ground<'_> {
         Ok(self.continuing(Direction::Down, standing, version, files, before))
     }
 
-    /// `requested`, the next file of the history, and those up to `last`.
+    /// The files a history has not recorded, as [`Start::Next`] says.
     async fn next<E, S, P>(
         &self,
         project: &ProjectCommand<'_, E, S, P>,
-        requested: &str,
+        requested: Option<&str>,
         last: Option<&str>,
         publications: &Publications,
     ) -> Result<MigrationFiles, PortError>
@@ -1561,8 +1561,10 @@ impl Ground<'_> {
         let call = &project.context.call;
         let roots = project.host.roots();
         let refuse = |refused: Refused| publications.history_input(&refused.pointer, refused.rule);
-        self.settled(requested, publications)?;
-        let standing = self.standing(project, requested, publications).await?;
+        // What a conflict names.
+        let file = requested.or(last).unwrap_or_default();
+        self.settled(file, publications)?;
+        let standing = self.standing(project, file, publications).await?;
         let Standing {
             continued, rows, ..
         } = &standing;
@@ -1590,8 +1592,7 @@ impl Ground<'_> {
         let found = files(source.format, listed).map_err(refuse)?;
         let mut versions = applied(source, spec, &continued.shape, rows).map_err(refuse)?;
         versions.up_to = versions.up_to.max(continued.baseline);
-        let first = next(&found, &versions, requested).map_err(refuse)?;
-        let range = through(&found, first, last).map_err(refuse)?;
+        let range = pending(&found, &versions, requested, last).map_err(refuse)?;
         let read = |pointer: &str, name: &str| {
             read_sql(roots, &self.path(name), pointer, call, publications)
         };
@@ -1605,7 +1606,7 @@ impl Ground<'_> {
         )?;
         let mut planned = vec![];
         for (version, name) in range {
-            let at = if version == first {
+            let at = if requested == Some(name.as_str()) {
                 FILE.to_owned()
             } else {
                 at_version(version)
@@ -1616,10 +1617,10 @@ impl Ground<'_> {
             planned.push(prepared(source, &at, name, &version, &bytes, checks).map_err(refuse)?);
             together(&planned, THROUGH).map_err(refuse)?;
         }
-        let before = (self.schema(project, requested, &standing, publications)).await?;
+        let before = (self.schema(project, file, &standing, publications)).await?;
         // Nothing applied yet is version 0.
         let version = versions.last().unwrap_or(0).to_string();
-        let version = (self.repeated(project, requested, &version, publications)).await?;
+        let version = (self.repeated(project, file, &version, publications)).await?;
         self.ask(project, &mut planned, publications).await?;
         Ok(self.continuing(Direction::Up, standing, version, planned, before))
     }
@@ -2140,13 +2141,25 @@ mod tests {
             each: versions.iter().copied().collect(),
         };
         let each = |versions: &[i64]| since(None, versions);
+        let versions = |files: &_, applied: &_, requested, last| -> Result<Vec<i64>, _> {
+            let range = pending(files, applied, requested, last)?;
+            Ok(range.into_iter().map(|(version, _)| version).collect())
+        };
+        let next = |files: &_, applied: &_, name| versions(files, applied, Some(name), None);
         // Recorded files may be gone and versions may skip numbers.
-        assert_eq!(next(&found(&[9, 12]), &Applied::up_to(7), "9_x.sql"), Ok(9));
-        assert_eq!(next(&found(&[3, 9]), &each(&[1, 3]), "9_x.sql"), Ok(9));
-        assert_eq!(next(&found(&[1]), &each(&[]), "1_x.sql"), Ok(1));
+        let seventh = Applied::up_to(7);
+        assert_eq!(next(&found(&[9, 12]), &seventh, "9_x.sql"), Ok(vec![9]));
+        assert_eq!(
+            next(&found(&[3, 9]), &each(&[1, 3]), "9_x.sql"),
+            Ok(vec![9])
+        );
+        assert_eq!(next(&found(&[1]), &each(&[]), "1_x.sql"), Ok(vec![1]));
         // A baseline of version 7 stands for file 2, which has no row.
         let baseline = since(Some(7), &[7, 9]);
-        assert_eq!(next(&found(&[2, 9, 12]), &baseline, "12_x.sql"), Ok(12));
+        assert_eq!(
+            next(&found(&[2, 9, 12]), &baseline, "12_x.sql"),
+            Ok(vec![12])
+        );
         for (files, applied, name, expected) in [
             (
                 found(&[2, 8, 12]),
@@ -2189,26 +2202,37 @@ mod tests {
             assert_eq!(rule(next(&files, &applied, name)), expected);
         }
 
+        // The last file alone is enough to name the range.
         let files = found(&[3, 9, 12, 20]);
-        let versions = |through| -> Vec<i64> {
-            let range = super::through(&files, 9, through).unwrap();
-            range.into_iter().map(|(version, _)| version).collect()
-        };
-        assert_eq!(versions(None), [9]);
-        assert_eq!(versions(Some("9_x.sql")), [9]);
-        assert_eq!(versions(Some("20_x.sql")), [9, 12, 20]);
+        for first in [None, Some("9_x.sql")] {
+            let through = |name| versions(&files, &seventh, first, Some(name));
+            assert_eq!(through("9_x.sql"), Ok(vec![9]));
+            assert_eq!(through("20_x.sql"), Ok(vec![9, 12, 20]));
+        }
         let many = found(&(1..=129).collect::<Vec<_>>());
-        for (files, first, name, expected) in [
-            (&files, 9, "3_x.sql", "file-applied"),
-            (&files, 9, "10_x.sql", "file-missing"),
-            (&many, 1, "129_x.sql", "file-range-limit"),
+        let (all, none) = (Applied::up_to(20), each(&[]));
+        for (files, applied, first, name, expected) in [
+            (&files, &seventh, Some("9_x.sql"), "3_x.sql", "file-applied"),
+            (&files, &seventh, None, "3_x.sql", "file-applied"),
+            // Nothing is left to do.
+            (&files, &all, None, "20_x.sql", "file-applied"),
+            (&files, &seventh, None, "10_x.sql", "file-missing"),
+            (&many, &none, None, "129_x.sql", "file-range-limit"),
         ] {
             assert_eq!(
-                rule(through(files, first, Some(name))),
+                rule(versions(files, applied, first, Some(name))),
                 (THROUGH.to_owned(), expected)
             );
         }
-        assert_eq!(through(&many, 2, Some("129_x.sql")).unwrap().len(), 128);
+        let late = rule(versions(
+            &found(&[2, 9]),
+            &each(&[1, 3]),
+            None,
+            Some("9_x.sql"),
+        ));
+        assert_eq!(late, (at_version(2), "file-order"));
+        let rest = versions(&many, &Applied::up_to(1), None, Some("129_x.sql"));
+        assert_eq!(rest.unwrap().len(), 128);
     }
 
     #[test]

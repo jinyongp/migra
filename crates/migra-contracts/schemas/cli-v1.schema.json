@@ -13848,7 +13848,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Run `file_name`, the first pending SQL file of the PostgreSQL history\nthat the `migra.sql_source` document names, and record it in that\nhistory table. With `baseline`, start an empty schema from the\ndocument's baseline file instead. With `down_to`, undo the applied\nfiles above that version. Exactly one of the three is given. Stored as\n`ExternalFile`.",
+          "description": "Run the pending SQL files of the PostgreSQL history that the\n`migra.sql_source` document names, and record them in that history\ntable: `file_name`, the first of them, or all up to `through_name`.\nWith `baseline`, start an empty schema from the document's baseline\nfile instead. With `down_to`, undo the applied files above that\nversion. Exactly one of the three is asked for. Stored as\n`ExternalFile`.",
           "properties": {
             "baseline": {
               "default": false,
@@ -13881,7 +13881,7 @@
               "$ref": "#/$defs/PathInput"
             },
             "through_name": {
-              "description": "The last file to run. It and every file before it run in the same\ntransaction; omission means only `file_name`.",
+              "description": "The last file to run. It and every pending file before it run in\nthe same transaction, and `file_name` is not needed then.",
               "maxLength": 1024,
               "minLength": 1,
               "not": {

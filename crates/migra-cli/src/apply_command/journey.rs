@@ -4514,11 +4514,10 @@ async fn check_sql_baseline(
     write("tool/102_labelled.sql", labelled);
     write("tool/103_note.sql", "SELECT 'cannot be undone';\n");
     let both = &["--sql-next", "102_labelled.sql"][..];
-    let through = [both, &["--sql-through", "103_note.sql"]].concat();
-    apply(
-        &plan(adopted, &through, "later-plan-adopted", 0),
-        "later-adopted",
-    );
+    let through = &["--sql-through", "103_note.sql"][..];
+    let planned = plan(adopted, through, "later-plan-adopted", 0);
+    apply(&planned, "later-adopted");
+    refuse(adopted, through, "nothing-left", 2, "file-applied");
     apply(&plan(fresh, both, "later-plan-fresh", 0), "later-fresh");
     let down = |to: &'static str| ["--sql-down-to", to];
     for (on, to, reason) in [

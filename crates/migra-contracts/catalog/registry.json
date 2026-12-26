@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:f0dac7b96e38e7771d506be69903383cf606f55a505aeefa5251d2a7c81dab4c",
+        "digest": "sha256:03dfeea0027f1f610fe895dcfce82626f7267f6f2c488c4718ab39df63b04ab9",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:d01986411a6a784bb2afbf810801c19fa76ac607d2b3aab8555c279bb2148d54",
+        "digest": "sha256:2ce64d1d1f00d88b65ba6c559f464e98a41a25c9214827fcb32e8c659d87a9ba",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -806,7 +806,7 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:932da9a69efad3d9cae49a33a5148ec096595476bf7804a0091864a37d747a57",
+        "digest": "sha256:6e5f45453ce755dcbc0cd2d70406da2ce421112194cd951fc496f7cc0651eca5",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -1466,7 +1466,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:f0dac7b96e38e7771d506be69903383cf606f55a505aeefa5251d2a7c81dab4c",
+        "digest": "sha256:03dfeea0027f1f610fe895dcfce82626f7267f6f2c488c4718ab39df63b04ab9",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1526,7 +1526,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:d01986411a6a784bb2afbf810801c19fa76ac607d2b3aab8555c279bb2148d54",
+        "digest": "sha256:2ce64d1d1f00d88b65ba6c559f464e98a41a25c9214827fcb32e8c659d87a9ba",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -2416,7 +2416,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:932da9a69efad3d9cae49a33a5148ec096595476bf7804a0091864a37d747a57",
+        "digest": "sha256:6e5f45453ce755dcbc0cd2d70406da2ce421112194cd951fc496f7cc0651eca5",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -5886,7 +5886,7 @@
           },
           {
             "code": "plan_intent_shape",
-            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field; wrangler_forward names the next pending file of the adopted Wrangler binding, takes --wrangler-expected-sha256 and --wrangler-mode together or neither, an optional deploy manifest and repeated cascade children, and runs only on d1-rest-v2; sql_files names a migra.sql_source document, always required, and exactly one of the next pending file of the PostgreSQL history it continues, with an optional last file that makes it a range of at most 128 files in one transaction, --sql-baseline, which starts an empty schema from the document's baseline file, and --sql-down-to, which undoes the applied tern files above a version; all take an optional run limit of 1 to 3600 seconds.",
+            "description": "Intent determines exact fields; scope forbids graph/to/targets; prune uses explicit existing storage authority; baseline/repair/restore nested policies require typed input; adopt_existing takes one scalar selection, optional repeated history manifests and table maps, an optional SQLx ledger read whose schema and migrations directory flags need --sqlx-history, an optional Wrangler D1 binding read that needs both --wrangler-config and --wrangler-binding, and no other intent, goal or values field; wrangler_forward names the next pending file of the adopted Wrangler binding, takes --wrangler-expected-sha256 and --wrangler-mode together or neither, an optional deploy manifest and repeated cascade children, and runs only on d1-rest-v2; sql_files names a migra.sql_source document, always required, and exactly one of the pending files of the PostgreSQL history it continues, which are the next one by --sql-next or a range of at most 128 files in one transaction by its last file, --sql-through, with or without the next one, --sql-baseline, which starts an empty schema from the document's baseline file, and --sql-down-to, which undoes the applied tern files above a version; all take an optional run limit of 1 to 3600 seconds.",
             "type": "semantic_check"
           },
           {

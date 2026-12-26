@@ -489,12 +489,12 @@ where
             return Err(publications.error(ErrorCode::Unsupported, "plan.sql-profile"));
         }
         let start = match (file_name, baseline, down_to, through_name) {
-            (Some(file), false, None, through) => Start::Next {
-                file,
-                through: through.as_deref(),
-            },
             (None, true, None, None) => Start::Baseline,
             (None, false, Some(version), None) => Start::Down { to: *version },
+            (file, false, None, through) if file.is_some() || through.is_some() => Start::Next {
+                file: file.as_deref(),
+                through: through.as_deref(),
+            },
             _ => return Err(publications.error(ErrorCode::InvalidInput, "plan.sql-start")),
         };
         return crate::sql_file_plan::create(

@@ -759,11 +759,12 @@ pub enum PlanIntentInput {
         #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
         allow_cascade: Vec<String>,
     },
-    /// Run `file_name`, the first pending SQL file of the PostgreSQL history
-    /// that the `migra.sql_source` document names, and record it in that
-    /// history table. With `baseline`, start an empty schema from the
-    /// document's baseline file instead. With `down_to`, undo the applied
-    /// files above that version. Exactly one of the three is given. Stored as
+    /// Run the pending SQL files of the PostgreSQL history that the
+    /// `migra.sql_source` document names, and record them in that history
+    /// table: `file_name`, the first of them, or all up to `through_name`.
+    /// With `baseline`, start an empty schema from the document's baseline
+    /// file instead. With `down_to`, undo the applied files above that
+    /// version. Exactly one of the three is asked for. Stored as
     /// `ExternalFile`.
     SqlFiles {
         source_path: PathInput,
@@ -779,8 +780,8 @@ pub enum PlanIntentInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema", schemars(extend("not" = {"type":"null"})))]
         down_to: Option<u32>,
-        /// The last file to run. It and every file before it run in the same
-        /// transaction; omission means only `file_name`.
+        /// The last file to run. It and every pending file before it run in
+        /// the same transaction, and `file_name` is not needed then.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
             feature = "schema",

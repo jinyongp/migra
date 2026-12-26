@@ -270,12 +270,14 @@ A file that runs cannot be stopped from outside. `migra run cancel` only keeps a
 
 ### Apply several files at once
 
-Add the last file to run, and the plan takes every file from the next one up to it, at most 128 files and 16 MiB together (`file-range-limit`):
+Name the last file to run, and the plan takes every file the history has not recorded up to it, at most 128 files and 16 MiB together (`file-range-limit`):
 
 ```sh
 migra plan create --target "$target_id" --scope "$scope_id" --graph "$graph_id" \
-  --sql-source sql.json --sql-next 007_labels.sql --sql-through 009_owner.sql
+  --sql-source sql.json --sql-through 009_owner.sql
 ```
+
+A release can name the last file it ships, and the same command brings each database there from wherever it is. When nothing is left, because the history has recorded that file, planning refuses it with `file-applied`. Add `--sql-next 007_labels.sql` to make sure that the range starts with that file.
 
 All of them run in one transaction and either all are recorded or none. Each file starts with the role's own settings, without the temporary tables of the file before, and sees that file's record in the history. The history table gets a record for each file, and Migra keeps one receipt for the plan. This differs from the earlier tool, which commits after each file:
 

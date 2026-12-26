@@ -834,6 +834,14 @@ mod tests {
                 "timeout_seconds":60}))
         );
         assert_eq!(
+            bound(&["--sql-source=sql.json", "--sql-through=009_later.sql"])
+                .unwrap()
+                .request
+                .pointer("/body/intent"),
+            Some(&json!({"type":"sql_files","source_path":"sql.json",
+                "through_name":"009_later.sql"}))
+        );
+        assert_eq!(
             bound(&["--sql-source=sql.json", "--sql-down-to=0"])
                 .unwrap()
                 .request
