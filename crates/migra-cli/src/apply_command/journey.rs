@@ -9,7 +9,6 @@ use crate::{
 use migra_app::storage::ProjectRecordWrite;
 use migra_contracts::cli::SelectionInput;
 use serde_json::{Value, json};
-use std::process::Command;
 
 #[test]
 #[ignore = "devtools run test:postgres-cli-journey provides a pinned disposable fixture"]
@@ -643,6 +642,23 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         graph: Some(OpaqueId("fixture-graph".into())),
         ..Default::default()
     };
+    // Without this file the runner may not serve this checkout.
+    let endpoint = w::codec::canonical_json(
+        "migra/local-runner-control/1/jcs-rfc8785-v1",
+        &json!({"host":owner.roots().host_id().as_str(),"runner":RUNNER}),
+    )
+    .unwrap()
+    .digest;
+    let runners = state.join("runners");
+    let enrollment_dir = runners.join(&endpoint.0[7..]);
+    private_dir(&runners);
+    private_dir(&enrollment_dir);
+    let enrollment = enrollment_dir.join("enrollment.json");
+    private_file(&enrollment, &serde_json::to_vec(&json!({
+        "runner":RUNNER,"project":"journey-project","worktree":owner.roots().worktree_id().as_str(),
+        "declared_profile":worker_profile.artifact(),"runtime":requirement,
+        "valid_until":"2099-01-01T00:00:00Z",
+    })).unwrap());
     for (target, database) in [
         (target_id, "migra_fixture"),
         (second_target, "migra_second_fixture"),
@@ -902,23 +918,6 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             .iter()
             .any(|entry| entry["code"] == "target.authority" && entry["status"] == "satisfied")
     );
-    let runner = "journey-runner";
-    let endpoint = w::codec::canonical_json(
-        "migra/local-runner-control/1/jcs-rfc8785-v1",
-        &json!({"host":owner.roots().host_id().as_str(),"runner":runner}),
-    )
-    .unwrap()
-    .digest;
-    let runners = state.join("runners");
-    let enrollment_dir = runners.join(&endpoint.0[7..]);
-    private_dir(&runners);
-    private_dir(&enrollment_dir);
-    let enrollment = enrollment_dir.join("enrollment.json");
-    private_file(&enrollment, &serde_json::to_vec(&json!({
-        "runner":runner,"project":"journey-project","worktree":owner.roots().worktree_id().as_str(),
-        "declared_profile":worker_profile.artifact(),"runtime":requirement,
-        "valid_until":"2099-01-01T00:00:00Z",
-    })).unwrap());
     let worktree_id = owner.roots().worktree_id().as_str().to_owned();
     drop(stores);
     drop(owner);
@@ -1125,120 +1124,21 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     })).unwrap()).unwrap();
     let planned = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
     let plan_id = planned["data"]["plan"]["id"].as_str().unwrap();
-    fs::write(&request, serde_json::to_vec(&json!({
-        "api_version":1,"command":["plan","create"],"request_id":"journey-cancelled-plan",
-        "body":{"intent":{"type":"forward","to":{"type":"exact","artifact":candidate["data"]["candidate"]}},
-            "selection":{"type":"scalar","selection":selection},"check":false},
-    })).unwrap()).unwrap();
-    let other = cli.invoke(&["plan", "create", "--input", request.to_str().unwrap()]);
-    let other_plan = other["data"]["plan"]["id"].as_str().unwrap();
-    let mut worker = WorkerProcess(
-        Command::new(&binary)
-            .args(["worker", "serve", "--runner", runner, "--output", "json"])
-            .current_dir(&source)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        if worker.0.try_wait().unwrap().is_some() {
-            let final_state = worker.finish();
-            panic!("worker stopped before serving: {final_state}");
-        }
-        let state = cli.invoke(&["worker", "show", runner, "--live"]);
-        if state["data"]["state"] == "serving" {
-            break;
-        }
-        assert!(Instant::now() < deadline, "worker did not serve: {state}");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    let mut worker = WorkerProcess::serve(&cli);
     let detach = [
         "apply",
         "--plan",
         plan_id,
         "--detach",
         "--runner",
-        runner,
+        RUNNER,
         "--request-id",
         "journey-detached",
     ];
-    // The change waits for this table, so the runner is busy with it.
-    let endpoint = fixture_endpoint(address, "migra_fixture");
-    let credentials = (
-        &*fs::read(files.join("password")).unwrap(),
-        &*fs::read(files.join("ca.der")).unwrap(),
-        major,
-    );
-    let mut blocking = fixture_run(&endpoint, credentials, "BEGIN").await;
-    let limit = Instant::now() + Duration::from_secs(30);
-    let table = "CREATE TABLE public.cli_worker_table ()";
-    let table = blocking.prepare(table, &[], limit).await.unwrap();
-    blocking.execute(&table, &[], limit).await.unwrap();
-    let detached = cli.output(&detach);
-    if !detached.status.success() {
-        fs::remove_file(&enrollment).unwrap();
-        let stopped = worker.finish();
-        panic!(
-            "detached request exited {}\nworker: {}\nstdout: {}\nstderr: {}",
-            detached.status,
-            stopped["data"]["state"],
-            String::from_utf8_lossy(&detached.stdout),
-            String::from_utf8_lossy(&detached.stderr)
-        );
-    }
-    let accepted: Value = serde_json::from_slice(&detached.stdout).unwrap();
-    assert_eq!(accepted["data"]["run"]["status"], "accepted");
+    let accepted = worker.accept(&cli, &detach);
     assert_eq!(accepted["effect_status"], "none");
     let run_id = accepted["data"]["run"]["id"].as_str().unwrap();
-    // The runner waits for the table no longer than its run may take, so only what
-    // needs a busy runner comes before the table is released.
-    let waiting = "SELECT count(*)::int8 FROM pg_catalog.pg_stat_activity \
-         WHERE wait_event_type = 'Lock' AND query LIKE '%cli_worker_table%'";
-    until(&endpoint, credentials, waiting, &mut worker.0).await;
-    // A busy runner does not take the run in time, so it stays queued.
-    let unconfirmed = cli.invoke_status(
-        &[
-            "apply",
-            "--plan",
-            other_plan,
-            "--detach",
-            "--runner",
-            runner,
-            "--request-id",
-            "journey-cancelled",
-        ],
-        6,
-    );
-    assert!(
-        unconfirmed
-            .to_string()
-            .contains("worker.original-acceptance"),
-        "{unconfirmed}"
-    );
-    let queued = cli.invoke(&["request", "show", "journey-cancelled"]);
-    let queued = queued["data"]["run_id"].as_str().unwrap();
-    let refused = cli.invoke_status(&["run", "resume", queued], 4);
-    assert!(
-        refused.to_string().contains("run.queued-for-runner"),
-        "{refused}"
-    );
-    let cancel = || {
-        let cancelled = cli.invoke(&["run", "cancel", queued, "--wait"]);
-        assert_eq!(
-            cancelled["data"]["run"]["status"], "cancelled",
-            "{cancelled}"
-        );
-        assert_eq!(cancelled["data"]["confirmed_terminal"], true, "{cancelled}");
-    };
-    cancel();
-    let release = blocking.prepare("ROLLBACK", &[], limit).await.unwrap();
-    blocking.execute(&release, &[], limit).await.unwrap();
     hold_project_catalog(&home, std::time::Duration::from_secs(1));
-    cancel();
     let wait = cli.output(&["run", "wait", run_id, "--until", "completed"]);
     if !wait.status.success() {
         let worker_status = worker.0.try_wait().unwrap();
@@ -1955,8 +1855,8 @@ fn check_external_writer(cli: &FixtureCli<'_>, source: &Path) {
     );
 }
 
-/// Holds the project catalog's write lock while a detached run records what it
-/// did. The runner has to wait for it, as it does for any other command.
+/// Holds the project catalog's write lock while a detached run goes on. The
+/// runner has to wait for it, as it does for any other command.
 fn hold_project_catalog(home: &Path, duration: std::time::Duration) {
     let mut connection = project_catalog(home);
     let lock = connection
@@ -2032,9 +1932,51 @@ fn project_catalog(home: &Path) -> rusqlite::Connection {
     connection
 }
 
+const RUNNER: &str = "journey-runner";
+
 struct WorkerProcess(std::process::Child);
 
 impl WorkerProcess {
+    /// Starts the runner and waits until it takes runs.
+    fn serve(cli: &FixtureCli<'_>) -> Self {
+        let mut worker = Self(cli.start(&["worker", "serve", "--runner", RUNNER]));
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if worker.0.try_wait().unwrap().is_some() {
+                let final_state = worker.finish();
+                panic!("worker stopped before serving: {final_state}");
+            }
+            let state = cli.invoke(&["worker", "show", RUNNER, "--live"]);
+            if state["data"]["state"] == "serving" {
+                return worker;
+            }
+            assert!(Instant::now() < deadline, "worker did not serve: {state}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Hands a run to the runner. When a slow runner does not take it in time,
+    /// the same request asks again, as an operator would.
+    #[track_caller]
+    fn accept(&mut self, cli: &FixtureCli<'_>, detach: &[&str]) -> Value {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let output = cli.output(detach).stdout;
+            let answer: Value = serde_json::from_slice(&output).unwrap();
+            if answer["data"]["run"]["status"] == "accepted" {
+                return answer;
+            }
+            let late = answer.to_string().contains("worker.original-acceptance");
+            let ended = self.0.try_wait().unwrap();
+            assert!(
+                late && ended.is_none() && Instant::now() < deadline,
+                "worker {ended:?}: {answer}"
+            );
+        }
+    }
+
+    /// Waits for the runner to stop once its enrollment is gone.
+    #[track_caller]
     fn finish(mut self) -> Value {
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         let status = loop {
@@ -3650,8 +3592,10 @@ async fn initialize_authority(
                 fs::write(&file, text).unwrap();
                 let request = format!("journey-{code}");
                 let planned = cli.invoke(&strings(&sql_plan(next, &format!("{request}-plan"))));
-                let failed = run(planned["data"]["plan"]["id"].as_str().unwrap(), &request, 4);
+                let plan = planned["data"]["plan"]["id"].as_str().unwrap();
+                let failed = run(plan, &request, 4);
                 assert_eq!(failed["effect_status"], "none", "{failed}");
+                assert_eq!(run(plan, &request, 4)["effect_status"], "none");
                 let diagnostic = &failed["diagnostics"][0];
                 assert_eq!(
                     diagnostic["code"],
@@ -3908,24 +3852,42 @@ async fn initialize_authority(
             }
             assert_eq!(compared(), json!(["current", "current"]));
 
-            // The process dies while the file runs. Nobody knows the outcome yet.
+            // A runner that is busy with a file does not take another run in
+            // time, so that one stays queued and can be cancelled.
             let note = "20240105000000_note.sql";
             write(
                 note,
                 "CREATE TABLE file_note (id bigint);\nSELECT pg_sleep(600);\n",
             );
             let killed_plan = planned(note, "journey-killed-plan");
-            let killed_command = [
-                "apply",
-                "--plan",
-                &killed_plan,
-                "--request-id",
-                "journey-killed",
-            ];
-            let mut child = cli.start(&killed_command);
-            until(&endpoint, credentials, sleeping, &mut child).await;
-            child.kill().unwrap();
-            child.wait().unwrap();
+            let queued_plan = planned(note, "journey-queued-plan");
+            let detach = |plan, request| {
+                let command = ["apply", "--plan", plan, "--request-id", request];
+                [&command[..], &["--detach", "--runner", RUNNER]].concat()
+            };
+            let mut worker = WorkerProcess::serve(cli);
+            let killed_command = detach(&killed_plan, "journey-killed");
+            let accepted = worker.accept(cli, &killed_command)["data"]["run"].clone();
+            until(&endpoint, credentials, sleeping, &mut worker.0).await;
+            let queued = cli.invoke_status(&detach(&queued_plan, "journey-queued"), 6);
+            assert!(
+                queued.to_string().contains("worker.original-acceptance"),
+                "{queued}"
+            );
+            let queued = run_of("journey-queued");
+            let refused = cli.invoke_status(&["run", "resume", &queued], 4);
+            assert!(
+                refused.to_string().contains("run.queued-for-runner"),
+                "{refused}"
+            );
+            for _ in 0..2 {
+                let cancelled = cli.invoke(&["run", "cancel", &queued, "--wait"]);
+                let data = &cancelled["data"];
+                assert_eq!(data["run"]["status"], "cancelled", "{cancelled}");
+                assert_eq!(data["confirmed_terminal"], true, "{cancelled}");
+            }
+            // The runner dies while the file runs. Nobody knows the outcome yet.
+            drop(worker);
             let killed = run_of("journey-killed");
             let open = cli.output(&["run", "reconcile", &killed]);
             let open: Value = serde_json::from_slice(&open.stdout).unwrap();
@@ -3954,10 +3916,8 @@ async fn initialize_authority(
             let settled: Value = serde_json::from_slice(&settled.stdout).unwrap();
             assert_eq!(settled["data"]["run"]["status"], "failed", "{settled}");
             assert_eq!(settled["data"]["run"]["effect_status"], "none", "{settled}");
-            assert_eq!(
-                cli.invoke_status(&killed_command, 4)["effect_status"],
-                "none"
-            );
+            // The request gives its original answer and runs nothing.
+            assert_eq!(cli.invoke(&killed_command)["data"]["run"], accepted);
             let notes =
                 "SELECT count(*)::int8 FROM pg_catalog.pg_class WHERE relname = 'file_note'";
             for (count, expected) in [(notes, 1), (recorded, 5), (journal, receipts + 2)] {
