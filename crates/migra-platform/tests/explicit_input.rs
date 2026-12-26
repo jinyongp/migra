@@ -140,6 +140,110 @@ fn explicit_input_does_not_follow_a_directory_junction() {
 
 #[cfg(windows)]
 #[test]
+fn a_file_beside_a_database_may_go_while_the_database_is_checked() {
+    use migra_platform::{
+        FsMutation, NativeOperationId, NativePath, PlatformContext, RelativePath, RootMode,
+        RootOpen, windows::Directory, windows::catalog::ManagedDirectory,
+    };
+    use sha2::{Digest, Sha256};
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
+
+    if std::env::var_os("MIGRA_EXPECT_NTFS_ARTIFACT_DURABILITY").is_none() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let private_root = scratch.0.join("private");
+    let context = || PlatformContext {
+        operation_id: NativeOperationId(b"windows-sidecar-test".to_vec()),
+        deadline_monotonic_ns: None,
+        max_read_bytes: 16,
+        max_write_bytes: 16,
+        max_entries: 32,
+        max_processes: 0,
+    };
+    let open_private = || {
+        Directory::open(RootOpen {
+            path: NativePath::Windows {
+                utf16: private_root.as_os_str().encode_wide().collect(),
+            },
+            mode: RootMode::CreatePrivateIfAbsent,
+            ctx: context(),
+        })
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code))
+    };
+    let root = open_private();
+    let mut stage = root
+        .stage_file(context())
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    stage
+        .append(0, b"database")
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    stage
+        .sync_verified(&Sha256::digest(b"database").into())
+        .unwrap_or_else(|cause| panic!("{:?}", cause.code));
+    let name = RelativePath {
+        segments: vec![NativePath::Windows {
+            utf16: "target.sqlite".encode_utf16().collect(),
+        }],
+    };
+    assert!(matches!(
+        stage.publish(&root, name),
+        FsMutation::Applied { .. }
+    ));
+    let managed = std::sync::Arc::new(
+        ManagedDirectory::admit(open_private(), &context())
+            .unwrap_or_else(|cause| panic!("{:?}", cause.code)),
+    );
+    let target = managed
+        .sqlite_target("target.sqlite", &context())
+        .unwrap_or_else(|cause| panic!("{:?}, OS code {:?}", cause.code, cause.os_code));
+    let check = |state: &str| {
+        target.recheck(&context()).unwrap_or_else(|cause| {
+            panic!("{state}: {:?}, OS code {:?}", cause.code, cause.os_code)
+        });
+    };
+    let wal = private_root.join("target.sqlite-wal");
+    fs::write(&wal, b"wal").unwrap();
+    check("present");
+
+    // Its name stays while another handle is open, but nobody can open it.
+    let (delete, share_all, delete_on_close) = (0x0001_0000, 7, 0x0400_0000);
+    let shared = || {
+        let mut options = fs::OpenOptions::new();
+        options.share_mode(share_all);
+        options
+    };
+    let holder = shared().read(true).open(&wal).unwrap();
+    let deleter = shared()
+        .access_mode(delete)
+        .custom_flags(delete_on_close)
+        .open(&wal)
+        .unwrap();
+    drop(deleter);
+    assert!(fs::File::open(&wal).is_err());
+    check("deleted but held");
+    drop(holder);
+    assert!(!wal.exists());
+
+    // It can also go between its opening and the checks of the open file.
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            let mut made = 0;
+            for _ in 0..3000 {
+                made += usize::from(fs::write(&wal, b"wal").is_ok());
+                let _ = fs::remove_file(&wal);
+            }
+            made
+        });
+        while !other.is_finished() {
+            check("coming and going");
+        }
+        assert!(other.join().unwrap() > 1000);
+    });
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_root_reads_the_named_file_and_checks_its_native_identity() {
     use migra_platform::{
         NativeOperationId, NativePath, NativeReadRange, PlatformContext, ReadHandle, ReadOpen,

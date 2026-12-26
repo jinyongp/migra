@@ -21,8 +21,9 @@ use windows_sys::Wdk::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-        STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+        ERROR_DELETE_PENDING, HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
+        RtlNtStatusToDosError, STATUS_DELETE_PENDING, STATUS_REPARSE_POINT_ENCOUNTERED,
+        UNICODE_STRING,
     },
     Security::SECURITY_DESCRIPTOR,
     Storage::FileSystem::{
@@ -258,6 +259,10 @@ fn open_at(
     if result == STATUS_REPARSE_POINT_ENCOUNTERED {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    // The converter below would call this a denied access.
+    if result == STATUS_DELETE_PENDING {
+        return Err(io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32));
+    }
     if result < 0 {
         // SAFETY: The converter accepts any status returned by the kernel.
         let code = unsafe { RtlNtStatusToDosError(result) };
@@ -463,6 +468,20 @@ fn check_status(status: i32) -> io::Result<()> {
 }
 
 pub fn file_links(file: &File) -> io::Result<u32> {
+    standard_info(file).map(|info| info.NumberOfLinks)
+}
+
+/// Whether opening a name failed because someone is deleting its file.
+pub fn delete_pending(cause: &io::Error) -> bool {
+    cause.raw_os_error() == Some(ERROR_DELETE_PENDING as i32)
+}
+
+/// Whether an open file has been deleted, or will be when all its handles close.
+pub fn deleted(file: &File) -> io::Result<bool> {
+    standard_info(file).map(|info| info.DeletePending != 0 || info.NumberOfLinks == 0)
+}
+
+fn standard_info(file: &File) -> io::Result<FILE_STANDARD_INFO> {
     let mut info = MaybeUninit::<FILE_STANDARD_INFO>::uninit();
     // SAFETY: The file handle is borrowed; the writable output has the native
     // type and size required by the FileStandardInfo selector.
@@ -478,5 +497,5 @@ pub fn file_links(file: &File) -> io::Result<u32> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: The successful query initialized the whole FILE_STANDARD_INFO.
-    Ok(unsafe { info.assume_init() }.NumberOfLinks)
+    Ok(unsafe { info.assume_init() })
 }

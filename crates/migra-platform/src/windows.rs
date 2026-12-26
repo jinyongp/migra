@@ -93,7 +93,8 @@ fn io_failure(ctx: &PlatformContext, phase: PlatformPhase, cause: std::io::Error
             PlatformErrorCode::InvalidPath
         }
         (ErrorKind::QuotaExceeded, _) => PlatformErrorCode::BudgetExceeded,
-        (ErrorKind::WouldBlock, _) | (_, Some(32 | 33)) => PlatformErrorCode::Busy,
+        // Another handle excludes this access, or still holds a deleted file.
+        (ErrorKind::WouldBlock, _) | (_, Some(32 | 33 | 303)) => PlatformErrorCode::Busy,
         (ErrorKind::PermissionDenied, _) => PlatformErrorCode::PermissionDenied,
         (ErrorKind::Unsupported, _) => PlatformErrorCode::Unsupported,
         _ => PlatformErrorCode::Io,

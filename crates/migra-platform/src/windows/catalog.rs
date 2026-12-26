@@ -555,17 +555,24 @@ impl ManagedDirectory {
         Ok(file)
     }
 
+    /// SQLite deletes these files when a transaction ends or the last connection
+    /// closes, which another process may do at this moment. One that goes counts
+    /// as missing.
     fn check_sidecars(&self, name: &str, ctx: &PlatformContext) -> Result<(), PlatformError> {
-        let phase = PlatformPhase::Opened;
-        let io = |cause| io_failure(ctx, phase, cause);
         for suffix in SIDECARS {
             let units: Vec<_> = format!("{name}{suffix}").encode_utf16().collect();
-            match native::open_metadata(&self.root.handle, &units, false).map_err(io) {
-                Ok(file) => {
-                    self.check_regular(&file, ctx, native::private_sqlite_sidecar)?;
-                }
-                Err(error) if error.code == PlatformErrorCode::Missing => {}
-                Err(error) => return Err(error),
+            let file = match native::open_metadata(&self.root.handle, &units, false) {
+                Ok(file) => file,
+                Err(cause) if native::delete_pending(&cause) => continue,
+                Err(cause) => match io_failure(ctx, PlatformPhase::Opened, cause) {
+                    error if error.code == PlatformErrorCode::Missing => continue,
+                    error => return Err(error),
+                },
+            };
+            if let Err(error) = self.check_regular(&file, ctx, native::private_sqlite_sidecar)
+                && !native::deleted(&file).unwrap_or(false)
+            {
+                return Err(error);
             }
         }
         Ok(())
