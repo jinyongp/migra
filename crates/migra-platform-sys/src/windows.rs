@@ -361,6 +361,16 @@ pub fn ntfs_write_through(file: &File) -> io::Result<bool> {
 /// Publish the retained file at one name under the retained parent. Existing
 /// names are rejected by the same kernel operation that publishes the name.
 pub fn rename_no_replace(file: &File, parent: &File, name: &[u16]) -> io::Result<()> {
+    rename(file, parent, name, false)
+}
+
+/// Publish the retained file at one name under the retained parent in place of
+/// a file that has the name. The previous file is not kept.
+pub fn rename_replacing(file: &File, parent: &File, name: &[u16]) -> io::Result<()> {
+    rename(file, parent, name, true)
+}
+
+fn rename(file: &File, parent: &File, name: &[u16], replace: bool) -> io::Result<()> {
     if !valid_segment(name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -371,9 +381,10 @@ pub fn rename_no_replace(file: &File, parent: &File, name: &[u16]) -> io::Result
     let pointer = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
     let mut status = IO_STATUS_BLOCK::default();
     // SAFETY: The aligned buffer holds the fixed record and the complete
-    // UTF-16 name. The zeroed union means do not replace an existing name.
-    // Both handles and the status slot stay live for the synchronous call.
+    // UTF-16 name. The rest of the zeroed union stays zero. Both handles and
+    // the status slot stay live for the synchronous call.
     let result = unsafe {
+        (*pointer).Anonymous.ReplaceIfExists = u8::from(replace);
         (*pointer).RootDirectory = parent.as_raw_handle();
         (*pointer).FileNameLength = byte_length as u32;
         ptr::copy_nonoverlapping(

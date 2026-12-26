@@ -79,6 +79,7 @@
         "target_register",
         "target_update",
         "target_remove",
+        "target_authorize",
         "adapter_show",
         "adapter_check",
         "adapter_install",

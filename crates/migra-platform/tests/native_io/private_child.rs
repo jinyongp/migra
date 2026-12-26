@@ -55,6 +55,58 @@ fn existing_child_never_creates_and_explicit_private_creation_preserves_native_i
     assert!(!fixture.0.join("objects/forbidden").exists());
 }
 #[test]
+fn a_private_file_is_replaced_in_place_and_leaves_nothing_of_the_previous_one() {
+    let fixture = Fixture::new();
+    let root = removal_root(&fixture);
+    let write = |bytes: &[u8]| root.write_private_file("password", bytes, context(65536));
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&fixture.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    for content in [b"first".as_slice(), b"second"] {
+        assert!(write(content).is_ok());
+        let path = fixture.0.join("password");
+        assert_eq!(fs::read(&path).unwrap(), content);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(names(), ["password"]);
+    }
+    // A refused write keeps the file and leaves no staged content.
+    assert!(matches!(
+        write(&vec![0; 65537]),
+        Err(PlatformError {
+            code: PlatformErrorCode::BudgetExceeded,
+            ..
+        })
+    ));
+    for name in ["", "..", "nested/password", ".migra-stage-1"] {
+        assert!(
+            root.write_private_file(name, b"value", context(65536))
+                .is_err()
+        );
+    }
+    fs::create_dir(fixture.0.join("folder")).unwrap();
+    assert!(
+        root.write_private_file("folder", b"value", context(65536))
+            .is_err()
+    );
+    assert_eq!(fs::read(fixture.0.join("password")).unwrap(), b"second");
+    assert_eq!(names(), ["folder", "password"]);
+    for _ in 0..2 {
+        assert!(
+            root.remove_private_file("password", &context(65536))
+                .is_ok()
+        );
+        assert_eq!(names(), ["folder"]);
+    }
+}
+#[test]
 fn child_registration_rejects_traversal_links_and_permission_repair() {
     let fixture = Fixture::new();
     let root = removal_root(&fixture);

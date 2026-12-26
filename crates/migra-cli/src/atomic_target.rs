@@ -12,14 +12,17 @@ use migra_host::{
 };
 use migra_platform::{
     RootMode, RootOpen,
-    local::{Directory, catalog::ManagedDirectory},
+    local::{
+        Directory,
+        catalog::{ManagedDirectory, SqliteTargetFile},
+    },
     paths::native_path,
 };
 use migra_sqlite_schema::{
     Failure, Object, Operation, SchemaOperation, Statement, Transport, catalog,
     journal::{self, Head, Owner, Revisions},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     path::{Component, PathBuf},
@@ -28,6 +31,7 @@ use std::{
 };
 
 mod adapter;
+pub(crate) mod authorize;
 mod credentials;
 pub(crate) mod evidence;
 pub(crate) mod external_file;
@@ -47,7 +51,7 @@ pub(crate) fn builtin(profile: &d::FixedRuntimeProfileRef) -> bool {
     crate::execution_profile::builtin(profile).is_some()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
     format_revision: u32,
@@ -62,7 +66,7 @@ struct Policy {
     endpoint: Endpoint,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Endpoint {
     Sqlite {
@@ -130,11 +134,88 @@ fn fault(publications: &Publications, failure: Failure) -> PortError {
         Failure::RolledBack => (ErrorCode::Conflict, "apply.guard-precondition"),
         Failure::InvalidResult => (ErrorCode::IntegrityFailed, "atomic.target"),
         Failure::Busy => (ErrorCode::Unavailable, "connection.database-busy"),
+        Failure::SignIn => (ErrorCode::Unavailable, "connection.sign-in"),
         Failure::BeforeDispatch | Failure::Indeterminate => {
             (ErrorCode::Unavailable, "connection.database")
         }
     };
     publications.error(code, reason)
+}
+
+/// The registered SQLite file below the directory that its owner approved.
+fn open_sqlite(
+    root: &std::path::Path,
+    registered: &str,
+    call: &CallContext,
+    publications: &Publications,
+) -> Result<SqliteTargetFile, PortError> {
+    let denied = || error(publications, ErrorCode::Denied);
+    let ctx = crate::local_initialization::native(call);
+    let path = std::path::Path::new(registered);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(denied)?;
+    let parents: Vec<_> = path
+        .parent()
+        .map(|path| path.components())
+        .into_iter()
+        .flatten()
+        .map(|component| {
+            if let Component::Normal(part) = component {
+                Ok(native_path(part))
+            } else {
+                Err(denied())
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let unopened = |cause: migra_platform::PlatformError| {
+        publications.error(
+            crate::local_errors::native(&cause.code),
+            "connection.database",
+        )
+    };
+    let directory = Directory::open(RootOpen {
+        path: native_path(root.as_os_str()),
+        mode: RootMode::ExistingReadWrite,
+        ctx: crate::local_initialization::native(call),
+    })
+    .map_err(unopened)?;
+    let mut directory = ManagedDirectory::admit(directory, &ctx).map_err(unopened)?;
+    if !parents.is_empty() {
+        let child = directory
+            .open_directory(migra_platform::RelativePath { segments: parents }, &ctx)
+            .map_err(unopened)?;
+        directory = ManagedDirectory::admit(child, &ctx).map_err(unopened)?;
+    }
+    Arc::new(directory)
+        .sqlite_target(name, &ctx)
+        .map_err(unopened)
+}
+
+/// What tells one SQLite file from another on this host.
+fn sqlite_identity(
+    roots: &RegisteredLocalRoots,
+    opened: &SqliteTargetFile,
+) -> Option<serde_json::Value> {
+    #[cfg(windows)]
+    let created = opened.creation_time;
+    #[cfg(unix)]
+    let created = 0u64;
+    let file = w::codec::sha256(&serde_json::to_vec(opened.identity()).ok()?);
+    Some(json!({"host":roots.host_id().as_str(),"file":file,"created":created.to_string()}))
+}
+
+fn d1_identity(database: &migra_adapter_d1::Database) -> serde_json::Value {
+    json!({"account":database.account_id,"database":database.database_id})
+}
+
+fn physical(adapter: &str, identity: &serde_json::Value) -> Option<String> {
+    let digest =
+        w::codec::canonical_json("migra/sqlite-target-identity/1/jcs-rfc8785-v1", identity)
+            .ok()?
+            .digest;
+    Some(format!("{adapter}:{}", &digest.0[7..]))
 }
 
 /// The identity that the authority in an SQLite file recorded, if it is the one
@@ -166,11 +247,13 @@ fn recorded_physical(
 fn policy_key(
     project: &c::ProjectId,
     registration: &RegisteredSelection,
-) -> Result<String, w::codec::CodecFailure> {
-    Ok(w::codec::canonical_json(
-        "migra/connection-policy-path/1/jcs-rfc8785-v1",
-        &json!({"project":project.as_str(), "target":registration.selected.target, "scope":registration.selected.scope}),
-    )?.digest.0[7..].to_owned())
+) -> Result<String, ErrorCode> {
+    let selected = &registration.selected;
+    migra_host::connection_policy::policy_key(
+        project.as_str(),
+        &selected.target.0,
+        &selected.scope.0,
+    )
 }
 
 fn policy_reference(bytes: &[u8]) -> Result<w::ArtifactRef, w::codec::CodecFailure> {
@@ -262,57 +345,12 @@ impl Prepared {
                 ConnectionEndpoint::LocalDatabase { path, profile_ref },
                 CredentialReference::None,
             ) if entry.provider == Provider::Sqlite && profile_ref.0 == entry.profile_id => {
-                let ctx = crate::local_initialization::native(call);
-                let path = std::path::Path::new(&path.0);
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or_else(denied)?;
-                let parents: Vec<_> = path
-                    .parent()
-                    .map(|path| path.components())
-                    .into_iter()
-                    .flatten()
-                    .map(|component| {
-                        if let Component::Normal(part) = component {
-                            Ok(native_path(part))
-                        } else {
-                            Err(denied())
-                        }
-                    })
-                    .collect::<Result<_, _>>()?;
-                let unopened = |cause: migra_platform::PlatformError| {
-                    publications.error(
-                        crate::local_errors::native(&cause.code),
-                        "connection.database",
-                    )
-                };
-                let directory = Directory::open(RootOpen {
-                    path: native_path(root.as_os_str()),
-                    mode: RootMode::ExistingReadWrite,
-                    ctx: crate::local_initialization::native(call),
-                })
-                .map_err(unopened)?;
-                let mut directory = ManagedDirectory::admit(directory, &ctx).map_err(unopened)?;
-                if !parents.is_empty() {
-                    let child = directory
-                        .open_directory(migra_platform::RelativePath { segments: parents }, &ctx)
-                        .map_err(unopened)?;
-                    directory = ManagedDirectory::admit(child, &ctx).map_err(unopened)?;
-                }
-                let directory = Arc::new(directory);
-                let opened = directory.sqlite_target(name, &ctx).map_err(unopened)?;
+                let opened = open_sqlite(root, &path.0, call, publications)?;
                 if opened.identity() != file {
                     return Err(conflict(publications, "target.identity-mismatch"));
                 }
-                #[cfg(windows)]
-                let created = opened.creation_time;
-                #[cfg(unix)]
-                let created = 0u64;
                 (
-                    json!({"host":roots.host_id().as_str(),"file":w::codec::sha256(
-                        &serde_json::to_vec(file).map_err(|_| invalid())?
-                    ),"created":created.to_string()}),
+                    sqlite_identity(roots, &opened).ok_or_else(invalid)?,
                     Backend::Sqlite(Arc::new(migra_adapter_sqlite::Sqlite(opened))),
                 )
             }
@@ -348,19 +386,12 @@ impl Prepared {
                 if &endpoint != database {
                     return Err(denied());
                 }
-                (
-                    json!({"account":database.account_id,"database":database.database_id}),
-                    Backend::D1(identity_source),
-                )
+                (d1_identity(database), Backend::D1(identity_source))
             }
             _ => return Err(denied()),
         };
-        let digest =
-            w::codec::canonical_json("migra/sqlite-target-identity/1/jcs-rfc8785-v1", &identity)
-                .map_err(|_| invalid())?
-                .digest;
         let mut owner = Owner {
-            physical: format!("{adapter}:{}", &digest.0[7..]),
+            physical: physical(adapter, &identity).ok_or_else(invalid)?,
             incarnation: policy.incarnation.0.clone(),
             project: project.as_str().into(),
             scope: registration.selected.scope.0.clone(),

@@ -187,7 +187,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:03dfeea0027f1f610fe895dcfce82626f7267f6f2c488c4718ab39df63b04ab9",
+        "digest": "sha256:faba77db079083b3ea39460bfcab39c5ab673c6ae31e28ede9a78767a5d28e9d",
         "id": "migra.result.help",
         "revision": 1
       }
@@ -226,7 +226,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:2ce64d1d1f00d88b65ba6c559f464e98a41a25c9214827fcb32e8c659d87a9ba",
+        "digest": "sha256:3059c60e1198d2ff7ecade81932cd2b986b2a3240c74054b080f124ff154d06a",
         "id": "migra.result.schema",
         "revision": 1
       }
@@ -440,6 +440,19 @@
       }
     },
     {
+      "id": "target_authorize",
+      "request": {
+        "digest": "sha256:2bfc56bf11a2f11970b32636e0e64b63c1d7f5c133c0fac8172bfb50c9a4eeae",
+        "id": "migra.request.target_authorize",
+        "revision": 1
+      },
+      "result": {
+        "digest": "sha256:05b54052720b0953a909ad6d90667f2060bf5cb828a6dbe9dbf0ce8e108d3a7a",
+        "id": "migra.result.target_authorize",
+        "revision": 1
+      }
+    },
+    {
       "id": "adapter_list",
       "request": {
         "digest": "sha256:5e4ce6efdb418627b35e38225afbe31411ca6a483baa6980137f8997c0a1ea2a",
@@ -447,7 +460,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:617bb737c1f39a2ae8001fbecc1e03026c40c6bb12df9b1227f84ee68d5323b0",
+        "digest": "sha256:d25792d17cc8ea09b108b1463f6075bf17a8a63355eb3b5c9e291ffaafefba08",
         "id": "migra.result.adapter_list",
         "revision": 1
       }
@@ -455,12 +468,12 @@
     {
       "id": "adapter_show",
       "request": {
-        "digest": "sha256:777b8dc3c5df876480974039bd064e02c0e4710b77c7a0ad2cadad35755fa473",
+        "digest": "sha256:9f7e7e7c47c6641ab64b717e45a9005f01929b7c92c1451c003a6b0786d4a21f",
         "id": "migra.request.adapter_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:15c346eb700dc16e2bd33361889c1e8783f6c508335f712e1d970f326564da31",
+        "digest": "sha256:1b25daf59649147d6d43d2368d7421e6614aa1c0762204ee9844093b86a461dd",
         "id": "migra.result.adapter_show",
         "revision": 1
       }
@@ -468,12 +481,12 @@
     {
       "id": "adapter_check",
       "request": {
-        "digest": "sha256:1af022c1b19561fa5e6826f19527d35b22d6443f376bca9becde0d1e5f453865",
+        "digest": "sha256:82da1ba8e9f6bc252c68d57891a14c879f6bb0e1c265cac22ba94875585c4493",
         "id": "migra.request.adapter_check",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:6500bbce94c05b0320eae581b6adacece4f400f5878102ba8d4bc1eec7e0a74a",
+        "digest": "sha256:e2ecbbad612657f2728c72fe0fdb2ee8aebee6d5db546eff4cb7c9ad97cf1a97",
         "id": "migra.result.adapter_check",
         "revision": 1
       }
@@ -481,12 +494,12 @@
     {
       "id": "adapter_install",
       "request": {
-        "digest": "sha256:6e52ff6c561ac91cd1f33df6584c1e223ffce5478f0389711c7fd8bb77d7d8ac",
+        "digest": "sha256:4cda10ffcb6d2dad692247622692df0cef3d7294b1026a978d864e0003188585",
         "id": "migra.request.adapter_install",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:3a7cd72cc201c3326c051f73b24009b78504d26521aa2784d28a1c3a886e66d5",
+        "digest": "sha256:fd446cfa5b545d016912ca0be2ac0248911b24d1cde36c85694e88b8daad93bc",
         "id": "migra.result.adapter_install",
         "revision": 1
       }
@@ -499,7 +512,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:51b3be6c964ddc69facfdd6d5287b2b1d3976c72afc90931a3b720b8ca83e955",
+        "digest": "sha256:5f9bc712992eb69a87523b0702f34920fbba8aa68fad516887c0e5f4430076b2",
         "id": "migra.result.context_show",
         "revision": 1
       }
@@ -507,12 +520,12 @@
     {
       "id": "context_set",
       "request": {
-        "digest": "sha256:a8ab2ec92e3c2ca47dd961f327c24f974fcbb4bfc402c3b1266558292848e622",
+        "digest": "sha256:8ddc5e7d435ff4ca52dfc972e43aefcfb841e949f207e42f09ff5e23eaae34a7",
         "id": "migra.request.context_set",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:1cbb896616c7458cbc0db6b773f9fe449be56c89b5553d61272596961321f1e8",
+        "digest": "sha256:2ed78ae6c1a0ebc3db0a6d63fca4cc88e996766effca3a1140142b9e2f0f8285",
         "id": "migra.result.context_set",
         "revision": 1
       }
@@ -520,7 +533,7 @@
     {
       "id": "context_clear",
       "request": {
-        "digest": "sha256:765201c9744628ef6e1cb05b4a7b5bda170fef37c9b393ed00e94f7740cc6a5a",
+        "digest": "sha256:70ff24787a781e97284a949e444049e77dfae2b91e792582f3036add00a37298",
         "id": "migra.request.context_clear",
         "revision": 1
       },
@@ -533,12 +546,12 @@
     {
       "id": "worktree_link",
       "request": {
-        "digest": "sha256:d1f4332ce8944fffa660a1217b5555bc50f173f0dab7234c7f0df0023e697cbf",
+        "digest": "sha256:01040ecdf94b6b6cda387dcd6eb160b187efebb72407543ff955b8ecc95ca9ed",
         "id": "migra.request.worktree_link",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:b260f593eaaf38d3af16376634ad44b1e873d94e6ffdb1592c936a16938d904f",
+        "digest": "sha256:7d448a58245d698d6a86296f01c8ad7962635c7b68024241c8182dfccfc594a8",
         "id": "migra.result.worktree_link",
         "revision": 1
       }
@@ -546,12 +559,12 @@
     {
       "id": "worktree_unlink",
       "request": {
-        "digest": "sha256:6d39073845f8f68601cf1752484d5de2dd4eb97ce00d7a43d384a39bc9cb863c",
+        "digest": "sha256:b991f000a71b3f709042e3b961a2a3a46e08f4940623bb27772669e45bc080d1",
         "id": "migra.request.worktree_unlink",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:9026adc7fcc427d44d62360fdd267b69903b7dd578c9b27ee7d7755ecec7a6ed",
+        "digest": "sha256:6383f7a4cfc33b3d264a393e3f304cc1d06fa180f82d34e78c331163c4d66a2b",
         "id": "migra.result.worktree_unlink",
         "revision": 1
       }
@@ -564,7 +577,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:bde3eb07e9102ccc94ce063745662e1286e84edadf77b9707fa3b881f9996bfb",
+        "digest": "sha256:608c13c4866fd825e090e4d414d13980d5cfd56674ad38f5913c6c49d5c3a5de",
         "id": "migra.result.worktree_list",
         "revision": 1
       }
@@ -572,12 +585,12 @@
     {
       "id": "change_new",
       "request": {
-        "digest": "sha256:081ca5b3ccd6d2fbaf64cb2a8203494680851cb405dc54cf16e652385c9a0ade",
+        "digest": "sha256:1daa6a30e62aa1550a4c8054be456be1aea691cd4963a0d8bb8b959bfbcee858",
         "id": "migra.request.change_new",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:386a794c79495764bbfc0146d19c879aaf5a588623c028685a8831251262da82",
+        "digest": "sha256:86b38d63fa47e94d064594286bb72de04740cb944b473389a6baa05491e81179",
         "id": "migra.result.change_new",
         "revision": 1
       }
@@ -585,12 +598,12 @@
     {
       "id": "change_show",
       "request": {
-        "digest": "sha256:5f859a3e9722a222007114d73c0301e6312b1f3e266c8394eff7962450e9968d",
+        "digest": "sha256:4a544e39387023343d13e0fbca208caa4f3cd400d2e884768e6c29b77756f885",
         "id": "migra.request.change_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:8e68ebe52ac470ee158fb54d5eb7c54322522a5187a38667980cbe003b16a8b0",
+        "digest": "sha256:a9e474e31b2fb714fa914dbf66215d73438ea8bfd3a0c477c766c17c82ffb6d5",
         "id": "migra.result.change_show",
         "revision": 1
       }
@@ -598,12 +611,12 @@
     {
       "id": "change_edit",
       "request": {
-        "digest": "sha256:1c50396d9bbc47fb088a00467cd41f098009a0fbbc44af43035da607c025152a",
+        "digest": "sha256:9d62065b3bdd22af5e20c354d7ad26b21ce27b6fa0603d775cb21bb389de4e40",
         "id": "migra.request.change_edit",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:b853dfc5edcdddea4012b8c4298156be1bfc73aee42cc547fe6b4a616af00b3d",
+        "digest": "sha256:fd3c51599d402b4c5bf78c941bfedf0387eab08301729a4de29dbb056df915d2",
         "id": "migra.result.change_edit",
         "revision": 1
       }
@@ -611,12 +624,12 @@
     {
       "id": "change_rebase",
       "request": {
-        "digest": "sha256:f5410420059226208f17a4ae2140060b7fe42f62e3fb4150acf160a9572b644e",
+        "digest": "sha256:0ec07fb44b31f57bd25ef5e8b51bde9e5b2c4aa55d6043cd7a82deedec8ac95e",
         "id": "migra.request.change_rebase",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:fbc5ed82c17d52b850f397ce4d802b0bc1b798b39767ae5ce72cb48f44b4f829",
+        "digest": "sha256:5ebc7c6142be7c1a459dad6b88752800b96ae9291b241679bdedf9817b0a3506",
         "id": "migra.result.change_rebase",
         "revision": 1
       }
@@ -624,12 +637,12 @@
     {
       "id": "change_split",
       "request": {
-        "digest": "sha256:4e5381424cbceb6b8197fadefe09f7f5ee9c98b11e395dcda4de5ab43063686d",
+        "digest": "sha256:b851a650b81ce5d2c9b0462a6b4457b09b8f7d81ed79c8b8a25025472fe8327e",
         "id": "migra.request.change_split",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:8b720922e4011fd2d3a1adfe0d48d149004288084f74552b7ebde7fdbc321563",
+        "digest": "sha256:805410859fde502cec1241eacdebfbd3ace1f5ec87b7c2480c037b84a05ede4c",
         "id": "migra.result.change_split",
         "revision": 1
       }
@@ -637,7 +650,7 @@
     {
       "id": "change_remove",
       "request": {
-        "digest": "sha256:948d48fe0a60cc31fa57cf34f4f3e228f0466d537c346b12911c0c0f3dd2c697",
+        "digest": "sha256:d674207c09f792f656128414beadaf88c19d1da34f8199815232735767203881",
         "id": "migra.request.change_remove",
         "revision": 1
       },
@@ -650,12 +663,12 @@
     {
       "id": "change_build",
       "request": {
-        "digest": "sha256:8edca9257a87c73395ca8f88120867923823a52681e1138eee200cd17a2c4b1f",
+        "digest": "sha256:d8066aefc98c946b7e15e2fee2cecb8026614bcd82ad2f1f8eebfe74beceecfe",
         "id": "migra.request.change_build",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:2875679d3168a7247794566ffb3a83937fd4e20b993d4e3ad000044638ca37e2",
+        "digest": "sha256:f2d7879bd1fc03843da1805e0dfed6e7be614b54d093924b0355b57b093fab11",
         "id": "migra.result.change_build",
         "revision": 1
       }
@@ -663,12 +676,12 @@
     {
       "id": "source_compose",
       "request": {
-        "digest": "sha256:5123f0cdbd3ca14412e215d590f612bd576a479bb3622455bb0c1f7e7ff83bb8",
+        "digest": "sha256:39c6b864bbf2a967ea2cb7db0afd4049ddd0da85d770fb2d0a228b6ac34afdca",
         "id": "migra.request.source_compose",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:7abea4ebc33846e815f256ae2acbf76332cae06dd5ac53248a26e0b1ab904dfd",
+        "digest": "sha256:4b5e90f396e735559cbf9526da3ca991a9280220f47dd7fc077552b1ab688577",
         "id": "migra.result.source_compose",
         "revision": 1
       }
@@ -676,12 +689,12 @@
     {
       "id": "source_check",
       "request": {
-        "digest": "sha256:f834e630574dafac811ee434942f07caa3e149a270ab0b9d3efd1b9cf63c5647",
+        "digest": "sha256:4363223f7e651a5d437ae953028df7e54cb698a9c3d413f7b5be46cf99dfc42a",
         "id": "migra.request.source_check",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:99736992b117848bb748a28986a739eb35e34554359e4105d47db77ba2158458",
+        "digest": "sha256:222672c0f26cb70c476d8551586f62bb1a35750dbbf5aa15184ab58a8ba75cf4",
         "id": "migra.result.source_check",
         "revision": 1
       }
@@ -689,12 +702,12 @@
     {
       "id": "source_show",
       "request": {
-        "digest": "sha256:80763fc71cc3f655e528827d9ed695cfaeb57606485cc51f7c6709807719e4dc",
+        "digest": "sha256:0f2d0237828020bd4a94e8d64bb6b2847a77a589c1b90736083ac9323ec862b3",
         "id": "migra.request.source_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:2e8ef9ca98396d67309a47203b181587bfdfc1b0194f92cdc07af40494d54e03",
+        "digest": "sha256:81c3bb52826f826670064193937d52d708265e1c5a922829ffe2e420ec1be127",
         "id": "migra.result.source_show",
         "revision": 1
       }
@@ -702,12 +715,12 @@
     {
       "id": "document_check",
       "request": {
-        "digest": "sha256:fd161ee18611b99e8d96f4750ece47faebfb86ed7e9b2c22b536b2629f1cbaa1",
+        "digest": "sha256:82472339734f6359cff720a524322090cc683f2ef77f1967175fb5e4ad3fa9a2",
         "id": "migra.request.document_check",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:7fefde4648672512dee16094c06532a18570ea54676c0819e0852ffe6a48801e",
+        "digest": "sha256:8ddc971862d80474a50360accb168bb4ab754cb4d83f57e5401c01538545a6a5",
         "id": "migra.result.document_check",
         "revision": 1
       }
@@ -715,12 +728,12 @@
     {
       "id": "document_format",
       "request": {
-        "digest": "sha256:4718603aff4166f760c96cc2457e27e6f16a25a6de9a52a8d4b720dc5f47c491",
+        "digest": "sha256:0eba9464b104244e37b047421d8d78e95242d61972a47f63a5a4da3be879d914",
         "id": "migra.request.document_format",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:075ef7a1b9bbcc87fe7dc68b32364f1cfae0296122b526df40fc5c538263cd84",
+        "digest": "sha256:bbef600de06297dc401d02bdcc1cc3242ec508f92a45b023b73acdc1d1a2f1bc",
         "id": "migra.result.document_format",
         "revision": 1
       }
@@ -728,12 +741,12 @@
     {
       "id": "document_upgrade",
       "request": {
-        "digest": "sha256:03a06d72f3eedf5d7a2357b6f7523bd966053f7963173a50bf7ee4dbbeb57baa",
+        "digest": "sha256:20eea9a8f68ca97c6f6af930d900801a2e57fc8f2ea8ea358ba0b99d587f0097",
         "id": "migra.request.document_upgrade",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:3e71f5c46e87682dc727f565f2dafa1d1e475d38d670857c62782945f18a2374",
+        "digest": "sha256:7f323c18e90341ac46be752dcedb67b36ddbeec5feba4f92891a0315a206478c",
         "id": "migra.result.document_upgrade",
         "revision": 1
       }
@@ -741,12 +754,12 @@
     {
       "id": "lock_check",
       "request": {
-        "digest": "sha256:481dff736e2d50198c94b0020dd1f340aeb69268cbcca03b768dd81daa87e019",
+        "digest": "sha256:0fe401b68ea6f55f34c063c40a6fc33bb996744b3b898bf179c2bd0182ce82d1",
         "id": "migra.request.lock_check",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:b12ea3b80d9ddcc48b8abe0990ade63cc5563a743d3e839602da827a3e4de839",
+        "digest": "sha256:af5d78822dd3350d59e20410f08ca2dbdc3a50c2d957879ab479624112bd7fbd",
         "id": "migra.result.lock_check",
         "revision": 1
       }
@@ -754,12 +767,12 @@
     {
       "id": "lock_update",
       "request": {
-        "digest": "sha256:ab6d4b74562939d467b04374ad772aa1271cab2e6a6d4de36847b6ec308653cb",
+        "digest": "sha256:55e7b98fe84a0d59247c7b184794d30bd6fd21b74bc235e11aa604139f1f0e9f",
         "id": "migra.request.lock_update",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:64099a15ebf8227bf1b0fcd06ece6e9ed882ec8c84a87a210d0da6e4a6a77d51",
+        "digest": "sha256:a71aa3cf72edd5e29bc9561e3d07b1d4e093605ccfcac93da22096e8150b5266",
         "id": "migra.result.lock_update",
         "revision": 1
       }
@@ -767,12 +780,12 @@
     {
       "id": "inspect",
       "request": {
-        "digest": "sha256:000df51012e8d8236fd1fc628bb4f1bd7abe0d5b2d3ca9148938be2fb133c6bc",
+        "digest": "sha256:88061a540ab305c665f5163d5b9523996516543a657adbc8a9d523cff77b4359",
         "id": "migra.request.inspect",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:7dc1ce9e5846e00f03b47aad5f1e549b5bb064fd265cb668f7bb956a67a1fdbc",
+        "digest": "sha256:6086e6e7c2d01e2a7499aaf3b1f90b9e79b77ecbf4b387b773e40e01a6542ab5",
         "id": "migra.result.inspect",
         "revision": 1
       }
@@ -780,12 +793,12 @@
     {
       "id": "status",
       "request": {
-        "digest": "sha256:7f69c6302e4204d9ecd8bb6a19837cbb38e43c08804f9f355b3b6e7a1c4e983d",
+        "digest": "sha256:2015914756ac245cdd7f43177c8d9b4f03a946370047e6719ed4fff5a6bb5356",
         "id": "migra.request.status",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:426b337bebef100ae35fbe8c1f765452378803292afff9743655e03d904342ca",
+        "digest": "sha256:95a40f5931bd077dda109b79f783fc7a9d7d91ad4102218ad7f9bce61a8f87ba",
         "id": "migra.result.status",
         "revision": 1
       }
@@ -793,12 +806,12 @@
     {
       "id": "diff",
       "request": {
-        "digest": "sha256:bd460528a1d1e13647ed42c80dc233662a83bcd48b6b1c702d99ae3a91174a79",
+        "digest": "sha256:d3320055f263d6c1c307f40eaefccb01720f55e85c5d82774bad1f8a930a29be",
         "id": "migra.request.diff",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:397211cacedc7d56aa8ae424ccc78e869a35e9d45571087aea2db10ba7b81cd8",
+        "digest": "sha256:ea3fe1a7c95ef02c3f47c305fdd087e6b4ebc193be82997c06a4f80dbe4c84e8",
         "id": "migra.result.diff",
         "revision": 1
       }
@@ -806,12 +819,12 @@
     {
       "id": "plan_create",
       "request": {
-        "digest": "sha256:6e5f45453ce755dcbc0cd2d70406da2ce421112194cd951fc496f7cc0651eca5",
+        "digest": "sha256:3a8c3b03892b6fdb49fc64d4a042bc477d6b7845cc3df62a029ec7b11f922ff2",
         "id": "migra.request.plan_create",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:b71480cbda71b09193e73bffcbf2cb2cf8918b64f85e4d97da1796a6976f8407",
+        "digest": "sha256:be79898d88e931244f6a15a95279363032ca40bfa69537e7de3f814ac45cf908",
         "id": "migra.result.plan_create",
         "revision": 1
       }
@@ -819,12 +832,12 @@
     {
       "id": "plan_show",
       "request": {
-        "digest": "sha256:f72dfb4b99cb4a099e558e9ffecf6c9f739262bd1f4597b4790e551808a5f288",
+        "digest": "sha256:cffa0e02793d25493baa61d5ef7d95c33701abe968c192d0fb39489a19bf5c63",
         "id": "migra.request.plan_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:6043ceb2b29d5a5902e06b6b66f5b221def91670dbbd034e83e250231518b024",
+        "digest": "sha256:3a58ff28c5d0eb9ef3c61e3c0d23ac7d558f509619ad748a97fc0bca2e4472cd",
         "id": "migra.result.plan_show",
         "revision": 1
       }
@@ -832,12 +845,12 @@
     {
       "id": "plan_list",
       "request": {
-        "digest": "sha256:fef254c11be58df515ddc0cb0692dfeb976193b92c0ed1949b1e6a4d85f3f0b3",
+        "digest": "sha256:b7422f47496513586f4b1c9067d0ca4a1a60a5ddfe902b180ea932a29b6b142b",
         "id": "migra.request.plan_list",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:c1416c89c6106017a8fe8cd06758025a047a0f977d8226a20f3eaaffa4eae647",
+        "digest": "sha256:5a8e87f770d7aeab58b33b4c1b83245a9e8e6fd34d45d7727a711183d72a6462",
         "id": "migra.result.plan_list",
         "revision": 1
       }
@@ -845,12 +858,12 @@
     {
       "id": "plan_export",
       "request": {
-        "digest": "sha256:778604d153b367de221d048819666df057b48ae7d4d629614670a0e49e7fbe4f",
+        "digest": "sha256:61ee371fd45b93b988210ea22874b348b302c148666294e6ac09f096e94aa65c",
         "id": "migra.request.plan_export",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:add2cb15f3ded0325c4282a9c66874d11b81b3de109a5127d475e88f7047f7af",
+        "digest": "sha256:15b364a2509e45b6c1ebf8e5cf0733af93c3d203b1c3e0e921630e0aba34e6e8",
         "id": "migra.result.plan_export",
         "revision": 1
       }
@@ -858,12 +871,12 @@
     {
       "id": "apply",
       "request": {
-        "digest": "sha256:76f40d39474012d93cd4c67fe93287ebbdb6a65850c4b2e1e20253b423a8684a",
+        "digest": "sha256:56c243b31a568322d71c325acb75a6083e23d18c965563842b38c2df84fd4392",
         "id": "migra.request.apply",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:ddfc2e4dc088ec5c4b3f9b15dc30255d89aeb8bb6be1e85a893cfd613a443d02",
+        "digest": "sha256:883197b9e3e04c555f4fe34e4016c0230de845456cb64a79d1c62cf688a23eeb",
         "id": "migra.result.apply",
         "revision": 1
       }
@@ -871,12 +884,12 @@
     {
       "id": "verify",
       "request": {
-        "digest": "sha256:b551afc1cd323d898567b7a8335e9dfb52fbb55713b33b7258366a644888f6bf",
+        "digest": "sha256:531fa36ca6d8a8af352a067c53fd0a6ae96c5379861bea43b817004e3104fee2",
         "id": "migra.request.verify",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:1bfeac6de5b92646406be9e7600e95c9b4b613263560641b0391a41a678831e5",
+        "digest": "sha256:b7c7b7a729f98945385a4ec0884d4e5e1e67ac55ea970f8c3084786298a17b3c",
         "id": "migra.result.verify",
         "revision": 1
       }
@@ -884,12 +897,12 @@
     {
       "id": "test_run",
       "request": {
-        "digest": "sha256:e3a3fda9c8eef7181aeba6c852ddeef1873fae4ea08bcfe42455a86353980c98",
+        "digest": "sha256:625ea497c532c3a4e2533bc4dbbb3a324190a88e9ef4b014bdfbb79e36626787",
         "id": "migra.request.test_run",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:bd520a1faeb15d4192632cb6f9819b720d06dd328fddcd311ae9dbb9f83fe7a5",
+        "digest": "sha256:98ca5669de07d0e5c9c46ef801c09d049fe534f0ac58efda934a02dacf18e382",
         "id": "migra.result.test_run",
         "revision": 1
       }
@@ -897,12 +910,12 @@
     {
       "id": "test_list",
       "request": {
-        "digest": "sha256:a02a15785cecd4fda266ef4105050a5598cbacce196eaef4833993c5d11c67e1",
+        "digest": "sha256:6400e8031327e6dd87a774adf631fa18726350915bfe72cd9aee0220ed5e2cb0",
         "id": "migra.request.test_list",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:fb0fd910cf65688e0d768b3edecdd4e564d7baae57b9374ebeffadea8ed5a880",
+        "digest": "sha256:73956b441a941a3d6ee230de45e580f99bf29576e47bce7719ccd20a75b83d31",
         "id": "migra.result.test_list",
         "revision": 1
       }
@@ -910,12 +923,12 @@
     {
       "id": "test_show",
       "request": {
-        "digest": "sha256:7fa1354a69ecab3be06e546879fa180a596380de0a2af586a9193a6c94a59f74",
+        "digest": "sha256:26182b4e262ec6fb510bd4e33c18e171dd21abb3abb85e0bba7827c0e60330ce",
         "id": "migra.request.test_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:bd62269db3214428fd33dd00be95a6a29477b7260e9975b548fd8b369eabc6e1",
+        "digest": "sha256:b408909446aec54aae6e01debf71b18791ecac4840964e857ca9b9634ab19944",
         "id": "migra.result.test_show",
         "revision": 1
       }
@@ -923,12 +936,12 @@
     {
       "id": "run_list",
       "request": {
-        "digest": "sha256:8fd8cbc8396a784f80def33188548a5a0e269a947f7d90b4d22b8f45c3700c89",
+        "digest": "sha256:23879e9daf4d0829dc6cf8190398dada2117fc5b7b26660be83cab6507eef6bb",
         "id": "migra.request.run_list",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:1be20e5b1051ba2edc4458ea15128fed4febbd4f9a998d45e2afed9761e8bf63",
+        "digest": "sha256:660b985dd670474c41a3f2fc5f0d69d766c6e0e11af2c7bb67b3314736c3ad53",
         "id": "migra.result.run_list",
         "revision": 1
       }
@@ -936,12 +949,12 @@
     {
       "id": "run_show",
       "request": {
-        "digest": "sha256:067eef28a1e99b457ca0dde2a5d56e83acfb2983f01169f321cb4ac2debda0ee",
+        "digest": "sha256:a311c5a96220d8d27aaf7a2fe8c1edff45c5bba23a58ce88f7ec406671398c8e",
         "id": "migra.request.run_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:c0d4908a5cbf00f51b616c0bfb4a2f4c98ce298dc84f16d3fe6f3c75fe56142c",
+        "digest": "sha256:8f2f37718c4a614e3a88aa0b1aa31601c765cfc74c27d504588ad0489044f178",
         "id": "migra.result.run_show",
         "revision": 1
       }
@@ -954,12 +967,12 @@
       },
       "id": "run_events",
       "request": {
-        "digest": "sha256:c42ba7ac9d06f4d00c0cba0f7b6c496c1581ba92e4cef9d59b72fe517a141217",
+        "digest": "sha256:a7a90749a203962509cd2dd0645448328c8f2514e5be1d3b27821102272946d7",
         "id": "migra.request.run_events",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:80f8b4596c503ebcfa1240bc01818c44c31ec8fcbf26fd4a142d948049d2f748",
+        "digest": "sha256:500da788543279c86955c0fe4684c8ce244c89cf9ab53d6f7d04da922aa705ea",
         "id": "migra.result.run_events",
         "revision": 1
       }
@@ -967,12 +980,12 @@
     {
       "id": "run_wait",
       "request": {
-        "digest": "sha256:28893272b10fd5446758a62eed37fd4afdd7d3067064f8778e5913a42692ad96",
+        "digest": "sha256:cf63ffe6dda8a43a4487dac57fe629be1c2bc37ffae0157279982abcc2f1446e",
         "id": "migra.request.run_wait",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:a55b86c1834f189df06d6bf5b859b8c5c6001d113d534ebc9c7a2f788c2e843d",
+        "digest": "sha256:4049a860529dce0b7b4d62eea57222980319dd1fad6ba0e9f967e55301de601e",
         "id": "migra.result.run_wait",
         "revision": 1
       }
@@ -980,12 +993,12 @@
     {
       "id": "run_reconcile",
       "request": {
-        "digest": "sha256:b20e89fbd86b885958bf9f1755c7928ca419bb0e53382c93094f154839739a21",
+        "digest": "sha256:2eb7e5cfb7acc48a2c739db960057a9774902ca8c51e76f94f1f9677633abb45",
         "id": "migra.request.run_reconcile",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:ec2ba7f44cae49164a3cf3f3c78f88688749f726fdcdebe49da992c0732d0949",
+        "digest": "sha256:edde2a301b269f9b61865a957218b7957bea9e08d976e91346ce2cf5c18f9cf3",
         "id": "migra.result.run_reconcile",
         "revision": 1
       }
@@ -993,12 +1006,12 @@
     {
       "id": "run_resume",
       "request": {
-        "digest": "sha256:bbe1b57e497c7ceb8a88dc682752c13dead726a6a6e15b41fb6d49c4779dd8fa",
+        "digest": "sha256:d0686dcc8b7a0e08e1c90ee41fce25779638d5b511cf516b8e8b8ac928fe9825",
         "id": "migra.request.run_resume",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:cd91bcdcfe56e32f22691c5b4e27625ae9b18fa6ed5cfa7e612a6bcbee136325",
+        "digest": "sha256:5a3cea83e180ed153008bf3f04f74f135dcc6a7605fb8b74ab6f8be14201b953",
         "id": "migra.result.run_resume",
         "revision": 1
       }
@@ -1006,12 +1019,12 @@
     {
       "id": "run_cancel",
       "request": {
-        "digest": "sha256:a53fc8117fa397f4a387ce7948924ea1225d053a400d9b7bbb422879c00d91fa",
+        "digest": "sha256:9ee5decb612edad7d49cdf2d1b6ce20c3caa8478b45e8dcbf57fc320c508d0c9",
         "id": "migra.request.run_cancel",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:a0bfffc120fe63f1a3fbe58f1925eed0cf991495aeeaa24b0c6026a45644fb51",
+        "digest": "sha256:9382926f191b913a25663d893efe3a088b69976bfb1c729776ab766d4b655e8c",
         "id": "migra.result.run_cancel",
         "revision": 1
       }
@@ -1019,12 +1032,12 @@
     {
       "id": "worker_serve",
       "request": {
-        "digest": "sha256:ca48dcced22dac987da2b6ac5221d3e9ec0eaaab497fe377f316a9dd97240802",
+        "digest": "sha256:2fb6b2511f6f038030340ea0144c0a5115a5750a04c902bd250efde35825b56a",
         "id": "migra.request.worker_serve",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:0367b0ab822b90163522eed00262fba2ad15c74ff7fdbb9c9ebcfb701cd1bd09",
+        "digest": "sha256:f8162702afa5fac3c8fcea8034b90bf08026684aacd7f9bdffbbf330ecebf933",
         "id": "migra.result.worker_serve",
         "revision": 1
       }
@@ -1032,12 +1045,12 @@
     {
       "id": "worker_show",
       "request": {
-        "digest": "sha256:1a338eefa007c14263b0546e2824997aac4aa4fb2201f86d33c003bafb3cd3fa",
+        "digest": "sha256:af3ad701ff885ce2bd967330c6bdec104d2679b3d7f3ceabba71cdc695e44132",
         "id": "migra.request.worker_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:53266205ec89bb7ce81c2df0f2b779aec7dde05ce180f479da3d2c4fe0f50bf8",
+        "digest": "sha256:e7c8f1dae3c94a638a1a0775ddba48d17adcc68d2ea5357b182166711c614e43",
         "id": "migra.result.worker_show",
         "revision": 1
       }
@@ -1045,12 +1058,12 @@
     {
       "id": "request_show",
       "request": {
-        "digest": "sha256:07722a4ebc15b77cbf158afc99ad7e99b68303ed39d294b9f5ec6435eda3aa6f",
+        "digest": "sha256:90886fccd0fff48ba7a7c3e0a5a12e0fcddc2af325f660431baea7d093993783",
         "id": "migra.request.request_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:6028dc59bdf7b6c0ab12937f462b39293acb7d8d43cd9d0432a61a4c5a7538e0",
+        "digest": "sha256:e9a74fdf720fbd3aed1c28827e189e093ec17fc6a2c9b9b93c6df08c7a504f95",
         "id": "migra.result.request_show",
         "revision": 1
       }
@@ -1063,7 +1076,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:1b9f4c03a5956082f45b2f0f60983bd3ca4f2943df1f26319b45d15d1af8132f",
+        "digest": "sha256:fedb4114b42d09f4da81008e234e1f9db35e2fdc8864c17c10dd3f2c5f1e06db",
         "id": "migra.result.artifact_list",
         "revision": 1
       }
@@ -1071,12 +1084,12 @@
     {
       "id": "artifact_show",
       "request": {
-        "digest": "sha256:b4331d3b931296af0b374845d26315040ea905708bbd75be473e39d765de956b",
+        "digest": "sha256:fc5bef03b12cf0660494fe66d9810db0a2431cf3320d9bf5d700d82c0a61d954",
         "id": "migra.request.artifact_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:2f2de5f98ca166e00d505b9d0ea1fd6191d9ae43d7eabdb5ff236b7435dd9d6a",
+        "digest": "sha256:a1a99580e5f31f383ff811de553c8b9a03650d0160cc139ed9effa62f9f8f1c8",
         "id": "migra.result.artifact_show",
         "revision": 1
       }
@@ -1084,12 +1097,12 @@
     {
       "id": "artifact_import",
       "request": {
-        "digest": "sha256:8322f57c1173e2bceac075d7c611dfed3e03ed763d0adc02ed6f33c822cc3796",
+        "digest": "sha256:1907e027d52acb53ae84579d99416bbc8bab4cc1dd9a3fcb35feadd6a5ba3b3d",
         "id": "migra.request.artifact_import",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:66bf2530a0fbfcae1fca9e3f9550b36fac449c52c3095084f1cc80016168468d",
+        "digest": "sha256:ed9e0d76cbdacc8758da8d0da5cfaa92eef32471307d4e15c1070c254f06b883",
         "id": "migra.result.artifact_import",
         "revision": 1
       }
@@ -1097,12 +1110,12 @@
     {
       "id": "artifact_export",
       "request": {
-        "digest": "sha256:d0c135c004746cd0e15b25d7041f1f7eb9a205d51c6f1eeb878c25f874aed74d",
+        "digest": "sha256:8c48e6ea3c0f9ff9a7e6cc48b4662da1b78d310bf104ef9a072856cec26c8802",
         "id": "migra.request.artifact_export",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:b4bb15eadf735741ae882b34e1b45e3e0000262335689f0a84c5ab3d8f98d68e",
+        "digest": "sha256:59abd87fa3b0479e0e5e495ce18c740b2224e4b0474ab3095b42a01d0230beec",
         "id": "migra.result.artifact_export",
         "revision": 1
       }
@@ -1110,12 +1123,12 @@
     {
       "id": "artifact_publish",
       "request": {
-        "digest": "sha256:763608f6eac85433bc448e5e14d0b14ac8835c09fcdb9d1293f295646e703150",
+        "digest": "sha256:ca16a2a4406e4394be6db8943a1687b4c4775355e1144719fa09bc55313eecc3",
         "id": "migra.request.artifact_publish",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:c3515e712f771e1f4d22cbbf6359a5ece302580959073eeca42a2bda76f92bb4",
+        "digest": "sha256:68d125f17c8aa097b5a86e5116b747f339e7bc6c2fab1ec5a0585a583850c856",
         "id": "migra.result.artifact_publish",
         "revision": 1
       }
@@ -1123,12 +1136,12 @@
     {
       "id": "squash_create",
       "request": {
-        "digest": "sha256:e5059f918879fb25b95c33d3e80b9507c2ad02f201565ec72af3d55ca5142c1d",
+        "digest": "sha256:b4b3fa2af57a7390ff470ac5a450e79d7ef1176d8e14c0ddf4a40479cb37e1c0",
         "id": "migra.request.squash_create",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:e4bc3d41caa5df415fa59957d808a1937fa51eaade372d0cefe10dae617238cc",
+        "digest": "sha256:2fb8efdd12eb197fa9e251a4b4562e0cc11e98699b761fbab16949ce9cd9559d",
         "id": "migra.result.squash_create",
         "revision": 1
       }
@@ -1136,12 +1149,12 @@
     {
       "id": "squash_check",
       "request": {
-        "digest": "sha256:dbf1a9f4afdbe24b17522838c14fce2580d343a454e77031466b4b63e237fc50",
+        "digest": "sha256:f0fcf482c02e631c025240c0a03baf54c182a5741fd92276e76c743fc6bdb609",
         "id": "migra.request.squash_check",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:24ea9c0e967b84e50dba6558e9f69bd33c890d35b489e14f24a495bbdc663e25",
+        "digest": "sha256:390a586f397ed19a86d601fcb0887fbfd25d4d93c40cccb086a9221dba208cb4",
         "id": "migra.result.squash_check",
         "revision": 1
       }
@@ -1149,12 +1162,12 @@
     {
       "id": "squash_show",
       "request": {
-        "digest": "sha256:56e4e1064eb17633cc16f5cfefb20a87fb4da30c8777c0a4b2ec829ac9846a59",
+        "digest": "sha256:bb366a29e018a1228c91c97b7cd80a82155e18d5f7038341a395ee9fd5d181c0",
         "id": "migra.request.squash_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:ca7e531fa18e321a4bcfb110f2ba68dbed81006122e6cf0b2ad5cfd650c06c3c",
+        "digest": "sha256:9ac967baf202e01e78df910c04c7aa34425827b4384d54c0a11272c1e5df3b48",
         "id": "migra.result.squash_show",
         "revision": 1
       }
@@ -1162,12 +1175,12 @@
     {
       "id": "squash_explain",
       "request": {
-        "digest": "sha256:e91e0060138561c8068bb92f08050ae75e9b138366adb03054e37fecf27d897c",
+        "digest": "sha256:cd94f261af2232af47750a9c55197a0244d05351a4ccbc4f577ba1396614ebbc",
         "id": "migra.request.squash_explain",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:5bde1aab9e35d1b9a893c5e3f67e732ba051f21c091735347a18db11ba3835a7",
+        "digest": "sha256:6302cc5df41f1778000eac42218f993de0bd3d8d456dcdf030a1b39955f1e07f",
         "id": "migra.result.squash_explain",
         "revision": 1
       }
@@ -1175,12 +1188,12 @@
     {
       "id": "squash_publish",
       "request": {
-        "digest": "sha256:361d7d3c2e3b2c1c4af84cfa5f69a91993709c0df8769f50497362fe779025a6",
+        "digest": "sha256:55391957f0c0828e507ce5ce4390c4d9d3b182dd8d33f1098922a3056bb430d6",
         "id": "migra.request.squash_publish",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:93f31c65b69005ede141547e292ceba38720be988a4804fc4b739491cb30c13f",
+        "digest": "sha256:07e9c1d8fd28f04f33a9547c22615d2b03c9ac7b7f751bc9de6e0bf1e1dc0459",
         "id": "migra.result.squash_publish",
         "revision": 1
       }
@@ -1188,12 +1201,12 @@
     {
       "id": "squash_retire",
       "request": {
-        "digest": "sha256:47acf9b012b50c4bc9b7dd68075cfae8906adc5bb95e504ae0ebb898b8d30c1f",
+        "digest": "sha256:a4b6f53f6922dd18c357b0c0ee7d162f3582fcc97783749b4f547c1958a92ff6",
         "id": "migra.request.squash_retire",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:c4165c86145cc438e63219070fe665967bd2aebeff7e243af337ec04785f5e60",
+        "digest": "sha256:8b62826c98dccbaf0b55bff5ade028ff998fa209755640304e8906a5549d25ed",
         "id": "migra.result.squash_retire",
         "revision": 1
       }
@@ -1201,12 +1214,12 @@
     {
       "id": "squash_restore_source",
       "request": {
-        "digest": "sha256:ab27e09e199856d38e875f7403203d92588c8956e8c4bb3f60caea93fef72c9c",
+        "digest": "sha256:444a0294700c73baf06c1087301bc79a5cd41cbcd05f381ec4e98bf6d4ae81d0",
         "id": "migra.request.squash_restore_source",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:fa70db63a21bbac9dc13dbaa1ef455c2a85a18da220e9e5a74eadd1532f94f6c",
+        "digest": "sha256:6823acd411fa0664a373a1e479272e8bf55e728d9889612459cafa3333f72fa8",
         "id": "migra.result.squash_restore_source",
         "revision": 1
       }
@@ -1214,12 +1227,12 @@
     {
       "id": "waiver_request",
       "request": {
-        "digest": "sha256:a24db7e55ca8eba5b7c16835f2571bcafe991547b350be5a5f00b65d6913add2",
+        "digest": "sha256:f059213626b3a9244b534fd194eafa7d91612c7c54c7a502d5a3d93d4ab859f9",
         "id": "migra.request.waiver_request",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:4749dcd4f7f48be157c3801464545a1934992a49178480fc5263d3f8b7bd42f6",
+        "digest": "sha256:cd0b4a7d39e7f1557404b99917e9581ae0dcdcc75464b715dade8888116e9f24",
         "id": "migra.result.waiver_request",
         "revision": 1
       }
@@ -1227,12 +1240,12 @@
     {
       "id": "waiver_issue",
       "request": {
-        "digest": "sha256:29ab815950d9f61955bb425a79ca5d2390365bfc7d2c006f317526590bfebdc8",
+        "digest": "sha256:bdde3cf96bfe22056c283d480daeb515d018b3e49e7dd74a71b0e0622651cdd7",
         "id": "migra.request.waiver_issue",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:fcf7fc06f0664963947120bca1edbf7a8be2bc7e0b005bad2d5ca38b9433efcd",
+        "digest": "sha256:bc3a8f5bde3cf5104ab38b1f22358a5364f7e0e4ac9b7c7af3eacef37a36c603",
         "id": "migra.result.waiver_issue",
         "revision": 1
       }
@@ -1245,7 +1258,7 @@
         "revision": 1
       },
       "result": {
-        "digest": "sha256:7de662d4a12ca622fcbf854e7aba99418b72eafbf0cf8d0036e9b0ce3f0b8174",
+        "digest": "sha256:2dbd399a83dcf0ffec4f2f105fe25b45d087450188bcaf9c2a6ec4c1fee08645",
         "id": "migra.result.waiver_list",
         "revision": 1
       }
@@ -1253,12 +1266,12 @@
     {
       "id": "waiver_show",
       "request": {
-        "digest": "sha256:dae5621460a88cb8fb4050f055b11ef692d53c41d02a517f2f4291721b70b0bd",
+        "digest": "sha256:d4868c7657f26ad1ccb126f4835227f8facbe931346afd93ab9d39775e0322f7",
         "id": "migra.request.waiver_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:22f94c1c6f677aeb2e4c36296d13651598c3b63e55f36a1daaa331432bdb243d",
+        "digest": "sha256:62fdaaefb6e75499eee8cf33244cbe56a42c9e80daaf5578269f9d05f550e752",
         "id": "migra.result.waiver_show",
         "revision": 1
       }
@@ -1266,12 +1279,12 @@
     {
       "id": "waiver_revoke",
       "request": {
-        "digest": "sha256:c2ec2672ecd38891726aa471cfea9f1c7cbe61d54c53c368f7e20d88a5821f70",
+        "digest": "sha256:e40ae4db7472acf8eacd1ea6cc670102c8ce4dc94f17dfcca9b78b32857fc901",
         "id": "migra.request.waiver_revoke",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:472825012b0fd70d5850663750b3494c8048f13ad6ac88539653a0fbeae03b60",
+        "digest": "sha256:49104cb0d184cbd630e9124bb1ee21650f39c6b34679ce37d35c028a1f7cffc4",
         "id": "migra.result.waiver_revoke",
         "revision": 1
       }
@@ -1279,12 +1292,12 @@
     {
       "id": "policy_show",
       "request": {
-        "digest": "sha256:02871ea02a1fb41978c72d86ae8582ace9c4e87563c2fe679881c81b4ac28ca7",
+        "digest": "sha256:1cd94f23c77ade32be5375f11c2b554b163fe05c48535b5c3235ce34f123fd9a",
         "id": "migra.request.policy_show",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:695c112fc6bf72f81b8c1bb4cad58def5cf7196daa8b5a7fe871f3926f170df6",
+        "digest": "sha256:c68f5d2c958f4a94eae2601acca2cdcff60c657c9e9a0de2517cf9fee74bf1cd",
         "id": "migra.result.policy_show",
         "revision": 1
       }
@@ -1292,12 +1305,12 @@
     {
       "id": "policy_check",
       "request": {
-        "digest": "sha256:4e8a0771915ef5a0fad6002064d3924ba7ba11726bb75746c76b7e9904abdfce",
+        "digest": "sha256:67c58692bd08e8ab3477ef89993a10c2db75718fab5b1a314c5b7ab1759acc88",
         "id": "migra.request.policy_check",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:443fb5c76375338a1650b2e6c6f26bb4ef748c84ce5f006f0fc4cc60db865e64",
+        "digest": "sha256:a598023b03010a6cab5eea452dcbc3e9a8f4fa29354ed4d3936f471243efb116",
         "id": "migra.result.policy_check",
         "revision": 1
       }
@@ -1305,12 +1318,12 @@
     {
       "id": "report_create",
       "request": {
-        "digest": "sha256:f4dc3c2d7fd76b4a0fd39b0c7ba2c5a8b3f4966678bf77726d22f616e88c556a",
+        "digest": "sha256:846c376d83392edeeb627049bd5eca7392dada9fc5f7ff90f5b8313d1c1a6e56",
         "id": "migra.request.report_create",
         "revision": 1
       },
       "result": {
-        "digest": "sha256:105182ca930bbc0fda6bdfa7d9f1a9cc77f55e37cda1b63cc8ef744fed3b4372",
+        "digest": "sha256:bcf2b427da40dec5bf8c3542dfc3e7c13111b63a7b4450a7344197f785d3c0ff",
         "id": "migra.result.report_create",
         "revision": 1
       }
@@ -1466,7 +1479,7 @@
       "definition": "Result_Help",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:03dfeea0027f1f610fe895dcfce82626f7267f6f2c488c4718ab39df63b04ab9",
+        "digest": "sha256:faba77db079083b3ea39460bfcab39c5ab673c6ae31e28ede9a78767a5d28e9d",
         "id": "migra.result.help",
         "revision": 1
       },
@@ -1526,7 +1539,7 @@
       "definition": "Result_Schema",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2ce64d1d1f00d88b65ba6c559f464e98a41a25c9214827fcb32e8c659d87a9ba",
+        "digest": "sha256:3059c60e1198d2ff7ecade81932cd2b986b2a3240c74054b080f124ff154d06a",
         "id": "migra.result.schema",
         "revision": 1
       },
@@ -1853,6 +1866,26 @@
       "source": "cli"
     },
     {
+      "definition": "Request_TargetAuthorize",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:2bfc56bf11a2f11970b32636e0e64b63c1d7f5c133c0fac8172bfb50c9a4eeae",
+        "id": "migra.request.target_authorize",
+        "revision": 1
+      },
+      "source": "cli"
+    },
+    {
+      "definition": "Result_TargetAuthorize",
+      "domain": "migra/schema/1/jcs-rfc8785-v1",
+      "reference": {
+        "digest": "sha256:05b54052720b0953a909ad6d90667f2060bf5cb828a6dbe9dbf0ce8e108d3a7a",
+        "id": "migra.result.target_authorize",
+        "revision": 1
+      },
+      "source": "cli"
+    },
+    {
       "definition": "Request_AdapterList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
@@ -1866,7 +1899,7 @@
       "definition": "Result_AdapterList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:617bb737c1f39a2ae8001fbecc1e03026c40c6bb12df9b1227f84ee68d5323b0",
+        "digest": "sha256:d25792d17cc8ea09b108b1463f6075bf17a8a63355eb3b5c9e291ffaafefba08",
         "id": "migra.result.adapter_list",
         "revision": 1
       },
@@ -1876,7 +1909,7 @@
       "definition": "Request_AdapterShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:777b8dc3c5df876480974039bd064e02c0e4710b77c7a0ad2cadad35755fa473",
+        "digest": "sha256:9f7e7e7c47c6641ab64b717e45a9005f01929b7c92c1451c003a6b0786d4a21f",
         "id": "migra.request.adapter_show",
         "revision": 1
       },
@@ -1886,7 +1919,7 @@
       "definition": "Result_AdapterShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:15c346eb700dc16e2bd33361889c1e8783f6c508335f712e1d970f326564da31",
+        "digest": "sha256:1b25daf59649147d6d43d2368d7421e6614aa1c0762204ee9844093b86a461dd",
         "id": "migra.result.adapter_show",
         "revision": 1
       },
@@ -1896,7 +1929,7 @@
       "definition": "Request_AdapterCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1af022c1b19561fa5e6826f19527d35b22d6443f376bca9becde0d1e5f453865",
+        "digest": "sha256:82da1ba8e9f6bc252c68d57891a14c879f6bb0e1c265cac22ba94875585c4493",
         "id": "migra.request.adapter_check",
         "revision": 1
       },
@@ -1906,7 +1939,7 @@
       "definition": "Result_AdapterCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6500bbce94c05b0320eae581b6adacece4f400f5878102ba8d4bc1eec7e0a74a",
+        "digest": "sha256:e2ecbbad612657f2728c72fe0fdb2ee8aebee6d5db546eff4cb7c9ad97cf1a97",
         "id": "migra.result.adapter_check",
         "revision": 1
       },
@@ -1916,7 +1949,7 @@
       "definition": "Request_AdapterInstall",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6e52ff6c561ac91cd1f33df6584c1e223ffce5478f0389711c7fd8bb77d7d8ac",
+        "digest": "sha256:4cda10ffcb6d2dad692247622692df0cef3d7294b1026a978d864e0003188585",
         "id": "migra.request.adapter_install",
         "revision": 1
       },
@@ -1926,7 +1959,7 @@
       "definition": "Result_AdapterInstall",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3a7cd72cc201c3326c051f73b24009b78504d26521aa2784d28a1c3a886e66d5",
+        "digest": "sha256:fd446cfa5b545d016912ca0be2ac0248911b24d1cde36c85694e88b8daad93bc",
         "id": "migra.result.adapter_install",
         "revision": 1
       },
@@ -1946,7 +1979,7 @@
       "definition": "Result_ContextShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:51b3be6c964ddc69facfdd6d5287b2b1d3976c72afc90931a3b720b8ca83e955",
+        "digest": "sha256:5f9bc712992eb69a87523b0702f34920fbba8aa68fad516887c0e5f4430076b2",
         "id": "migra.result.context_show",
         "revision": 1
       },
@@ -1956,7 +1989,7 @@
       "definition": "Request_ContextSet",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a8ab2ec92e3c2ca47dd961f327c24f974fcbb4bfc402c3b1266558292848e622",
+        "digest": "sha256:8ddc5e7d435ff4ca52dfc972e43aefcfb841e949f207e42f09ff5e23eaae34a7",
         "id": "migra.request.context_set",
         "revision": 1
       },
@@ -1966,7 +1999,7 @@
       "definition": "Result_ContextSet",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1cbb896616c7458cbc0db6b773f9fe449be56c89b5553d61272596961321f1e8",
+        "digest": "sha256:2ed78ae6c1a0ebc3db0a6d63fca4cc88e996766effca3a1140142b9e2f0f8285",
         "id": "migra.result.context_set",
         "revision": 1
       },
@@ -1976,7 +2009,7 @@
       "definition": "Request_ContextClear",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:765201c9744628ef6e1cb05b4a7b5bda170fef37c9b393ed00e94f7740cc6a5a",
+        "digest": "sha256:70ff24787a781e97284a949e444049e77dfae2b91e792582f3036add00a37298",
         "id": "migra.request.context_clear",
         "revision": 1
       },
@@ -1996,7 +2029,7 @@
       "definition": "Request_WorktreeLink",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:d1f4332ce8944fffa660a1217b5555bc50f173f0dab7234c7f0df0023e697cbf",
+        "digest": "sha256:01040ecdf94b6b6cda387dcd6eb160b187efebb72407543ff955b8ecc95ca9ed",
         "id": "migra.request.worktree_link",
         "revision": 1
       },
@@ -2006,7 +2039,7 @@
       "definition": "Result_WorktreeLink",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b260f593eaaf38d3af16376634ad44b1e873d94e6ffdb1592c936a16938d904f",
+        "digest": "sha256:7d448a58245d698d6a86296f01c8ad7962635c7b68024241c8182dfccfc594a8",
         "id": "migra.result.worktree_link",
         "revision": 1
       },
@@ -2016,7 +2049,7 @@
       "definition": "Request_WorktreeUnlink",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6d39073845f8f68601cf1752484d5de2dd4eb97ce00d7a43d384a39bc9cb863c",
+        "digest": "sha256:b991f000a71b3f709042e3b961a2a3a46e08f4940623bb27772669e45bc080d1",
         "id": "migra.request.worktree_unlink",
         "revision": 1
       },
@@ -2026,7 +2059,7 @@
       "definition": "Result_WorktreeUnlink",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:9026adc7fcc427d44d62360fdd267b69903b7dd578c9b27ee7d7755ecec7a6ed",
+        "digest": "sha256:6383f7a4cfc33b3d264a393e3f304cc1d06fa180f82d34e78c331163c4d66a2b",
         "id": "migra.result.worktree_unlink",
         "revision": 1
       },
@@ -2046,7 +2079,7 @@
       "definition": "Result_WorktreeList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bde3eb07e9102ccc94ce063745662e1286e84edadf77b9707fa3b881f9996bfb",
+        "digest": "sha256:608c13c4866fd825e090e4d414d13980d5cfd56674ad38f5913c6c49d5c3a5de",
         "id": "migra.result.worktree_list",
         "revision": 1
       },
@@ -2056,7 +2089,7 @@
       "definition": "Request_ChangeNew",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:081ca5b3ccd6d2fbaf64cb2a8203494680851cb405dc54cf16e652385c9a0ade",
+        "digest": "sha256:1daa6a30e62aa1550a4c8054be456be1aea691cd4963a0d8bb8b959bfbcee858",
         "id": "migra.request.change_new",
         "revision": 1
       },
@@ -2066,7 +2099,7 @@
       "definition": "Result_ChangeNew",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:386a794c79495764bbfc0146d19c879aaf5a588623c028685a8831251262da82",
+        "digest": "sha256:86b38d63fa47e94d064594286bb72de04740cb944b473389a6baa05491e81179",
         "id": "migra.result.change_new",
         "revision": 1
       },
@@ -2076,7 +2109,7 @@
       "definition": "Request_ChangeShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:5f859a3e9722a222007114d73c0301e6312b1f3e266c8394eff7962450e9968d",
+        "digest": "sha256:4a544e39387023343d13e0fbca208caa4f3cd400d2e884768e6c29b77756f885",
         "id": "migra.request.change_show",
         "revision": 1
       },
@@ -2086,7 +2119,7 @@
       "definition": "Result_ChangeShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:8e68ebe52ac470ee158fb54d5eb7c54322522a5187a38667980cbe003b16a8b0",
+        "digest": "sha256:a9e474e31b2fb714fa914dbf66215d73438ea8bfd3a0c477c766c17c82ffb6d5",
         "id": "migra.result.change_show",
         "revision": 1
       },
@@ -2096,7 +2129,7 @@
       "definition": "Request_ChangeEdit",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1c50396d9bbc47fb088a00467cd41f098009a0fbbc44af43035da607c025152a",
+        "digest": "sha256:9d62065b3bdd22af5e20c354d7ad26b21ce27b6fa0603d775cb21bb389de4e40",
         "id": "migra.request.change_edit",
         "revision": 1
       },
@@ -2106,7 +2139,7 @@
       "definition": "Result_ChangeEdit",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b853dfc5edcdddea4012b8c4298156be1bfc73aee42cc547fe6b4a616af00b3d",
+        "digest": "sha256:fd3c51599d402b4c5bf78c941bfedf0387eab08301729a4de29dbb056df915d2",
         "id": "migra.result.change_edit",
         "revision": 1
       },
@@ -2116,7 +2149,7 @@
       "definition": "Request_ChangeRebase",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:f5410420059226208f17a4ae2140060b7fe42f62e3fb4150acf160a9572b644e",
+        "digest": "sha256:0ec07fb44b31f57bd25ef5e8b51bde9e5b2c4aa55d6043cd7a82deedec8ac95e",
         "id": "migra.request.change_rebase",
         "revision": 1
       },
@@ -2126,7 +2159,7 @@
       "definition": "Result_ChangeRebase",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fbc5ed82c17d52b850f397ce4d802b0bc1b798b39767ae5ce72cb48f44b4f829",
+        "digest": "sha256:5ebc7c6142be7c1a459dad6b88752800b96ae9291b241679bdedf9817b0a3506",
         "id": "migra.result.change_rebase",
         "revision": 1
       },
@@ -2136,7 +2169,7 @@
       "definition": "Request_ChangeSplit",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:4e5381424cbceb6b8197fadefe09f7f5ee9c98b11e395dcda4de5ab43063686d",
+        "digest": "sha256:b851a650b81ce5d2c9b0462a6b4457b09b8f7d81ed79c8b8a25025472fe8327e",
         "id": "migra.request.change_split",
         "revision": 1
       },
@@ -2146,7 +2179,7 @@
       "definition": "Result_ChangeSplit",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:8b720922e4011fd2d3a1adfe0d48d149004288084f74552b7ebde7fdbc321563",
+        "digest": "sha256:805410859fde502cec1241eacdebfbd3ace1f5ec87b7c2480c037b84a05ede4c",
         "id": "migra.result.change_split",
         "revision": 1
       },
@@ -2156,7 +2189,7 @@
       "definition": "Request_ChangeRemove",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:948d48fe0a60cc31fa57cf34f4f3e228f0466d537c346b12911c0c0f3dd2c697",
+        "digest": "sha256:d674207c09f792f656128414beadaf88c19d1da34f8199815232735767203881",
         "id": "migra.request.change_remove",
         "revision": 1
       },
@@ -2176,7 +2209,7 @@
       "definition": "Request_ChangeBuild",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:8edca9257a87c73395ca8f88120867923823a52681e1138eee200cd17a2c4b1f",
+        "digest": "sha256:d8066aefc98c946b7e15e2fee2cecb8026614bcd82ad2f1f8eebfe74beceecfe",
         "id": "migra.request.change_build",
         "revision": 1
       },
@@ -2186,7 +2219,7 @@
       "definition": "Result_ChangeBuild",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2875679d3168a7247794566ffb3a83937fd4e20b993d4e3ad000044638ca37e2",
+        "digest": "sha256:f2d7879bd1fc03843da1805e0dfed6e7be614b54d093924b0355b57b093fab11",
         "id": "migra.result.change_build",
         "revision": 1
       },
@@ -2196,7 +2229,7 @@
       "definition": "Request_SourceCompose",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:5123f0cdbd3ca14412e215d590f612bd576a479bb3622455bb0c1f7e7ff83bb8",
+        "digest": "sha256:39c6b864bbf2a967ea2cb7db0afd4049ddd0da85d770fb2d0a228b6ac34afdca",
         "id": "migra.request.source_compose",
         "revision": 1
       },
@@ -2206,7 +2239,7 @@
       "definition": "Result_SourceCompose",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7abea4ebc33846e815f256ae2acbf76332cae06dd5ac53248a26e0b1ab904dfd",
+        "digest": "sha256:4b5e90f396e735559cbf9526da3ca991a9280220f47dd7fc077552b1ab688577",
         "id": "migra.result.source_compose",
         "revision": 1
       },
@@ -2216,7 +2249,7 @@
       "definition": "Request_SourceCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:f834e630574dafac811ee434942f07caa3e149a270ab0b9d3efd1b9cf63c5647",
+        "digest": "sha256:4363223f7e651a5d437ae953028df7e54cb698a9c3d413f7b5be46cf99dfc42a",
         "id": "migra.request.source_check",
         "revision": 1
       },
@@ -2226,7 +2259,7 @@
       "definition": "Result_SourceCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:99736992b117848bb748a28986a739eb35e34554359e4105d47db77ba2158458",
+        "digest": "sha256:222672c0f26cb70c476d8551586f62bb1a35750dbbf5aa15184ab58a8ba75cf4",
         "id": "migra.result.source_check",
         "revision": 1
       },
@@ -2236,7 +2269,7 @@
       "definition": "Request_SourceShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:80763fc71cc3f655e528827d9ed695cfaeb57606485cc51f7c6709807719e4dc",
+        "digest": "sha256:0f2d0237828020bd4a94e8d64bb6b2847a77a589c1b90736083ac9323ec862b3",
         "id": "migra.request.source_show",
         "revision": 1
       },
@@ -2246,7 +2279,7 @@
       "definition": "Result_SourceShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2e8ef9ca98396d67309a47203b181587bfdfc1b0194f92cdc07af40494d54e03",
+        "digest": "sha256:81c3bb52826f826670064193937d52d708265e1c5a922829ffe2e420ec1be127",
         "id": "migra.result.source_show",
         "revision": 1
       },
@@ -2256,7 +2289,7 @@
       "definition": "Request_DocumentCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fd161ee18611b99e8d96f4750ece47faebfb86ed7e9b2c22b536b2629f1cbaa1",
+        "digest": "sha256:82472339734f6359cff720a524322090cc683f2ef77f1967175fb5e4ad3fa9a2",
         "id": "migra.request.document_check",
         "revision": 1
       },
@@ -2266,7 +2299,7 @@
       "definition": "Result_DocumentCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7fefde4648672512dee16094c06532a18570ea54676c0819e0852ffe6a48801e",
+        "digest": "sha256:8ddc971862d80474a50360accb168bb4ab754cb4d83f57e5401c01538545a6a5",
         "id": "migra.result.document_check",
         "revision": 1
       },
@@ -2276,7 +2309,7 @@
       "definition": "Request_DocumentFormat",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:4718603aff4166f760c96cc2457e27e6f16a25a6de9a52a8d4b720dc5f47c491",
+        "digest": "sha256:0eba9464b104244e37b047421d8d78e95242d61972a47f63a5a4da3be879d914",
         "id": "migra.request.document_format",
         "revision": 1
       },
@@ -2286,7 +2319,7 @@
       "definition": "Result_DocumentFormat",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:075ef7a1b9bbcc87fe7dc68b32364f1cfae0296122b526df40fc5c538263cd84",
+        "digest": "sha256:bbef600de06297dc401d02bdcc1cc3242ec508f92a45b023b73acdc1d1a2f1bc",
         "id": "migra.result.document_format",
         "revision": 1
       },
@@ -2296,7 +2329,7 @@
       "definition": "Request_DocumentUpgrade",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:03a06d72f3eedf5d7a2357b6f7523bd966053f7963173a50bf7ee4dbbeb57baa",
+        "digest": "sha256:20eea9a8f68ca97c6f6af930d900801a2e57fc8f2ea8ea358ba0b99d587f0097",
         "id": "migra.request.document_upgrade",
         "revision": 1
       },
@@ -2306,7 +2339,7 @@
       "definition": "Result_DocumentUpgrade",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:3e71f5c46e87682dc727f565f2dafa1d1e475d38d670857c62782945f18a2374",
+        "digest": "sha256:7f323c18e90341ac46be752dcedb67b36ddbeec5feba4f92891a0315a206478c",
         "id": "migra.result.document_upgrade",
         "revision": 1
       },
@@ -2316,7 +2349,7 @@
       "definition": "Request_LockCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:481dff736e2d50198c94b0020dd1f340aeb69268cbcca03b768dd81daa87e019",
+        "digest": "sha256:0fe401b68ea6f55f34c063c40a6fc33bb996744b3b898bf179c2bd0182ce82d1",
         "id": "migra.request.lock_check",
         "revision": 1
       },
@@ -2326,7 +2359,7 @@
       "definition": "Result_LockCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b12ea3b80d9ddcc48b8abe0990ade63cc5563a743d3e839602da827a3e4de839",
+        "digest": "sha256:af5d78822dd3350d59e20410f08ca2dbdc3a50c2d957879ab479624112bd7fbd",
         "id": "migra.result.lock_check",
         "revision": 1
       },
@@ -2336,7 +2369,7 @@
       "definition": "Request_LockUpdate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ab6d4b74562939d467b04374ad772aa1271cab2e6a6d4de36847b6ec308653cb",
+        "digest": "sha256:55e7b98fe84a0d59247c7b184794d30bd6fd21b74bc235e11aa604139f1f0e9f",
         "id": "migra.request.lock_update",
         "revision": 1
       },
@@ -2346,7 +2379,7 @@
       "definition": "Result_LockUpdate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:64099a15ebf8227bf1b0fcd06ece6e9ed882ec8c84a87a210d0da6e4a6a77d51",
+        "digest": "sha256:a71aa3cf72edd5e29bc9561e3d07b1d4e093605ccfcac93da22096e8150b5266",
         "id": "migra.result.lock_update",
         "revision": 1
       },
@@ -2356,7 +2389,7 @@
       "definition": "Request_Inspect",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:000df51012e8d8236fd1fc628bb4f1bd7abe0d5b2d3ca9148938be2fb133c6bc",
+        "digest": "sha256:88061a540ab305c665f5163d5b9523996516543a657adbc8a9d523cff77b4359",
         "id": "migra.request.inspect",
         "revision": 1
       },
@@ -2366,7 +2399,7 @@
       "definition": "Result_Inspect",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7dc1ce9e5846e00f03b47aad5f1e549b5bb064fd265cb668f7bb956a67a1fdbc",
+        "digest": "sha256:6086e6e7c2d01e2a7499aaf3b1f90b9e79b77ecbf4b387b773e40e01a6542ab5",
         "id": "migra.result.inspect",
         "revision": 1
       },
@@ -2376,7 +2409,7 @@
       "definition": "Request_Status",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7f69c6302e4204d9ecd8bb6a19837cbb38e43c08804f9f355b3b6e7a1c4e983d",
+        "digest": "sha256:2015914756ac245cdd7f43177c8d9b4f03a946370047e6719ed4fff5a6bb5356",
         "id": "migra.request.status",
         "revision": 1
       },
@@ -2386,7 +2419,7 @@
       "definition": "Result_Status",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:426b337bebef100ae35fbe8c1f765452378803292afff9743655e03d904342ca",
+        "digest": "sha256:95a40f5931bd077dda109b79f783fc7a9d7d91ad4102218ad7f9bce61a8f87ba",
         "id": "migra.result.status",
         "revision": 1
       },
@@ -2396,7 +2429,7 @@
       "definition": "Request_Diff",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bd460528a1d1e13647ed42c80dc233662a83bcd48b6b1c702d99ae3a91174a79",
+        "digest": "sha256:d3320055f263d6c1c307f40eaefccb01720f55e85c5d82774bad1f8a930a29be",
         "id": "migra.request.diff",
         "revision": 1
       },
@@ -2406,7 +2439,7 @@
       "definition": "Result_Diff",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:397211cacedc7d56aa8ae424ccc78e869a35e9d45571087aea2db10ba7b81cd8",
+        "digest": "sha256:ea3fe1a7c95ef02c3f47c305fdd087e6b4ebc193be82997c06a4f80dbe4c84e8",
         "id": "migra.result.diff",
         "revision": 1
       },
@@ -2416,7 +2449,7 @@
       "definition": "Request_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6e5f45453ce755dcbc0cd2d70406da2ce421112194cd951fc496f7cc0651eca5",
+        "digest": "sha256:3a8c3b03892b6fdb49fc64d4a042bc477d6b7845cc3df62a029ec7b11f922ff2",
         "id": "migra.request.plan_create",
         "revision": 1
       },
@@ -2426,7 +2459,7 @@
       "definition": "Result_PlanCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b71480cbda71b09193e73bffcbf2cb2cf8918b64f85e4d97da1796a6976f8407",
+        "digest": "sha256:be79898d88e931244f6a15a95279363032ca40bfa69537e7de3f814ac45cf908",
         "id": "migra.result.plan_create",
         "revision": 1
       },
@@ -2436,7 +2469,7 @@
       "definition": "Request_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:f72dfb4b99cb4a099e558e9ffecf6c9f739262bd1f4597b4790e551808a5f288",
+        "digest": "sha256:cffa0e02793d25493baa61d5ef7d95c33701abe968c192d0fb39489a19bf5c63",
         "id": "migra.request.plan_show",
         "revision": 1
       },
@@ -2446,7 +2479,7 @@
       "definition": "Result_PlanShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6043ceb2b29d5a5902e06b6b66f5b221def91670dbbd034e83e250231518b024",
+        "digest": "sha256:3a58ff28c5d0eb9ef3c61e3c0d23ac7d558f509619ad748a97fc0bca2e4472cd",
         "id": "migra.result.plan_show",
         "revision": 1
       },
@@ -2456,7 +2489,7 @@
       "definition": "Request_PlanList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fef254c11be58df515ddc0cb0692dfeb976193b92c0ed1949b1e6a4d85f3f0b3",
+        "digest": "sha256:b7422f47496513586f4b1c9067d0ca4a1a60a5ddfe902b180ea932a29b6b142b",
         "id": "migra.request.plan_list",
         "revision": 1
       },
@@ -2466,7 +2499,7 @@
       "definition": "Result_PlanList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c1416c89c6106017a8fe8cd06758025a047a0f977d8226a20f3eaaffa4eae647",
+        "digest": "sha256:5a8e87f770d7aeab58b33b4c1b83245a9e8e6fd34d45d7727a711183d72a6462",
         "id": "migra.result.plan_list",
         "revision": 1
       },
@@ -2476,7 +2509,7 @@
       "definition": "Request_PlanExport",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:778604d153b367de221d048819666df057b48ae7d4d629614670a0e49e7fbe4f",
+        "digest": "sha256:61ee371fd45b93b988210ea22874b348b302c148666294e6ac09f096e94aa65c",
         "id": "migra.request.plan_export",
         "revision": 1
       },
@@ -2486,7 +2519,7 @@
       "definition": "Result_PlanExport",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:add2cb15f3ded0325c4282a9c66874d11b81b3de109a5127d475e88f7047f7af",
+        "digest": "sha256:15b364a2509e45b6c1ebf8e5cf0733af93c3d203b1c3e0e921630e0aba34e6e8",
         "id": "migra.result.plan_export",
         "revision": 1
       },
@@ -2496,7 +2529,7 @@
       "definition": "Request_Apply",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:76f40d39474012d93cd4c67fe93287ebbdb6a65850c4b2e1e20253b423a8684a",
+        "digest": "sha256:56c243b31a568322d71c325acb75a6083e23d18c965563842b38c2df84fd4392",
         "id": "migra.request.apply",
         "revision": 1
       },
@@ -2506,7 +2539,7 @@
       "definition": "Result_Apply",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ddfc2e4dc088ec5c4b3f9b15dc30255d89aeb8bb6be1e85a893cfd613a443d02",
+        "digest": "sha256:883197b9e3e04c555f4fe34e4016c0230de845456cb64a79d1c62cf688a23eeb",
         "id": "migra.result.apply",
         "revision": 1
       },
@@ -2516,7 +2549,7 @@
       "definition": "Request_Verify",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b551afc1cd323d898567b7a8335e9dfb52fbb55713b33b7258366a644888f6bf",
+        "digest": "sha256:531fa36ca6d8a8af352a067c53fd0a6ae96c5379861bea43b817004e3104fee2",
         "id": "migra.request.verify",
         "revision": 1
       },
@@ -2526,7 +2559,7 @@
       "definition": "Result_Verify",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1bfeac6de5b92646406be9e7600e95c9b4b613263560641b0391a41a678831e5",
+        "digest": "sha256:b7c7b7a729f98945385a4ec0884d4e5e1e67ac55ea970f8c3084786298a17b3c",
         "id": "migra.result.verify",
         "revision": 1
       },
@@ -2536,7 +2569,7 @@
       "definition": "Request_TestRun",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e3a3fda9c8eef7181aeba6c852ddeef1873fae4ea08bcfe42455a86353980c98",
+        "digest": "sha256:625ea497c532c3a4e2533bc4dbbb3a324190a88e9ef4b014bdfbb79e36626787",
         "id": "migra.request.test_run",
         "revision": 1
       },
@@ -2546,7 +2579,7 @@
       "definition": "Result_TestRun",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bd520a1faeb15d4192632cb6f9819b720d06dd328fddcd311ae9dbb9f83fe7a5",
+        "digest": "sha256:98ca5669de07d0e5c9c46ef801c09d049fe534f0ac58efda934a02dacf18e382",
         "id": "migra.result.test_run",
         "revision": 1
       },
@@ -2556,7 +2589,7 @@
       "definition": "Request_TestList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a02a15785cecd4fda266ef4105050a5598cbacce196eaef4833993c5d11c67e1",
+        "digest": "sha256:6400e8031327e6dd87a774adf631fa18726350915bfe72cd9aee0220ed5e2cb0",
         "id": "migra.request.test_list",
         "revision": 1
       },
@@ -2566,7 +2599,7 @@
       "definition": "Result_TestList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fb0fd910cf65688e0d768b3edecdd4e564d7baae57b9374ebeffadea8ed5a880",
+        "digest": "sha256:73956b441a941a3d6ee230de45e580f99bf29576e47bce7719ccd20a75b83d31",
         "id": "migra.result.test_list",
         "revision": 1
       },
@@ -2576,7 +2609,7 @@
       "definition": "Request_TestShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7fa1354a69ecab3be06e546879fa180a596380de0a2af586a9193a6c94a59f74",
+        "digest": "sha256:26182b4e262ec6fb510bd4e33c18e171dd21abb3abb85e0bba7827c0e60330ce",
         "id": "migra.request.test_show",
         "revision": 1
       },
@@ -2586,7 +2619,7 @@
       "definition": "Result_TestShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bd62269db3214428fd33dd00be95a6a29477b7260e9975b548fd8b369eabc6e1",
+        "digest": "sha256:b408909446aec54aae6e01debf71b18791ecac4840964e857ca9b9634ab19944",
         "id": "migra.result.test_show",
         "revision": 1
       },
@@ -2596,7 +2629,7 @@
       "definition": "Request_RunList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:8fd8cbc8396a784f80def33188548a5a0e269a947f7d90b4d22b8f45c3700c89",
+        "digest": "sha256:23879e9daf4d0829dc6cf8190398dada2117fc5b7b26660be83cab6507eef6bb",
         "id": "migra.request.run_list",
         "revision": 1
       },
@@ -2606,7 +2639,7 @@
       "definition": "Result_RunList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1be20e5b1051ba2edc4458ea15128fed4febbd4f9a998d45e2afed9761e8bf63",
+        "digest": "sha256:660b985dd670474c41a3f2fc5f0d69d766c6e0e11af2c7bb67b3314736c3ad53",
         "id": "migra.result.run_list",
         "revision": 1
       },
@@ -2616,7 +2649,7 @@
       "definition": "Request_RunShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:067eef28a1e99b457ca0dde2a5d56e83acfb2983f01169f321cb4ac2debda0ee",
+        "digest": "sha256:a311c5a96220d8d27aaf7a2fe8c1edff45c5bba23a58ce88f7ec406671398c8e",
         "id": "migra.request.run_show",
         "revision": 1
       },
@@ -2626,7 +2659,7 @@
       "definition": "Result_RunShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c0d4908a5cbf00f51b616c0bfb4a2f4c98ce298dc84f16d3fe6f3c75fe56142c",
+        "digest": "sha256:8f2f37718c4a614e3a88aa0b1aa31601c765cfc74c27d504588ad0489044f178",
         "id": "migra.result.run_show",
         "revision": 1
       },
@@ -2636,7 +2669,7 @@
       "definition": "Request_RunEvents",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c42ba7ac9d06f4d00c0cba0f7b6c496c1581ba92e4cef9d59b72fe517a141217",
+        "digest": "sha256:a7a90749a203962509cd2dd0645448328c8f2514e5be1d3b27821102272946d7",
         "id": "migra.request.run_events",
         "revision": 1
       },
@@ -2646,7 +2679,7 @@
       "definition": "Result_RunEvents",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:80f8b4596c503ebcfa1240bc01818c44c31ec8fcbf26fd4a142d948049d2f748",
+        "digest": "sha256:500da788543279c86955c0fe4684c8ce244c89cf9ab53d6f7d04da922aa705ea",
         "id": "migra.result.run_events",
         "revision": 1
       },
@@ -2666,7 +2699,7 @@
       "definition": "Request_RunWait",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:28893272b10fd5446758a62eed37fd4afdd7d3067064f8778e5913a42692ad96",
+        "digest": "sha256:cf63ffe6dda8a43a4487dac57fe629be1c2bc37ffae0157279982abcc2f1446e",
         "id": "migra.request.run_wait",
         "revision": 1
       },
@@ -2676,7 +2709,7 @@
       "definition": "Result_RunWait",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a55b86c1834f189df06d6bf5b859b8c5c6001d113d534ebc9c7a2f788c2e843d",
+        "digest": "sha256:4049a860529dce0b7b4d62eea57222980319dd1fad6ba0e9f967e55301de601e",
         "id": "migra.result.run_wait",
         "revision": 1
       },
@@ -2686,7 +2719,7 @@
       "definition": "Request_RunReconcile",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b20e89fbd86b885958bf9f1755c7928ca419bb0e53382c93094f154839739a21",
+        "digest": "sha256:2eb7e5cfb7acc48a2c739db960057a9774902ca8c51e76f94f1f9677633abb45",
         "id": "migra.request.run_reconcile",
         "revision": 1
       },
@@ -2696,7 +2729,7 @@
       "definition": "Result_RunReconcile",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ec2ba7f44cae49164a3cf3f3c78f88688749f726fdcdebe49da992c0732d0949",
+        "digest": "sha256:edde2a301b269f9b61865a957218b7957bea9e08d976e91346ce2cf5c18f9cf3",
         "id": "migra.result.run_reconcile",
         "revision": 1
       },
@@ -2706,7 +2739,7 @@
       "definition": "Request_RunResume",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:bbe1b57e497c7ceb8a88dc682752c13dead726a6a6e15b41fb6d49c4779dd8fa",
+        "digest": "sha256:d0686dcc8b7a0e08e1c90ee41fce25779638d5b511cf516b8e8b8ac928fe9825",
         "id": "migra.request.run_resume",
         "revision": 1
       },
@@ -2716,7 +2749,7 @@
       "definition": "Result_RunResume",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:cd91bcdcfe56e32f22691c5b4e27625ae9b18fa6ed5cfa7e612a6bcbee136325",
+        "digest": "sha256:5a3cea83e180ed153008bf3f04f74f135dcc6a7605fb8b74ab6f8be14201b953",
         "id": "migra.result.run_resume",
         "revision": 1
       },
@@ -2726,7 +2759,7 @@
       "definition": "Request_RunCancel",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a53fc8117fa397f4a387ce7948924ea1225d053a400d9b7bbb422879c00d91fa",
+        "digest": "sha256:9ee5decb612edad7d49cdf2d1b6ce20c3caa8478b45e8dcbf57fc320c508d0c9",
         "id": "migra.request.run_cancel",
         "revision": 1
       },
@@ -2736,7 +2769,7 @@
       "definition": "Result_RunCancel",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a0bfffc120fe63f1a3fbe58f1925eed0cf991495aeeaa24b0c6026a45644fb51",
+        "digest": "sha256:9382926f191b913a25663d893efe3a088b69976bfb1c729776ab766d4b655e8c",
         "id": "migra.result.run_cancel",
         "revision": 1
       },
@@ -2746,7 +2779,7 @@
       "definition": "Request_WorkerServe",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ca48dcced22dac987da2b6ac5221d3e9ec0eaaab497fe377f316a9dd97240802",
+        "digest": "sha256:2fb6b2511f6f038030340ea0144c0a5115a5750a04c902bd250efde35825b56a",
         "id": "migra.request.worker_serve",
         "revision": 1
       },
@@ -2756,7 +2789,7 @@
       "definition": "Result_WorkerServe",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:0367b0ab822b90163522eed00262fba2ad15c74ff7fdbb9c9ebcfb701cd1bd09",
+        "digest": "sha256:f8162702afa5fac3c8fcea8034b90bf08026684aacd7f9bdffbbf330ecebf933",
         "id": "migra.result.worker_serve",
         "revision": 1
       },
@@ -2766,7 +2799,7 @@
       "definition": "Request_WorkerShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1a338eefa007c14263b0546e2824997aac4aa4fb2201f86d33c003bafb3cd3fa",
+        "digest": "sha256:af3ad701ff885ce2bd967330c6bdec104d2679b3d7f3ceabba71cdc695e44132",
         "id": "migra.request.worker_show",
         "revision": 1
       },
@@ -2776,7 +2809,7 @@
       "definition": "Result_WorkerShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:53266205ec89bb7ce81c2df0f2b779aec7dde05ce180f479da3d2c4fe0f50bf8",
+        "digest": "sha256:e7c8f1dae3c94a638a1a0775ddba48d17adcc68d2ea5357b182166711c614e43",
         "id": "migra.result.worker_show",
         "revision": 1
       },
@@ -2786,7 +2819,7 @@
       "definition": "Request_RequestShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:07722a4ebc15b77cbf158afc99ad7e99b68303ed39d294b9f5ec6435eda3aa6f",
+        "digest": "sha256:90886fccd0fff48ba7a7c3e0a5a12e0fcddc2af325f660431baea7d093993783",
         "id": "migra.request.request_show",
         "revision": 1
       },
@@ -2796,7 +2829,7 @@
       "definition": "Result_RequestShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:6028dc59bdf7b6c0ab12937f462b39293acb7d8d43cd9d0432a61a4c5a7538e0",
+        "digest": "sha256:e9a74fdf720fbd3aed1c28827e189e093ec17fc6a2c9b9b93c6df08c7a504f95",
         "id": "migra.result.request_show",
         "revision": 1
       },
@@ -2816,7 +2849,7 @@
       "definition": "Result_ArtifactList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:1b9f4c03a5956082f45b2f0f60983bd3ca4f2943df1f26319b45d15d1af8132f",
+        "digest": "sha256:fedb4114b42d09f4da81008e234e1f9db35e2fdc8864c17c10dd3f2c5f1e06db",
         "id": "migra.result.artifact_list",
         "revision": 1
       },
@@ -2826,7 +2859,7 @@
       "definition": "Request_ArtifactShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b4331d3b931296af0b374845d26315040ea905708bbd75be473e39d765de956b",
+        "digest": "sha256:fc5bef03b12cf0660494fe66d9810db0a2431cf3320d9bf5d700d82c0a61d954",
         "id": "migra.request.artifact_show",
         "revision": 1
       },
@@ -2836,7 +2869,7 @@
       "definition": "Result_ArtifactShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:2f2de5f98ca166e00d505b9d0ea1fd6191d9ae43d7eabdb5ff236b7435dd9d6a",
+        "digest": "sha256:a1a99580e5f31f383ff811de553c8b9a03650d0160cc139ed9effa62f9f8f1c8",
         "id": "migra.result.artifact_show",
         "revision": 1
       },
@@ -2846,7 +2879,7 @@
       "definition": "Request_ArtifactImport",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:8322f57c1173e2bceac075d7c611dfed3e03ed763d0adc02ed6f33c822cc3796",
+        "digest": "sha256:1907e027d52acb53ae84579d99416bbc8bab4cc1dd9a3fcb35feadd6a5ba3b3d",
         "id": "migra.request.artifact_import",
         "revision": 1
       },
@@ -2856,7 +2889,7 @@
       "definition": "Result_ArtifactImport",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:66bf2530a0fbfcae1fca9e3f9550b36fac449c52c3095084f1cc80016168468d",
+        "digest": "sha256:ed9e0d76cbdacc8758da8d0da5cfaa92eef32471307d4e15c1070c254f06b883",
         "id": "migra.result.artifact_import",
         "revision": 1
       },
@@ -2866,7 +2899,7 @@
       "definition": "Request_ArtifactExport",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:d0c135c004746cd0e15b25d7041f1f7eb9a205d51c6f1eeb878c25f874aed74d",
+        "digest": "sha256:8c48e6ea3c0f9ff9a7e6cc48b4662da1b78d310bf104ef9a072856cec26c8802",
         "id": "migra.request.artifact_export",
         "revision": 1
       },
@@ -2876,7 +2909,7 @@
       "definition": "Result_ArtifactExport",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:b4bb15eadf735741ae882b34e1b45e3e0000262335689f0a84c5ab3d8f98d68e",
+        "digest": "sha256:59abd87fa3b0479e0e5e495ce18c740b2224e4b0474ab3095b42a01d0230beec",
         "id": "migra.result.artifact_export",
         "revision": 1
       },
@@ -2886,7 +2919,7 @@
       "definition": "Request_ArtifactPublish",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:763608f6eac85433bc448e5e14d0b14ac8835c09fcdb9d1293f295646e703150",
+        "digest": "sha256:ca16a2a4406e4394be6db8943a1687b4c4775355e1144719fa09bc55313eecc3",
         "id": "migra.request.artifact_publish",
         "revision": 1
       },
@@ -2896,7 +2929,7 @@
       "definition": "Result_ArtifactPublish",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c3515e712f771e1f4d22cbbf6359a5ece302580959073eeca42a2bda76f92bb4",
+        "digest": "sha256:68d125f17c8aa097b5a86e5116b747f339e7bc6c2fab1ec5a0585a583850c856",
         "id": "migra.result.artifact_publish",
         "revision": 1
       },
@@ -2906,7 +2939,7 @@
       "definition": "Request_SquashCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e5059f918879fb25b95c33d3e80b9507c2ad02f201565ec72af3d55ca5142c1d",
+        "digest": "sha256:b4b3fa2af57a7390ff470ac5a450e79d7ef1176d8e14c0ddf4a40479cb37e1c0",
         "id": "migra.request.squash_create",
         "revision": 1
       },
@@ -2916,7 +2949,7 @@
       "definition": "Result_SquashCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e4bc3d41caa5df415fa59957d808a1937fa51eaade372d0cefe10dae617238cc",
+        "digest": "sha256:2fb8efdd12eb197fa9e251a4b4562e0cc11e98699b761fbab16949ce9cd9559d",
         "id": "migra.result.squash_create",
         "revision": 1
       },
@@ -2926,7 +2959,7 @@
       "definition": "Request_SquashCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:dbf1a9f4afdbe24b17522838c14fce2580d343a454e77031466b4b63e237fc50",
+        "digest": "sha256:f0fcf482c02e631c025240c0a03baf54c182a5741fd92276e76c743fc6bdb609",
         "id": "migra.request.squash_check",
         "revision": 1
       },
@@ -2936,7 +2969,7 @@
       "definition": "Result_SquashCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:24ea9c0e967b84e50dba6558e9f69bd33c890d35b489e14f24a495bbdc663e25",
+        "digest": "sha256:390a586f397ed19a86d601fcb0887fbfd25d4d93c40cccb086a9221dba208cb4",
         "id": "migra.result.squash_check",
         "revision": 1
       },
@@ -2946,7 +2979,7 @@
       "definition": "Request_SquashShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:56e4e1064eb17633cc16f5cfefb20a87fb4da30c8777c0a4b2ec829ac9846a59",
+        "digest": "sha256:bb366a29e018a1228c91c97b7cd80a82155e18d5f7038341a395ee9fd5d181c0",
         "id": "migra.request.squash_show",
         "revision": 1
       },
@@ -2956,7 +2989,7 @@
       "definition": "Result_SquashShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ca7e531fa18e321a4bcfb110f2ba68dbed81006122e6cf0b2ad5cfd650c06c3c",
+        "digest": "sha256:9ac967baf202e01e78df910c04c7aa34425827b4384d54c0a11272c1e5df3b48",
         "id": "migra.result.squash_show",
         "revision": 1
       },
@@ -2966,7 +2999,7 @@
       "definition": "Request_SquashExplain",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:e91e0060138561c8068bb92f08050ae75e9b138366adb03054e37fecf27d897c",
+        "digest": "sha256:cd94f261af2232af47750a9c55197a0244d05351a4ccbc4f577ba1396614ebbc",
         "id": "migra.request.squash_explain",
         "revision": 1
       },
@@ -2976,7 +3009,7 @@
       "definition": "Result_SquashExplain",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:5bde1aab9e35d1b9a893c5e3f67e732ba051f21c091735347a18db11ba3835a7",
+        "digest": "sha256:6302cc5df41f1778000eac42218f993de0bd3d8d456dcdf030a1b39955f1e07f",
         "id": "migra.result.squash_explain",
         "revision": 1
       },
@@ -2986,7 +3019,7 @@
       "definition": "Request_SquashPublish",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:361d7d3c2e3b2c1c4af84cfa5f69a91993709c0df8769f50497362fe779025a6",
+        "digest": "sha256:55391957f0c0828e507ce5ce4390c4d9d3b182dd8d33f1098922a3056bb430d6",
         "id": "migra.request.squash_publish",
         "revision": 1
       },
@@ -2996,7 +3029,7 @@
       "definition": "Result_SquashPublish",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:93f31c65b69005ede141547e292ceba38720be988a4804fc4b739491cb30c13f",
+        "digest": "sha256:07e9c1d8fd28f04f33a9547c22615d2b03c9ac7b7f751bc9de6e0bf1e1dc0459",
         "id": "migra.result.squash_publish",
         "revision": 1
       },
@@ -3006,7 +3039,7 @@
       "definition": "Request_SquashRetire",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:47acf9b012b50c4bc9b7dd68075cfae8906adc5bb95e504ae0ebb898b8d30c1f",
+        "digest": "sha256:a4b6f53f6922dd18c357b0c0ee7d162f3582fcc97783749b4f547c1958a92ff6",
         "id": "migra.request.squash_retire",
         "revision": 1
       },
@@ -3016,7 +3049,7 @@
       "definition": "Result_SquashRetire",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c4165c86145cc438e63219070fe665967bd2aebeff7e243af337ec04785f5e60",
+        "digest": "sha256:8b62826c98dccbaf0b55bff5ade028ff998fa209755640304e8906a5549d25ed",
         "id": "migra.result.squash_retire",
         "revision": 1
       },
@@ -3026,7 +3059,7 @@
       "definition": "Request_SquashRestoreSource",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:ab27e09e199856d38e875f7403203d92588c8956e8c4bb3f60caea93fef72c9c",
+        "digest": "sha256:444a0294700c73baf06c1087301bc79a5cd41cbcd05f381ec4e98bf6d4ae81d0",
         "id": "migra.request.squash_restore_source",
         "revision": 1
       },
@@ -3036,7 +3069,7 @@
       "definition": "Result_SquashRestoreSource",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fa70db63a21bbac9dc13dbaa1ef455c2a85a18da220e9e5a74eadd1532f94f6c",
+        "digest": "sha256:6823acd411fa0664a373a1e479272e8bf55e728d9889612459cafa3333f72fa8",
         "id": "migra.result.squash_restore_source",
         "revision": 1
       },
@@ -3046,7 +3079,7 @@
       "definition": "Request_WaiverRequest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:a24db7e55ca8eba5b7c16835f2571bcafe991547b350be5a5f00b65d6913add2",
+        "digest": "sha256:f059213626b3a9244b534fd194eafa7d91612c7c54c7a502d5a3d93d4ab859f9",
         "id": "migra.request.waiver_request",
         "revision": 1
       },
@@ -3056,7 +3089,7 @@
       "definition": "Result_WaiverRequest",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:4749dcd4f7f48be157c3801464545a1934992a49178480fc5263d3f8b7bd42f6",
+        "digest": "sha256:cd0b4a7d39e7f1557404b99917e9581ae0dcdcc75464b715dade8888116e9f24",
         "id": "migra.result.waiver_request",
         "revision": 1
       },
@@ -3066,7 +3099,7 @@
       "definition": "Request_WaiverIssue",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:29ab815950d9f61955bb425a79ca5d2390365bfc7d2c006f317526590bfebdc8",
+        "digest": "sha256:bdde3cf96bfe22056c283d480daeb515d018b3e49e7dd74a71b0e0622651cdd7",
         "id": "migra.request.waiver_issue",
         "revision": 1
       },
@@ -3076,7 +3109,7 @@
       "definition": "Result_WaiverIssue",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:fcf7fc06f0664963947120bca1edbf7a8be2bc7e0b005bad2d5ca38b9433efcd",
+        "digest": "sha256:bc3a8f5bde3cf5104ab38b1f22358a5364f7e0e4ac9b7c7af3eacef37a36c603",
         "id": "migra.result.waiver_issue",
         "revision": 1
       },
@@ -3096,7 +3129,7 @@
       "definition": "Result_WaiverList",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:7de662d4a12ca622fcbf854e7aba99418b72eafbf0cf8d0036e9b0ce3f0b8174",
+        "digest": "sha256:2dbd399a83dcf0ffec4f2f105fe25b45d087450188bcaf9c2a6ec4c1fee08645",
         "id": "migra.result.waiver_list",
         "revision": 1
       },
@@ -3106,7 +3139,7 @@
       "definition": "Request_WaiverShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:dae5621460a88cb8fb4050f055b11ef692d53c41d02a517f2f4291721b70b0bd",
+        "digest": "sha256:d4868c7657f26ad1ccb126f4835227f8facbe931346afd93ab9d39775e0322f7",
         "id": "migra.request.waiver_show",
         "revision": 1
       },
@@ -3116,7 +3149,7 @@
       "definition": "Result_WaiverShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:22f94c1c6f677aeb2e4c36296d13651598c3b63e55f36a1daaa331432bdb243d",
+        "digest": "sha256:62fdaaefb6e75499eee8cf33244cbe56a42c9e80daaf5578269f9d05f550e752",
         "id": "migra.result.waiver_show",
         "revision": 1
       },
@@ -3126,7 +3159,7 @@
       "definition": "Request_WaiverRevoke",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:c2ec2672ecd38891726aa471cfea9f1c7cbe61d54c53c368f7e20d88a5821f70",
+        "digest": "sha256:e40ae4db7472acf8eacd1ea6cc670102c8ce4dc94f17dfcca9b78b32857fc901",
         "id": "migra.request.waiver_revoke",
         "revision": 1
       },
@@ -3136,7 +3169,7 @@
       "definition": "Result_WaiverRevoke",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:472825012b0fd70d5850663750b3494c8048f13ad6ac88539653a0fbeae03b60",
+        "digest": "sha256:49104cb0d184cbd630e9124bb1ee21650f39c6b34679ce37d35c028a1f7cffc4",
         "id": "migra.result.waiver_revoke",
         "revision": 1
       },
@@ -3146,7 +3179,7 @@
       "definition": "Request_PolicyShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:02871ea02a1fb41978c72d86ae8582ace9c4e87563c2fe679881c81b4ac28ca7",
+        "digest": "sha256:1cd94f23c77ade32be5375f11c2b554b163fe05c48535b5c3235ce34f123fd9a",
         "id": "migra.request.policy_show",
         "revision": 1
       },
@@ -3156,7 +3189,7 @@
       "definition": "Result_PolicyShow",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:695c112fc6bf72f81b8c1bb4cad58def5cf7196daa8b5a7fe871f3926f170df6",
+        "digest": "sha256:c68f5d2c958f4a94eae2601acca2cdcff60c657c9e9a0de2517cf9fee74bf1cd",
         "id": "migra.result.policy_show",
         "revision": 1
       },
@@ -3166,7 +3199,7 @@
       "definition": "Request_PolicyCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:4e8a0771915ef5a0fad6002064d3924ba7ba11726bb75746c76b7e9904abdfce",
+        "digest": "sha256:67c58692bd08e8ab3477ef89993a10c2db75718fab5b1a314c5b7ab1759acc88",
         "id": "migra.request.policy_check",
         "revision": 1
       },
@@ -3176,7 +3209,7 @@
       "definition": "Result_PolicyCheck",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:443fb5c76375338a1650b2e6c6f26bb4ef748c84ce5f006f0fc4cc60db865e64",
+        "digest": "sha256:a598023b03010a6cab5eea452dcbc3e9a8f4fa29354ed4d3936f471243efb116",
         "id": "migra.result.policy_check",
         "revision": 1
       },
@@ -3186,7 +3219,7 @@
       "definition": "Request_ReportCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:f4dc3c2d7fd76b4a0fd39b0c7ba2c5a8b3f4966678bf77726d22f616e88c556a",
+        "digest": "sha256:846c376d83392edeeb627049bd5eca7392dada9fc5f7ff90f5b8313d1c1a6e56",
         "id": "migra.request.report_create",
         "revision": 1
       },
@@ -3196,7 +3229,7 @@
       "definition": "Result_ReportCreate",
       "domain": "migra/schema/1/jcs-rfc8785-v1",
       "reference": {
-        "digest": "sha256:105182ca930bbc0fda6bdfa7d9f1a9cc77f55e37cda1b63cc8ef744fed3b4372",
+        "digest": "sha256:bcf2b427da40dec5bf8c3542dfc3e7c13111b63a7b4450a7344197f785d3c0ff",
         "id": "migra.result.report_create",
         "revision": 1
       },
@@ -4760,6 +4793,195 @@
         ],
         "profile": "project_write",
         "summary": "Remove registration using a retained tombstone without dropping a database."
+      },
+      {
+        "constraints": [
+          {
+            "code": "authorize_options",
+            "description": "An option that the target's kind does not use is refused: allow_sql_files, ca_file and address belong to PostgreSQL, root to SQLite, account_id and database_id to D1, and secret_file to PostgreSQL and D1.",
+            "type": "semantic_check"
+          },
+          {
+            "code": "authorize_kept_values",
+            "description": "A secret, certificate, root or D1 identifier that is left out keeps its value while the target's registration is unchanged. The permissions and the address are always the ones given, for 90 days unless valid_for says otherwise.",
+            "type": "semantic_check"
+          },
+          {
+            "code": "authorize_history",
+            "description": "allow_initialize has no effect once the database has a history. Without one, allow_apply needs allow_initialize; on SQLite and D1, allow_initialize also needs allow_apply.",
+            "type": "semantic_check"
+          },
+          {
+            "code": "authorize_repeat",
+            "description": "Running the command again looks at the database again and replaces the permissions. A request_id is not recorded.",
+            "type": "semantic_check"
+          }
+        ],
+        "default_variants": [],
+        "id": "target_authorize",
+        "output_modes": [
+          "text",
+          "json"
+        ],
+        "parameter_sets": [
+          "selection"
+        ],
+        "parameters": [
+          {
+            "alternatives": [],
+            "default": {
+              "type": "bool",
+              "value": false
+            },
+            "enum_values": [],
+            "field_path": "/body/allow_initialize",
+            "kind": "bool",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--allow-initialize",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "default": {
+              "type": "bool",
+              "value": false
+            },
+            "enum_values": [],
+            "field_path": "/body/allow_apply",
+            "kind": "bool",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--allow-apply",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/allow_sql_files",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--allow-sql-files",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/secret_file",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--secret-file",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/ca_file",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--ca-file",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/address",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--address",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/root",
+            "kind": "path",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--root",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/account_id",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--account-id",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/database_id",
+            "kind": "string",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--database-id",
+              "type": "flag"
+            }
+          },
+          {
+            "alternatives": [],
+            "enum_values": [],
+            "field_path": "/body/valid_for",
+            "kind": "duration",
+            "repeated": false,
+            "required": false,
+            "secret": "forbidden",
+            "source": "semantic",
+            "spelling": {
+              "long": "--valid-for",
+              "type": "flag"
+            }
+          }
+        ],
+        "path": [
+          "target",
+          "authorize"
+        ],
+        "profile": "authorize",
+        "summary": "Connect to a target and save what this machine may do with it."
       },
       {
         "constraints": [],
@@ -8769,6 +8991,39 @@
           },
           {
             "service": "artifact_writer"
+          }
+        ]
+      },
+      "authorize": {
+        "completion": "effects_and_checks",
+        "effects": [
+          {
+            "kind": "local_read"
+          },
+          {
+            "kind": "target_read"
+          },
+          {
+            "kind": "local_write"
+          }
+        ],
+        "gate": false,
+        "mutation": true,
+        "permissions": [
+          {
+            "action": "target.authorize",
+            "scope": "host"
+          }
+        ],
+        "services": [
+          {
+            "service": "project_reader"
+          },
+          {
+            "service": "artifact_reader"
+          },
+          {
+            "service": "target_observer"
           }
         ]
       },

@@ -73,28 +73,22 @@ async fn journey(project: &str, mode: &str) {
     };
     // An existing schema is adopted through the profile that declares it: a
     // second SQLite file, or the same dedicated D1 database before the rest.
-    let (adopting_profile, adopted_connection) = if d1 {
-        (
-            "d1-rest-v2",
-            r#"
+    let adopted_connection = if d1 {
+        r#"
 [[connections]]
 id = "adopted"
 adapter = "migra.d1"
 endpoint = { kind = "registered", profile_ref = "d1-rest-v2", payload = { file = "d1.json", bindings = {} } }
 credential = { kind = "provider", provider = "local", reference = "fixture-token" }
-"#,
-        )
+"#
     } else {
-        (
-            "sqlite-local-v2",
-            r#"
+        r#"
 [[connections]]
 id = "adopted"
 adapter = "migra.sqlite"
 endpoint = { kind = "local_database", path = "adopted.sqlite", profile_ref = "sqlite-local-v2" }
 credential = { kind = "none" }
-"#,
-        )
+"#
     };
     fs::write(source.join("migra.toml"), format!(r#"kind = "migra.project"
 project_id = "{project}"
@@ -249,10 +243,6 @@ credential = {credential}
         .iter()
         .find(|profile| profile.profile_id.0 == profile_id && profile.adapter_id.0 == adapter)
         .unwrap();
-    let policies = state.join("connection-policies");
-    if first {
-        private_dir(&policies);
-    }
     let policy_dir = |target: &str| {
         let hash = w::codec::canonical_json(
             "migra/connection-policy-path/1/jcs-rfc8785-v1",
@@ -260,16 +250,15 @@ credential = {credential}
         )
         .unwrap()
         .digest;
-        let dir = policies.join(&hash.0[7..]);
-        private_dir(&dir);
-        dir
+        state.join("connection-policies").join(&hash.0[7..])
     };
     let dir = policy_dir(&target);
     let sibling_dir = policy_dir(&sibling);
-    let adopted_dir = policy_dir(&adopted_target);
-    let deployed_dir = policy_dir(&deployed_target);
-    let started_dir = policy_dir(&started_target);
-    let adopted: (Value, Box<dyn Transport>);
+    let adopted: Box<dyn Transport>;
+    // What `target authorize` takes for this kind of database, and the files
+    // beside a policy that somebody writes.
+    let access: Vec<String>;
+    let assets: Vec<(&str, Vec<u8>)>;
     let (policy_endpoint, database): (_, Box<dyn Transport>) = if d1 {
         let file = PathBuf::from(std::env::var_os("MIGRA_ATOMIC_D1_CONFIG").unwrap());
         let endpoint: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
@@ -278,23 +267,23 @@ credential = {credential}
         let token = zeroize::Zeroizing::new(
             fs::read_to_string(std::env::var_os("MIGRA_ATOMIC_D1_TOKEN_FILE").unwrap()).unwrap(),
         );
-        let bytes = serde_json::to_vec(&endpoint).unwrap();
-        for dir in [
-            &dir,
-            &sibling_dir,
-            &adopted_dir,
-            &deployed_dir,
-            &started_dir,
-        ] {
-            private_file(&dir.join("d1.json"), &bytes);
-            private_file(&dir.join("d1.token"), token.as_bytes());
-        }
+        assets = vec![
+            ("d1.json", serde_json::to_vec(&endpoint).unwrap()),
+            ("d1.token", token.as_bytes().to_vec()),
+        ];
+        let secret = std::env::var("MIGRA_ATOMIC_D1_TOKEN_FILE").unwrap();
+        access = ["--secret-file", &secret, "--account-id"]
+            .into_iter()
+            .chain([
+                &*database.account_id,
+                "--database-id",
+                &database.database_id,
+            ])
+            .map(String::from)
+            .collect();
         let endpoint =
             json!({"kind":"d1","database":endpoint,"provider":"local","reference":"fixture-token"});
-        adopted = (
-            endpoint.clone(),
-            Box::new(migra_adapter_d1::D1::new(&database, &token).unwrap()),
-        );
+        adopted = Box::new(migra_adapter_d1::D1::new(&database, &token).unwrap());
         let driver = migra_adapter_d1::D1::new(&database, &token).unwrap();
         (endpoint, Box::new(driver))
     } else {
@@ -306,14 +295,14 @@ credential = {credential}
             private_file(&file, &[]);
         }
         let ctx = crate::local_initialization::native(call);
-        let root = Directory::open(RootOpen {
+        let opened = Directory::open(RootOpen {
             path: initialization_command::native(&databases),
             mode: RootMode::ExistingReadWrite,
             ctx: crate::local_initialization::native(call),
         })
         .unwrap_or_else(|_| panic!("fixture dir"));
         let owner = Arc::new(
-            ManagedDirectory::admit(root, &ctx).unwrap_or_else(|_| panic!("fixture admit")),
+            ManagedDirectory::admit(opened, &ctx).unwrap_or_else(|_| panic!("fixture admit")),
         );
         let file = owner
             .sqlite_target("target.sqlite", &ctx)
@@ -327,95 +316,114 @@ credential = {credential}
         let existing = owner
             .sqlite_target("adopted.sqlite", &ctx)
             .unwrap_or_else(|_| panic!("fixture sqlite identity"));
-        adopted = (
-            json!({"kind":"sqlite","root":databases,"file":existing.identity()}),
-            Box::new(migra_adapter_sqlite::Sqlite(existing)),
-        );
+        adopted = Box::new(migra_adapter_sqlite::Sqlite(existing));
+        access = ["--root", databases.to_str().unwrap()]
+            .map(String::from)
+            .to_vec();
+        assets = vec![];
         (
             json!({"kind":"sqlite","root":databases,"file":file.identity()}),
             Box::new(migra_adapter_sqlite::Sqlite(file)),
         )
     };
-    let adopting = lock
-        .profiles
-        .iter()
-        .find(|profile| profile.profile_id.0 == adopting_profile && profile.adapter_id.0 == adapter)
-        .unwrap();
+    let authorize = |target: &str, options: &[&str], exit: i32| {
+        let mut args = vec!["target", "authorize", "--target", target];
+        args.extend(["--scope", "fixture-scope", "--graph", "fixture-graph"]);
+        args.extend(options);
+        cli.invoke_status(&args, exit)
+    };
+    let refuse = |target: &str, options: &[&str], exit: i32, reason: &str| {
+        let refused = authorize(target, options, exit);
+        assert_eq!(refused["effect_status"], "none", "{refused}");
+        assert!(refused.to_string().contains(reason), "{reason}: {refused}");
+    };
+    let access: Vec<_> = access.iter().map(String::as_str).collect();
+    let writes = ["--allow-initialize", "--allow-apply"];
+    let given = |options: &[&'static str]| [&access[..], options].concat();
+    refuse(
+        &target,
+        &given(&writes[..1]),
+        2,
+        "authorize.initialize-needs-apply",
+    );
+    refuse(&target, &given(&writes[1..]), 4, "authorize.no-history");
+    let unused = given(&["--ca-file", "ca.pem"]);
+    refuse(&target, &unused, 2, "authorize.unused-ca-file");
+    if d1 {
+        refuse(&target, &access[2..], 2, "authorize.secret-required");
+        refuse(&target, &access[..2], 2, "authorize.database-required");
+        fs::write(source.join("wrong"), "not-the-token\n").unwrap();
+        let wrong = [&["--secret-file", "wrong"], &access[2..]].concat();
+        refuse(&target, &wrong, 8, "connection.sign-in");
+    } else {
+        refuse(&target, &writes, 2, "authorize.root-required");
+        refuse(&target, &["--root", "."], 8, "connection.database");
+    }
+    let observing = authorize(&target, &access, 0);
+    assert_eq!(observing["data"]["allowed"], json!(["observe"]));
     // The adopted D1 database is emptied again before the other checks, which
-    // the project would otherwise see as lost history of one generation.
-    let registrations = [
-        (
-            &target,
-            dir.clone(),
-            profile,
-            &policy_endpoint,
-            "fixture-generation",
-        ),
-        (
-            &sibling,
-            sibling_dir,
-            profile,
-            &policy_endpoint,
-            "fixture-generation",
-        ),
-        (
-            &adopted_target,
-            adopted_dir,
-            adopting,
-            &adopted.0,
-            "adopted-generation",
-        ),
-        (
-            &deployed_target,
-            deployed_dir,
-            adopting,
-            &adopted.0,
-            "deployed-generation",
-        ),
-        (
-            &started_target,
-            started_dir,
-            adopting,
-            &adopted.0,
-            "started-generation",
-        ),
-    ];
-    for (target, dir, profile, policy_endpoint, incarnation) in registrations {
-        let row = must(
-            stores
-                .projects
-                .read(ProjectRecordRead {
-                    project_id: stores.project_id().clone(),
-                    key: ProjectRecordKey::Target {
-                        id: OpaqueId(target.clone()),
-                    },
-                    ctx: call.clone(),
-                })
-                .await,
-            &publications,
-        )
-        .unwrap();
-        private_file(&dir.join("atomic-policy.json"), &serde_json::to_vec(&json!({
-            "format_revision":1,"profile":profile,"target_binding":row.payload,"target_revision":row.revision,
-            "graph_id":"fixture-graph","incarnation":incarnation,"valid_until":"2099-01-01T00:00:00Z",
-            "initialize":true,"write":true,"endpoint":policy_endpoint,
-        })).unwrap());
+    // the project would otherwise see as lost history of one generation. Every
+    // registration gets its own.
+    let allow = |target: &str| {
+        let allowed = authorize(target, &given(&writes), 0);
+        let data = &allowed["data"];
+        assert_eq!(
+            data["allowed"],
+            json!(["observe", "initialize", "apply"]),
+            "{allowed}"
+        );
+        assert_eq!(data["authority_state"], "uninitialized", "{allowed}");
+        data["target_incarnation"].as_str().unwrap().to_owned()
+    };
+    let incarnation = allow(&target);
+    for target in [&adopted_target, &deployed_target, &started_target] {
+        assert_ne!(allow(target), incarnation);
+    }
+    // The second registration has files that somebody wrote.
+    let row = must(
+        stores
+            .projects
+            .read(ProjectRecordRead {
+                project_id: stores.project_id().clone(),
+                key: ProjectRecordKey::Target {
+                    id: OpaqueId(sibling.clone()),
+                },
+                ctx: call.clone(),
+            })
+            .await,
+        &publications,
+    )
+    .unwrap();
+    private_dir(&sibling_dir);
+    for (name, bytes) in &assets {
+        private_file(&sibling_dir.join(name), bytes);
+    }
+    private_file(&sibling_dir.join("atomic-policy.json"), &serde_json::to_vec(&json!({
+        "format_revision":1,"profile":profile,"target_binding":row.payload,"target_revision":row.revision,
+        "graph_id":"fixture-graph","incarnation":incarnation,"valid_until":"2099-01-01T00:00:00Z",
+        "initialize":true,"write":true,"endpoint":policy_endpoint,
+    })).unwrap());
+    if !first {
+        // The other project of this home manages the file with this name there.
+        let other = root.join("atomic-project-databases");
+        let options = ["--root", other.to_str().unwrap()];
+        refuse(&adopted_target, &options, 4, "authorize.other-project");
     }
     drop(stores);
     drop(owner);
     // An existing Wrangler deployment replayed on its own, with its own data.
     if d1 && std::env::var_os("MIGRA_ATOMIC_D1_DEPLOYER").is_some() {
-        deployer::replay(&cli, &deployed_target, adopted.1.as_ref());
+        deployer::replay(&cli, &deployed_target, adopted.as_ref());
         return;
     }
     // The one dedicated D1 database is adopted first, then emptied again.
     if d1 {
-        adopt_existing(&cli, &adopted_target, adopted.1.as_ref(), true);
-        empty_d1(adopted.1.as_ref());
-        wrangler_files(&cli, &deployed_target, adopted.1.as_ref());
-        empty_d1(adopted.1.as_ref());
-        wrangler_start(&cli, &started_target, adopted.1.as_ref());
-        empty_d1(adopted.1.as_ref());
+        adopt_existing(&cli, &adopted_target, adopted.as_ref(), true);
+        empty_d1(adopted.as_ref());
+        wrangler_files(&cli, &deployed_target, adopted.as_ref());
+        empty_d1(adopted.as_ref());
+        wrangler_start(&cli, &started_target, adopted.as_ref());
+        empty_d1(adopted.as_ref());
     }
     exercise(
         &cli,
@@ -427,7 +435,7 @@ credential = {credential}
         &sibling,
     );
     if !d1 {
-        adopt_existing(&cli, &adopted_target, adopted.1.as_ref(), false);
+        adopt_existing(&cli, &adopted_target, adopted.as_ref(), false);
     }
     drop(adopted);
     drop(database);

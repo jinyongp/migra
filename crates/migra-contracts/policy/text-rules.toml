@@ -52,7 +52,7 @@ profile = "summary"
 commands = [
   "version", "update", "init", "doctor", "env_show", "env_create", "env_update",
   "env_remove", "env_bind", "env_unbind", "target_show", "target_register",
-  "target_update", "target_remove", "adapter_show", "adapter_check",
+  "target_update", "target_remove", "target_authorize", "adapter_show", "adapter_check",
   "adapter_install", "context_show", "context_set", "context_clear",
   "worktree_link", "worktree_unlink", "change_new",
   "change_show", "change_edit", "change_rebase", "change_split", "change_remove",

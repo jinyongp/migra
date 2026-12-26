@@ -15,6 +15,8 @@ mod artifact_command;
 #[cfg(migra_native_local)]
 mod atomic_target;
 #[cfg(migra_native_local)]
+mod authorize_command;
+#[cfg(migra_native_local)]
 mod bootstrap_plan;
 #[cfg(migra_native_local)]
 mod build_artifacts;

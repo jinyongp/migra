@@ -522,9 +522,12 @@ impl Adapter<'_> {
         match outcome {
             Err(Failure::RolledBack) => Err(self.conflict("apply.guard-precondition")),
             Err(Failure::Busy) => Err(self.conflict("apply.guard-busy")),
-            Err(failure @ (Failure::Denied | Failure::Limit | Failure::BeforeDispatch)) => {
-                Err(self.prepared.fault(failure))
-            }
+            Err(
+                failure @ (Failure::Denied
+                | Failure::Limit
+                | Failure::SignIn
+                | Failure::BeforeDispatch),
+            ) => Err(self.prepared.fault(failure)),
             _ => Ok(AtomicAdmissionOutcome::Unknown {
                 recovery: Box::new(AtomicRecoveryKey {
                     binding: binding.clone(),

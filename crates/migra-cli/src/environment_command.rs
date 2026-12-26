@@ -143,7 +143,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 None,
             ),
             CommandInput::EnvShow(request) => (0, None, Some(request.body.env.clone())),
-            CommandInput::TargetShow(_) => (0, None, None),
+            CommandInput::TargetShow(_) | CommandInput::TargetAuthorize(_) => (0, None, None),
             CommandInput::AdapterList(_)
             | CommandInput::AdapterShow(_)
             | CommandInput::AdapterCheck(_)
@@ -374,6 +374,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         invocation.request,
         CommandInput::WorktreeLink(_) | CommandInput::WorktreeUnlink(_)
     );
+    let authorizing = matches!(invocation.request, CommandInput::TargetAuthorize(_));
     let observes_target = matches!(
         invocation.request,
         CommandInput::Inspect(_)
@@ -394,6 +395,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
         || writing_output
         || publishing_artifact
         || worktree_mutation
+        || authorizing
         || crate::environment_mutation::is_mutation(&invocation.request);
     let mut progress = crate::environment_mutation::Progress::default();
     let result = async {
@@ -423,6 +425,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                 || reconciling
                 || publishing_artifact
                 || observes_target
+                || authorizing
                 || capturing_source
             {
                 Access::PublishArtifact
@@ -1179,6 +1182,17 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             )
             .await
             .map(|events| CommandData::RunEvents(Box::new(events)));
+        }
+        if let CommandInput::TargetAuthorize(request) = &invocation.request {
+            return crate::authorize_command::authorize(
+                &command_project,
+                inputs,
+                &request.body,
+                &publications,
+                &mut progress,
+            )
+            .await
+            .map(|value| CommandData::TargetAuthorize(Box::new(value)));
         }
         if let CommandInput::PolicyShow(request) = &invocation.request {
             return crate::policy_command::show(
@@ -1972,6 +1986,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
             Nullable::Value(file) => vec![Detail::exact("File", file.path.0.clone())],
             Nullable::Null => vec![],
         },
+        Some(CommandData::TargetAuthorize(view)) => crate::authorize_command::summary(view),
         Some(CommandData::ReportCreate(view)) => {
             vec![Detail::exact("File", view.output.path.0.clone())]
         }
@@ -2393,6 +2408,7 @@ async fn execute<E: Fn(CodecFailure) -> CodecError, R: Read + Send>(
                     CommandData::TargetRegister(_) => "Target registered",
                     CommandData::TargetUpdate(_) => "Target updated",
                     CommandData::TargetRemove(_) => "Target removed",
+                    CommandData::TargetAuthorize(_) => "Target authorized",
                     CommandData::AdapterList(_) => "Locked adapters",
                     CommandData::AdapterShow(_) => "Adapter",
                     CommandData::AdapterCheck(_) => "Adapter check",

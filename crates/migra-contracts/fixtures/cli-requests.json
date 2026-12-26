@@ -19,6 +19,7 @@
   {"command":["target","register"],"body":{"name":"orders","adapter":"postgres","connection_ref":"secret-ref/orders-v1","scope_refs":["s1","s2"]}},
   {"command":["target","update"],"body":{"target":"t1","if_revision":"r1","name":"orders-primary"}},
   {"command":["target","remove"],"body":{"target":"t1","if_revision":"r1"}},
+  {"command":["target","authorize"],"body":{"selection":{"target":"t1","scope":"s1","graph":"g1"},"allow_apply":true,"allow_sql_files":"public.schema_migrations","secret_file":"-","ca_file":"./orders-ca.pem","valid_for":"30d"}},
   {"command":["adapter","list"],"body":{}},
   {"command":["adapter","show"],"body":{"adapter_id":"postgres"}},
   {"command":["adapter","check"],"body":{}},

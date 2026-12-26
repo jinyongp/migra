@@ -289,6 +289,7 @@ fn registration(fixture: &Fixture, target: &InspectionTarget) -> InspectionRegis
             absent_relations: vec![],
             ledgers: vec![],
         }),
+        may_initialize: false,
     }
 }
 

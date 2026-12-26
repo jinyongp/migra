@@ -20,6 +20,7 @@ use std::{
 use tokio::time::timeout_at;
 
 mod bootstrap;
+pub use crate::observation::{DatabaseIdentity, HistoryIdentity, IdentityRequest, identify};
 pub use bootstrap::{BootstrapPreparation, PostgresBootstrapper, bootstrap_credential_purpose};
 
 pub struct RegisteredScope {
@@ -46,6 +47,9 @@ pub struct InspectionRegistration {
     pub server: ServerRequirement,
     pub limits: DriverLimits,
     pub scope: Option<RegisteredScope>,
+    /// The operator allows starting the expected history, so a database
+    /// without one is still the expected database.
+    pub may_initialize: bool,
 }
 
 pub fn credential_purpose(actor: &ActorScope, target: &InspectionTarget) -> SecretPurpose {
@@ -497,6 +501,7 @@ impl<'a> PostgresInspector<'a> {
                     let identity = match compare_identity(
                         request.target.expected_identity.as_ref(),
                         &actual,
+                        registered.may_initialize,
                     ) {
                         Match::NotChecked => not_checked(),
                         Match::Same => CheckResult::Satisfied {
@@ -853,6 +858,7 @@ enum Match {
 fn compare_identity(
     expected: Option<&ObservedTargetIdentity>,
     actual: &ObservedTargetIdentity,
+    may_initialize: bool,
 ) -> Match {
     let Some(expected) = expected else {
         return Match::NotChecked;
@@ -883,6 +889,8 @@ fn compare_identity(
     if *expected_authority != AuthorityPresence::Unknown && expected_authority != actual_authority {
         return if *actual_authority == AuthorityPresence::Present {
             Match::Initialized
+        } else if may_initialize {
+            Match::Same
         } else {
             Match::Mismatch
         };
@@ -915,10 +923,19 @@ mod tests {
         let unknown = database(AuthorityPresence::Unknown, None);
         let bound = database(AuthorityPresence::Present, Some("first"));
         let replaced = database(AuthorityPresence::Present, Some("second"));
-        assert_eq!(compare_identity(Some(&absent), &unknown), Match::Unknown);
-        assert_eq!(compare_identity(Some(&absent), &bound), Match::Initialized);
-        assert_eq!(compare_identity(Some(&bound), &absent), Match::Mismatch);
-        assert_eq!(compare_identity(Some(&bound), &replaced), Match::Mismatch);
-        assert_eq!(compare_identity(Some(&bound), &bound), Match::Same);
+        for (expected, actual, plain, may_initialize) in [
+            (&absent, &unknown, Match::Unknown, Match::Unknown),
+            (&absent, &bound, Match::Initialized, Match::Initialized),
+            (&bound, &absent, Match::Mismatch, Match::Same),
+            (&bound, &unknown, Match::Unknown, Match::Unknown),
+            (&bound, &replaced, Match::Mismatch, Match::Mismatch),
+            (&bound, &bound, Match::Same, Match::Same),
+        ] {
+            assert_eq!(compare_identity(Some(expected), actual, false), plain);
+            assert_eq!(
+                compare_identity(Some(expected), actual, true),
+                may_initialize
+            );
+        }
     }
 }

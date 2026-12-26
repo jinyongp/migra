@@ -217,6 +217,53 @@ impl ManagedDirectory {
         self.root.private_input(request)
     }
 
+    /// Write one owner-only file, replacing a file of that name in one step.
+    /// The previous content is not kept anywhere, unlike the revision-checked
+    /// writes of `owned_files`, so this fits a file that holds a secret.
+    pub fn write_private_file(
+        &self,
+        file: &str,
+        bytes: &[u8],
+        ctx: PlatformContext,
+    ) -> Result<(), PlatformError> {
+        self.observe_owner(&ctx)?;
+        let name = private_name(file, &ctx)?;
+        let mut stage = self.root.stage_file(ctx)?;
+        let written = (|| {
+            stage.append(0, bytes)?;
+            stage
+                .file
+                .sync_all()
+                .and_then(|()| native::rename_replacing(&stage.file, &self.root.handle, &name))
+                .map_err(|cause| io_failure(&stage.ctx, PlatformPhase::Staged, cause))
+        })();
+        if written.is_err() {
+            // Nothing refers to the staged content yet, which may be a secret.
+            let _ = native::delete_on_close(&stage.file);
+        }
+        written
+    }
+
+    /// Remove a file written by `write_private_file`, if it is there.
+    pub fn remove_private_file(
+        &self,
+        file: &str,
+        ctx: &PlatformContext,
+    ) -> Result<(), PlatformError> {
+        let phase = PlatformPhase::BeforeOpen;
+        self.observe_owner(ctx)?;
+        private_name(file, ctx)?;
+        if !self.root.writable {
+            return Err(failure(ctx, phase, PlatformErrorCode::PermissionDenied));
+        }
+        match std::fs::remove_file(self.root.path.join(file)) {
+            Err(cause) if cause.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_failure(ctx, phase, cause))
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn sync_member(
         &self,
         relative: RelativePath,
@@ -555,6 +602,26 @@ impl ManagedDirectory {
             ctx: copy_context(ctx),
         })
     }
+}
+
+/// One name below the directory that no staged file uses.
+fn private_name(file: &str, ctx: &PlatformContext) -> Result<Vec<u16>, PlatformError> {
+    let utf16: Vec<u16> = file.encode_utf16().collect();
+    let relative = RelativePath {
+        segments: vec![NativePath::Windows {
+            utf16: utf16.clone(),
+        }],
+    };
+    if file.starts_with(".migra-")
+        || paths::validate_relative(&relative, paths::Encoding::Windows).is_err()
+    {
+        return Err(failure(
+            ctx,
+            PlatformPhase::BeforeOpen,
+            PlatformErrorCode::InvalidPath,
+        ));
+    }
+    Ok(utf16)
 }
 
 fn catalog_name<'a>(name: &'a str, ctx: &PlatformContext) -> Result<&'a str, PlatformError> {

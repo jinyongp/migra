@@ -8,11 +8,11 @@ use migra_app::{
     foundation::{CallContext, PortError},
 };
 use migra_sqlite_schema::{BatchResult, Failure, Row, Statement, Transport};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{io::Read, time::Duration};
 use zeroize::Zeroizing;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
     pub account_id: String,
@@ -187,6 +187,9 @@ impl Transport for D1 {
             .send(data.as_slice())
             .map_err(|_| Failure::Indeterminate)?;
         let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(Failure::SignIn);
+        }
         if !(200..300).contains(&status) && status != 400 {
             return Err(Failure::Indeterminate);
         }

@@ -2,11 +2,12 @@
 use crate::{
     driver::*,
     inspection::SchemaCapture,
-    ledger::{AuthorityMetadataObservation, observe_metadata},
+    ledger::{AuthorityMetadataObservation, observe_metadata, scope_admission},
     record_codec::PostgresRecordCodec,
 };
 use migra_app::execution::{
-    AuthorityPresence, IncarnationId, PhysicalTargetId, ScalarSemantics, StandardScalars,
+    ArtifactRef, AuthorityPresence, BootstrapContext, IncarnationId, PhysicalTargetId, ProjectId,
+    ScalarSemantics, StandardScalars,
 };
 use serde_json::{Map, Value};
 use std::time::Instant;
@@ -355,6 +356,97 @@ pub(crate) async fn read(
         required_relations_absent,
         relation_columns: columns,
         catalog,
+    })
+}
+
+/// What an operator connects with before a policy names the database.
+pub struct IdentityRequest<'a> {
+    pub endpoint: Endpoint,
+    pub password: Password,
+    pub protection: Protection,
+    /// The registered scope, whose place in the history is looked up.
+    pub schemas: &'a [String],
+    pub context: &'a BootstrapContext,
+    pub extent: &'a ArtifactRef,
+    pub deadline: Instant,
+}
+
+pub struct DatabaseIdentity {
+    pub server_version: u32,
+    pub physical: PhysicalTargetId,
+    pub history: HistoryIdentity,
+}
+
+pub enum HistoryIdentity {
+    Absent,
+    Present {
+        project: ProjectId,
+        incarnation: IncarnationId,
+        /// The history has the requested scope and graph.
+        covers: bool,
+    },
+    /// Something else uses the namespace, or this user may not read it.
+    Unreadable,
+}
+
+/// Which database an operator's own credential reaches and whose history it
+/// has. It reads nothing else and grants nothing.
+pub async fn identify(
+    request: IdentityRequest<'_>,
+    codec: &PostgresRecordCodec,
+) -> Result<DatabaseIdentity, DriverFailure> {
+    let IdentityRequest {
+        endpoint,
+        password,
+        protection,
+        schemas,
+        context,
+        extent,
+        deadline,
+    } = request;
+    let limits = DriverLimits {
+        statement_bytes: 65_536,
+        parameters: 16,
+        columns: 16,
+        response_frame_bytes: 1024 * 1024,
+        response_bytes: 8 * 1024 * 1024,
+    };
+    let mut session =
+        PgSession::connect_supported(endpoint.clone(), password, protection, limits, deadline)
+            .await?;
+    let facts = session.facts();
+    let mode = TransactionMode {
+        isolation: TransactionIsolation::RepeatableRead,
+        read_only: true,
+        deferrable: false,
+    };
+    let mut transaction = session.transaction(mode, deadline).await?;
+    let physical =
+        physical_identity(&mut transaction, &endpoint, facts.backend_pid, deadline).await?;
+    let history = match observe_metadata(&mut transaction, deadline).await {
+        Ok(AuthorityMetadataObservation::AbsentNamespace) => HistoryIdentity::Absent,
+        Ok(AuthorityMetadataObservation::OccupiedNamespace) => HistoryIdentity::Unreadable,
+        Ok(AuthorityMetadataObservation::Found(metadata)) => {
+            match codec.restore_bootstrap(&metadata) {
+                Ok(record) if record.physical_target_id == physical => HistoryIdentity::Present {
+                    covers: scope_admission::read(&mut transaction, Some(context), deadline)
+                        .await?
+                        .matches(&record, context, extent, Some(schemas)),
+                    project: record.binding.context.project_id,
+                    incarnation: record.target_incarnation,
+                },
+                _ => HistoryIdentity::Unreadable,
+            }
+        }
+        Err(error) if denied(&error) => HistoryIdentity::Unreadable,
+        Err(error) => return Err(error),
+    };
+    // A refused statement ends the transaction with the session.
+    let _ = transaction.rollback(deadline).await;
+    Ok(DatabaseIdentity {
+        server_version: facts.version_num,
+        physical,
+        history,
     })
 }
 

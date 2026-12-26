@@ -672,7 +672,7 @@
           "$ref": "#/$defs/Timestamp"
         },
         "display_name": {
-          "$ref": "#/$defs/Nullable45"
+          "$ref": "#/$defs/Nullable46"
         },
         "locations": {
           "items": {
@@ -828,6 +828,15 @@
         "uninitialized",
         "unavailable",
         "unknown"
+      ],
+      "type": "string"
+    },
+    "AuthorizedAction": {
+      "enum": [
+        "observe",
+        "initialize",
+        "apply",
+        "sql_files"
       ],
       "type": "string"
     },
@@ -2319,7 +2328,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/AdapterShowInput"
+          "$ref": "#/$defs/TargetAuthorizeInput"
         },
         "command": {
           "items": {
@@ -2360,7 +2369,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/AdapterCheckInput"
+          "$ref": "#/$defs/AdapterShowInput"
         },
         "command": {
           "items": {
@@ -2401,7 +2410,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/AdapterInstallInput"
+          "$ref": "#/$defs/AdapterCheckInput"
         },
         "command": {
           "items": {
@@ -2442,7 +2451,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ContextSetInput"
+          "$ref": "#/$defs/AdapterInstallInput"
         },
         "command": {
           "items": {
@@ -2483,7 +2492,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ContextClearInput"
+          "$ref": "#/$defs/ContextSetInput"
         },
         "command": {
           "items": {
@@ -2524,7 +2533,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WorktreeLinkInput"
+          "$ref": "#/$defs/ContextClearInput"
         },
         "command": {
           "items": {
@@ -2565,7 +2574,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WorktreeUnlinkInput"
+          "$ref": "#/$defs/WorktreeLinkInput"
         },
         "command": {
           "items": {
@@ -2606,7 +2615,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeNewInput"
+          "$ref": "#/$defs/WorktreeUnlinkInput"
         },
         "command": {
           "items": {
@@ -2647,7 +2656,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeShowInput"
+          "$ref": "#/$defs/ChangeNewInput"
         },
         "command": {
           "items": {
@@ -2688,7 +2697,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeEditInput"
+          "$ref": "#/$defs/ChangeShowInput"
         },
         "command": {
           "items": {
@@ -2770,7 +2779,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeRebaseInput"
+          "$ref": "#/$defs/ChangeEditInput"
         },
         "command": {
           "items": {
@@ -2811,7 +2820,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeSplitInput"
+          "$ref": "#/$defs/ChangeRebaseInput"
         },
         "command": {
           "items": {
@@ -2852,7 +2861,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ChangeRemoveInput"
+          "$ref": "#/$defs/ChangeSplitInput"
         },
         "command": {
           "items": {
@@ -2893,7 +2902,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/BuildInput"
+          "$ref": "#/$defs/ChangeRemoveInput"
         },
         "command": {
           "items": {
@@ -2934,7 +2943,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SourceComposeInput"
+          "$ref": "#/$defs/BuildInput"
         },
         "command": {
           "items": {
@@ -2975,7 +2984,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SourceCheckInput"
+          "$ref": "#/$defs/SourceComposeInput"
         },
         "command": {
           "items": {
@@ -3016,7 +3025,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SourceShowInput"
+          "$ref": "#/$defs/SourceCheckInput"
         },
         "command": {
           "items": {
@@ -3057,7 +3066,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DocumentCheckInput"
+          "$ref": "#/$defs/SourceShowInput"
         },
         "command": {
           "items": {
@@ -3098,7 +3107,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DocumentFormatInput"
+          "$ref": "#/$defs/DocumentCheckInput"
         },
         "command": {
           "items": {
@@ -3139,7 +3148,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DocumentUpgradeInput"
+          "$ref": "#/$defs/DocumentFormatInput"
         },
         "command": {
           "items": {
@@ -3221,7 +3230,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/LockCheckInput"
+          "$ref": "#/$defs/DocumentUpgradeInput"
         },
         "command": {
           "items": {
@@ -3262,7 +3271,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/LockUpdateInput"
+          "$ref": "#/$defs/LockCheckInput"
         },
         "command": {
           "items": {
@@ -3303,7 +3312,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/InspectInput"
+          "$ref": "#/$defs/LockUpdateInput"
         },
         "command": {
           "items": {
@@ -3344,7 +3353,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/StatusInput"
+          "$ref": "#/$defs/InspectInput"
         },
         "command": {
           "items": {
@@ -3385,7 +3394,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/DiffInput"
+          "$ref": "#/$defs/StatusInput"
         },
         "command": {
           "items": {
@@ -3426,7 +3435,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanCreateInput"
+          "$ref": "#/$defs/DiffInput"
         },
         "command": {
           "items": {
@@ -3467,7 +3476,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanShowInput"
+          "$ref": "#/$defs/PlanCreateInput"
         },
         "command": {
           "items": {
@@ -3508,7 +3517,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanListInput"
+          "$ref": "#/$defs/PlanShowInput"
         },
         "command": {
           "items": {
@@ -3549,7 +3558,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PlanExportInput"
+          "$ref": "#/$defs/PlanListInput"
         },
         "command": {
           "items": {
@@ -3590,7 +3599,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ApplyInput"
+          "$ref": "#/$defs/PlanExportInput"
         },
         "command": {
           "items": {
@@ -3672,7 +3681,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/VerifyInput"
+          "$ref": "#/$defs/ApplyInput"
         },
         "command": {
           "items": {
@@ -3713,7 +3722,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/TestRunInput"
+          "$ref": "#/$defs/VerifyInput"
         },
         "command": {
           "items": {
@@ -3754,7 +3763,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/TestListInput"
+          "$ref": "#/$defs/TestRunInput"
         },
         "command": {
           "items": {
@@ -3795,7 +3804,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/TestShowInput"
+          "$ref": "#/$defs/TestListInput"
         },
         "command": {
           "items": {
@@ -3836,7 +3845,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/FilterInput"
+          "$ref": "#/$defs/TestShowInput"
         },
         "command": {
           "items": {
@@ -3877,7 +3886,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunIdInput"
+          "$ref": "#/$defs/FilterInput"
         },
         "command": {
           "items": {
@@ -3918,7 +3927,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunEventsInput"
+          "$ref": "#/$defs/RunIdInput"
         },
         "command": {
           "items": {
@@ -3959,7 +3968,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunWaitInput"
+          "$ref": "#/$defs/RunEventsInput"
         },
         "command": {
           "items": {
@@ -4000,7 +4009,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunResumeInput"
+          "$ref": "#/$defs/RunWaitInput"
         },
         "command": {
           "items": {
@@ -4041,7 +4050,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RunCancelInput"
+          "$ref": "#/$defs/RunResumeInput"
         },
         "command": {
           "items": {
@@ -4123,7 +4132,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WorkerServeInput"
+          "$ref": "#/$defs/RunCancelInput"
         },
         "command": {
           "items": {
@@ -4164,7 +4173,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WorkerShowInput"
+          "$ref": "#/$defs/WorkerServeInput"
         },
         "command": {
           "items": {
@@ -4205,7 +4214,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/RequestShowInput"
+          "$ref": "#/$defs/WorkerShowInput"
         },
         "command": {
           "items": {
@@ -4246,7 +4255,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactShowInput"
+          "$ref": "#/$defs/RequestShowInput"
         },
         "command": {
           "items": {
@@ -4287,7 +4296,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactImportInput"
+          "$ref": "#/$defs/ArtifactShowInput"
         },
         "command": {
           "items": {
@@ -4328,7 +4337,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactExportInput"
+          "$ref": "#/$defs/ArtifactImportInput"
         },
         "command": {
           "items": {
@@ -4369,7 +4378,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/ArtifactPublishInput"
+          "$ref": "#/$defs/ArtifactExportInput"
         },
         "command": {
           "items": {
@@ -4410,7 +4419,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashCreateInput"
+          "$ref": "#/$defs/ArtifactPublishInput"
         },
         "command": {
           "items": {
@@ -4451,7 +4460,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashIdInput"
+          "$ref": "#/$defs/SquashCreateInput"
         },
         "command": {
           "items": {
@@ -4492,7 +4501,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashExplainInput"
+          "$ref": "#/$defs/SquashIdInput"
         },
         "command": {
           "items": {
@@ -4574,7 +4583,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashPublishInput"
+          "$ref": "#/$defs/SquashExplainInput"
         },
         "command": {
           "items": {
@@ -4615,7 +4624,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/SquashRetireInput"
+          "$ref": "#/$defs/SquashPublishInput"
         },
         "command": {
           "items": {
@@ -4656,7 +4665,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverRequestInput"
+          "$ref": "#/$defs/SquashRetireInput"
         },
         "command": {
           "items": {
@@ -4697,7 +4706,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverIssueInput"
+          "$ref": "#/$defs/WaiverRequestInput"
         },
         "command": {
           "items": {
@@ -4738,7 +4747,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverShowInput"
+          "$ref": "#/$defs/WaiverIssueInput"
         },
         "command": {
           "items": {
@@ -4779,7 +4788,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/WaiverRevokeInput"
+          "$ref": "#/$defs/WaiverShowInput"
         },
         "command": {
           "items": {
@@ -4820,7 +4829,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PolicyShowInput"
+          "$ref": "#/$defs/WaiverRevokeInput"
         },
         "command": {
           "items": {
@@ -4861,7 +4870,7 @@
           "type": "integer"
         },
         "body": {
-          "$ref": "#/$defs/PolicyCheckInput"
+          "$ref": "#/$defs/PolicyShowInput"
         },
         "command": {
           "items": {
@@ -4893,6 +4902,47 @@
       "type": "object"
     },
     "CliRequest78": {
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "body": {
+          "$ref": "#/$defs/PolicyCheckInput"
+        },
+        "command": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpaqueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "api_version",
+        "command",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CliRequest79": {
       "additionalProperties": false,
       "properties": {
         "api_version": {
@@ -5461,6 +5511,21 @@
           ]
         },
         {
+          "$ref": "#/$defs/CliRequest20",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "target",
+                    "authorize"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
           "$ref": "#/$defs/CliRequest9",
           "allOf": [
             {
@@ -5476,7 +5541,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest20",
+          "$ref": "#/$defs/CliRequest21",
           "allOf": [
             {
               "properties": {
@@ -5491,7 +5556,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest21",
+          "$ref": "#/$defs/CliRequest22",
           "allOf": [
             {
               "properties": {
@@ -5506,7 +5571,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest22",
+          "$ref": "#/$defs/CliRequest23",
           "allOf": [
             {
               "properties": {
@@ -5536,7 +5601,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest23",
+          "$ref": "#/$defs/CliRequest24",
           "allOf": [
             {
               "properties": {
@@ -5551,7 +5616,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest24",
+          "$ref": "#/$defs/CliRequest25",
           "allOf": [
             {
               "properties": {
@@ -5566,7 +5631,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest25",
+          "$ref": "#/$defs/CliRequest26",
           "allOf": [
             {
               "properties": {
@@ -5581,7 +5646,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest26",
+          "$ref": "#/$defs/CliRequest27",
           "allOf": [
             {
               "properties": {
@@ -5611,7 +5676,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest27",
+          "$ref": "#/$defs/CliRequest28",
           "allOf": [
             {
               "properties": {
@@ -5626,21 +5691,6 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest28",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "change",
-                    "show"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "$ref": "#/$defs/CliRequest29",
           "allOf": [
             {
@@ -5648,7 +5698,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "edit"
+                    "show"
                   ]
                 }
               }
@@ -5663,7 +5713,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "rebase"
+                    "edit"
                   ]
                 }
               }
@@ -5678,7 +5728,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "split"
+                    "rebase"
                   ]
                 }
               }
@@ -5693,7 +5743,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "remove"
+                    "split"
                   ]
                 }
               }
@@ -5708,7 +5758,7 @@
                 "command": {
                   "const": [
                     "change",
-                    "build"
+                    "remove"
                   ]
                 }
               }
@@ -5722,8 +5772,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "source",
-                    "compose"
+                    "change",
+                    "build"
                   ]
                 }
               }
@@ -5738,7 +5788,7 @@
                 "command": {
                   "const": [
                     "source",
-                    "check"
+                    "compose"
                   ]
                 }
               }
@@ -5753,7 +5803,7 @@
                 "command": {
                   "const": [
                     "source",
-                    "show"
+                    "check"
                   ]
                 }
               }
@@ -5767,8 +5817,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "document",
-                    "check"
+                    "source",
+                    "show"
                   ]
                 }
               }
@@ -5783,7 +5833,7 @@
                 "command": {
                   "const": [
                     "document",
-                    "format"
+                    "check"
                   ]
                 }
               }
@@ -5798,7 +5848,7 @@
                 "command": {
                   "const": [
                     "document",
-                    "upgrade"
+                    "format"
                   ]
                 }
               }
@@ -5812,8 +5862,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "lock",
-                    "check"
+                    "document",
+                    "upgrade"
                   ]
                 }
               }
@@ -5828,7 +5878,7 @@
                 "command": {
                   "const": [
                     "lock",
-                    "update"
+                    "check"
                   ]
                 }
               }
@@ -5842,7 +5892,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "inspect"
+                    "lock",
+                    "update"
                   ]
                 }
               }
@@ -5856,7 +5907,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "status"
+                    "inspect"
                   ]
                 }
               }
@@ -5870,7 +5921,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "diff"
+                    "status"
                   ]
                 }
               }
@@ -5884,8 +5935,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "plan",
-                    "create"
+                    "diff"
                   ]
                 }
               }
@@ -5900,7 +5950,7 @@
                 "command": {
                   "const": [
                     "plan",
-                    "show"
+                    "create"
                   ]
                 }
               }
@@ -5915,7 +5965,7 @@
                 "command": {
                   "const": [
                     "plan",
-                    "list"
+                    "show"
                   ]
                 }
               }
@@ -5930,7 +5980,7 @@
                 "command": {
                   "const": [
                     "plan",
-                    "export"
+                    "list"
                   ]
                 }
               }
@@ -5944,7 +5994,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "apply"
+                    "plan",
+                    "export"
                   ]
                 }
               }
@@ -5958,7 +6009,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "verify"
+                    "apply"
                   ]
                 }
               }
@@ -5972,8 +6023,7 @@
               "properties": {
                 "command": {
                   "const": [
-                    "test",
-                    "run"
+                    "verify"
                   ]
                 }
               }
@@ -5988,7 +6038,7 @@
                 "command": {
                   "const": [
                     "test",
-                    "list"
+                    "run"
                   ]
                 }
               }
@@ -6003,7 +6053,7 @@
                 "command": {
                   "const": [
                     "test",
-                    "show"
+                    "list"
                   ]
                 }
               }
@@ -6012,6 +6062,21 @@
         },
         {
           "$ref": "#/$defs/CliRequest54",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "test",
+                    "show"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest55",
           "allOf": [
             {
               "properties": {
@@ -6026,21 +6091,6 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest55",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "run",
-                    "show"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "$ref": "#/$defs/CliRequest56",
           "allOf": [
             {
@@ -6048,7 +6098,7 @@
                 "command": {
                   "const": [
                     "run",
-                    "events"
+                    "show"
                   ]
                 }
               }
@@ -6063,22 +6113,7 @@
                 "command": {
                   "const": [
                     "run",
-                    "wait"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
-          "$ref": "#/$defs/CliRequest55",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "run",
-                    "reconcile"
+                    "events"
                   ]
                 }
               }
@@ -6093,7 +6128,22 @@
                 "command": {
                   "const": [
                     "run",
-                    "resume"
+                    "wait"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest56",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "run",
+                    "reconcile"
                   ]
                 }
               }
@@ -6108,7 +6158,7 @@
                 "command": {
                   "const": [
                     "run",
-                    "cancel"
+                    "resume"
                   ]
                 }
               }
@@ -6122,8 +6172,8 @@
               "properties": {
                 "command": {
                   "const": [
-                    "worker",
-                    "serve"
+                    "run",
+                    "cancel"
                   ]
                 }
               }
@@ -6138,7 +6188,7 @@
                 "command": {
                   "const": [
                     "worker",
-                    "show"
+                    "serve"
                   ]
                 }
               }
@@ -6147,6 +6197,21 @@
         },
         {
           "$ref": "#/$defs/CliRequest62",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "worker",
+                    "show"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest63",
           "allOf": [
             {
               "properties": {
@@ -6176,21 +6241,6 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest63",
-          "allOf": [
-            {
-              "properties": {
-                "command": {
-                  "const": [
-                    "artifact",
-                    "show"
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "$ref": "#/$defs/CliRequest64",
           "allOf": [
             {
@@ -6198,7 +6248,7 @@
                 "command": {
                   "const": [
                     "artifact",
-                    "import"
+                    "show"
                   ]
                 }
               }
@@ -6213,7 +6263,7 @@
                 "command": {
                   "const": [
                     "artifact",
-                    "export"
+                    "import"
                   ]
                 }
               }
@@ -6228,7 +6278,7 @@
                 "command": {
                   "const": [
                     "artifact",
-                    "publish"
+                    "export"
                   ]
                 }
               }
@@ -6237,6 +6287,21 @@
         },
         {
           "$ref": "#/$defs/CliRequest67",
+          "allOf": [
+            {
+              "properties": {
+                "command": {
+                  "const": [
+                    "artifact",
+                    "publish"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/CliRequest68",
           "allOf": [
             {
               "properties": {
@@ -6251,7 +6316,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest68",
+          "$ref": "#/$defs/CliRequest69",
           "allOf": [
             {
               "properties": {
@@ -6266,7 +6331,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest68",
+          "$ref": "#/$defs/CliRequest69",
           "allOf": [
             {
               "properties": {
@@ -6281,7 +6346,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest69",
+          "$ref": "#/$defs/CliRequest70",
           "allOf": [
             {
               "properties": {
@@ -6296,7 +6361,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest70",
+          "$ref": "#/$defs/CliRequest71",
           "allOf": [
             {
               "properties": {
@@ -6311,7 +6376,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest71",
+          "$ref": "#/$defs/CliRequest72",
           "allOf": [
             {
               "properties": {
@@ -6326,7 +6391,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest68",
+          "$ref": "#/$defs/CliRequest69",
           "allOf": [
             {
               "properties": {
@@ -6341,7 +6406,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest72",
+          "$ref": "#/$defs/CliRequest73",
           "allOf": [
             {
               "properties": {
@@ -6356,7 +6421,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest73",
+          "$ref": "#/$defs/CliRequest74",
           "allOf": [
             {
               "properties": {
@@ -6386,7 +6451,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest74",
+          "$ref": "#/$defs/CliRequest75",
           "allOf": [
             {
               "properties": {
@@ -6401,7 +6466,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest75",
+          "$ref": "#/$defs/CliRequest76",
           "allOf": [
             {
               "properties": {
@@ -6416,7 +6481,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest76",
+          "$ref": "#/$defs/CliRequest77",
           "allOf": [
             {
               "properties": {
@@ -6431,7 +6496,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest77",
+          "$ref": "#/$defs/CliRequest78",
           "allOf": [
             {
               "properties": {
@@ -6446,7 +6511,7 @@
           ]
         },
         {
-          "$ref": "#/$defs/CliRequest78",
+          "$ref": "#/$defs/CliRequest79",
           "allOf": [
             {
               "properties": {
@@ -8339,7 +8404,7 @@
           "type": "boolean"
         },
         "content": {
-          "$ref": "#/$defs/Nullable45"
+          "$ref": "#/$defs/Nullable46"
         },
         "formatter_profile": {
           "$ref": "#/$defs/ProfileRef"
@@ -8460,7 +8525,7 @@
           "$ref": "#/$defs/AlwaysTrue"
         },
         "output": {
-          "$ref": "#/$defs/Nullable47"
+          "$ref": "#/$defs/Nullable48"
         },
         "proposed_lock": {
           "$ref": "#/$defs/Nullable12"
@@ -8567,6 +8632,10 @@
         "candidate_refs"
       ],
       "type": "object"
+    },
+    "DurationInput": {
+      "pattern": "^[1-9][0-9]*(ms|s|m|h|d)$",
+      "type": "string"
     },
     "DynamicRequirement": {
       "additionalProperties": false,
@@ -10481,7 +10550,7 @@
           "type": "array"
         },
         "required_cli": {
-          "$ref": "#/$defs/Nullable49"
+          "$ref": "#/$defs/Nullable50"
         }
       },
       "required": [
@@ -10707,7 +10776,7 @@
       "additionalProperties": false,
       "properties": {
         "cli": {
-          "$ref": "#/$defs/Nullable49"
+          "$ref": "#/$defs/Nullable50"
         },
         "defaults": {
           "$ref": "#/$defs/ProfileRef"
@@ -10904,7 +10973,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable79"
+          "$ref": "#/$defs/Nullable80"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -10936,7 +11005,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable80"
+          "$ref": "#/$defs/Nullable81"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -10968,7 +11037,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable85"
+          "$ref": "#/$defs/Nullable86"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11096,7 +11165,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable33"
+          "$ref": "#/$defs/Nullable34"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11128,7 +11197,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable36"
+          "$ref": "#/$defs/Nullable37"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11160,7 +11229,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable39"
+          "$ref": "#/$defs/Nullable40"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11192,7 +11261,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable51"
+          "$ref": "#/$defs/Nullable52"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11224,7 +11293,7 @@
           "type": "boolean"
         },
         "resource": {
-          "$ref": "#/$defs/Nullable76"
+          "$ref": "#/$defs/Nullable77"
         },
         "revision": {
           "$ref": "#/$defs/Nullable11"
@@ -11562,7 +11631,7 @@
     "Nullable29": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page3"
+          "$ref": "#/$defs/TargetAuthorizationView"
         },
         {
           "type": "null"
@@ -11584,7 +11653,7 @@
     "Nullable30": {
       "anyOf": [
         {
-          "$ref": "#/$defs/AdapterView"
+          "$ref": "#/$defs/Page3"
         },
         {
           "type": "null"
@@ -11595,7 +11664,7 @@
     "Nullable31": {
       "anyOf": [
         {
-          "$ref": "#/$defs/GateResult"
+          "$ref": "#/$defs/AdapterView"
         },
         {
           "type": "null"
@@ -11606,7 +11675,7 @@
     "Nullable32": {
       "anyOf": [
         {
-          "$ref": "#/$defs/AdapterInstallData"
+          "$ref": "#/$defs/GateResult"
         },
         {
           "type": "null"
@@ -11617,7 +11686,7 @@
     "Nullable33": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ContextView"
+          "$ref": "#/$defs/AdapterInstallData"
         },
         {
           "type": "null"
@@ -11628,7 +11697,7 @@
     "Nullable34": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult5"
+          "$ref": "#/$defs/ContextView"
         },
         {
           "type": "null"
@@ -11639,7 +11708,7 @@
     "Nullable35": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult6"
+          "$ref": "#/$defs/MutationResult5"
         },
         {
           "type": "null"
@@ -11650,7 +11719,7 @@
     "Nullable36": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WorktreeView"
+          "$ref": "#/$defs/MutationResult6"
         },
         {
           "type": "null"
@@ -11661,7 +11730,7 @@
     "Nullable37": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WorktreeListData"
+          "$ref": "#/$defs/WorktreeView"
         },
         {
           "type": "null"
@@ -11672,7 +11741,7 @@
     "Nullable38": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult7"
+          "$ref": "#/$defs/WorktreeListData"
         },
         {
           "type": "null"
@@ -11683,7 +11752,7 @@
     "Nullable39": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DraftView"
+          "$ref": "#/$defs/MutationResult7"
         },
         {
           "type": "null"
@@ -11705,7 +11774,7 @@
     "Nullable40": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ChangeSplitData"
+          "$ref": "#/$defs/DraftView"
         },
         {
           "type": "null"
@@ -11716,7 +11785,7 @@
     "Nullable41": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BuildData"
+          "$ref": "#/$defs/ChangeSplitData"
         },
         {
           "type": "null"
@@ -11727,7 +11796,7 @@
     "Nullable42": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SourceData"
+          "$ref": "#/$defs/BuildData"
         },
         {
           "type": "null"
@@ -11738,7 +11807,7 @@
     "Nullable43": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DocumentCheckData"
+          "$ref": "#/$defs/SourceData"
         },
         {
           "type": "null"
@@ -11749,7 +11818,7 @@
     "Nullable44": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DocumentFormatData"
+          "$ref": "#/$defs/DocumentCheckData"
         },
         {
           "type": "null"
@@ -11760,7 +11829,7 @@
     "Nullable45": {
       "anyOf": [
         {
-          "type": "string"
+          "$ref": "#/$defs/DocumentFormatData"
         },
         {
           "type": "null"
@@ -11771,7 +11840,7 @@
     "Nullable46": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DocumentUpgradeData"
+          "type": "string"
         },
         {
           "type": "null"
@@ -11782,7 +11851,7 @@
     "Nullable47": {
       "anyOf": [
         {
-          "$ref": "#/$defs/FileResult"
+          "$ref": "#/$defs/DocumentUpgradeData"
         },
         {
           "type": "null"
@@ -11793,7 +11862,7 @@
     "Nullable48": {
       "anyOf": [
         {
-          "$ref": "#/$defs/LockCheckData"
+          "$ref": "#/$defs/FileResult"
         },
         {
           "type": "null"
@@ -11804,7 +11873,7 @@
     "Nullable49": {
       "anyOf": [
         {
-          "$ref": "#/$defs/CliPin"
+          "$ref": "#/$defs/LockCheckData"
         },
         {
           "type": "null"
@@ -11826,7 +11895,7 @@
     "Nullable50": {
       "anyOf": [
         {
-          "$ref": "#/$defs/LockUpdateData"
+          "$ref": "#/$defs/CliPin"
         },
         {
           "type": "null"
@@ -11837,7 +11906,7 @@
     "Nullable51": {
       "anyOf": [
         {
-          "$ref": "#/$defs/LockView"
+          "$ref": "#/$defs/LockUpdateData"
         },
         {
           "type": "null"
@@ -11848,7 +11917,7 @@
     "Nullable52": {
       "anyOf": [
         {
-          "$ref": "#/$defs/InspectData"
+          "$ref": "#/$defs/LockView"
         },
         {
           "type": "null"
@@ -11859,7 +11928,7 @@
     "Nullable53": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page4"
+          "$ref": "#/$defs/InspectData"
         },
         {
           "type": "null"
@@ -11870,7 +11939,7 @@
     "Nullable54": {
       "anyOf": [
         {
-          "$ref": "#/$defs/HistoryKey"
+          "$ref": "#/$defs/Page4"
         },
         {
           "type": "null"
@@ -11881,7 +11950,7 @@
     "Nullable55": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WranglerLedgerEntry"
+          "$ref": "#/$defs/HistoryKey"
         },
         {
           "type": "null"
@@ -11892,7 +11961,7 @@
     "Nullable56": {
       "anyOf": [
         {
-          "$ref": "#/$defs/DiffData"
+          "$ref": "#/$defs/WranglerLedgerEntry"
         },
         {
           "type": "null"
@@ -11903,7 +11972,7 @@
     "Nullable57": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PlanCreateData"
+          "$ref": "#/$defs/DiffData"
         },
         {
           "type": "null"
@@ -11914,7 +11983,7 @@
     "Nullable58": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PlanSummary"
+          "$ref": "#/$defs/PlanCreateData"
         },
         {
           "type": "null"
@@ -11925,7 +11994,7 @@
     "Nullable59": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PlanShowData"
+          "$ref": "#/$defs/PlanSummary"
         },
         {
           "type": "null"
@@ -11947,7 +12016,7 @@
     "Nullable60": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BoundPlanCore"
+          "$ref": "#/$defs/PlanShowData"
         },
         {
           "type": "null"
@@ -11956,6 +12025,17 @@
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
     "Nullable61": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoundPlanCore"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
+    },
+    "Nullable62": {
       "anyOf": [
         {
           "items": {
@@ -11969,7 +12049,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable62": {
+    "Nullable63": {
       "anyOf": [
         {
           "$ref": "#/$defs/Page5"
@@ -11980,7 +12060,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable63": {
+    "Nullable64": {
       "anyOf": [
         {
           "$ref": "#/$defs/RunData"
@@ -11991,7 +12071,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable64": {
+    "Nullable65": {
       "anyOf": [
         {
           "$ref": "#/$defs/RunSummary"
@@ -12002,7 +12082,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable65": {
+    "Nullable66": {
       "anyOf": [
         {
           "$ref": "#/$defs/VerifyData"
@@ -12013,7 +12093,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable66": {
+    "Nullable67": {
       "anyOf": [
         {
           "$ref": "#/$defs/TestRunData"
@@ -12024,7 +12104,7 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable67": {
+    "Nullable68": {
       "anyOf": [
         {
           "$ref": "#/$defs/TestListData"
@@ -12035,21 +12115,10 @@
       ],
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
-    "Nullable68": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TestShowData"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
-    },
     "Nullable69": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page6"
+          "$ref": "#/$defs/TestShowData"
         },
         {
           "type": "null"
@@ -12071,7 +12140,7 @@
     "Nullable70": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RunEventsData"
+          "$ref": "#/$defs/Page6"
         },
         {
           "type": "null"
@@ -12082,7 +12151,7 @@
     "Nullable71": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RunCancelData"
+          "$ref": "#/$defs/RunEventsData"
         },
         {
           "type": "null"
@@ -12093,7 +12162,7 @@
     "Nullable72": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WorkerData"
+          "$ref": "#/$defs/RunCancelData"
         },
         {
           "type": "null"
@@ -12104,7 +12173,7 @@
     "Nullable73": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Timestamp"
+          "$ref": "#/$defs/WorkerData"
         },
         {
           "type": "null"
@@ -12115,7 +12184,7 @@
     "Nullable74": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RequestData"
+          "$ref": "#/$defs/Timestamp"
         },
         {
           "type": "null"
@@ -12126,7 +12195,7 @@
     "Nullable75": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page7"
+          "$ref": "#/$defs/RequestData"
         },
         {
           "type": "null"
@@ -12137,7 +12206,7 @@
     "Nullable76": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ArtifactView"
+          "$ref": "#/$defs/Page7"
         },
         {
           "type": "null"
@@ -12148,7 +12217,7 @@
     "Nullable77": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult9"
+          "$ref": "#/$defs/ArtifactView"
         },
         {
           "type": "null"
@@ -12159,7 +12228,7 @@
     "Nullable78": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult10"
+          "$ref": "#/$defs/MutationResult9"
         },
         {
           "type": "null"
@@ -12170,7 +12239,7 @@
     "Nullable79": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ArtifactPublishView"
+          "$ref": "#/$defs/MutationResult10"
         },
         {
           "type": "null"
@@ -12192,7 +12261,7 @@
     "Nullable80": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SquashView"
+          "$ref": "#/$defs/ArtifactPublishView"
         },
         {
           "type": "null"
@@ -12203,7 +12272,7 @@
     "Nullable81": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SquashExplainData"
+          "$ref": "#/$defs/SquashView"
         },
         {
           "type": "null"
@@ -12214,7 +12283,7 @@
     "Nullable82": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult11"
+          "$ref": "#/$defs/SquashExplainData"
         },
         {
           "type": "null"
@@ -12225,7 +12294,7 @@
     "Nullable83": {
       "anyOf": [
         {
-          "$ref": "#/$defs/SquashRestoreData"
+          "$ref": "#/$defs/MutationResult11"
         },
         {
           "type": "null"
@@ -12236,7 +12305,7 @@
     "Nullable84": {
       "anyOf": [
         {
-          "$ref": "#/$defs/MutationResult12"
+          "$ref": "#/$defs/SquashRestoreData"
         },
         {
           "type": "null"
@@ -12247,7 +12316,7 @@
     "Nullable85": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WaiverView"
+          "$ref": "#/$defs/MutationResult12"
         },
         {
           "type": "null"
@@ -12258,7 +12327,7 @@
     "Nullable86": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Page8"
+          "$ref": "#/$defs/WaiverView"
         },
         {
           "type": "null"
@@ -12269,7 +12338,7 @@
     "Nullable87": {
       "anyOf": [
         {
-          "$ref": "#/$defs/PolicyData"
+          "$ref": "#/$defs/Page8"
         },
         {
           "type": "null"
@@ -12278,6 +12347,17 @@
       "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
     },
     "Nullable88": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyData"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A required wire field whose value may explicitly be JSON null.\n\nThe untagged union is intentional: unlike an optional field, its presence is\nrequired by the enclosing schema. Schema validation must precede decoding."
+    },
+    "Nullable89": {
       "anyOf": [
         {
           "$ref": "#/$defs/ReportData"
@@ -14163,7 +14243,7 @@
       "additionalProperties": false,
       "properties": {
         "child": {
-          "$ref": "#/$defs/Nullable58"
+          "$ref": "#/$defs/Nullable59"
         },
         "diagnostics": {
           "items": {
@@ -14210,7 +14290,7 @@
           }
         },
         "core": {
-          "$ref": "#/$defs/Nullable60"
+          "$ref": "#/$defs/Nullable61"
         },
         "execution_manifest": {
           "$ref": "#/$defs/Nullable12"
@@ -14242,7 +14322,7 @@
           }
         },
         "set": {
-          "$ref": "#/$defs/Nullable61"
+          "$ref": "#/$defs/Nullable62"
         },
         "sql_files": {
           "anyOf": [
@@ -14258,7 +14338,7 @@
           }
         },
         "summary": {
-          "$ref": "#/$defs/Nullable58"
+          "$ref": "#/$defs/Nullable59"
         }
       },
       "required": [
@@ -15020,7 +15100,7 @@
     "Request_AdapterCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest21"
+          "$ref": "#/$defs/CliRequest22"
         },
         {
           "properties": {
@@ -15037,7 +15117,7 @@
     "Request_AdapterInstall": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest22"
+          "$ref": "#/$defs/CliRequest23"
         },
         {
           "properties": {
@@ -15071,7 +15151,7 @@
     "Request_AdapterShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest20"
+          "$ref": "#/$defs/CliRequest21"
         },
         {
           "properties": {
@@ -15088,7 +15168,7 @@
     "Request_Apply": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest49"
+          "$ref": "#/$defs/CliRequest50"
         },
         {
           "properties": {
@@ -15104,7 +15184,7 @@
     "Request_ArtifactExport": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest65"
+          "$ref": "#/$defs/CliRequest66"
         },
         {
           "properties": {
@@ -15121,7 +15201,7 @@
     "Request_ArtifactImport": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest64"
+          "$ref": "#/$defs/CliRequest65"
         },
         {
           "properties": {
@@ -15155,7 +15235,7 @@
     "Request_ArtifactPublish": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest66"
+          "$ref": "#/$defs/CliRequest67"
         },
         {
           "properties": {
@@ -15172,7 +15252,7 @@
     "Request_ArtifactShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest63"
+          "$ref": "#/$defs/CliRequest64"
         },
         {
           "properties": {
@@ -15205,7 +15285,7 @@
     "Request_ChangeBuild": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest33"
+          "$ref": "#/$defs/CliRequest34"
         },
         {
           "properties": {
@@ -15222,7 +15302,7 @@
     "Request_ChangeEdit": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest29"
+          "$ref": "#/$defs/CliRequest30"
         },
         {
           "properties": {
@@ -15239,7 +15319,7 @@
     "Request_ChangeNew": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest27"
+          "$ref": "#/$defs/CliRequest28"
         },
         {
           "properties": {
@@ -15256,7 +15336,7 @@
     "Request_ChangeRebase": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest30"
+          "$ref": "#/$defs/CliRequest31"
         },
         {
           "properties": {
@@ -15273,7 +15353,7 @@
     "Request_ChangeRemove": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest32"
+          "$ref": "#/$defs/CliRequest33"
         },
         {
           "properties": {
@@ -15290,7 +15370,7 @@
     "Request_ChangeShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest28"
+          "$ref": "#/$defs/CliRequest29"
         },
         {
           "properties": {
@@ -15307,7 +15387,7 @@
     "Request_ChangeSplit": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest31"
+          "$ref": "#/$defs/CliRequest32"
         },
         {
           "properties": {
@@ -15340,7 +15420,7 @@
     "Request_ContextClear": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest24"
+          "$ref": "#/$defs/CliRequest25"
         },
         {
           "properties": {
@@ -15357,7 +15437,7 @@
     "Request_ContextSet": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest23"
+          "$ref": "#/$defs/CliRequest24"
         },
         {
           "properties": {
@@ -15391,7 +15471,7 @@
     "Request_Diff": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest44"
+          "$ref": "#/$defs/CliRequest45"
         },
         {
           "properties": {
@@ -15423,7 +15503,7 @@
     "Request_DocumentCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest37"
+          "$ref": "#/$defs/CliRequest38"
         },
         {
           "properties": {
@@ -15440,7 +15520,7 @@
     "Request_DocumentFormat": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest38"
+          "$ref": "#/$defs/CliRequest39"
         },
         {
           "properties": {
@@ -15457,7 +15537,7 @@
     "Request_DocumentUpgrade": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest39"
+          "$ref": "#/$defs/CliRequest40"
         },
         {
           "properties": {
@@ -15625,7 +15705,7 @@
     "Request_Inspect": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest42"
+          "$ref": "#/$defs/CliRequest43"
         },
         {
           "properties": {
@@ -15641,7 +15721,7 @@
     "Request_LockCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest40"
+          "$ref": "#/$defs/CliRequest41"
         },
         {
           "properties": {
@@ -15658,7 +15738,7 @@
     "Request_LockUpdate": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest41"
+          "$ref": "#/$defs/CliRequest42"
         },
         {
           "properties": {
@@ -15675,7 +15755,7 @@
     "Request_PlanCreate": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest45"
+          "$ref": "#/$defs/CliRequest46"
         },
         {
           "properties": {
@@ -15692,7 +15772,7 @@
     "Request_PlanExport": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest48"
+          "$ref": "#/$defs/CliRequest49"
         },
         {
           "properties": {
@@ -15709,7 +15789,7 @@
     "Request_PlanList": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest47"
+          "$ref": "#/$defs/CliRequest48"
         },
         {
           "properties": {
@@ -15726,7 +15806,7 @@
     "Request_PlanShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest46"
+          "$ref": "#/$defs/CliRequest47"
         },
         {
           "properties": {
@@ -15743,7 +15823,7 @@
     "Request_PolicyCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest77"
+          "$ref": "#/$defs/CliRequest78"
         },
         {
           "properties": {
@@ -15760,7 +15840,7 @@
     "Request_PolicyShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest76"
+          "$ref": "#/$defs/CliRequest77"
         },
         {
           "properties": {
@@ -15777,7 +15857,7 @@
     "Request_ReportCreate": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest78"
+          "$ref": "#/$defs/CliRequest79"
         },
         {
           "properties": {
@@ -15794,7 +15874,7 @@
     "Request_RequestShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest62"
+          "$ref": "#/$defs/CliRequest63"
         },
         {
           "properties": {
@@ -15811,7 +15891,7 @@
     "Request_RunCancel": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest59"
+          "$ref": "#/$defs/CliRequest60"
         },
         {
           "properties": {
@@ -15828,7 +15908,7 @@
     "Request_RunEvents": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest56"
+          "$ref": "#/$defs/CliRequest57"
         },
         {
           "properties": {
@@ -15845,7 +15925,7 @@
     "Request_RunList": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest54"
+          "$ref": "#/$defs/CliRequest55"
         },
         {
           "properties": {
@@ -15862,7 +15942,7 @@
     "Request_RunReconcile": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest55"
+          "$ref": "#/$defs/CliRequest56"
         },
         {
           "properties": {
@@ -15879,7 +15959,7 @@
     "Request_RunResume": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest58"
+          "$ref": "#/$defs/CliRequest59"
         },
         {
           "properties": {
@@ -15896,7 +15976,7 @@
     "Request_RunShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest55"
+          "$ref": "#/$defs/CliRequest56"
         },
         {
           "properties": {
@@ -15913,7 +15993,7 @@
     "Request_RunWait": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest57"
+          "$ref": "#/$defs/CliRequest58"
         },
         {
           "properties": {
@@ -15946,7 +16026,7 @@
     "Request_SourceCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest35"
+          "$ref": "#/$defs/CliRequest36"
         },
         {
           "properties": {
@@ -15963,7 +16043,7 @@
     "Request_SourceCompose": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest34"
+          "$ref": "#/$defs/CliRequest35"
         },
         {
           "properties": {
@@ -15980,7 +16060,7 @@
     "Request_SourceShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest36"
+          "$ref": "#/$defs/CliRequest37"
         },
         {
           "properties": {
@@ -15997,7 +16077,7 @@
     "Request_SquashCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest68"
+          "$ref": "#/$defs/CliRequest69"
         },
         {
           "properties": {
@@ -16014,7 +16094,7 @@
     "Request_SquashCreate": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest67"
+          "$ref": "#/$defs/CliRequest68"
         },
         {
           "properties": {
@@ -16031,7 +16111,7 @@
     "Request_SquashExplain": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest69"
+          "$ref": "#/$defs/CliRequest70"
         },
         {
           "properties": {
@@ -16048,7 +16128,7 @@
     "Request_SquashPublish": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest70"
+          "$ref": "#/$defs/CliRequest71"
         },
         {
           "properties": {
@@ -16065,7 +16145,7 @@
     "Request_SquashRestoreSource": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest68"
+          "$ref": "#/$defs/CliRequest69"
         },
         {
           "properties": {
@@ -16082,7 +16162,7 @@
     "Request_SquashRetire": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest71"
+          "$ref": "#/$defs/CliRequest72"
         },
         {
           "properties": {
@@ -16099,7 +16179,7 @@
     "Request_SquashShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest68"
+          "$ref": "#/$defs/CliRequest69"
         },
         {
           "properties": {
@@ -16116,13 +16196,30 @@
     "Request_Status": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest43"
+          "$ref": "#/$defs/CliRequest44"
         },
         {
           "properties": {
             "command": {
               "const": [
                 "status"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Request_TargetAuthorize": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/CliRequest20"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": [
+                "target",
+                "authorize"
               ]
             }
           }
@@ -16217,7 +16314,7 @@
     "Request_TestList": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest52"
+          "$ref": "#/$defs/CliRequest53"
         },
         {
           "properties": {
@@ -16234,7 +16331,7 @@
     "Request_TestRun": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest51"
+          "$ref": "#/$defs/CliRequest52"
         },
         {
           "properties": {
@@ -16251,7 +16348,7 @@
     "Request_TestShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest53"
+          "$ref": "#/$defs/CliRequest54"
         },
         {
           "properties": {
@@ -16284,7 +16381,7 @@
     "Request_Verify": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest50"
+          "$ref": "#/$defs/CliRequest51"
         },
         {
           "properties": {
@@ -16316,7 +16413,7 @@
     "Request_WaiverIssue": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest73"
+          "$ref": "#/$defs/CliRequest74"
         },
         {
           "properties": {
@@ -16350,7 +16447,7 @@
     "Request_WaiverRequest": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest72"
+          "$ref": "#/$defs/CliRequest73"
         },
         {
           "properties": {
@@ -16367,7 +16464,7 @@
     "Request_WaiverRevoke": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest75"
+          "$ref": "#/$defs/CliRequest76"
         },
         {
           "properties": {
@@ -16384,7 +16481,7 @@
     "Request_WaiverShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest74"
+          "$ref": "#/$defs/CliRequest75"
         },
         {
           "properties": {
@@ -16401,7 +16498,7 @@
     "Request_WorkerServe": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest60"
+          "$ref": "#/$defs/CliRequest61"
         },
         {
           "properties": {
@@ -16418,7 +16515,7 @@
     "Request_WorkerShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest61"
+          "$ref": "#/$defs/CliRequest62"
         },
         {
           "properties": {
@@ -16435,7 +16532,7 @@
     "Request_WorktreeLink": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest25"
+          "$ref": "#/$defs/CliRequest26"
         },
         {
           "properties": {
@@ -16469,7 +16566,7 @@
     "Request_WorktreeUnlink": {
       "allOf": [
         {
-          "$ref": "#/$defs/CliRequest26"
+          "$ref": "#/$defs/CliRequest27"
         },
         {
           "properties": {
@@ -18984,7 +19081,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable37"
+          "$ref": "#/$defs/Nullable36"
         },
         "diagnostics": {
           "items": {
@@ -20298,7 +20395,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable46"
+          "$ref": "#/$defs/Nullable45"
         },
         "diagnostics": {
           "items": {
@@ -20444,7 +20541,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable48"
+          "$ref": "#/$defs/Nullable47"
         },
         "diagnostics": {
           "items": {
@@ -20590,7 +20687,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable50"
+          "$ref": "#/$defs/Nullable49"
         },
         "diagnostics": {
           "items": {
@@ -20736,7 +20833,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable52"
+          "$ref": "#/$defs/Nullable51"
         },
         "diagnostics": {
           "items": {
@@ -21028,7 +21125,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable56"
+          "$ref": "#/$defs/Nullable54"
         },
         "diagnostics": {
           "items": {
@@ -21320,7 +21417,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable59"
+          "$ref": "#/$defs/Nullable58"
         },
         "diagnostics": {
           "items": {
@@ -21612,7 +21709,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable62"
+          "$ref": "#/$defs/Nullable60"
         },
         "diagnostics": {
           "items": {
@@ -21758,7 +21855,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable47"
+          "$ref": "#/$defs/Nullable63"
         },
         "diagnostics": {
           "items": {
@@ -21904,7 +22001,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable63"
+          "$ref": "#/$defs/Nullable48"
         },
         "diagnostics": {
           "items": {
@@ -22050,7 +22147,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable65"
+          "$ref": "#/$defs/Nullable64"
         },
         "diagnostics": {
           "items": {
@@ -23364,7 +23461,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable74"
+          "$ref": "#/$defs/Nullable73"
         },
         "diagnostics": {
           "items": {
@@ -24094,7 +24191,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable80"
+          "$ref": "#/$defs/Nullable79"
         },
         "diagnostics": {
           "items": {
@@ -24970,7 +25067,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable86"
+          "$ref": "#/$defs/Nullable85"
         },
         "diagnostics": {
           "items": {
@@ -25116,7 +25213,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable85"
+          "$ref": "#/$defs/Nullable87"
         },
         "diagnostics": {
           "items": {
@@ -25262,7 +25359,7 @@
           "$ref": "#/$defs/ConditionStatus"
         },
         "data": {
-          "$ref": "#/$defs/Nullable87"
+          "$ref": "#/$defs/Nullable86"
         },
         "diagnostics": {
           "items": {
@@ -25409,6 +25506,152 @@
         },
         "data": {
           "$ref": "#/$defs/Nullable88"
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/$defs/CommandDiagnostic"
+          },
+          "type": "array"
+        },
+        "effect_status": {
+          "$ref": "#/$defs/EffectStatus"
+        },
+        "invocation_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "next_actions": {
+          "items": {
+            "$ref": "#/$defs/NextAction"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CommandOutcome"
+        },
+        "request_id": {
+          "$ref": "#/$defs/Nullable"
+        }
+      },
+      "required": [
+        "api_version",
+        "command",
+        "invocation_id",
+        "request_id",
+        "outcome",
+        "effect_status",
+        "condition_status",
+        "data",
+        "diagnostics",
+        "next_actions"
+      ],
+      "type": "object"
+    },
+    "ResultEnvelope65": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "succeeded",
+                  "accepted"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "command": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "maxItems": 0
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "condition_status": {
+                "const": "not_checked"
+              },
+              "data": {
+                "type": "null"
+              },
+              "effect_status": {
+                "const": "none"
+              },
+              "outcome": {
+                "const": "rejected"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "failed",
+                  "rejected",
+                  "incomplete"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "diagnostics": {
+                "contains": {
+                  "properties": {
+                    "severity": {
+                      "const": "error"
+                    }
+                  },
+                  "required": [
+                    "severity"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "description": "Shared transport envelope. `Data` needs a separate command-specific schema.\nThis generic carrier does not declare any command implemented or supported.",
+      "properties": {
+        "api_version": {
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "command": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "condition_status": {
+          "$ref": "#/$defs/ConditionStatus"
+        },
+        "data": {
+          "$ref": "#/$defs/Nullable89"
         },
         "diagnostics": {
           "items": {
@@ -25890,7 +26133,7 @@
     "Result_AdapterCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope19"
+          "$ref": "#/$defs/ResultEnvelope20"
         },
         {
           "properties": {
@@ -25907,7 +26150,7 @@
     "Result_AdapterInstall": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope20"
+          "$ref": "#/$defs/ResultEnvelope21"
         },
         {
           "properties": {
@@ -25924,7 +26167,7 @@
     "Result_AdapterList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope17"
+          "$ref": "#/$defs/ResultEnvelope18"
         },
         {
           "properties": {
@@ -25941,7 +26184,7 @@
     "Result_AdapterShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope18"
+          "$ref": "#/$defs/ResultEnvelope19"
         },
         {
           "properties": {
@@ -25958,7 +26201,7 @@
     "Result_Apply": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope42"
+          "$ref": "#/$defs/ResultEnvelope43"
         },
         {
           "properties": {
@@ -25974,7 +26217,7 @@
     "Result_ArtifactExport": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope41"
+          "$ref": "#/$defs/ResultEnvelope42"
         },
         {
           "properties": {
@@ -25991,7 +26234,7 @@
     "Result_ArtifactImport": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope54"
+          "$ref": "#/$defs/ResultEnvelope55"
         },
         {
           "properties": {
@@ -26008,7 +26251,7 @@
     "Result_ArtifactList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope52"
+          "$ref": "#/$defs/ResultEnvelope53"
         },
         {
           "properties": {
@@ -26025,7 +26268,7 @@
     "Result_ArtifactPublish": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope55"
+          "$ref": "#/$defs/ResultEnvelope56"
         },
         {
           "properties": {
@@ -26042,7 +26285,7 @@
     "Result_ArtifactShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope53"
+          "$ref": "#/$defs/ResultEnvelope54"
         },
         {
           "properties": {
@@ -26075,7 +26318,7 @@
     "Result_ChangeBuild": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope28"
+          "$ref": "#/$defs/ResultEnvelope29"
         },
         {
           "properties": {
@@ -26092,7 +26335,7 @@
     "Result_ChangeEdit": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope25"
+          "$ref": "#/$defs/ResultEnvelope26"
         },
         {
           "properties": {
@@ -26109,7 +26352,7 @@
     "Result_ChangeNew": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope25"
+          "$ref": "#/$defs/ResultEnvelope26"
         },
         {
           "properties": {
@@ -26126,7 +26369,7 @@
     "Result_ChangeRebase": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope25"
+          "$ref": "#/$defs/ResultEnvelope26"
         },
         {
           "properties": {
@@ -26160,7 +26403,7 @@
     "Result_ChangeShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope26"
+          "$ref": "#/$defs/ResultEnvelope27"
         },
         {
           "properties": {
@@ -26177,7 +26420,7 @@
     "Result_ChangeSplit": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope27"
+          "$ref": "#/$defs/ResultEnvelope28"
         },
         {
           "properties": {
@@ -26227,7 +26470,7 @@
     "Result_ContextSet": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope22"
+          "$ref": "#/$defs/ResultEnvelope23"
         },
         {
           "properties": {
@@ -26244,7 +26487,7 @@
     "Result_ContextShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope21"
+          "$ref": "#/$defs/ResultEnvelope22"
         },
         {
           "properties": {
@@ -26261,7 +26504,7 @@
     "Result_Diff": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope37"
+          "$ref": "#/$defs/ResultEnvelope38"
         },
         {
           "properties": {
@@ -26293,7 +26536,7 @@
     "Result_DocumentCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope30"
+          "$ref": "#/$defs/ResultEnvelope31"
         },
         {
           "properties": {
@@ -26310,7 +26553,7 @@
     "Result_DocumentFormat": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope31"
+          "$ref": "#/$defs/ResultEnvelope32"
         },
         {
           "properties": {
@@ -26327,7 +26570,7 @@
     "Result_DocumentUpgrade": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope32"
+          "$ref": "#/$defs/ResultEnvelope33"
         },
         {
           "properties": {
@@ -26495,7 +26738,7 @@
     "Result_Inspect": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope35"
+          "$ref": "#/$defs/ResultEnvelope36"
         },
         {
           "properties": {
@@ -26511,7 +26754,7 @@
     "Result_LockCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope33"
+          "$ref": "#/$defs/ResultEnvelope34"
         },
         {
           "properties": {
@@ -26528,7 +26771,7 @@
     "Result_LockUpdate": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope34"
+          "$ref": "#/$defs/ResultEnvelope35"
         },
         {
           "properties": {
@@ -26545,7 +26788,7 @@
     "Result_PlanCreate": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope38"
+          "$ref": "#/$defs/ResultEnvelope39"
         },
         {
           "properties": {
@@ -26562,7 +26805,7 @@
     "Result_PlanExport": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope41"
+          "$ref": "#/$defs/ResultEnvelope42"
         },
         {
           "properties": {
@@ -26579,7 +26822,7 @@
     "Result_PlanList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope40"
+          "$ref": "#/$defs/ResultEnvelope41"
         },
         {
           "properties": {
@@ -26596,7 +26839,7 @@
     "Result_PlanShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope39"
+          "$ref": "#/$defs/ResultEnvelope40"
         },
         {
           "properties": {
@@ -26613,7 +26856,7 @@
     "Result_PolicyCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope63"
+          "$ref": "#/$defs/ResultEnvelope64"
         },
         {
           "properties": {
@@ -26630,7 +26873,7 @@
     "Result_PolicyShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope63"
+          "$ref": "#/$defs/ResultEnvelope64"
         },
         {
           "properties": {
@@ -26647,7 +26890,7 @@
     "Result_ReportCreate": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope64"
+          "$ref": "#/$defs/ResultEnvelope65"
         },
         {
           "properties": {
@@ -26664,7 +26907,7 @@
     "Result_RequestShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope51"
+          "$ref": "#/$defs/ResultEnvelope52"
         },
         {
           "properties": {
@@ -26681,7 +26924,7 @@
     "Result_RunCancel": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope49"
+          "$ref": "#/$defs/ResultEnvelope50"
         },
         {
           "properties": {
@@ -26698,7 +26941,7 @@
     "Result_RunEvents": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope48"
+          "$ref": "#/$defs/ResultEnvelope49"
         },
         {
           "properties": {
@@ -26715,7 +26958,7 @@
     "Result_RunList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope47"
+          "$ref": "#/$defs/ResultEnvelope48"
         },
         {
           "properties": {
@@ -26732,7 +26975,7 @@
     "Result_RunReconcile": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope42"
+          "$ref": "#/$defs/ResultEnvelope43"
         },
         {
           "properties": {
@@ -26749,7 +26992,7 @@
     "Result_RunResume": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope42"
+          "$ref": "#/$defs/ResultEnvelope43"
         },
         {
           "properties": {
@@ -26766,7 +27009,7 @@
     "Result_RunShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope42"
+          "$ref": "#/$defs/ResultEnvelope43"
         },
         {
           "properties": {
@@ -26783,7 +27026,7 @@
     "Result_RunWait": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope42"
+          "$ref": "#/$defs/ResultEnvelope43"
         },
         {
           "properties": {
@@ -26816,7 +27059,7 @@
     "Result_SourceCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope29"
+          "$ref": "#/$defs/ResultEnvelope30"
         },
         {
           "properties": {
@@ -26833,7 +27076,7 @@
     "Result_SourceCompose": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope29"
+          "$ref": "#/$defs/ResultEnvelope30"
         },
         {
           "properties": {
@@ -26850,7 +27093,7 @@
     "Result_SourceShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope29"
+          "$ref": "#/$defs/ResultEnvelope30"
         },
         {
           "properties": {
@@ -26867,7 +27110,7 @@
     "Result_SquashCheck": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope19"
+          "$ref": "#/$defs/ResultEnvelope20"
         },
         {
           "properties": {
@@ -26884,7 +27127,7 @@
     "Result_SquashCreate": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope56"
+          "$ref": "#/$defs/ResultEnvelope57"
         },
         {
           "properties": {
@@ -26901,7 +27144,7 @@
     "Result_SquashExplain": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope57"
+          "$ref": "#/$defs/ResultEnvelope58"
         },
         {
           "properties": {
@@ -26918,7 +27161,7 @@
     "Result_SquashPublish": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope58"
+          "$ref": "#/$defs/ResultEnvelope59"
         },
         {
           "properties": {
@@ -26935,7 +27178,7 @@
     "Result_SquashRestoreSource": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope59"
+          "$ref": "#/$defs/ResultEnvelope60"
         },
         {
           "properties": {
@@ -26952,7 +27195,7 @@
     "Result_SquashRetire": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope58"
+          "$ref": "#/$defs/ResultEnvelope59"
         },
         {
           "properties": {
@@ -26969,7 +27212,7 @@
     "Result_SquashShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope56"
+          "$ref": "#/$defs/ResultEnvelope57"
         },
         {
           "properties": {
@@ -26986,13 +27229,30 @@
     "Result_Status": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope36"
+          "$ref": "#/$defs/ResultEnvelope37"
         },
         {
           "properties": {
             "command": {
               "const": [
                 "status"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Result_TargetAuthorize": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/ResultEnvelope17"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": [
+                "target",
+                "authorize"
               ]
             }
           }
@@ -27087,7 +27347,7 @@
     "Result_TestList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope45"
+          "$ref": "#/$defs/ResultEnvelope46"
         },
         {
           "properties": {
@@ -27104,7 +27364,7 @@
     "Result_TestRun": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope44"
+          "$ref": "#/$defs/ResultEnvelope45"
         },
         {
           "properties": {
@@ -27121,7 +27381,7 @@
     "Result_TestShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope46"
+          "$ref": "#/$defs/ResultEnvelope47"
         },
         {
           "properties": {
@@ -27154,7 +27414,7 @@
     "Result_Verify": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope43"
+          "$ref": "#/$defs/ResultEnvelope44"
         },
         {
           "properties": {
@@ -27186,7 +27446,7 @@
     "Result_WaiverIssue": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope60"
+          "$ref": "#/$defs/ResultEnvelope61"
         },
         {
           "properties": {
@@ -27203,7 +27463,7 @@
     "Result_WaiverList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope61"
+          "$ref": "#/$defs/ResultEnvelope62"
         },
         {
           "properties": {
@@ -27220,7 +27480,7 @@
     "Result_WaiverRequest": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope60"
+          "$ref": "#/$defs/ResultEnvelope61"
         },
         {
           "properties": {
@@ -27237,7 +27497,7 @@
     "Result_WaiverRevoke": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope60"
+          "$ref": "#/$defs/ResultEnvelope61"
         },
         {
           "properties": {
@@ -27254,7 +27514,7 @@
     "Result_WaiverShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope62"
+          "$ref": "#/$defs/ResultEnvelope63"
         },
         {
           "properties": {
@@ -27271,7 +27531,7 @@
     "Result_WorkerServe": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope50"
+          "$ref": "#/$defs/ResultEnvelope51"
         },
         {
           "properties": {
@@ -27288,7 +27548,7 @@
     "Result_WorkerShow": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope50"
+          "$ref": "#/$defs/ResultEnvelope51"
         },
         {
           "properties": {
@@ -27305,7 +27565,7 @@
     "Result_WorktreeLink": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope23"
+          "$ref": "#/$defs/ResultEnvelope24"
         },
         {
           "properties": {
@@ -27322,7 +27582,7 @@
     "Result_WorktreeList": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope24"
+          "$ref": "#/$defs/ResultEnvelope25"
         },
         {
           "properties": {
@@ -27339,7 +27599,7 @@
     "Result_WorktreeUnlink": {
       "allOf": [
         {
-          "$ref": "#/$defs/ResultEnvelope23"
+          "$ref": "#/$defs/ResultEnvelope24"
         },
         {
           "properties": {
@@ -27470,7 +27730,7 @@
           "type": "boolean"
         },
         "run": {
-          "$ref": "#/$defs/Nullable64"
+          "$ref": "#/$defs/Nullable65"
         }
       },
       "required": [
@@ -28573,6 +28833,22 @@
       ],
       "type": "object"
     },
+    "SqlFileTable": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "table"
+      ],
+      "type": "object"
+    },
     "SqlFileView": {
       "additionalProperties": false,
       "properties": {
@@ -28785,7 +29061,7 @@
           "$ref": "#/$defs/GateResult"
         },
         "observed_at": {
-          "$ref": "#/$defs/Nullable73"
+          "$ref": "#/$defs/Nullable74"
         },
         "remaining_obligations": {
           "items": {
@@ -29208,7 +29484,7 @@
           "$ref": "#/$defs/Nullable12"
         },
         "history_key": {
-          "$ref": "#/$defs/Nullable54"
+          "$ref": "#/$defs/Nullable55"
         },
         "selection": {
           "$ref": "#/$defs/BoundSelectionView"
@@ -29238,6 +29514,186 @@
       },
       "minItems": 1,
       "type": "array"
+    },
+    "TargetAuthorizationView": {
+      "additionalProperties": false,
+      "description": "`other_graphs` may still run changes until the same time.\n`missing_from_history` is set when the database has a history of this\nproject that a scope plan has yet to extend with this scope or graph.",
+      "properties": {
+        "allowed": {
+          "items": {
+            "$ref": "#/$defs/AuthorizedAction"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "authority_state": {
+          "$ref": "#/$defs/AuthorityState"
+        },
+        "graph_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "missing_from_history": {
+          "type": "boolean"
+        },
+        "other_graphs": {
+          "items": {
+            "$ref": "#/$defs/OpaqueId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "physical_target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "scope_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "sql_file_table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SqlFileTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "target_id": {
+          "$ref": "#/$defs/OpaqueId"
+        },
+        "target_incarnation": {
+          "$ref": "#/$defs/Nullable"
+        },
+        "valid_until": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "target_id",
+        "scope_id",
+        "graph_id",
+        "physical_target_id",
+        "target_incarnation",
+        "authority_state",
+        "allowed",
+        "valid_until",
+        "other_graphs",
+        "missing_from_history"
+      ],
+      "type": "object"
+    },
+    "TargetAuthorizeInput": {
+      "additionalProperties": false,
+      "description": "What this home may do with one database. The secret, certificate,\ndirectory and D1 identifiers keep their value when left out and the\nregistration is unchanged. The permissions, their end and the address\nare always the ones given here.",
+      "properties": {
+        "account_id": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allow_apply": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allow_initialize": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allow_sql_files": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ca_file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PathInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "database_id": {
+          "not": {
+            "type": "null"
+          },
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PathInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "secret_file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PathInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        },
+        "selection": {
+          "$ref": "#/$defs/SelectionInput"
+        },
+        "valid_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "selection"
+      ],
+      "type": "object"
     },
     "TargetEntry": {
       "additionalProperties": false,
@@ -30231,7 +30687,7 @@
           "$ref": "#/$defs/Nullable11"
         },
         "observed_at": {
-          "$ref": "#/$defs/Nullable73"
+          "$ref": "#/$defs/Nullable74"
         },
         "owner": {
           "$ref": "#/$defs/Nullable"
@@ -30550,7 +31006,7 @@
           "$ref": "#/$defs/ArtifactRef"
         },
         "last_applied": {
-          "$ref": "#/$defs/Nullable55"
+          "$ref": "#/$defs/Nullable56"
         },
         "next": {
           "anyOf": [
@@ -30707,6 +31163,12 @@
     },
     {
       "$ref": "#/$defs/Result_TargetRemove"
+    },
+    {
+      "$ref": "#/$defs/Request_TargetAuthorize"
+    },
+    {
+      "$ref": "#/$defs/Result_TargetAuthorize"
     },
     {
       "$ref": "#/$defs/Request_AdapterList"
@@ -31343,6 +31805,18 @@
       },
       "result": {
         "$ref": "#/$defs/Result_TargetRemove"
+      }
+    },
+    {
+      "command": [
+        "target",
+        "authorize"
+      ],
+      "request": {
+        "$ref": "#/$defs/Request_TargetAuthorize"
+      },
+      "result": {
+        "$ref": "#/$defs/Result_TargetAuthorize"
       }
     },
     {

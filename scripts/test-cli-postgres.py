@@ -2,9 +2,7 @@
 """Adopt and change a PostgreSQL database with an installed release package.
 
 The steps are the operator steps of docs/postgresql.md, and of "Apply
-PostgreSQL SQL files" in docs/adoption.md with the published tern. Everything
-the policy file needs comes from the CLI, the locked project files or the
-database.
+PostgreSQL SQL files" in docs/adoption.md with the published tern.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -88,9 +86,15 @@ def reference(domain, kind, value):
 
 
 class Operator:
-    """One Migra home and one project folder that use a database of the fixture."""
+    """One Migra home and one project folder that use a database of the fixture.
 
-    def __init__(self, home, project, directory, address, execute, database="migra_fixture"):
+    Releases up to 0.5.0 have no `target authorize`. Their operators write the
+    policy files by hand, from what the CLI, the locked project files and the
+    database say.
+    """
+
+    def __init__(self, home, project, directory, address, execute, database="migra_fixture", by_hand=False):
+        self.by_hand = by_hand
         self.home, self.project, self.directory = home, project, directory
         self.host, self.port = address.split(":")
         self.execute, self.database = execute, database
@@ -128,14 +132,16 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
 """, encoding="utf-8")
 
     def register(self):
-        """What each Migra home needs of its own: a target and its connection policy."""
-        [self.profile] = [entry for entry in json.loads((self.project / "migra.lock.json").read_bytes())["profiles"]
-                          if entry["profile_id"] == PROFILE]
+        """Describe the database to this Migra home."""
         target_id = self.cli("target", "register", "Orders", "--adapter", "postgresql", "--connection-ref",
                              "orders-db", "--scope-ref", SCOPE)["resource"]["id"]
-        self.target = self.cli("target", "show", target_id)
         self.selection = dict(target=target_id, scope=SCOPE, graph=GRAPH)
         self.select = ("--target", target_id, "--scope", SCOPE, "--graph", GRAPH)
+        if not self.by_hand:
+            return
+        self.target = self.cli("target", "show", target_id)
+        [self.profile] = [entry for entry in json.loads((self.project / "migra.lock.json").read_bytes())["profiles"]
+                          if entry["profile_id"] == PROFILE]
         key = reference("migra/connection-policy-path/1/jcs-rfc8785-v1", "key",
                         dict(project=PROJECT, target=target_id, scope=SCOPE))["digest"].removeprefix("sha256:")
         self.policy = self.home / ".migra/connection-policies" / key
@@ -164,18 +170,35 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
             minimum_server_version=int(self.sql("SHOW server_version_num")) // 10000 * 10000,
             valid_until="2099-01-01T00:00:00Z", **grant))
 
+    def authorize(self, *options):
+        return self.cli("target", "authorize", *self.select, *options)
+
+    def access(self):
+        return "--secret-file", self.directory / "password", "--ca-file", self.directory / "ca.pem"
+
     def connect_managed(self):
-        self.connect(dict(authority_presence="present", target_incarnation="orders-1"), dispatch_graphs=[GRAPH])
+        """Use a database that has its history."""
+        if self.by_hand:
+            self.connect(dict(authority_presence="present", target_incarnation="orders-1"), dispatch_graphs=[GRAPH])
+        else:
+            assert self.authorize(*self.access(), "--allow-apply")["authority_state"] == "initialized"
 
     def continue_history(self):
         """Let the SQL files record themselves in tern's table."""
+        if not self.by_hand:
+            # The password and the CA are kept.
+            self.authorize("--allow-apply", "--allow-sql-files", "public.schema_version")
+            return
         write(self.policy / "sql-file-policy.json", dict(
             format_revision=1, target_binding=self.target["record_ref"], target_revision=self.target["revision"],
             graph_id=GRAPH, valid_until="2099-01-01T00:00:00Z",
             ledger=dict(schema="public", table="schema_version")))
 
     def adopt(self):
-        self.connect(dict(authority_presence="absent"), bootstrap=dict(graph_id=GRAPH, incarnation="orders-1"))
+        if self.by_hand:
+            self.connect(dict(authority_presence="absent"), bootstrap=dict(graph_id=GRAPH, incarnation="orders-1"))
+        else:
+            self.authorize(*self.access(), "--allow-initialize", "--allow-apply")
         write(self.project / "history.json", dict(
             kind="migra.external_history_table_map", format_revision=1, source_id="tern",
             table=dict(schema="public", name="schema_version"), layout="checkpoint",
@@ -185,7 +208,8 @@ credential = {{ kind = "provider", provider = "local", reference = "orders-passw
         self.cli("plan", "show", adoption)
         applied = self.cli("apply", "--plan", adoption, "--request-id", "apply-adopt")
         assert applied["run"]["status"] == "succeeded"
-        self.connect_managed()
+        if self.by_hand:
+            self.connect_managed()
 
     def build_change(self, payload):
         """Build the change in change.toml with this payload."""

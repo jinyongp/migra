@@ -10,7 +10,7 @@ use migra_platform::{
     self as p, NativeOperationId, PlatformContext, PlatformErrorCode, ReadOpen, RelativePath,
     RootMode, local::catalog::ManagedDirectory, paths::native_path,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     net::IpAddr,
@@ -18,17 +18,17 @@ use std::{
     time::Instant,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionPolicy {
     pub project_id: w::OpaqueId,
     pub scope_id: w::OpaqueId,
     pub target: w::execution::InspectionTarget,
     /// Without one, the registered host is looked up for each connection.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<IpAddr>,
     /// Without one, the connection is plaintext to a loopback address.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate_authority: Option<w::BlobRef>,
     pub trust_ref: String,
     pub secret_ref: String,
@@ -38,11 +38,11 @@ pub struct ConnectionPolicy {
     pub valid_until: w::domain::Timestamp,
     #[serde(default)]
     pub dispatch_graphs: Vec<w::OpaqueId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap: Option<BootstrapGrant>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BootstrapGrant {
     pub graph_id: w::OpaqueId,
@@ -84,18 +84,18 @@ pub struct ExternalHistoryAllowance {
 /// schemas.
 pub const SQL_FILE_POLICY: &str = "sql-file-policy.json";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SqlFilePolicy {
-    format_revision: u32,
-    target_binding: w::ArtifactRef,
-    target_revision: w::Revision,
-    graph_id: w::OpaqueId,
-    valid_until: w::domain::Timestamp,
-    ledger: SqlFileLedger,
+pub struct SqlFilePolicy {
+    pub format_revision: u32,
+    pub target_binding: w::ArtifactRef,
+    pub target_revision: w::Revision,
+    pub graph_id: w::OpaqueId,
+    pub valid_until: w::domain::Timestamp,
+    pub ledger: SqlFileLedger,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SqlFileLedger {
     pub schema: String,
@@ -128,12 +128,7 @@ impl RegisteredConnectionPolicy {
         scope: &ScopeId,
         call: &CallContext,
     ) -> Result<Self, ErrorCode> {
-        let key = w::codec::canonical_json(
-            "migra/connection-policy-path/1/jcs-rfc8785-v1",
-            &serde_json::json!({"project": project.as_str(), "target": target.as_str(), "scope": scope.as_str()}),
-        )
-        .map_err(|_| ErrorCode::InvalidInput)?;
-        let key = key.digest.0[7..].to_owned();
+        let key = policy_key(project.as_str(), target.as_str(), scope.as_str())?;
         let original = read_policy_asset(&state, &key, "policy.json", call, 65_536)?;
         let document: ConnectionPolicy = serde_json::from_value(
             w::codec::parse_json(
@@ -169,16 +164,21 @@ impl RegisteredConnectionPolicy {
                         || document.dispatch_graphs[..index].contains(graph)
                 })
             || document.bootstrap.as_ref().is_some_and(|grant| {
+                use w::execution::{AuthorityPresence as Presence, ObservedTargetIdentity};
                 w::raw_core::identity::<identity::Graph>(&grant.graph_id).is_err()
                     || w::raw_core::identity::<identity::Incarnation>(&grant.incarnation).is_err()
-                    || !matches!(
-                        document.target.expected_identity,
-                        Some(w::execution::ObservedTargetIdentity::Database {
-                            target_incarnation: None,
-                            authority_presence: w::execution::AuthorityPresence::Absent,
+                    || match &document.target.expected_identity {
+                        Some(ObservedTargetIdentity::Database {
+                            target_incarnation,
+                            authority_presence,
                             ..
-                        })
-                    )
+                        }) => match (authority_presence, target_incarnation) {
+                            (Presence::Absent, None) => false,
+                            (Presence::Present, Some(own)) => own != &grant.incarnation,
+                            _ => true,
+                        },
+                        _ => true,
+                    }
             })
         {
             return Err(ErrorCode::Denied);
@@ -193,6 +193,24 @@ impl RegisteredConnectionPolicy {
 
     pub fn document(&self) -> &ConnectionPolicy {
         &self.document
+    }
+
+    /// The target as it is before its history exists, for a policy that allows
+    /// starting one. Such a policy may already name the history it allows, and
+    /// then stays valid once that history exists.
+    pub fn initial_target(&self) -> Option<w::execution::InspectionTarget> {
+        self.document.bootstrap.as_ref()?;
+        let mut target = self.document.target.clone();
+        if let Some(w::execution::ObservedTargetIdentity::Database {
+            target_incarnation,
+            authority_presence,
+            ..
+        }) = &mut target.expected_identity
+        {
+            *target_incarnation = None;
+            *authority_presence = w::execution::AuthorityPresence::Absent;
+        }
+        Some(target)
     }
 
     /// The authority that signs the server's certificate, unless the policy
@@ -270,6 +288,17 @@ impl RegisteredConnectionPolicy {
             digest,
             tables: document.tables,
         }))
+    }
+
+    /// The graph that the SQL file policy beside this one serves, whether or
+    /// not that policy still holds. `None` without a readable policy.
+    pub fn sql_file_graph(&self, call: &CallContext) -> Option<w::OpaqueId> {
+        let (_, document) = self
+            .operator_file::<SqlFilePolicy>(SQL_FILE_POLICY, call)
+            .ok()??;
+        (document.target_binding == self.document.target.binding
+            && document.target_revision == self.document.target.binding_revision)
+            .then_some(document.graph_id)
     }
 
     /// The operator's allowance for running reviewed SQL files. A missing file
@@ -412,6 +441,51 @@ fn directory(
         .map_err(platform)
 }
 
+/// The directory of a target and scope below `connection-policies`.
+pub fn policy_key(project: &str, target: &str, scope: &str) -> Result<String, ErrorCode> {
+    let key = w::codec::canonical_json(
+        "migra/connection-policy-path/1/jcs-rfc8785-v1",
+        &serde_json::json!({"project": project, "target": target, "scope": scope}),
+    )
+    .map_err(|_| ErrorCode::InvalidInput)?;
+    Ok(key.digest.0[7..].to_owned())
+}
+
+/// Write the files of one policy directory for its owner alone, in the given
+/// order; `None` removes a file. Each file changes at once and keeps nothing of
+/// what it held. Put the file that grants something last, so that an
+/// interrupted write grants nothing new.
+pub fn write_policy_assets(
+    state: &ManagedDirectory,
+    key: &str,
+    files: &[(&str, Option<&[u8]>)],
+    call: &CallContext,
+) -> Result<(), ErrorCode> {
+    let ctx = || PlatformContext {
+        max_write_bytes: 65_536,
+        ..native(call, 65_536)
+    };
+    let child = |parent: &ManagedDirectory, name: &str| {
+        parent
+            .open_private_child(name, RootMode::CreatePrivateIfAbsent, &ctx())
+            .map_err(platform)
+    };
+    let directory = child(&child(state, "connection-policies")?, key)?;
+    for (path, bytes) in files {
+        let (nested, file) = match path.split_once('/') {
+            Some((parent, file)) => (Some(child(&directory, parent)?), file),
+            None => (None, *path),
+        };
+        let parent = nested.as_ref().unwrap_or(&directory);
+        match bytes {
+            Some(bytes) => parent.write_private_file(file, bytes, ctx()),
+            None => parent.remove_private_file(file, &ctx()),
+        }
+        .map_err(platform)?;
+    }
+    Ok(())
+}
+
 pub fn open_policy_directory(
     state: &ManagedDirectory,
     key: &str,
@@ -428,7 +502,15 @@ pub fn read_policy_asset(
     maximum: u64,
 ) -> Result<Vec<u8>, ErrorCode> {
     let ctx = native(call, maximum);
-    let mut reader = directory(state, key, &ctx)?
+    let mut directory = directory(state, key, &ctx)?;
+    let mut file = file;
+    if let Some((parent, name)) = file.split_once('/') {
+        directory = directory
+            .open_private_child(parent, RootMode::ExistingReadOnly, &ctx)
+            .map_err(platform)?;
+        file = name;
+    }
+    let mut reader = directory
         .private_input(ReadOpen {
             relative: RelativePath {
                 segments: vec![native_path(file.as_ref())],
@@ -474,9 +556,9 @@ impl<S, E> ConnectionAuthorization<S, E> {
         call: CallContext,
         errors: E,
     ) -> Result<Self, ErrorCode> {
-        if w::semantic_json::inspection_target(&target).map_err(|_| ErrorCode::IntegrityFailed)?
-            != policy.document.target
-        {
+        let named =
+            w::semantic_json::inspection_target(&target).map_err(|_| ErrorCode::IntegrityFailed)?;
+        if named != policy.document.target && Some(named) != policy.initial_target() {
             return Err(ErrorCode::Denied);
         }
         let provider = w::raw_core::artifact(&policy.document.secret_provider)
@@ -947,6 +1029,50 @@ mod tests {
                 "{address:?} with authority {authority}"
             );
         }
+        // A grant to start a history names the history the target expects, or
+        // the target expects none.
+        for (incarnation, granted, admitted) in [
+            (Some("incarnation"), "incarnation", true),
+            (None, "incarnation", true),
+            (Some("incarnation"), "other", false),
+        ] {
+            let mut changed = original.clone();
+            let expected = &mut changed["target"]["expected_identity"];
+            if incarnation.is_none() {
+                expected["authority_presence"] = serde_json::json!("absent");
+                expected
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("target_incarnation");
+            }
+            changed["bootstrap"] =
+                serde_json::json!({"graph_id":"dispatch-allowed","incarnation":granted});
+            fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+            let loaded = RegisteredConnectionPolicy::load(
+                root.clone(),
+                &project,
+                &target.registered_target_id,
+                &id("fixture-scope"),
+                &call,
+            );
+            assert_eq!(
+                loaded.as_ref().map(|_| ()).err(),
+                (!admitted).then_some(&ErrorCode::Denied),
+                "{incarnation:?} with a grant for {granted}"
+            );
+            if let Ok(policy) = loaded {
+                let initial = policy.initial_target().unwrap().expected_identity;
+                assert!(matches!(
+                    initial,
+                    Some(w::execution::ObservedTargetIdentity::Database {
+                        target_incarnation: None,
+                        authority_presence: w::execution::AuthorityPresence::Absent,
+                        ..
+                    })
+                ));
+            }
+        }
+        assert!(registered.initial_target().is_none());
         fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
         let graph = w::OpaqueId("dispatch-allowed".into());
         assert_eq!(registered.external_history(&graph, &call), Ok(None));

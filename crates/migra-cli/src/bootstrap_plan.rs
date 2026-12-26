@@ -145,15 +145,15 @@ where
     else {
         return Err(invalid());
     };
-    let policy = admitted.policy.document();
-    let Some(grant) = &policy.bootstrap else {
+    let (Some(grant), Some(initial)) = (
+        &admitted.policy.document().bootstrap,
+        admitted.policy.initial_target(),
+    ) else {
         return Err(invalid());
     };
     let Some(x::ObservedTargetIdentity::Database {
-        physical_target_id,
-        target_incarnation: None,
-        authority_presence: x::AuthorityPresence::Absent,
-    }) = &policy.target.expected_identity
+        physical_target_id, ..
+    }) = &initial.expected_identity
     else {
         return Err(invalid());
     };
@@ -173,7 +173,7 @@ where
                 || adopted.management_scope != manifest.management_scope
                 || adopted.schema != premise.schema
                 || adopted.profile != admitted.profile
-                || adopted.target != policy.target
+                || adopted.target != initial
                 || (adopted.external_history_ref.is_none() && !premise.ledgers.is_empty())
             {
                 return Err(publications.error(ErrorCode::Conflict, "adoption.original-evidence"));
@@ -188,8 +188,8 @@ where
         || manifest.context.project_id.0 != stores.project_id().as_str()
         || manifest.context.scope_id != current.selected.scope
         || manifest.context.graph_id.as_ref() != Some(&current.selected.graph)
-        || policy.target.binding != current.target.payload
-        || policy.target.binding_revision != current.target.revision
+        || initial.binding != current.target.payload
+        || initial.binding_revision != current.target.revision
         || selection.target_binding_revision != current.target.revision
         || selection.scope_revision != current.scope.revision
         || selection.binding_id
@@ -367,7 +367,7 @@ where
         }
     }
     let physical = physical_target_id.clone();
-    let inspected_target = policy.target.clone();
+    let inspected_target = initial.clone();
     let run_id = match original {
         Some(original) => original.run.run_id.clone(),
         None => run_store::run_id(request_id, &plan.plan),
@@ -1517,6 +1517,21 @@ where
     {
         return Err(publications.error(ErrorCode::Conflict, "baseline.state-changed"));
     }
+    // A history that this project already committed to does not start again
+    // under the same name after the database lost it.
+    let granted = w::HistoryKey {
+        physical_target_id: physical.clone(),
+        target_incarnation: grant.incarnation.clone(),
+        project_id: project_id.clone(),
+        scope_id: selection.scope.clone(),
+        graph_id: selection.graph.clone(),
+    };
+    if crate::live_status::last_committed_authority(registry, stores, call, &granted, publications)
+        .await?
+        .is_some()
+    {
+        return Err(publications.error(ErrorCode::Conflict, "baseline.history-regressed"));
+    }
     let freeze = |kind, value| objects::freeze(registry, kind, value, publications);
     let scope_schema = freeze(
         "migra.schema",
@@ -1600,7 +1615,7 @@ where
                 json!(x::AdoptionEvidence {
                     kind: x::AdoptionEvidenceKind::Evidence,
                     format_revision: 1,
-                    target: admitted.policy.document().target.clone(),
+                    target: admitted.policy.initial_target().ok_or_else(invalid)?,
                     physical_target_id: physical.clone(),
                     intended_incarnation: grant.incarnation.clone(),
                     context: context.clone(),

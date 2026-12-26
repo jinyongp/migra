@@ -449,6 +449,57 @@ impl ManagedDirectory {
         self.root.private_input(request)
     }
 
+    /// Write one owner-only file, replacing a file of that name in one step.
+    /// The previous content is not kept anywhere, unlike the revision-checked
+    /// writes of `owned_files`, so this fits a file that holds a secret.
+    pub fn write_private_file(
+        &self,
+        file: &str,
+        bytes: &[u8],
+        ctx: PlatformContext,
+    ) -> Result<(), PlatformError> {
+        root_current(&self.root, &ctx)?;
+        let name = name(file, &ctx)?;
+        let mut stage = self.root.stage_file(ctx)?;
+        let written = (|| {
+            stage.append(0, bytes)?;
+            stage.sync()?;
+            fs::renameat(&stage.parent, &stage.name, &self.root.fd, &name)
+                .map_err(|cause| native_error(&stage.ctx, cause, PlatformPhase::Staged, false))
+        })();
+        if let Err(failed) = written {
+            // Nothing refers to the staged content yet, which may be a secret.
+            let _ = fs::unlinkat(&stage.parent, &stage.name, fs::AtFlags::empty());
+            return Err(failed);
+        }
+        fs::fsync(&self.root.fd)
+            .map_err(|cause| native_error(&stage.ctx, cause, PlatformPhase::NameChanged, true))
+    }
+
+    /// Remove a file written by `write_private_file`, if it is there.
+    pub fn remove_private_file(
+        &self,
+        file: &str,
+        ctx: &PlatformContext,
+    ) -> Result<(), PlatformError> {
+        root_current(&self.root, ctx)?;
+        let name = name(file, ctx)?;
+        if !self.root.writable {
+            return Err(error(
+                ctx,
+                PlatformErrorCode::PermissionDenied,
+                PlatformPhase::BeforeOpen,
+                false,
+            ));
+        }
+        match fs::unlinkat(&self.root.fd, &name, fs::AtFlags::empty()) {
+            Ok(()) => fs::fsync(&self.root.fd)
+                .map_err(|cause| native_error(ctx, cause, PlatformPhase::NameChanged, true)),
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            Err(cause) => Err(native_error(ctx, cause, PlatformPhase::BeforeOpen, false)),
+        }
+    }
+
     /// Register one private child relative to this already opened owner. Only
     /// explicit create mode may add it; existing paths are never repaired.
     pub fn open_private_child(

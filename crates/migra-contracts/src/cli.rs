@@ -210,6 +210,7 @@ values! {
     MeaningChange { Added, Removed, Replaced }
     DependencyKind { Schema, Compiler, Writer, Operation, Runtime }
     AuthorityState { Initialized, Uninitialized, Unavailable, Unknown }
+    AuthorizedAction { Observe, Initialize, Apply, SqlFiles }
     HistorySchemaState { Current, Drift, Unknown }
     HistorySourceState { Archived, Current, LedgerDrift, ExternalAdvance, Unknown }
     HistoryLayout { Entries, Checkpoint }
@@ -371,6 +372,16 @@ records! {
     #[cfg_attr(feature = "schema", schemars(extend("anyOf" = [{"required":["name"]},{"required":["connection_ref"]},{"required":["scope_refs"]}])))]
     TargetUpdateInput { target: OpaqueId, if_revision: Revision } optional { connection_ref: String, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] scope_refs: Vec<OpaqueId>, name: String }
     TargetRemoveInput { target: OpaqueId, if_revision: Revision } optional {}
+    /// What this home may do with one database. The secret, certificate,
+    /// directory and D1 identifiers keep their value when left out and the
+    /// registration is unchanged. The permissions, their end and the address
+    /// are always the ones given here.
+    TargetAuthorizeInput { selection: SelectionInput, #[serde(default)] allow_initialize: bool, #[serde(default)] allow_apply: bool } optional { allow_sql_files: String, secret_file: PathInput, ca_file: PathInput, address: String, root: PathInput, account_id: String, database_id: String, valid_for: DurationInput }
+    /// `other_graphs` may still run changes until the same time.
+    /// `missing_from_history` is set when the database has a history of this
+    /// project that a scope plan has yet to extend with this scope or graph.
+    TargetAuthorizationView { target_id: OpaqueId, scope_id: OpaqueId, graph_id: OpaqueId, physical_target_id: OpaqueId, target_incarnation: Nullable<OpaqueId>, authority_state: AuthorityState, #[cfg_attr(feature = "schema", schemars(length(min = 1), extend("uniqueItems" = true)))] allowed: Vec<AuthorizedAction>, valid_until: Timestamp, #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))] other_graphs: Vec<OpaqueId>, missing_from_history: bool } optional { sql_file_table: SqlFileTable }
+    SqlFileTable { schema: String, table: String } optional {}
     ContextView { worktree_id: OpaqueId, selection: SelectionInput, revision: Nullable<Revision>, origin: ContextOrigin } optional {}
     ContextSetInput { selection: SelectionInput } optional { if_revision: Revision }
     ContextClearInput { if_revision: Revision } optional {}
@@ -1092,6 +1103,7 @@ macro_rules! for_each_cli_command {
         TargetRegister ["target", "register"] $crate::cli::TargetRegisterInput => $crate::cli::MutationResult<$crate::cli::TargetView>;
         TargetUpdate ["target", "update"] $crate::cli::TargetUpdateInput => $crate::cli::MutationResult<$crate::cli::TargetView>;
         TargetRemove ["target", "remove"] $crate::cli::TargetRemoveInput => $crate::cli::MutationResult<$crate::cli::Removed>;
+        TargetAuthorize ["target", "authorize"] $crate::cli::TargetAuthorizeInput => $crate::cli::TargetAuthorizationView;
         AdapterList ["adapter", "list"] $crate::cli::PageInput => $crate::cli::Page<$crate::cli::AdapterView>;
         AdapterShow ["adapter", "show"] $crate::cli::AdapterShowInput => $crate::cli::AdapterView;
         AdapterCheck ["adapter", "check"] $crate::cli::AdapterCheckInput => $crate::cli::GateResult;

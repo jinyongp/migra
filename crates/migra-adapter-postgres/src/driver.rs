@@ -271,9 +271,16 @@ pub struct ServerRequirement {
     pub major: u16,
     pub minimum_version_num: u32,
 }
+
+/// Whether Migra supports a server of this `server_version_num`.
+pub(crate) fn supported(version: u32) -> bool {
+    [17, 18].contains(&(version / 10000))
+}
+
 impl ServerRequirement {
     pub(crate) fn valid(self) -> bool {
-        [17, 18].contains(&self.major) && self.minimum_version_num / 10000 == u32::from(self.major)
+        supported(self.minimum_version_num)
+            && self.minimum_version_num / 10000 == u32::from(self.major)
     }
     fn accepts(self, version: u32) -> bool {
         self.valid()
@@ -399,7 +406,36 @@ impl PgSession {
         limits: DriverLimits,
         deadline: Instant,
     ) -> Result<Self, DriverFailure> {
-        if !requirement.valid() || !limits.valid() {
+        if !requirement.valid() {
+            return Err(fail(
+                DriverFailureCode::InvalidConfiguration,
+                DriverStage::BeforeRequest,
+            ));
+        }
+        let accepts = |version| requirement.accepts(version);
+        Self::open(endpoint, password, protection, accepts, limits, deadline).await
+    }
+
+    /// Connect to a server whose version nothing has fixed yet.
+    pub(crate) async fn connect_supported(
+        endpoint: Endpoint,
+        password: Password,
+        protection: Protection,
+        limits: DriverLimits,
+        deadline: Instant,
+    ) -> Result<Self, DriverFailure> {
+        Self::open(endpoint, password, protection, supported, limits, deadline).await
+    }
+
+    async fn open(
+        endpoint: Endpoint,
+        password: Password,
+        protection: Protection,
+        accepts: impl Fn(u32) -> bool,
+        limits: DriverLimits,
+        deadline: Instant,
+    ) -> Result<Self, DriverFailure> {
+        if !limits.valid() {
             return Err(fail(
                 DriverFailureCode::InvalidConfiguration,
                 DriverStage::BeforeRequest,
@@ -474,7 +510,7 @@ impl PgSession {
         let max_identifier: i32 = row
             .try_get(2)
             .map_err(|_| fail(DriverFailureCode::InvalidReply, DriverStage::Connecting))?;
-        if pid <= 0 || version <= 0 || max_identifier < 63 || !requirement.accepts(version as u32) {
+        if pid <= 0 || version <= 0 || max_identifier < 63 || !accepts(version as u32) {
             return Err(fail(
                 DriverFailureCode::UnsupportedServer,
                 DriverStage::Connecting,

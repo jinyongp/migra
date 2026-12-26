@@ -125,11 +125,11 @@ class SqliteFile:
 credential = { kind = "none" }"""
 
     @staticmethod
-    def endpoint(database, policy):
-        return dict(kind="sqlite", root=str(database.parent), file=file_key(database))
+    def access(database):
+        return "--root", database.parent
 
 
-def legacy_project(cli, project, state, data_directory, lock, kind=SqliteFile):
+def legacy_project(cli, project, state, data_directory, lock, kind=SqliteFile, by_hand=True):
     (project / "migra.toml").write_text(f"""kind = "migra.project"
 project_id = "{PROJECT}"
 store_ref = "local"
@@ -148,7 +148,7 @@ adapter = "{kind.adapter}"
     write(project / "database.json", {})
     database = data_directory / "target.sqlite"
     database.touch(mode=0o600)
-    selection = register_database(cli, state, database, lock, kind)
+    selection = register_database(cli, state, database, lock, kind, by_hand=by_hand)
     inspected = cli("inspect", "--target", selection["target"], "--scope", SCOPE, "--graph", GRAPH)
     baseline = plan(cli, project, selection, "legacy-baseline", dict(
         type="baseline", state=inspected["observation_ref"],
@@ -162,12 +162,20 @@ adapter = "{kind.adapter}"
     return database, selection, draft
 
 
-def register_database(cli, state, database, lock, kind=SqliteFile, request="legacy-target"):
-    """What each Migra home needs to use the database: a target and its connection policy."""
-    [profile] = [profile for profile in json.loads(lock.read_bytes())["profiles"]
-                 if profile["profile_id"] == kind.profile]
+def register_database(cli, state, database, lock, kind=SqliteFile, request="legacy-target", by_hand=True):
+    """What each Migra home needs to use the database: a target and its connection policy.
+
+    Releases up to 0.5.0 have no `target authorize`, so their policy is written by hand.
+    """
     target = cli("target", "register", request, "--adapter", kind.adapter,
                  "--connection-ref", "sqlite", "--scope-ref", SCOPE, "--request-id", request)["resource"]
+    selection = dict(target=target["id"], scope=SCOPE, graph=GRAPH)
+    if not by_hand:
+        cli("target", "authorize", "--target", target["id"], "--scope", SCOPE, "--graph", GRAPH,
+            *kind.access(database), "--allow-initialize", "--allow-apply")
+        return selection
+    [profile] = [profile for profile in json.loads(lock.read_bytes())["profiles"]
+                 if profile["profile_id"] == kind.profile]
     [catalog] = state.glob("project-*.sqlite")
     [(record,)] = sql(catalog, """
         SELECT record FROM catalog_rows
@@ -185,9 +193,10 @@ def register_database(cli, state, database, lock, kind=SqliteFile, request="lega
     write(policy / "atomic-policy.json", dict(
         format_revision=1, profile=profile, target_binding=binding, target_revision=target["revision"],
         graph_id=GRAPH, incarnation="upgrade-generation", valid_until="2099-01-01T00:00:00Z",
-        initialize=True, write=True, endpoint=kind.endpoint(database, policy),
+        initialize=True, write=True,
+        endpoint=dict(kind="sqlite", root=str(database.parent), file=file_key(database)),
     ))
-    return dict(target=target["id"], scope=SCOPE, graph=GRAPH)
+    return selection
 
 
 def plan(cli, project, selection, request, intent):

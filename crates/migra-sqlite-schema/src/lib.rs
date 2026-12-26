@@ -94,6 +94,8 @@ pub(crate) fn json_rows<T: Serialize>(
 pub enum Failure {
     /// The request was stopped before submission.
     BeforeDispatch,
+    /// The service did not accept the credential, so nothing ran.
+    SignIn,
     Limit,
     Busy,
     Denied,

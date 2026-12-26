@@ -210,11 +210,19 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     {
         return Err(failure(ErrorCode::Denied));
     }
-    let expected_identity = database_expectation(
-        &document.target.expected_identity,
-        matches!(access, Access::Execute(_)),
-    )
-    .map_err(failure)?;
+    // A history starts from the target without one.
+    let expected = match access {
+        Access::Bootstrap(_) => {
+            policy
+                .initial_target()
+                .ok_or_else(|| failure(ErrorCode::Denied))?
+                .expected_identity
+        }
+        _ => document.target.expected_identity.clone(),
+    };
+    let expected_identity =
+        database_expectation(&expected, matches!(access, Access::Execute(_))).map_err(failure)?;
+    let may_initialize = document.bootstrap.is_some();
     let profile = w::raw_core::runtime_profile(profile).map_err(|_| corrupt())?;
     let scope = w::raw_core::artifact(scope).map_err(|_| corrupt())?;
     let target = InspectionTarget {
@@ -413,13 +421,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
             detachable: false,
         })
         .await?;
-    let codec = PostgresRecordCodec::new(
-        standard_name("migra/execution_request_meaning/1/jcs-rfc8785-v1"),
-        standard_name("migra/admission_reservation/1/jcs-rfc8785-v1"),
-        standard_name("migra/execution_unit/1/jcs-rfc8785-v1"),
-        build_artifacts::limits(),
-    )
-    .map_err(|_| corrupt())?;
+    let codec = record_codec().ok_or_else(corrupt)?;
     Ok((
         PreparedPostgres {
             authority,
@@ -464,6 +466,7 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
                         ),
                     }),
                 }),
+                may_initialize,
             },
             target,
             read,
@@ -472,10 +475,21 @@ pub(crate) async fn prepare<S: AuthorizationSource + 'static>(
     ))
 }
 
+/// How Migra's records are read from a PostgreSQL history.
+pub(crate) fn record_codec() -> Option<PostgresRecordCodec> {
+    PostgresRecordCodec::new(
+        standard_name("migra/execution_request_meaning/1/jcs-rfc8785-v1"),
+        standard_name("migra/admission_reservation/1/jcs-rfc8785-v1"),
+        standard_name("migra/execution_unit/1/jcs-rfc8785-v1"),
+        build_artifacts::limits(),
+    )
+    .ok()
+}
+
 /// The address to use for a registered host: of several, the first one that
 /// accepts a connection. The name service is not trusted for more than that,
 /// because the certificate has to name the host.
-async fn look_up(host: &str, port: u16, deadline: Instant) -> Option<IpAddr> {
+pub(crate) async fn look_up(host: &str, port: u16, deadline: Instant) -> Option<IpAddr> {
     let found = tokio::time::timeout_at(deadline.into(), tokio::net::lookup_host((host, port)));
     let mut found: Vec<_> = found.await.ok()?.ok()?.collect();
     found.dedup();

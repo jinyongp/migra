@@ -13,6 +13,8 @@ import sqlite3
 import threading
 
 
+TOKEN = "local"
+
 # Statements the real service refuses and the journey depends on.
 REFUSED = re.compile(
     r"\bCREATE\s+TEMP|pragma_table_xinfo\(s\.name\)|^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|ATTACH|VACUUM)\b",
@@ -54,7 +56,9 @@ def serve(path, account_id):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-            if f"/accounts/{account_id}/" in self.path:
+            if self.headers["authorization"] != f"Bearer {TOKEN}":
+                status, value = 401, dict(success=False, errors=[dict(code=10000, message="Authentication error")])
+            elif f"/accounts/{account_id}/" in self.path:
                 with lock:
                     status, value = run_batch(database, body["batch"])
             else:

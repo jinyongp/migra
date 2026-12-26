@@ -193,6 +193,7 @@ fn start() -> Result<u8, ()> {
                         | migra_contracts::cli::CommandInput::TargetRegister(_)
                         | migra_contracts::cli::CommandInput::TargetUpdate(_)
                         | migra_contracts::cli::CommandInput::TargetRemove(_)
+                        | migra_contracts::cli::CommandInput::TargetAuthorize(_)
                         | migra_contracts::cli::CommandInput::AdapterList(_)
                         | migra_contracts::cli::CommandInput::AdapterShow(_)
                         | migra_contracts::cli::CommandInput::AdapterCheck(_)

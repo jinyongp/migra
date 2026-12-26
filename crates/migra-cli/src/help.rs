@@ -109,6 +109,7 @@ fn group_sections(group: &str) -> &'static [CommandSection] {
                     "remove",
                     "Remove a registration without dropping its database.",
                 ),
+                ("authorize", "Save what this machine may do with a target."),
             ],
         )],
         "adapter" => &[(

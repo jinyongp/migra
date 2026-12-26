@@ -116,6 +116,11 @@ fn wait_limit(input: Option<&DurationInput>) -> Option<Duration> {
     let Some(input) = input else {
         return Some(Duration::from_secs(30));
     };
+    duration(input).map(|limit| limit.min(Duration::from_secs(59)))
+}
+
+/// A positive whole number of `ms`, `s`, `m`, `h` or `d`.
+pub(crate) fn duration(input: &DurationInput) -> Option<Duration> {
     let split = input
         .0
         .find(|character: char| !character.is_ascii_digit())?;
@@ -129,7 +134,7 @@ fn wait_limit(input: Option<&DurationInput>) -> Option<Duration> {
         _ => return None,
     };
     let millis = amount.parse::<u64>().ok()?.checked_mul(scale)?;
-    (millis > 0).then(|| Duration::from_millis(millis.min(59_000)))
+    (millis > 0).then(|| Duration::from_millis(millis))
 }
 
 pub(crate) async fn cancel<E, S, P>(

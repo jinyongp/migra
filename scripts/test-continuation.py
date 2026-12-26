@@ -120,19 +120,18 @@ def runs(command, selection):
 
 
 class D1:
-    """How the project and the connection policies name the D1 stand-in."""
-    adapter, profile = "migra.d1", "d1-rest-v1"
+    """How the project and the operator name the D1 stand-in."""
+    adapter = "migra.d1"
     connection = """endpoint = { kind = "registered", profile_ref = "d1-rest-v1", payload = { file = "d1.json", bindings = {} } }
 credential = { kind = "provider", provider = "local", reference = "fixture-token" }"""
     account = "a" * 32
 
     @classmethod
-    def endpoint(cls, database, policy):
-        address = dict(account_id=cls.account, database_id="11111111-2222-3333-4444-555555555555")
-        write(policy / "d1.json", address)
-        (policy / "d1.token").touch(mode=0o600)
-        (policy / "d1.token").write_text("local", encoding="ascii")
-        return dict(kind="d1", database=address, provider="local", reference="fixture-token")
+    def access(cls, database):
+        token = database.with_name("token")
+        token.write_text(d1_stand_in.TOKEN + "\n", encoding="ascii")
+        return ("--secret-file", token, "--account-id", cls.account,
+                "--database-id", "11111111-2222-3333-4444-555555555555")
 
 
 class Sqlite:
@@ -148,7 +147,8 @@ class Sqlite:
         self.command("init")
         self.database = database
         self.selection = UPDATE["register_database"](
-            self.command, self.machine.state, database, self.folder / "migra.lock.json", kind, request)
+            self.command, self.machine.state, database, self.folder / "migra.lock.json", kind, request,
+            by_hand=False)
 
     def plan(self, column):
         (self.folder / "payload.json").write_text(json.dumps(dict(
@@ -169,7 +169,7 @@ class Sqlite:
         return [name for (name,) in sql(self.database, "SELECT name FROM pragma_table_info('legacy_table')")]
 
 
-def start_sqlite(machine, root, version, kind=UPDATE["SqliteFile"]):
+def start_sqlite(machine, root, version, kind=UPDATE["SqliteFile"], released=False):
     source, data = root / "source", root / "data"
     source.mkdir(mode=0o700)
     data.mkdir(mode=0o700, exist_ok=True)
@@ -177,7 +177,8 @@ def start_sqlite(machine, root, version, kind=UPDATE["SqliteFile"]):
     lock = UPDATE["legacy_lock"](command, source, version)
     if kind is D1:
         write(source / "d1.json", {})
-    database, selection, draft = UPDATE["legacy_project"](command, source, machine.state, data, lock, kind)
+    database, selection, draft = UPDATE["legacy_project"](
+        command, source, machine.state, data, lock, kind, by_hand=released)
     created = UPDATE["forward"](command, source, selection, draft, "create-plan")
     assert command("apply", "--plan", created, "--request-id", "create-apply")["run"]["status"] == "succeeded"
     return Sqlite(machine, source, selection, database)
@@ -266,7 +267,7 @@ def sqlite_same_requests(candidate, version, root, release=None):
         place = root / name
         place.mkdir(mode=0o700)
         machine = Machine.published(place / "home", release) if release else Machine(place / "home", candidate)
-        owner = start_sqlite(machine, place, release or version)
+        owner = start_sqlite(machine, place, release or version, released=bool(release))
         owner.add("shared")
         if release:
             machine.update(owner.folder, candidate)
@@ -386,7 +387,7 @@ def interrupted_lock_update(user, version):
 def sqlite_release(release, candidate, version, root):
     """A database that a published version manages, and folders it could not connect."""
     first = Machine.published(root / "first", release)
-    source = start_sqlite(first, root, release)
+    source = start_sqlite(first, root, release, released=True)
     source.add("old")
     clone = Sqlite(first, checkout(source.folder, root / "clone"), source.selection, source.database)
     # Published versions cannot do this, and leave their failed attempt behind.
@@ -423,8 +424,8 @@ def postgres_machines(candidate, version, root, server, release=None):
             "CREATE TABLE public.schema_version (version int4 NOT NULL);"
             "INSERT INTO public.schema_version VALUES (2)")
 
-    def operator(machine, folder):
-        user = POSTGRES["Operator"](machine.home, folder, root.parent, address, execute, database)
+    def operator(machine, folder, released=False):
+        user = POSTGRES["Operator"](machine.home, folder, root.parent, address, execute, database, released)
         user.binary = machine.binary
         return user
 
@@ -458,7 +459,7 @@ def postgres_machines(candidate, version, root, server, release=None):
     for name, body in TERN_FILES.items():
         (source / "tern" / name).write_text(body, encoding="utf-8")
     write(source / "files.json", POSTGRES["FILE_SOURCE"])
-    first = operator(machine, source)
+    first = operator(machine, source, bool(release))
     first.create(release or version)
     first.register()
     first.adopt()

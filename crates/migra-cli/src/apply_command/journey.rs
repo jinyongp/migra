@@ -6,7 +6,7 @@ use crate::{
     local_project_session::{self, Access},
     plan_publication::tests::{FixtureCli, admit_fixture_runtime},
 };
-use migra_app::storage::{ProjectRecordRead, ProjectRecordWrite};
+use migra_app::storage::ProjectRecordWrite;
 use migra_contracts::cli::SelectionInput;
 use serde_json::{Value, json};
 use std::process::Command;
@@ -303,7 +303,8 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
                 {"key":{"namespace":"postgresql.migration","name":"files","semantic_revision":1},
                 "payload_schema":files_schema.0,"roles":["execute"],"supports_atomic_group":false,
                 "supports_batch_chunk":false,"supports_state_satisfaction":false,"recovery_schema":receipt_schema.0}],
-            "profiles":[{"profile_id":"fixture-reader","runtime_manifest":runtime.artifact(),
+            "profiles":[{"profile_id":crate::execution_profile::POSTGRES_TCP_V1,
+                "runtime_manifest":runtime.artifact(),
                 "operations":[{"namespace":"postgresql.schema","name":"transactional","semantic_revision":1},
                     {"namespace":"postgresql.migration","name":"files","semantic_revision":1}],
                 "capabilities":[],"requirements":schema.artifact()}],
@@ -336,7 +337,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     let profile = d::FixedRuntimeProfileRef {
         adapter_id: OpaqueId("migra.postgres".into()),
         descriptor: descriptor.artifact().clone(),
-        profile_id: OpaqueId("fixture-reader".into()),
+        profile_id: OpaqueId(crate::execution_profile::POSTGRES_TCP_V1.into()),
         runtime_manifest: runtime.artifact().clone(),
     };
     let profiles = json!({
@@ -651,20 +652,6 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         Journey::Scope | Journey::ScopeRemoval | Journey::SqlFiles => 1,
         _ => 2,
     }) {
-        let row = must(
-            stores
-                .projects
-                .read(ProjectRecordRead {
-                    project_id: stores.project_id().clone(),
-                    key: ProjectRecordKey::Target {
-                        id: OpaqueId(target.into()),
-                    },
-                    ctx: call.clone(),
-                })
-                .await,
-            &publications,
-        )
-        .unwrap();
         let selected = SelectionInput {
             target: Some(OpaqueId(target.into())),
             ..selection.clone()
@@ -679,7 +666,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         initialize_authority(
             (&files, &state),
             (address, major, database),
-            (&row, &profile, &selected),
+            &selected,
             &cli,
             authority,
             primary_schemas,
@@ -689,37 +676,14 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     if mode == Journey::SqlFiles {
         return;
     }
-    let target_record = async |id| {
-        let read = ProjectRecordRead {
-            project_id: stores.project_id().clone(),
-            key: ProjectRecordKey::Target { id },
-            ctx: call.clone(),
-        };
-        must(stores.projects.read(read).await, &publications).unwrap()
-    };
     if let Journey::SqlBaseline(kept) = mode {
         let fresh = SelectionInput {
             target: Some(OpaqueId(second_target.into())),
             ..selection.clone()
         };
-        check_sql_baseline(
-            &cli,
-            (&files, &state),
-            (address, major),
-            [&selection, &fresh],
-            kept,
-        )
-        .await;
+        check_sql_baseline(&cli, &files, (address, major), [&selection, &fresh], kept).await;
         if kept == Kept::RowPerFile {
-            check_scope_change(
-                &cli,
-                (&files, &state),
-                (address, major),
-                primary_schemas,
-                &profile,
-                target_record,
-            )
-            .await;
+            check_scope_change(&cli, (&files, &state), (address, major), primary_schemas).await;
         }
         return;
     }
@@ -749,8 +713,6 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
             (address, major),
             ("fixture", "migra_fixture"),
             (primary_schemas, &["public"]),
-            &profile,
-            target_record,
         )
         .await;
         let apply = [
@@ -799,24 +761,10 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
         graph: None,
         ..Default::default()
     };
-    let row = must(
-        stores
-            .projects
-            .read(ProjectRecordRead {
-                project_id: stores.project_id().clone(),
-                key: ProjectRecordKey::Target {
-                    id: OpaqueId(warehouse_id.into()),
-                },
-                ctx: call.clone(),
-            })
-            .await,
-        &publications,
-    )
-    .unwrap();
-    initialize_authority(
+    let incarnation = initialize_authority(
         (&files, &state),
         (address, major, "migra_fixture"),
-        (&row, &profile, &warehouse_selection),
+        &warehouse_selection,
         &cli,
         Authority::Existing,
         &["warehouse"],
@@ -848,7 +796,7 @@ credential = {{ kind = "provider", provider = "local", reference = "fixture" }}
     ]);
     assert_eq!(
         warehouse_state["data"]["selection"]["selection"]["target_incarnation"],
-        "journey-incarnation:migra_fixture"
+        incarnation
     );
     assert_eq!(
         warehouse_state["data"]["selection"]["selection"]["scope_id"],
@@ -2983,7 +2931,7 @@ fn schemas<E: Fn(CodecFailure) -> CodecError>(
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Authority {
-    /// Authority already exists; only the connection policy is written.
+    /// Authority already exists; only the permission is given.
     Existing,
     /// Empty database initialized by an explicit baseline plan.
     Initialize,
@@ -3115,23 +3063,19 @@ async fn fixture_count(endpoint: &Endpoint, credentials: (&[u8], &[u8], u16), sq
     *count
 }
 
+/// Give a selection what `mode` says, with nothing but the CLI, and return the
+/// incarnation of its history.
 async fn initialize_authority(
     (files, state): (&Path, &Path),
     (address, major, database): (SocketAddrV4, u16, &str),
-    (row, profile, selection): (
-        &s::ProjectRecord,
-        &d::FixedRuntimeProfileRef,
-        &SelectionInput,
-    ),
+    selection: &SelectionInput,
     cli: &FixtureCli<'_>,
     mode: Authority,
     schemas: &[&str],
-) {
+) -> String {
     let initialize = mode != Authority::Existing;
     let adopts = matches!(mode, Authority::Adopt | Authority::AdoptForFiles);
-    let ProjectRecordKey::Target { id: target_id } = &row.key else {
-        panic!("fixture target record")
-    };
+    let target_id = selection.target.as_ref().unwrap();
     let endpoint = fixture_endpoint(address, database);
     let ca = fs::read(files.join("ca.der")).unwrap();
     let password = fs::read(files.join("password")).unwrap();
@@ -3165,9 +3109,7 @@ async fn initialize_authority(
     let mut bytes = cluster.to_be_bytes().to_vec();
     bytes.extend_from_slice(&u32::try_from(*oid).unwrap().to_be_bytes());
     let digest = w::codec::domain_digest("migra/postgresql-database-identity/1", &bytes).unwrap();
-    let physical = id(&format!("postgresql:{}", &digest.0[7..]));
-    let incarnation = id(&format!("journey-incarnation:{database}"));
-    let scope_id = selection.scope.as_ref().unwrap();
+    let physical = format!("postgresql:{}", &digest.0[7..]);
     if schemas == ["warehouse"] {
         let command = session
             .prepare("CREATE SCHEMA warehouse", &[], deadline)
@@ -3216,62 +3158,40 @@ async fn initialize_authority(
         let command = session.prepare(&insert, &[], deadline).await.unwrap();
         session.execute(&command, &[], deadline).await.unwrap();
     }
-    let scope = artifact(json!({"type":"postgresql.schemas","version":1,"names":schemas})).1;
-    let mut target = InspectionTarget {
-        registered_target_id: id(&target_id.0),
-        binding: w::raw_core::artifact(&row.payload).unwrap(),
-        binding_revision: w::raw_core::revision(&row.revision).unwrap(),
-        profile: w::raw_core::runtime_profile(profile).unwrap(),
-        requested_scope: Some(scope),
-        expected_identity: Some(ObservedTargetIdentity::Database {
-            physical_target_id: physical.clone(),
-            target_incarnation: (!initialize).then(|| incarnation.clone()),
-            authority_presence: if initialize {
-                AuthorityPresence::Absent
-            } else {
-                AuthorityPresence::Present
-            },
-        }),
-    };
     drop(session);
     let policy = policy_directory(state, selection);
-    let policies = policy.parent().unwrap();
     let secrets = policy.join("credentials");
-    if !policies.exists() {
-        private_dir(policies);
-    }
-    for directory in [&policy, &secrets] {
-        private_dir(directory);
-    }
-    let mut payload = json!({
-        "project_id":"journey-project","scope_id":scope_id,
-        "target":w::semantic_json::inspection_target(&target).unwrap(),
-        "trust_ref":"fixture","secret_ref":"fixture","credential_provider_id":"local",
-        "secret_provider":artifact(json!("fixture credential provider")).0,
-        "minimum_server_version":u32::from(major)*10_000,
-        "valid_until":"2099-01-01T00:00:00Z","bootstrap":{"graph_id":"fixture-graph","incarnation":incarnation.as_str()}
-    });
+    let file = |name: &str| files.join(name).to_str().unwrap().to_owned();
+    let (secret, authority) = (file("password"), file("ca.pem"));
     // The second database is reached in plaintext at a loopback address, the
     // others over TLS at the address their name has.
-    if database == "migra_second_fixture" {
-        payload["address"] = json!("127.0.0.1");
+    let plaintext = database == "migra_second_fixture";
+    let access = if plaintext {
+        ["--secret-file", &secret, "--address", "127.0.0.1"]
     } else {
-        payload["certificate_authority"] =
-            json!({"digest":w::codec::sha256(&ca),"byte_length":ca.len().to_string()});
-        private_file(&policy.join("ca.der"), &ca);
+        ["--secret-file", &secret, "--ca-file", &authority]
+    };
+    if initialize && !plaintext {
+        let password = std::str::from_utf8(&password).unwrap();
+        let empty = mode == Authority::Initialize;
+        check_refusals(cli, selection, (state, password), &access, empty);
     }
+    let allow = match mode {
+        Authority::Existing => &["--allow-apply"][..],
+        Authority::AdoptTool(_) => &["--allow-initialize", "--allow-apply"],
+        _ => &["--allow-initialize"],
+    };
+    let allowed = authorize(cli, selection, &[&access[..], allow].concat(), 0);
+    let data = &allowed["data"];
+    assert_eq!(data["physical_target_id"], physical, "{allowed}");
+    let incarnation = data["target_incarnation"].as_str().unwrap().to_owned();
     if !initialize {
-        payload.as_object_mut().unwrap().remove("bootstrap");
-        payload["dispatch_graphs"] = json!(["fixture-graph"]);
+        // The history does not have what a plan is about to add to it.
+        assert_eq!(data["authority_state"], "initialized", "{allowed}");
+        assert_eq!(data["missing_from_history"], true, "{allowed}");
+        return incarnation;
     }
-    private_file(
-        &policy.join("policy.json"),
-        &serde_json::to_vec(&payload).unwrap(),
-    );
-    private_file(&secrets.join("password"), &password);
-    if !initialize {
-        return;
-    }
+    assert_eq!(data["authority_state"], "uninitialized", "{allowed}");
     let adopt = |request: &str| {
         [
             "plan",
@@ -3366,11 +3286,13 @@ async fn initialize_authority(
         );
         fs::write(secrets.join("password"), &password).unwrap();
         assert_eq!(fixture_count(&endpoint, credentials, authority).await, 0);
+        let written: Value =
+            serde_json::from_slice(&fs::read(policy.join("policy.json")).unwrap()).unwrap();
         private_file(
             &policy.join("external-history-policy.json"),
             &serde_json::to_vec(&json!({
-                "format_revision":1,"target_binding":payload["target"]["binding"],
-                "target_revision":payload["target"]["binding_revision"],
+                "format_revision":1,"target_binding":written["target"]["binding"],
+                "target_revision":written["target"]["binding_revision"],
                 "graph_id":"fixture-graph",
                 "valid_until":"2099-01-01T00:00:00Z",
                 "tables":[{"schema":"legacy","table":"schema_migrations",
@@ -3409,8 +3331,8 @@ async fn initialize_authority(
         cli.invoke_status(&combined, 2);
         let shown = cli.invoke(&["plan", "show", &plan_id]);
         let adoption = &shown["data"]["adoption"];
-        assert_eq!(adoption["physical_target_id"], physical.as_str());
-        assert_eq!(adoption["intended_incarnation"], incarnation.as_str());
+        assert_eq!(adoption["physical_target_id"], physical);
+        assert_eq!(adoption["intended_incarnation"], incarnation);
         let history = &shown["data"]["external_history"];
         assert_eq!(history["schema_state"], "current", "{shown}");
         // The built-in SQLx reader comes before table maps: one applied
@@ -3517,24 +3439,6 @@ async fn initialize_authority(
         let status = inspect_live_status(cli, selection);
         assert_eq!(status["authority_state"], "initialized");
         assert_eq!(status["adoption_ref"], evidence);
-        // Live comparisons need the registered identity of the initialized
-        // database, as written for every database at the end of setup.
-        let mut initialized = target.clone();
-        initialized.expected_identity = Some(ObservedTargetIdentity::Database {
-            physical_target_id: physical.clone(),
-            target_incarnation: Some(incarnation.clone()),
-            authority_presence: AuthorityPresence::Present,
-        });
-        let mut current = payload.clone();
-        current.as_object_mut().unwrap().remove("bootstrap");
-        current["target"] = json!(w::semantic_json::inspection_target(&initialized).unwrap());
-        current["dispatch_graphs"] = json!(["fixture-graph"]);
-        fs::write(
-            policy.join("policy.json"),
-            serde_json::to_vec(&current).unwrap(),
-        )
-        .unwrap();
-        let status = inspect_live_status(cli, selection);
         assert_eq!(
             status["external_history"]["schema_state"], "current",
             "{status}"
@@ -3629,8 +3533,8 @@ async fn initialize_authority(
             };
             let next = "007_labels.sql";
             refuse(next, "journey-sql-unallowed", 3, "plan.sql-file-policy");
-            let allow = |schema: &str, table: &str| allow_history(&policy, schema, table);
-            allow("legacy", "schema_migrations");
+            let allow = |table: &str| allow_history(cli, selection, table);
+            allow("legacy.schema_migrations");
             refuse("003_applied.sql", "journey-sql-old", 2, "file-applied");
             refuse("009_later.sql", "journey-sql-later", 2, "file-not-next");
             // Rows or a schema that changed after the adoption stop the plan.
@@ -3690,7 +3594,7 @@ async fn initialize_authority(
             fs::write(&source, sqlx.to_string()).unwrap();
             let next = "20240102000000_next.sql";
             refuse(next, "journey-sqlx-unallowed", 3, "plan.sql-file-ledger");
-            allow("public", "_sqlx_migrations");
+            allow("public._sqlx_migrations");
             // `installed_on` fills itself; `execution_time` has to be named.
             refuse(next, "journey-sqlx-column", 2, "columns/execution_time");
             sqlx["record"]["columns"]["execution_time"] = json!({"type":"constant","value":"-1"});
@@ -3717,7 +3621,7 @@ async fn initialize_authority(
             assert_eq!(fixture_count(&endpoint, credentials, business).await, 1);
             // A file that fails half way leaves nothing, and its plan is used up.
             fs::write(&source, &tern).unwrap();
-            allow("legacy", "schema_migrations");
+            allow("legacy.schema_migrations");
             let next = "007_labels.sql";
             let file = cli.source.join("legacy-files").join(next);
             let original = fs::read(&file).unwrap();
@@ -3791,7 +3695,7 @@ async fn initialize_authority(
                 denied.to_string().contains("apply.sql-file-policy"),
                 "{denied}"
             );
-            allow("public", "_sqlx_migrations");
+            allow("public._sqlx_migrations");
             // The tool is writing its history: this plan is used up, not the other.
             fs::write(&source, &sqlx).unwrap();
             let next = "20240102000000_next.sql";
@@ -3826,7 +3730,7 @@ async fn initialize_authority(
                 applied["data"]["receipt_ref"]
             );
             // The other plan was made for the schema before this file.
-            allow("legacy", "schema_migrations");
+            allow("legacy.schema_migrations");
             assert_eq!(run(sql_id, "journey-sql-run", 4)["effect_status"], "none");
 
             // The next file continues from the schema and the row that one left.
@@ -3844,7 +3748,7 @@ async fn initialize_authority(
                 "source-changed",
             );
             fs::write(&source, &sqlx).unwrap();
-            allow("public", "_sqlx_migrations");
+            allow("public._sqlx_migrations");
             refuse(
                 "20240102000000_next.sql",
                 "journey-sqlx-again",
@@ -4284,19 +4188,82 @@ async fn initialize_authority(
             "none"
         );
     }
-    target.expected_identity = Some(ObservedTargetIdentity::Database {
-        physical_target_id: physical,
-        target_incarnation: Some(incarnation),
-        authority_presence: AuthorityPresence::Present,
-    });
-    payload.as_object_mut().unwrap().remove("bootstrap");
-    payload["target"] = json!(w::semantic_json::inspection_target(&target).unwrap());
-    payload["dispatch_graphs"] = json!(["fixture-graph"]);
-    fs::write(
-        policy.join("policy.json"),
-        serde_json::to_vec(&payload).unwrap(),
-    )
-    .unwrap();
+    // Starting the history is over. The adopted tool's database got both at once.
+    if !matches!(mode, Authority::AdoptTool(_)) {
+        let allowed = authorize(cli, selection, &["--allow-apply"], 0);
+        let data = &allowed["data"];
+        assert_eq!(data["allowed"], json!(["observe", "apply"]), "{allowed}");
+        assert_eq!(data["authority_state"], "initialized", "{allowed}");
+        assert_eq!(data["target_incarnation"], incarnation, "{allowed}");
+        assert_eq!(data["missing_from_history"], false, "{allowed}");
+    }
+    incarnation
+}
+
+/// What the command refuses, and what the files it writes do not allow.
+fn check_refusals(
+    cli: &FixtureCli<'_>,
+    selection: &SelectionInput,
+    (state, password): (&Path, &str),
+    access: &[&str],
+    empty: bool,
+) {
+    let policy = policy_directory(state, selection);
+    let refuse = |options: &[&str], exit: i32, reason: &str| {
+        let refused = authorize(cli, selection, options, exit);
+        assert_eq!(refused["effect_status"], "none", "{refused}");
+        assert!(refused.to_string().contains(reason), "{reason}: {refused}");
+    };
+    let given = |options: &[&'static str]| [access, options].concat();
+    fs::write(cli.source.join("wrong"), "not-the-password\n").unwrap();
+    let wrong = [&["--secret-file", "wrong"], &access[2..]].concat();
+    refuse(&wrong, 8, "connection.sign-in");
+    refuse(&access[..2], 2, "authorize.ca-required");
+    refuse(&access[2..], 2, "authorize.secret-required");
+    refuse(&given(&["--allow-apply"]), 4, "authorize.no-history");
+    refuse(&given(&["--root", "."]), 2, "authorize.unused-root");
+    let endless = given(&["--valid-for", "99999999999999999d"]);
+    refuse(&endless, 2, "authorize.valid-for");
+    refuse(&given(&["--address", "here"]), 2, "authorize.address");
+    let own = given(&["--allow-sql-files", "_migra.records"]);
+    refuse(&own, 2, "authorize.sql-file-table");
+    assert!(!policy.exists());
+
+    let target = &selection.target.as_ref().unwrap().0;
+    let run = |command: &[&str], exit: i32| {
+        let mut args = command.to_vec();
+        args.extend(["--target", target, "--scope", "fixture-scope"]);
+        args.extend(["--graph", "fixture-graph"]);
+        cli.invoke_status(&args, exit)
+    };
+    // Reading alone starts no history, and an expired file allows nothing.
+    let observing = authorize(cli, selection, access, 0);
+    assert_eq!(observing["data"]["allowed"], json!(["observe"]));
+    assert_eq!(observing["data"]["authority_state"], "uninitialized");
+    assert!(observing["data"]["target_incarnation"].is_null());
+    run(&["inspect"], 0);
+    // An empty database is refused before that, because nothing is adopted.
+    let adopt = ["plan", "create", "--adopt-existing"];
+    run(&adopt, if empty { 2 } else { 3 });
+    let brief = ["--allow-initialize", "--valid-for", "1s"];
+    authorize(cli, selection, &brief, 0);
+    std::thread::sleep(Duration::from_secs(2));
+    run(&["inspect"], 3);
+
+    // The password is where the policy looks for it and nowhere else.
+    let mut directories = vec![state.to_owned(), cli.source.to_owned()];
+    let mut holders = vec![];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(entry.path());
+            } else if String::from_utf8_lossy(&fs::read(entry.path()).unwrap()).contains(password) {
+                holders.push(entry.path());
+            }
+        }
+    }
+    assert_eq!(holders, [policy.join("credentials").join("password")]);
 }
 
 fn policy_directory(state: &Path, selection: &SelectionInput) -> PathBuf {
@@ -4311,21 +4278,29 @@ fn policy_directory(state: &Path, selection: &SelectionInput) -> PathBuf {
     state.join("connection-policies").join(&key.0[7..])
 }
 
+/// Run `target authorize` for one selection.
+fn authorize(
+    cli: &FixtureCli<'_>,
+    selection: &SelectionInput,
+    options: &[&str],
+    exit: i32,
+) -> Value {
+    let id = |part: &Option<OpaqueId>| part.as_ref().unwrap().0.clone();
+    let (target, scope) = (id(&selection.target), id(&selection.scope));
+    let mut args = vec!["target", "authorize", "--target", &target];
+    args.extend(["--scope", &scope, "--graph", "fixture-graph"]);
+    args.extend(options);
+    cli.invoke_status(&args, exit)
+}
+
 /// Let SQL files of this connection write one history.
-fn allow_history(policy: &Path, schema: &str, table: &str) {
-    let connection = fs::read(policy.join("policy.json")).unwrap();
-    let connection: Value = serde_json::from_slice(&connection).unwrap();
-    let file = policy.join("sql-file-policy.json");
-    let _ = fs::remove_file(&file);
-    private_file(
-        &file,
-        &serde_json::to_vec(&json!({
-            "format_revision":1,"target_binding":connection["target"]["binding"],
-            "target_revision":connection["target"]["binding_revision"],
-            "graph_id":"fixture-graph","valid_until":"2099-01-01T00:00:00Z",
-            "ledger":{"schema":schema,"table":table}
-        }))
-        .unwrap(),
+fn allow_history(cli: &FixtureCli<'_>, selection: &SelectionInput, table: &str) {
+    let options = ["--allow-apply", "--allow-sql-files", table];
+    let allowed = authorize(cli, selection, &options, 0);
+    assert_eq!(
+        allowed["data"]["allowed"],
+        json!(["observe", "apply", "sql_files"]),
+        "{allowed}"
     );
 }
 
@@ -4333,7 +4308,7 @@ fn allow_history(policy: &Path, schema: &str, table: &str) {
 /// like that one after the same next file.
 async fn check_sql_baseline(
     cli: &FixtureCli<'_>,
-    (files, state): (&Path, &Path),
+    files: &Path,
     (address, major): (SocketAddrV4, u16),
     [adopted, fresh]: [&SelectionInput; 2],
     kept: Kept,
@@ -4399,7 +4374,7 @@ async fn check_sql_baseline(
     write("baseline.sql", &dump);
     refuse(fresh, baseline, "unallowed", 3, "plan.sql-file-policy");
     for on in [adopted, fresh] {
-        allow_history(&policy_directory(state, on), "public", "schema_version");
+        allow_history(cli, on, "public.schema_version");
     }
     refuse(fresh, baseline, "dumped", 2, "baseline/file/statements/");
     let creates = "CREATE SCHEMA public;\n";
@@ -4660,8 +4635,6 @@ async fn check_scope_change(
     (files, state): (&Path, &Path),
     (address, major): (SocketAddrV4, u16),
     schemas: &[&str],
-    profile: &d::FixedRuntimeProfileRef,
-    read: impl AsyncFn(OpaqueId) -> s::ProjectRecord,
 ) {
     let ca = fs::read(files.join("ca.der")).unwrap();
     let password = fs::read(files.join("password")).unwrap();
@@ -4674,8 +4647,6 @@ async fn check_scope_change(
         (address, major),
         ("second-fixture", "migra_second_fixture"),
         (schemas, &["public", "added"]),
-        profile,
-        read,
     )
     .await;
     let changed = cli.invoke(&["apply", "--plan", &id, "--request-id", "change-scope"]);
@@ -4685,11 +4656,7 @@ async fn check_scope_change(
     let selected = SelectionInput { graph, ..selected };
     let history = inspect_live_status(cli, &selected)["external_history"].clone();
     assert_eq!(history["schema_state"], "unknown", "{history}");
-    allow_history(
-        &policy_directory(state, &selected),
-        "public",
-        "schema_version",
-    );
+    allow_history(cli, &selected, "public.schema_version");
     let target = &selected.target.as_ref().unwrap().0;
     for (file, basis) in [("103_note.sql", "observed"), ("104_added.sql", "last_file")] {
         let sql = "CREATE TABLE added.kept (id integer);\n";
@@ -4726,8 +4693,6 @@ async fn plan_scope_change(
     (address, major): (SocketAddrV4, u16),
     (connection, database): (&str, &str),
     (from, to): (&[&str], &[&str]),
-    profile: &d::FixedRuntimeProfileRef,
-    read: impl AsyncFn(OpaqueId) -> s::ProjectRecord,
 ) -> (String, SelectionInput, Value) {
     let configuration = cli.source.join("migra.toml");
     let contents = fs::read_to_string(&configuration).unwrap();
@@ -4752,7 +4717,6 @@ async fn plan_scope_change(
     );
     let revision = registered["data"]["resource"]["scope_snapshots"][0]["revision"].clone();
     assert!(revision.is_string());
-    let row = read(target.clone()).await;
     let selected = SelectionInput {
         target: Some(target),
         scope: Some(OpaqueId("fixture-scope".into())),
@@ -4761,7 +4725,7 @@ async fn plan_scope_change(
     initialize_authority(
         directories,
         (address, major, database),
-        (&row, profile, &selected),
+        &selected,
         cli,
         Authority::Existing,
         to,
