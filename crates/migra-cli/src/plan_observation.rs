@@ -33,7 +33,7 @@ use migra_platform::{
     RelativePath, local::private_input::PrivateFileObservation, paths::native_path,
 };
 use std::{
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -493,17 +493,35 @@ pub(crate) async fn look_up(host: &str, port: u16, deadline: Instant) -> Option<
     let found = tokio::time::timeout_at(deadline.into(), tokio::net::lookup_host((host, port)));
     let mut found: Vec<_> = found.await.ok()?.ok()?.collect();
     found.dedup();
-    if found.len() > 1 {
-        for (at, address) in found.iter().enumerate() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let share = left / (found.len() - at) as u32;
-            let reached = tokio::time::timeout(share, tokio::net::TcpStream::connect(address));
-            if matches!(reached.await, Ok(Ok(_))) {
-                return Some(address.ip());
-            }
+    let first = found.first()?.ip();
+    if found.len() == 1 {
+        return Some(first);
+    }
+    let reached = tokio::time::timeout_at(deadline.into(), reach(found)).await;
+    Some(reached.ok().flatten().unwrap_or(first))
+}
+
+/// The first of these addresses that accepts a connection. The next one is
+/// tried as well when the one before it takes its time: Windows needs seconds
+/// to tell that a port is closed, and a lost network never answers.
+async fn reach(addresses: Vec<SocketAddr>) -> Option<IpAddr> {
+    const HEAD_START: Duration = Duration::from_millis(250);
+    let mut addresses = addresses.into_iter();
+    let mut tries = tokio::task::JoinSet::new();
+    loop {
+        if let Some(address) = addresses.next() {
+            tries.spawn(async move {
+                let reached = tokio::net::TcpStream::connect(address).await;
+                reached.map(|_| address.ip())
+            });
+        } else if tries.is_empty() {
+            return None;
+        }
+        let tried = tokio::time::timeout(HEAD_START, tries.join_next()).await;
+        if let Ok(Some(Ok(Ok(address)))) = tried {
+            return Some(address);
         }
     }
-    found.first().map(|address| address.ip())
 }
 
 fn database_expectation(
@@ -1059,5 +1077,47 @@ mod tests {
             database_expectation(&identity, true),
             Err(ErrorCode::Conflict)
         );
+    }
+
+    #[test]
+    fn an_address_that_does_not_accept_holds_up_no_other() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let bind = async |address| tokio::net::TcpListener::bind((address, 0)).await.unwrap();
+            let server = bind("127.0.0.1").await.local_addr().unwrap();
+            // Nothing listens there any more, which Windows takes seconds to tell.
+            assert_eq!(reach(vec![server, server]).await, None);
+            let listener = bind("127.0.0.1").await;
+            let server = listener.local_addr().unwrap();
+            let closed = SocketAddr::from(([127, 0, 0, 2], server.port()));
+            let begun = Instant::now();
+            assert_eq!(reach(vec![closed, server]).await, Some(server.ip()));
+            assert!(begun.elapsed() < Duration::from_millis(1500));
+        });
+        // A full queue answers nothing at all.
+        #[cfg(target_os = "linux")]
+        runtime.block_on(async {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind("127.0.0.3:0".parse().unwrap()).unwrap();
+            let full = socket.listen(1).unwrap();
+            let silent = full.local_addr().unwrap();
+            let mut queued = vec![];
+            while let Ok(Ok(stream)) = tokio::time::timeout(
+                Duration::from_millis(200),
+                tokio::net::TcpStream::connect(silent),
+            )
+            .await
+            {
+                queued.push(stream);
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = listener.local_addr().unwrap();
+            let begun = Instant::now();
+            assert_eq!(reach(vec![silent, server]).await, Some(server.ip()));
+            assert!(begun.elapsed() < Duration::from_millis(1500));
+        });
     }
 }
