@@ -292,6 +292,8 @@ migra target authorize --target "$target_id" --scope "$scope_id" --graph "$graph
 
 A file can then create, change, comment on and drop roles, grant one to another and give one its own settings, also inside a `DO` block. The connection's role needs PostgreSQL's right to do so, such as `CREATEROLE`. The changes are committed with the file or not at all. Settings for every role (`ALTER ROLE ALL`) stay refused.
 
+Without `--allow-roles`, planning refuses a role statement in the file (`file-role`). Planning cannot see one inside a `DO` block or a function, so there the apply stops with `write-outside-scope`, names `pg_catalog.pg_authid` or `pg_catalog.pg_auth_members`, and leaves nothing behind.
+
 Migra keeps the SQL it runs in its home and in the database, so never write a password into a file. Planning refuses a role statement that sets one (`file-role-password`), but does not look into a `DO` block. Create the role without a password and set it with another tool.
 
 Migra does not compare roles. It does not notice when someone changes one outside of it.
